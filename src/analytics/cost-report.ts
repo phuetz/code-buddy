@@ -53,6 +53,7 @@ export interface CostReport {
   estimatedTurns: number;
   unknownCostSessions: number;
   unknownCostTurns: number;
+  advisorCosts?: { executor: number; advisor: number };
   byModel: Record<string, CostBreakdown>;
   byProvider: Record<string, CostBreakdown>;
   byDay: Record<string, CostBreakdown>;
@@ -82,6 +83,7 @@ interface RawMeasurement {
 }
 
 interface DraftTurn {
+  costRole?: 'executor' | 'advisor';
   measurements: RawMeasurement[];
   model: string;
   provider: string;
@@ -90,6 +92,7 @@ interface DraftTurn {
 }
 
 interface NormalizedTurn {
+  costRole?: 'executor' | 'advisor';
   sessionKey: string;
   model: string;
   provider: string;
@@ -505,6 +508,7 @@ function draftFromEntry(
       ? inferCostProvider(model)
       : fallbackProvider;
   return {
+    ...(entry.costRole === 'advisor' || entry.costRole === 'executor' ? { costRole: entry.costRole } : {}),
     measurements: measurement ? [measurement] : [],
     model,
     provider,
@@ -754,6 +758,7 @@ function normalizeDraft(
   const timestamp = draft.timestamp;
   return {
     sessionKey,
+    ...(draft.costRole ? { costRole: draft.costRole } : {}),
     model: draft.model || UNKNOWN_MODEL,
     provider:
       draft.provider && draft.provider !== UNKNOWN_PROVIDER
@@ -866,6 +871,7 @@ export function aggregateCostReport(
     }
   });
 
+  const advisorCosts = normalized.some(turn => turn.costRole === 'advisor') ? { executor: 0, advisor: 0 } : undefined;
   const byModel: Record<string, CostBreakdown> = {};
   const byProvider: Record<string, CostBreakdown> = {};
   const byDay: Record<string, CostBreakdown> = {};
@@ -883,6 +889,7 @@ export function aggregateCostReport(
     if (turn.costUnknown) unknownSessions.add(turn.sessionKey);
     turns += turn.turns;
     totalCost += turn.cost;
+    if (advisorCosts) advisorCosts[turn.costRole === 'advisor' ? 'advisor' : 'executor'] += turn.cost;
     estimatedCost += turn.estimatedCost;
     if (turn.costEstimated) estimatedTurns += turn.turns;
     if (turn.costUnknown) unknownCostTurns += turn.turns;
@@ -895,6 +902,7 @@ export function aggregateCostReport(
   }
 
   return {
+    ...(advisorCosts ? { advisorCosts } : {}),
     generatedAt: now.toISOString(),
     since: since?.toISOString() ?? null,
     sessions: includedSessions.size,

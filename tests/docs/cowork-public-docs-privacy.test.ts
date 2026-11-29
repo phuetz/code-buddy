@@ -1,8 +1,10 @@
 import fs from 'fs';
 import path from 'path';
-import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { repoFiles } from '../helpers/repo-files.js';
+
+const privateWindowsRoot = new RegExp(String.raw`[A-Z]:\\(?:Users|${['Cascade', 'Projects'].join('')})\\`, 'i');
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const gitignoreFile = path.join(repoRoot, '.gitignore');
@@ -18,14 +20,22 @@ const publicCoworkPlanningDocs = [
 ].filter((f) => fs.existsSync(f));
 const publicDocsDir = path.join(repoRoot, 'docs');
 const publicCoworkQaDir = path.join(repoRoot, 'docs', 'qa', 'code-buddy-studio');
-const publicCoworkQaReport = path.join(publicCoworkQaDir, 'feature-qa-report.json');
 const publicCoworkScreenshotDir = path.join(publicCoworkQaDir, 'screenshots');
+const publishedCoworkScreenshots = [
+  'qa/code-buddy-studio/screenshots/01-home-work-surface.jpg',
+  'qa/code-buddy-studio/screenshots/21-buddy-companion.jpg',
+  'qa/code-buddy-studio/screenshots/22-settings.jpg',
+  'qa/code-buddy-studio/screenshots/07-fleet-command-center.jpg',
+] as const;
+const omittedCoworkQaLedgers = [
+  'feature-qa-report.json',
+  'feature-qa.md',
+  'overnight-qa-campaign.md',
+] as const;
 const publicMarkdownLinkFiles = [
   rootReadme,
   coworkReadme,
   publicCoworkDoc,
-  path.join(publicCoworkQaDir, 'feature-qa.md'),
-  path.join(publicCoworkQaDir, 'overnight-qa-campaign.md'),
 ] as const;
 const realProviderScreenshotProducerFiles = [
   path.join(repoRoot, 'cowork', 'e2e', 'chat-real-gpt55.spec.ts'),
@@ -52,12 +62,6 @@ function publicTextFiles(dir: string): string[] {
   });
 }
 
-type FeatureQaReport = {
-  results?: Array<{
-    screenshot?: unknown;
-  }>;
-};
-
 function markdownImageTargets(text: string): string[] {
   return Array.from(text.matchAll(/!\[[^\]]*]\(([^)]+)\)/g), (match) => match[1].trim())
     .filter((target) => !/^(?:https?:|mailto:|#)/i.test(target));
@@ -81,15 +85,7 @@ function localFileTargets(text: string): string[] {
 }
 
 function trackedPublicCoworkScreenshotFiles(): string[] {
-  const output = execFileSync('git', ['ls-files', 'docs/qa/code-buddy-studio/screenshots'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-
-  return output
-    .trim()
-    .split(/\r?\n/)
-    .filter(Boolean)
+  return repoFiles(repoRoot, 'docs/qa/code-buddy-studio/screenshots')
     .map((file) => path.join(repoRoot, file));
 }
 
@@ -187,7 +183,7 @@ describe('Cowork public QA documentation privacy', () => {
 
   it('does not publish local workstation paths in the GitHub-facing Cowork overview', () => {
     const text = fs.readFileSync(publicCoworkDoc, 'utf8');
-    expect(text).not.toMatch(/[A-Z]:\\(?:Users|CascadeProjects)\\/i);
+    expect(text).not.toMatch(privateWindowsRoot);
     expect(text).not.toMatch(/\/(?:Users|home)\/[^\s`]+/);
   });
 
@@ -196,7 +192,7 @@ describe('Cowork public QA documentation privacy', () => {
 
     for (const file of files) {
       const text = fs.readFileSync(file, 'utf8');
-      expect(text, file).not.toMatch(/[A-Z]:\\(?:Users|CascadeProjects)\\/i);
+      expect(text, file).not.toMatch(privateWindowsRoot);
       expect(text, file).not.toMatch(/\/(?:Users|home)\/[^\s`]+/);
       expect(text, file).not.toContain('grok-cli-weekend');
     }
@@ -206,8 +202,9 @@ describe('Cowork public QA documentation privacy', () => {
     const rootReadmeText = fs.readFileSync(rootReadme, 'utf8');
     const coworkReadmeText = fs.readFileSync(coworkReadme, 'utf8');
     const publicCoworkText = fs.readFileSync(publicCoworkDoc, 'utf8');
+    const { version: releaseVersion } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
 
-    expect(rootReadmeText).toContain('[Cowork Desktop](docs/cowork.md)');
+    expect(rootReadmeText).toContain(`[Cowork Desktop](https://github.com/phuetz/code-buddy/blob/v${releaseVersion}/docs/cowork.md)`);
     expect(coworkReadmeText).toContain('[`docs/cowork.md`](../docs/cowork.md)');
     expect(publicCoworkText).toContain('## Visual Tour');
     expect(publicCoworkText).toContain('## Real Validation');
@@ -223,17 +220,7 @@ describe('Cowork public QA documentation privacy', () => {
     const text = fs.readFileSync(publicCoworkDoc, 'utf8');
     const targets = markdownImageTargets(text);
 
-    expect(targets).toEqual([
-      'qa/code-buddy-studio/screenshots/01-home-work-surface.jpg',
-      'qa/code-buddy-studio/screenshots/30-test-runner-window.png',
-      'qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png',
-      'qa/code-buddy-studio/screenshots/111-companion-openclaw-bridge.png',
-      'qa/code-buddy-studio/screenshots/109-test-runner-hermes-built-cli-real.png',
-      'qa/code-buddy-studio/screenshots/41-permission-dialog-real-flow.png',
-      'qa/code-buddy-studio/screenshots/public-real-gpt55-cowork-chat.png',
-      'qa/code-buddy-studio/screenshots/public-test-runner-cowork-real-gpt55.png',
-      'qa/code-buddy-studio/screenshots/public-test-runner-server-real-gpt55.png',
-    ]);
+    expect(targets).toEqual([...publishedCoworkScreenshots]);
 
     for (const target of targets) {
       expectReviewedImageFile(publicCoworkDoc, target);
@@ -253,27 +240,21 @@ describe('Cowork public QA documentation privacy', () => {
       }
     }
 
-    expect(checkedImages).toBeGreaterThan(50);
+    expect(checkedImages).toBeGreaterThanOrEqual(publishedCoworkScreenshots.length);
   });
 
-  it('keeps public Cowork QA report screenshot paths valid images', () => {
-    const report = JSON.parse(fs.readFileSync(publicCoworkQaReport, 'utf8')) as FeatureQaReport;
-    const targets = (report.results ?? [])
-      .map((result) => result.screenshot)
-      .filter((target): target is string => typeof target === 'string');
-
-    expect(targets.length).toBeGreaterThan(20);
-
-    for (const target of targets) {
-      expect(path.isAbsolute(target), target).toBe(false);
-      expectReviewedImagePath(path.resolve(repoRoot, target), target);
+  it('keeps internal Cowork QA ledgers out of the public tree', () => {
+    for (const name of omittedCoworkQaLedgers) {
+      expect(fs.existsSync(path.join(publicCoworkQaDir, name)), name).toBe(false);
     }
   });
 
   it('keeps every tracked public Cowork screenshot file valid for publication', () => {
     const files = trackedPublicCoworkScreenshotFiles();
 
-    expect(files).toHaveLength(111);
+    expect(files.map((file) => path.relative(repoRoot, file).replace(/\\/g, '/')).sort()).toEqual(
+      publishedCoworkScreenshots.map((file) => path.join('docs', file).replace(/\\/g, '/')).sort(),
+    );
 
     for (const file of files) {
       expect(file.startsWith(publicCoworkScreenshotDir), file).toBe(true);

@@ -5,7 +5,10 @@
  * and inferred TypeScript types for CodeBuddy configuration files.
  */
 
+import { fallbackData } from '../../config/model-fallbacks.js';
 import { z, ZodSchema } from 'zod';
+import { OutputPresentationEnvSchema } from '../../config/output-presentation.js';
+import { WeatherPresentationEnvSchema } from '../../config/weather-presentation.js';
 
 // ============================================================================
 // JSON Schema Types
@@ -148,6 +151,7 @@ export const AI_PROVIDERS = [
   'zenmux',
   // runtime/plugin ids that were missing from the settings enum (pre-existing gap, fixed 2026-08-22)
   'agy-cli',
+  'claude-cli',
   'lemonade',
   'azure',
   'bedrock',
@@ -188,11 +192,17 @@ export type Theme = typeof THEMES[number];
 // ----------------------------------------------------------------------------
 
 export const SettingsSchema = z.object({
+  mcpServers: z.record(z.string(), z.unknown()).optional(),
+  permissions: z.object({
+    allow: z.array(z.string()).optional(),
+    deny: z.array(z.string()).optional(),
+    ask: z.array(z.string()).optional(),
+  }).strict().optional().describe('Declarative tool permission rules'),
   // `model` is intentionally optional with NO default. The auto-detect
   // chain in src/index.ts (`loadModel()` → `getDetectedProvider()`)
   // resolves the right model based on the active provider (ChatGPT
   // OAuth → gpt-5.5, Ollama → qwen2.5-coder:7b, Grok → grok-3-fast,
-  // etc.). A hardcoded default here used to write `'grok-3-latest'`
+  // etc.). A hardcoded default here used to write `fallbackData.offlineGrokDefault`
   // into every project's settings.json on first load, which then
   // hijacked the auto-detect on later runs — the ChatGPT provider
   // would route correctly but the request body still carried
@@ -253,7 +263,15 @@ export const SettingsSchema = z.object({
 
   enableTelemetry: z.boolean()
     .default(false)
-    .describe('Enable anonymous usage telemetry'),
+    .describe('Legacy boolean. The collector reads `telemetry`, not this field.'),
+
+  // The block `/telemetry` writes. Optional so a missing key stays off
+  // (telemetry-config.ts) instead of being materialised on load.
+  telemetry: z.object({
+    enabled: z.boolean(),
+    level: z.enum(['full', 'errors-only', 'none']),
+  }).strict().optional()
+    .describe('Product telemetry opt-in. Collection stays off unless this is set; DO_NOT_TRACK=1 wins at runtime.'),
 
   thinkingLevel: z.enum(['off', 'minimal', 'low', 'medium', 'high'])
     .optional()
@@ -309,9 +327,9 @@ export const SettingsSchema = z.object({
       skipLayers: z.union([z.array(z.number().int()), z.literal('auto')]).default('auto'),
     }).optional(),
     modelRouting: z.object({
-      lightweight: z.string().default('llama3.2')
+      lightweight: z.string().default(fallbackData.defaults.ollama)
         .describe('Ollama model for short/simple requests'),
-      heavy: z.string().default('qwen2.5-72b-instruct')
+      heavy: z.string().default(fallbackData.turboQuantHeavy)
         .describe('vLLM model for long/complex requests'),
       complexityThreshold: z.union([z.literal('auto'), z.number().int().positive()])
         .default('auto')
@@ -319,6 +337,10 @@ export const SettingsSchema = z.object({
     }).optional(),
   }).optional()
     .describe('TurboQuant local inference routing (Ollama + vLLM with KV cache quantization)'),
+
+  // Written by `/plugins trust <id>`, read by PluginManager.
+  trustedPlugins: z.array(z.string()).optional()
+    .describe('Project plugin ids allowed to load from .codebuddy/plugins'),
 }).strict();
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -342,11 +364,11 @@ export const UserSettingsSchema = z.object({
   defaultModel: z.string()
     .min(1)
     .max(100)
-    .default('grok-code-fast-1')
+    .default(fallbackData.defaults.xai)
     .describe('Default model for all sessions'),
 
   models: z.array(z.string().min(1))
-    .default(['grok-code-fast-1', 'grok-4-latest', 'grok-3-latest', 'grok-3-fast', 'grok-3-mini-fast'])
+    .default(fallbackData.userSettingsModels)
     .describe('List of available models'),
 
   provider: z.enum(AI_PROVIDERS)
@@ -536,6 +558,8 @@ export type YoloConfig = z.infer<typeof YoloConfigSchema>;
 // ----------------------------------------------------------------------------
 
 export const EnvVarsSchema = z.object({
+  ...WeatherPresentationEnvSchema.shape,
+  ...OutputPresentationEnvSchema.shape,
   GROK_API_KEY: z.string()
     .min(1, 'API key cannot be empty')
     .optional()
@@ -614,10 +638,18 @@ export const SCHEMAS: Record<string, JSONSchema> = {
   'settings.json': {
     type: 'object',
     properties: {
+      permissions: {
+        type: 'object',
+        properties: {
+          allow: { type: 'array', items: { type: 'string' } },
+          deny: { type: 'array', items: { type: 'string' } },
+          ask: { type: 'array', items: { type: 'string' } },
+        },
+      },
       model: {
         type: 'string',
         description: 'Default AI model to use',
-        default: 'grok-3-latest',
+        default: fallbackData.offlineGrokDefault,
       },
       maxRounds: {
         type: 'number',

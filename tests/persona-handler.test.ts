@@ -1,12 +1,9 @@
 /**
  * Tests for /persona slash command handler.
  */
-import * as path from 'node:path';
 import { makeTmpDir, removeTmpDir } from './helpers/tmp.js';
 import { handlePersonaCommand } from '../src/commands/handlers/persona-handler.js';
 import { getPersonaManager, resetPersonaManager } from '../src/personas/persona-manager.js';
-
-const qaRoot = path.join(process.cwd(), '_qa', 'persona1');
 
 // Mock fs-extra to avoid disk I/O
 jest.mock('fs-extra', () => {
@@ -26,7 +23,7 @@ describe('/persona handler', () => {
   let customPersonasDir: string;
 
   beforeEach(async () => {
-    customPersonasDir = makeTmpDir('handler-personas-', qaRoot);
+    customPersonasDir = makeTmpDir('handler-personas-');
     resetPersonaManager();
     const manager = getPersonaManager({
       customPersonasDir,

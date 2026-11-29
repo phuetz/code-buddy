@@ -6,8 +6,9 @@ $ErrorActionPreference = 'Stop'
 # Local preview only: no global package, PATH modification, or existing profile mutation.
 $Node = (Get-Command node.exe -ErrorAction Stop).Source
 $Npm = (Get-Command npm.cmd -ErrorAction Stop).Source
-$Version = & $Node -p 'process.versions.node'
-if ([int]($Version.Split('.')[0]) -lt 20) { throw 'Node.js 20 ou supérieur est requis.' }
+$Version = (& $Node -p 'process.versions.node').Split('-')[0]
+# Same minimum as engines.node: compare the full version, not the major alone.
+if ([version]$Version -lt [version]'22.23.4') { throw "Node.js 22.23.4 ou supérieur est requis (trouvé $Version)." }
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
 if (Test-Path -LiteralPath $Destination) { throw 'Choisir un dossier de destination neuf.' }
 New-Item -ItemType Directory -Path $Destination | Out-Null

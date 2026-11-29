@@ -24,7 +24,6 @@ Demander des suggestions liées au projet.
 
 Attendu : Generation de suggestions proactives par le modele sur le projet
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/suggest/terminal.txt)
 
 ## Invocation prévue
 

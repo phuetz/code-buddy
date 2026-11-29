@@ -76,7 +76,6 @@ export class VSCodeBridge {
   private sessionHistory: SessionEntry[];
   private plans: Map<string, PlanReview>;
   private remoteSessions: Array<{ id: string; task: string; status: string }>;
-  private tokensUsed: number;
 
   constructor(config?: Partial<VSCodeExtensionConfig>) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -84,7 +83,6 @@ export class VSCodeBridge {
     this.sessionHistory = [];
     this.plans = new Map();
     this.remoteSessions = [];
-    this.tokensUsed = 0;
     logger.debug('VSCodeBridge initialized');
   }
 
@@ -268,14 +266,6 @@ export class VSCodeBridge {
           },
         },
       },
-    };
-  }
-
-  getUsageInfo(): { tokensUsed: number; costEstimate: number; plan: string } {
-    return {
-      tokensUsed: this.tokensUsed,
-      costEstimate: this.tokensUsed * 0.000003,
-      plan: 'free',
     };
   }
 

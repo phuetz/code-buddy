@@ -1660,6 +1660,80 @@ export interface CheckpointTimeline {
   canRedo: boolean;
 }
 
+/**
+ * « Undo this turn » is per SESSION (plan 2.4, step E8): every checkpoint call names its session,
+ * the main process resolves that session's workspace and the engine's turns for it. Failures are
+ * explicit; the renderer never announces a success it did not receive.
+ */
+export interface CheckpointTurn {
+  /** Id of the snapshot taken before the turn. */
+  id: string;
+  sessionId: string;
+  description: string;
+  /** 1-based ordinal within the session. */
+  turn: number;
+  startedAt: number;
+  endedAt?: number;
+  state: 'running' | 'applied' | 'undone';
+  /** Files changed by the turn, relative to the session workspace. */
+  files: string[];
+  beforeCommit: string;
+  afterCommit?: string;
+}
+
+export interface SessionCheckpointTimeline {
+  sessionId: string;
+  workspace: string;
+  /** Whether the workspace is tracked by git: `null` until the engine has checked it. */
+  tracked: boolean | null;
+  turns: CheckpointTurn[];
+  canUndo: boolean;
+  canRedo: boolean;
+  undoTarget: CheckpointTurn | null;
+  redoTarget: CheckpointTurn | null;
+  /** Why the identified target cannot be undone/redone right now; `null` when it can (E8, reprise 1). */
+  undoBlockedBy?: CheckpointFailureReason | null;
+  redoBlockedBy?: CheckpointFailureReason | null;
+}
+
+export type CheckpointFailureReason =
+  | 'invalid-session'
+  | 'unknown-session'
+  | 'no-workspace'
+  | 'engine-unavailable'
+  | 'not-git'
+  | 'nothing-to-undo'
+  | 'nothing-to-redo'
+  | 'turn-running'
+  | 'turn-incomplete'
+  | 'workspace-busy'
+  | 'concurrent-turn'
+  | 'conflict'
+  | 'invalid-turn'
+  | 'error';
+
+export type CheckpointOpResult =
+  | { ok: true; op: 'undo' | 'redo'; turn: CheckpointTurn; files: string[] }
+  | {
+      ok: false;
+      op: 'undo' | 'redo';
+      reason: CheckpointFailureReason;
+      turn?: CheckpointTurn;
+      files?: string[];
+      message?: string;
+    };
+
+export type CheckpointListResult =
+  | { ok: true; timeline: SessionCheckpointTimeline }
+  | { ok: false; reason: CheckpointFailureReason };
+
+export interface CheckpointRestoreResult {
+  ok: boolean;
+  undone: CheckpointTurn[];
+  reason?: CheckpointFailureReason;
+  failure?: CheckpointOpResult;
+}
+
 // Permission mode types
 export type PermissionMode = 'default' | 'plan' | 'acceptEdits' | 'dontAsk' | 'bypassPermissions';
 
@@ -1923,6 +1997,7 @@ export type ServerEvent =
   | { type: 'diff.preview'; payload: { sessionId: string; diffPreview: DiffPreview } }
   | { type: 'checkpoint.created'; payload: { sessionId: string; snapshot: CheckpointSnapshot } }
   | { type: 'checkpoint.timeline'; payload: CheckpointTimeline }
+  | { type: 'checkpoint.completed'; payload: { sessionId: string; snapshotId: string } }
   | { type: 'permission.modeChanged'; payload: { mode: PermissionMode } }
   | { type: 'stream.done'; payload: { sessionId: string } }
   | { type: 'update.available'; payload: UpdateInfo }

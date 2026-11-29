@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/memory/persistent-memory.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/memory/persistent-memory.js')>();
@@ -18,6 +18,8 @@ vi.mock('../../src/memory/persistent-memory.js', async (importOriginal) => {
     initializeMemory: () => Promise.resolve(undefined as never),
   };
 });
+
+import { getFormalToolRegistry } from '../../src/tools/registry/index.js';
 
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent.js';
 import { getConfigManager, resetConfigManager } from '../../src/config/toml-config.js';
@@ -115,7 +117,8 @@ function listen(hits: { count: number; toolTurns?: number }): Promise<number> {
       res.end();
     });
   });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server?.once('error', reject);
     server?.listen(0, '127.0.0.1', () => {
       const address = server?.address();
       if (!address || typeof address === 'string') throw new Error('port attendu');
@@ -198,7 +201,21 @@ async function coworkTurn(processToml: string, projectToml: string): Promise<{ h
   return { hits: hits.count, text: parts.join('\n') };
 }
 
+// Budget tests need a successful observation each round. An unknown tool is
+// correctly stopped by the independent refusal guard before the TOML budget.
+beforeEach(() => {
+  getFormalToolRegistry().register({
+    name: 'probe_budget', description: 'read-only budget observation',
+    getSchema: () => ({ name: 'probe_budget', description: 'read-only budget observation',
+      parameters: { type: 'object', properties: { n: { type: 'number' } } } }),
+    execute: async (args) => ({ success: true, output: JSON.stringify(args) }),
+    getMetadata: () => ({ name: 'probe_budget', description: 'read-only budget observation',
+      category: 'utility', keywords: [], priority: 1, fleetSafe: true, effect: 'read' }),
+  }, { override: true });
+});
+
 afterEach(async () => {
+  getFormalToolRegistry().unregister('probe_budget');
   while (agents.length > 0) {
     const agent = agents.pop();
     try { agent?.dispose(); } catch { /* déjà arrêté */ }

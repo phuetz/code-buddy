@@ -34,7 +34,7 @@ describe('headless empty final response', () => {
       provider: 'ollama',
       model: 'qwen3.8-ctx32k:latest',
       durationMs: 14270,
-    })).toBe('The model returned no response; provider=ollama model=qwen3.8-ctx32k:latest duration=14s. Check the model and provider logs, then retry.');
+    })).toMatch(/The model returned no response; provider=ollama model=qwen3\.8-ctx32k:latest duration=14s\. Try again, or choose another model.*Diagnostic log: .*codebuddy\.log/);
   });
 
   it('returns a non-zero exit code for an empty visible answer', () => {

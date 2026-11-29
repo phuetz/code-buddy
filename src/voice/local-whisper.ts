@@ -2,35 +2,34 @@
  * Local speech-to-text via faster-whisper ($0, offline).
  *
  * Wraps a self-hosted faster-whisper venv (the same local voice stack Cowork
- * uses — e.g. ~/DEV/ai-stack/voice/.venv) as a reusable `audioFile -> text`
+ * uses — e.g. ~/.codebuddy/voice/.venv) as a reusable `audioFile -> text`
  * helper. One-shot per call (model loads in ~1-2s on int8 CPU), which is fine
  * for occasional clips (Telegram voice notes, a CLI turn). No cloud, no key.
  *
  * Engine selection (first existing wins):
  *   CODEBUDDY_VOICE_PYTHON | COWORK_VOICE_PYTHON  (explicit interpreter)
  *   ~/.codebuddy/voice/.venv/bin/python
- *   ~/DEV/ai-stack/voice/.venv/bin/python
  *   ~/ai-stack/voice/.venv/bin/python
- *   python3 (PATH fallback)
+ * No interpreter found: disabled, with configuration instructions.
  * Model: CODEBUDDY_WHISPER_MODEL | COWORK_WHISPER_MODEL | "base".
  */
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { sttPlanAvailable } from './speech-availability.js';
 
-function resolvePython(): string {
+function resolvePython(): string | null {
   const candidates = [
     process.env.CODEBUDDY_VOICE_PYTHON,
     process.env.COWORK_VOICE_PYTHON,
     join(homedir(), '.codebuddy/voice/.venv/bin/python'),
-    join(homedir(), 'DEV/ai-stack/voice/.venv/bin/python'),
     join(homedir(), 'ai-stack/voice/.venv/bin/python'),
   ].filter((c): c is string => Boolean(c));
   for (const c of candidates) {
     if (existsSync(c)) return c;
   }
-  return 'python3';
+  return null;
 }
 
 const WHISPER_SCRIPT = `
@@ -47,6 +46,7 @@ export interface LocalWhisperOptions {
   language?: string; // e.g. "fr"; empty/undefined = auto-detect
   model?: string; // faster-whisper size: tiny|base|small|medium|large
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface LocalWhisperSegment {
@@ -56,6 +56,11 @@ export interface LocalWhisperSegment {
 }
 
 export interface LocalWhisperDetailedResult {
+  engine?: import('./speech-service.js').SpeechEngine;
+  requested?: string;
+  attempts?: import('./speech-service.js').SpeechAttempt[];
+  elapsedMs?: number;
+  language?: string;
   text: string;
   segments: LocalWhisperSegment[];
 }
@@ -73,6 +78,10 @@ export async function transcribeFileDetailed(
   audioPath: string,
   options: LocalWhisperOptions = {},
 ): Promise<LocalWhisperDetailedResult> {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+    const { getSpeechService } = await import('./speech-service.js');
+    return getSpeechService().transcribe(audioPath, options);
+  }
   const language = options.language ?? 'fr';
   const model =
     options.model ||
@@ -85,8 +94,12 @@ export async function transcribeFileDetailed(
     throw new Error(`local-whisper: audio file not found: ${audioPath}`);
   }
 
+  const py = resolvePython();
+  if (!py) {
+    throw new Error('local-whisper: disabled. Set CODEBUDDY_VOICE_PYTHON or COWORK_VOICE_PYTHON to a faster-whisper interpreter, or install it in ~/.codebuddy/voice/.venv.');
+  }
+
   return new Promise<LocalWhisperDetailedResult>((resolve, reject) => {
-    const py = resolvePython();
     const proc = spawn(py, ['-c', WHISPER_SCRIPT, audioPath, model, language], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -138,6 +151,7 @@ export async function transcribeFileDetailed(
 
 /** True if a local faster-whisper interpreter looks available. */
 export function localWhisperAvailable(): boolean {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') return sttPlanAvailable();
   const py = resolvePython();
-  return py !== 'python3' || Boolean(process.env.CODEBUDDY_VOICE_PYTHON);
+  return py !== null;
 }

@@ -3,38 +3,100 @@ import * as os from "os";
 import { EventEmitter } from "events";
 import { getAnalyticsRepository, AnalyticsRepository } from '../database/repositories/analytics-repository.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
-import { MODEL_PRICE_DATA, SUBSCRIPTION_MODEL_IDS, LOCAL_NO_COST_MODEL_IDS } from '../config/model-price-data.js';
+import { MODEL_PRICE_DATA, LOCAL_NO_COST_MODEL_IDS } from '../config/model-price-data.js';
 import { getPricingPer1k, hasModelPricing } from '../config/model-pricing.js';
+import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
 
 /**
- * Detect models served EXCLUSIVELY via the ChatGPT subscription auth
- * (Codex backend). These are billed against the user's flat-fee
- * ChatGPT Plus/Pro plan, NOT per token, so cost tracking should report
- * 0 to avoid showing fictitious USD spend in dashboards.
+ * Provider-level context that decides whether a request is truly billed as a
+ * flat-fee subscription (ChatGPT OAuth / Codex Responses, Gemini CLI,
+ * Antigravity CLI) or served by a local runtime (Ollama, LM Studio, vLLM).
  *
- * Conservative match for the models this app routes through ChatGPT
- * OAuth by default. The caller paths that route through
- * `ChatGptResponsesProvider` get cost=0 either way because the backend
- * doesn't return token usage in the SSE stream.
+ * The model slug alone is NOT a reliable signal: `deepseek/deepseek-v4.1-flash`
+ * looks "local" by prefix (`deepseek`) but is a paid OpenRouter model. When this
+ * context is supplied by the agent (derived from the real client), it is
+ * authoritative and overrides the slug heuristic.
  */
-function isChatGptSubscriptionModel(model: string): boolean {
-  const id = model.toLowerCase();
-  return Boolean(id) && (
-    SUBSCRIPTION_MODEL_IDS.exact.includes(id) ||
-    SUBSCRIPTION_MODEL_IDS.prefixes.some(prefix => id.startsWith(prefix)) ||
-    SUBSCRIPTION_MODEL_IDS.contains.some(part => id.includes(part))
-  );
+export interface CostBillingContext {
+  /** The request is served by a local runtime (Ollama / LM Studio / vLLM). */
+  localTarget?: boolean;
+  /** Flat-fee backend: ChatGPT OAuth, Gemini/Antigravity/Claude CLI, or xAI OAuth. */
+  subscriptionAuth?: boolean;
 }
 
 function isLocalNoCostModel(model: string): boolean {
   const id = model.toLowerCase();
-  return Boolean(id) && (
-    LOCAL_NO_COST_MODEL_IDS.exact.includes(id) ||
-    LOCAL_NO_COST_MODEL_IDS.prefixes.some(prefix => id.startsWith(prefix))
-  );
+  if (!id) return false;
+  // Namespaced slugs (`deepseek/…`, `qwen/…`, `meta-llama/…`) are hosted
+  // aggregator models (OpenRouter, Together, Fireworks…) billed per token, not
+  // local runtimes — except the explicit `ollama/…` namespace.
+  if (id.includes('/') && !id.startsWith('ollama/')) return false;
+  return LOCAL_NO_COST_MODEL_IDS.exact.includes(id)
+    || LOCAL_NO_COST_MODEL_IDS.prefixes.some(prefix => id.startsWith(prefix));
 }
 
+/**
+ * Resolve the billing/pricing classification for a model.
+ *
+ * When `context` is provided it is authoritative. `subscription` means a
+ * flat-fee backend (ChatGPT OAuth / Codex, Gemini CLI, Antigravity CLI,
+ * Claude CLI, or xAI OAuth). A local runtime has a $0 `local` tariff, not a forfait.
+ * A loopback proxy serving a catalogued paid model keeps that model tariff;
+ * an unknown model on a local runtime must not receive a fictitious price.
+ * Without context, only the historical local slug heuristic applies.
+ */
+export function resolveCostBilling(
+  model: string,
+  context?: CostBillingContext,
+): { billing: ExtendedCostInfo['billing']; pricing: ExtendedCostInfo['pricing'] } {
+  if (context) {
+    if (context.subscriptionAuth) {
+      return { billing: 'subscription', pricing: 'subscription' };
+    }
+    if (context.localTarget && (isLocalNoCostModel(model) || !hasModelPricing(model))) {
+      return { billing: 'local', pricing: 'local' };
+    }
+    return { billing: 'pay-per-use', pricing: hasModelPricing(model) ? 'known' : 'unknown' };
+  }
+  if (isChatGptSubscriptionModel(model)) {
+    return { billing: 'subscription', pricing: 'subscription' };
+  }
+  if (isLocalNoCostModel(model)) {
+    return { billing: 'local', pricing: 'local' };
+  }
+  return { billing: 'pay-per-use', pricing: hasModelPricing(model) ? 'known' : 'unknown' };
+}
+
+/**
+ * Counters and, when the provider sends one, the dollar amount it billed.
+ * OpenRouter puts that amount in `usage.cost`. A finite value ≥ 0 wins over
+ * the price table. Cached prompt tokens are priced at half only when no
+ * invoice is present — a provider cache discount is not always 50 %.
+ */
+export interface ProviderReportedUsage {
+  costParts?: import('../codebuddy/providers/anthropic-advisor.js').AdvisorCostPart[];
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens?: number;
+  cost?: number;
+  reportedCostUsd?: number;
+}
+
+export interface ProviderCostUsage {
+  role?: 'executor' | 'advisor';
+  cachedTokens?: number;
+  reportedCostUsd?: number;
+  promptTokens: number;
+  completionTokens: number;
+  /** Authoritative USD cost supplied by the provider for this request. */
+  cost?: number;
+}
+
+export interface BillingContext { local: boolean; subscription: boolean }
+
+
 export interface TokenUsage {
+  role?: 'executor' | 'advisor';
   inputTokens: number;
   outputTokens: number;
   model: string;
@@ -42,10 +104,10 @@ export interface TokenUsage {
   cost: number;
   /** Whether this usage is based on provider-reported tokens (true) or local estimate (false) */
   estimated?: boolean;
-  /** Pricing model used: 'known' | 'unknown' | 'subscription' */
-  pricing?: 'known' | 'unknown' | 'subscription';
-  /** Billing type: 'pay-per-use' | 'subscription' */
-  billing?: 'pay-per-use' | 'subscription';
+  /** Pricing model used: 'known' | 'unknown' | 'subscription' | 'local' | 'reported' */
+  pricing?: 'known' | 'unknown' | 'subscription' | 'local' | 'reported';
+  /** Billing type: 'pay-per-use' | 'subscription' | 'local' */
+  billing?: 'pay-per-use' | 'subscription' | 'local';
 }
 
 export interface CostReport {
@@ -69,13 +131,109 @@ export interface ExtendedCostInfo {
   /** Whether the cost is based on provider-reported tokens (false) or local estimate (true) */
   estimated: boolean;
   /** Pricing model: 'known' (model has known pricing), 'unknown' (model not in pricing table), 'subscription' (forfait) */
-  pricing: 'known' | 'unknown' | 'subscription';
+  pricing: 'known' | 'unknown' | 'subscription' | 'local' | 'reported';
   /** Billing type: 'pay-per-use' or 'subscription' */
-  billing: 'pay-per-use' | 'subscription';
+  billing: 'pay-per-use' | 'subscription' | 'local';
   /** Input tokens used for this cost calculation */
   inputTokens: number;
   /** Output tokens used for this cost calculation */
   outputTokens: number;
+  /**
+   * Catalogue price of these tokens when `billing` is `subscription`.
+   * Not charged, and not added to the session cost that `MAX_COST` reads.
+   * Absent for pay-per-use rows and for models with no price-table row.
+   */
+  apiEquivalentUsd?: number;
+}
+
+function finiteNonNegative(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Price-table dollars for one turn. Same formula for the bill and the subscription equivalent. */
+function catalogueUsd(model: string, effectiveInput: number, completion: number, cached: number): number {
+  const pricing = getPricingPer1k(model, effectiveInput);
+  return ((effectiveInput - cached) / 1000) * pricing.inputPer1k
+    + (cached / 1000) * (pricing.cachedInputPer1k ?? pricing.inputPer1k * 0.5)
+    + (completion / 1000) * pricing.outputPer1k;
+}
+
+/** Headless JSON `cost` object. The equivalent is present only when it was computed. */
+export function toHeadlessCost(info: Pick<ExtendedCostInfo, 'total' | 'estimated' | 'pricing' | 'billing' | 'apiEquivalentUsd'>): Record<string, unknown> {
+  return {
+    total: info.total,
+    estimated: info.estimated,
+    pricing: info.pricing,
+    billing: info.billing,
+    ...(typeof info.apiEquivalentUsd === 'number' ? { apiEquivalentUsd: info.apiEquivalentUsd } : {}),
+  };
+}
+
+
+
+/**
+ * One quote for both `calculateCost` and `calculateCostExtended`.
+ * Order: flat-fee → local $0 tariff → provider invoice → price table.
+ */
+function quoteTurnCost(
+  inputTokens: number,
+  outputTokens: number,
+  model: string,
+  cachedTokens: number,
+  providerUsage: ProviderReportedUsage | undefined,
+  context: CostBillingContext | undefined,
+): ExtendedCostInfo {
+  const verdict = resolveCostBilling(model, context);
+  const prompt = providerUsage?.promptTokens ?? inputTokens;
+  const completion = finiteNonNegative(providerUsage?.completionTokens ?? outputTokens) ?? 0;
+  const effectiveInput = finiteNonNegative(prompt) ?? 0;
+  const cached = Math.min(effectiveInput, finiteNonNegative(providerUsage?.cachedTokens ?? (providerUsage ? 0 : cachedTokens)) ?? 0);
+  const estimated = verdict.billing === 'pay-per-use' && (providerUsage === undefined || verdict.pricing === 'unknown');
+
+  if (verdict.billing === 'subscription') {
+    const equivalent = hasModelPricing(model) ? catalogueUsd(model, effectiveInput, completion, cached) : 0;
+    return {
+      total: 0,
+      estimated,
+      pricing: 'subscription',
+      billing: 'subscription',
+      inputTokens: effectiveInput,
+      outputTokens: completion,
+      ...(equivalent > 0 ? { apiEquivalentUsd: equivalent } : {}),
+    };
+  }
+
+  if (verdict.billing === 'local') {
+    return {
+      total: 0,
+      estimated,
+      pricing: 'local',
+      billing: 'local',
+      inputTokens: effectiveInput,
+      outputTokens: completion,
+    };
+  }
+
+  const reported = finiteNonNegative(providerUsage?.cost ?? providerUsage?.reportedCostUsd);
+  if (reported !== undefined) {
+    return {
+      total: reported,
+      estimated: false,
+      pricing: 'reported',
+      billing: 'pay-per-use',
+      inputTokens: finiteNonNegative(prompt) ?? 0,
+      outputTokens: completion,
+    };
+  }
+
+  return {
+    total: catalogueUsd(model, effectiveInput, completion, cached),
+    estimated,
+    pricing: verdict.pricing,
+    billing: 'pay-per-use',
+    inputTokens: effectiveInput,
+    outputTokens: completion,
+  };
 }
 
 export interface CostConfig {
@@ -113,6 +271,11 @@ const DEFAULT_CONFIG: CostConfig = {
  */
 export class CostTracker extends EventEmitter {
   private config: CostConfig;
+  private billingContext?: BillingContext;
+
+  setBillingContext(context: BillingContext): void {
+    this.billingContext = { ...context };
+  }
   private configPath: string;
   private historyPath: string;
   private sessionUsage: TokenUsage[] = [];
@@ -201,19 +364,16 @@ export class CostTracker extends EventEmitter {
   /**
    * Determine billing type for a model
    */
-  private determineBillingType(model: string): 'subscription' | 'pay-per-use' {
-    return isChatGptSubscriptionModel(model) || isLocalNoCostModel(model)
-      ? 'subscription'
-      : 'pay-per-use';
+  private determineBillingType(model: string): ExtendedCostInfo['billing'] {
+    if (this.billingContext) {
+      return this.billingContext.subscription ? 'subscription' : this.billingContext.local ? 'local' : 'pay-per-use';
+    }
+    return isChatGptSubscriptionModel(model) ? 'subscription' : isLocalNoCostModel(model) ? 'local' : 'pay-per-use';
   }
 
-  /**
-   * Determine pricing status for a model
-   */
-  private determinePricingStatus(model: string): 'known' | 'unknown' | 'subscription' {
-    if (isChatGptSubscriptionModel(model) || isLocalNoCostModel(model)) {
-      return 'subscription';
-    }
+  private determinePricingStatus(model: string): ExtendedCostInfo['pricing'] {
+    const billing = this.determineBillingType(model);
+    if (billing !== 'pay-per-use') return billing;
     return hasModelPricing(model) ? 'known' : 'unknown';
   }
 
@@ -229,24 +389,28 @@ export class CostTracker extends EventEmitter {
    * When providerUsage is provided (provider-reported tokens), it takes precedence
    * over local estimates. This ensures accuracy when the provider returns usage
    * in the SSE stream (OpenAI-compatible APIs with include_usage option).
+   * inputTokens includes cachedTokens. Cache reads use the explicit model rate,
+   * or the historical estimate of 50% of the input rate when no rate is known.
+   * Local cache estimates are ignored when providerUsage supplies the totals.
+   * The long-context tier uses this request's full effective input, cache included.
+   * A local-runtime slug (`llama…`, `ollama/…`) also returns 0 when the
+   * request is local or no provider context is known: that is a known tariff,
+   * not a forfait. A priced model reached through a loopback URL keeps its
+   * table price, so a session cost limit still stops the loop.
+   * Provider-reported tokens take precedence over the local estimate. A finite
+   * `reportedCostUsd` (OpenRouter `usage.cost`) wins over the price table,
+   * except on a flat-fee subscription or a local runtime, which stay at 0.
+   * Without an invoice, cached prompt tokens are charged at half.
    */
   calculateCost(
     inputTokens: number,
     outputTokens: number,
     model: string,
-    cachedTokens: number = 0,
-    providerUsage?: { promptTokens: number; completionTokens: number }
+    cachedTokens = 0,
+    providerUsage?: ProviderCostUsage,
+    context?: CostBillingContext,
   ): number {
-    // Use provider-reported tokens when available
-    const effectiveInput = providerUsage?.promptTokens ?? (inputTokens - cachedTokens + (cachedTokens * 0.5));
-    const effectiveOutput = providerUsage?.completionTokens ?? outputTokens;
-
-    if (isChatGptSubscriptionModel(model) || isLocalNoCostModel(model)) {
-      return 0;
-    }
-    const pricing = getPricingPer1k(model);
-    return (effectiveInput / 1000) * pricing.inputPer1k +
-           (effectiveOutput / 1000) * pricing.outputPer1k;
+    return this.calculateCostExtended(inputTokens, outputTokens, model, cachedTokens, providerUsage, context).total;
   }
 
   /**
@@ -258,47 +422,37 @@ export class CostTracker extends EventEmitter {
     inputTokens: number,
     outputTokens: number,
     model: string,
-    cachedTokens: number = 0,
-    providerUsage?: { promptTokens: number; completionTokens: number }
+    cachedTokens = 0,
+    providerUsage?: ProviderCostUsage,
+    context?: CostBillingContext,
   ): ExtendedCostInfo {
-    const billing = this.determineBillingType(model);
-    const pricingStatus = this.determinePricingStatus(model);
-    const estimated = providerUsage === undefined;
-
-    // Use provider-reported tokens when available
-    const effectiveInput = providerUsage?.promptTokens ?? (inputTokens - cachedTokens + (cachedTokens * 0.5));
-    const effectiveOutput = providerUsage?.completionTokens ?? outputTokens;
-
-    let total = 0;
-    if (billing === 'subscription') {
-      total = 0;
-    } else {
-      const pricing = getPricingPer1k(model);
-      total = (effectiveInput / 1000) * pricing.inputPer1k +
-              (effectiveOutput / 1000) * pricing.outputPer1k;
-    }
-
-    return {
-      total,
-      estimated,
-      pricing: pricingStatus,
-      billing,
-      inputTokens: effectiveInput,
-      outputTokens: effectiveOutput,
-    };
+    const effectiveContext = context ?? (this.billingContext ? {
+      localTarget: this.billingContext.local,
+      subscriptionAuth: this.billingContext.subscription,
+    } : undefined);
+    return quoteTurnCost(inputTokens, outputTokens, model, cachedTokens, providerUsage, effectiveContext);
   }
 
   /**
    * Record token usage
    */
-  recordUsage(inputTokens: number, outputTokens: number, model: string): TokenUsage {
-    const cost = this.calculateCost(inputTokens, outputTokens, model);
+  recordUsage(inputTokens: number, outputTokens: number, model: string, usageOrContext?: ProviderCostUsage | CostBillingContext, reportedUsage?: ProviderCostUsage): TokenUsage {
+    const providerUsage = usageOrContext && 'promptTokens' in usageOrContext ? usageOrContext : reportedUsage;
+    const context = usageOrContext && !('promptTokens' in usageOrContext) ? usageOrContext : undefined;
+    const details = this.calculateCostExtended(inputTokens, outputTokens, model, 0, providerUsage, context);
+    const cost = details.total;
+    inputTokens = providerUsage?.promptTokens ?? inputTokens;
+    outputTokens = details.outputTokens;
     const usage: TokenUsage = {
+      ...(providerUsage?.role ? { role: providerUsage.role } : {}),
       inputTokens,
       outputTokens,
       model,
       timestamp: new Date(),
       cost,
+      estimated: details.estimated,
+      pricing: details.pricing,
+      billing: details.billing,
     };
 
     this.sessionUsage.push(usage);

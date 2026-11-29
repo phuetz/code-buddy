@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import express from 'express';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
@@ -15,8 +15,13 @@ import {
   setMobilePushSenderForTests,
 } from '../../src/server/mobile/push.js';
 
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 const SECRET = 'mobile-push-ssrf-test-secret-32b-minimum';
-const FIX_TMP = path.join(process.cwd(), '_qa/fix/tmp');
+const FIX_TMP = makeTmpDir('mobile-push-');
+
+afterAll(() => {
+  removeTestDir(FIX_TMP);
+});
 
 function forgedPushEndpoints(): string[] {
   return [

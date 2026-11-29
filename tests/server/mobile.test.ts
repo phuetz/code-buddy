@@ -39,10 +39,10 @@ describe('mobileRouter', () => {
     app.use(express.json());
     app.use('/api/mobile', mobileRouter);
     
-    server = app.listen(0);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
     const address = server.address();
     if (address && typeof address !== 'string') {
-      baseUrl = `http://localhost:${address.port}/api/mobile`;
+      baseUrl = `http://127.0.0.1:${address.port}/api/mobile`;
     }
   });
 
@@ -60,6 +60,7 @@ describe('mobileRouter', () => {
   });
 
   it('should pair successfully with correct code and issue token', async () => {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -73,6 +74,7 @@ describe('mobileRouter', () => {
   });
 
   it('should reject pairing with incorrect code', async () => {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -90,6 +92,7 @@ describe('mobileRouter', () => {
 
   it('should accept authorized requests and serve snapshot', async () => {
     // 1. Get valid token
+    await fetch(`${baseUrl}/pairing-status`);
     const pairRes = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -118,6 +121,7 @@ describe('mobileRouter', () => {
     await fs.writeFile(artifactFile, 'Hello, operator!', 'utf-8');
 
     // 2. Get valid token
+    await fetch(`${baseUrl}/pairing-status`);
     const pairRes = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -144,6 +148,7 @@ describe('mobileRouter', () => {
     await fs.writeFile(forbiddenFile, 'forbidden data', 'utf-8');
 
     // 2. Get valid token
+    await fetch(`${baseUrl}/pairing-status`);
     const pairRes = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -156,7 +161,7 @@ describe('mobileRouter', () => {
     const rawPath = `/api/mobile/runs/${runId}/artifacts/%2e%2e/secret.txt`;
     const res = await new Promise<{ status: number; data: any }>((resolve, reject) => {
       const req = http.get({
-        hostname: 'localhost',
+        hostname: '127.0.0.1',
         port,
         path: rawPath,
         headers: { 'Authorization': `Bearer ${token}` }
@@ -181,6 +186,7 @@ describe('mobileRouter', () => {
 
   it('should save followup-draft review drafts', async () => {
     // 1. Get valid token
+    await fetch(`${baseUrl}/pairing-status`);
     const pairRes = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -215,10 +221,10 @@ describe('mobileRouter follow-up review queue (GAP-5 P2)', () => {
     app = express();
     app.use(express.json());
     app.use('/api/mobile', mobileRouter);
-    server = app.listen(0);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
     const address = server.address();
     if (address && typeof address !== 'string') {
-      baseUrl = `http://localhost:${address.port}/api/mobile`;
+      baseUrl = `http://127.0.0.1:${address.port}/api/mobile`;
     }
   });
 
@@ -227,6 +233,7 @@ describe('mobileRouter follow-up review queue (GAP-5 P2)', () => {
   });
 
   async function deviceToken(): Promise<string> {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -274,12 +281,12 @@ describe('mobileRouter follow-up review queue (GAP-5 P2)', () => {
     const res = await fetch(`${baseUrl}/followup-draft/${draft.id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reviewer: 'patrice' }),
+      body: JSON.stringify({ reviewer: 'Auteur' }),
     });
     expect(res.status).toBe(200);
     const data = await res.json() as any;
     expect(data.draft.status).toBe('approved');
-    expect(data.draft.approvedBy).toBe('patrice');
+    expect(data.draft.approvedBy).toBe('Auteur');
     expect(typeof data.draft.approvedAt).toBe('number');
     // Contract invariant: approval never dispatches work. This route imports no
     // agent/executor surface, so there is structurally no execution path here —

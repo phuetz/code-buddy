@@ -8,6 +8,7 @@
 // Mock the dynamic import of CodeBuddyClient
 
 import InterpreterService from '../../src/interpreter/interpreter-service.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 const mockChat = jest.fn();
 
@@ -42,12 +43,9 @@ jest.mock('fs', async () => {
 
 describe('InterpreterService LLM Integration', () => {
   let service: InterpreterService;
-  let originalApiKey: string | undefined;
-  let originalOpenAiKey: string | undefined;
 
   beforeEach(() => {
-    originalApiKey = process.env.GROK_API_KEY;
-    originalOpenAiKey = process.env.OPENAI_API_KEY;
+    stubAllProviderApiKeys();
     jest.clearAllMocks();
 
     // Create service with persistence disabled to avoid filesystem ops
@@ -58,16 +56,7 @@ describe('InterpreterService LLM Integration', () => {
   });
 
   afterEach(() => {
-    if (originalApiKey !== undefined) {
-      process.env.GROK_API_KEY = originalApiKey;
-    } else {
-      delete process.env.GROK_API_KEY;
-    }
-    if (originalOpenAiKey !== undefined) {
-      process.env.OPENAI_API_KEY = originalOpenAiKey;
-    } else {
-      delete process.env.OPENAI_API_KEY;
-    }
+    vi.unstubAllEnvs();
   });
 
   // ==========================================================================

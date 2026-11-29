@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare, X, Loader2 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { useNavigationBlocker } from '../hooks/useNavigationBlocker';
 import { listRunningTasks, type RunningTaskLine } from '../utils/running-tasks';
 
 interface BtwQuickAskProps {
@@ -26,6 +27,8 @@ export function BtwQuickAsk({ onClose, variant = 'modal' }: BtwQuickAskProps) {
   const [remoteTasks, setRemoteTasks] = useState<RunningTaskLine[]>([]);
   const [appshot, setAppshot] = useState<AppshotPreview>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // E7, reprise 4 : une question saisie ou en attente de réponse ne se perd pas sur une navigation sans confirmation.
+  useNavigationBlocker(prompt.trim() !== '' || loading);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
   const sessionStates = useAppStore((s) => s.sessionStates);

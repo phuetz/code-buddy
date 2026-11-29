@@ -24,7 +24,6 @@ consultation du statut de la boucle de développement en l'absence d'objectif ac
 
 Attendu : Affichage du statut de la boucle de developpement et du verificateur
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/loop/terminal.txt)
 
 ## Invocation prévue
 

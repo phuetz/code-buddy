@@ -28,6 +28,8 @@ jest.mock('../../src/utils/logger.js', () => ({
 // Mock dm-pairing module (dynamically imported in handleIncoming)
 jest.mock('../../src/channels/dm-pairing.js', () => ({
   getDMPairing: jest.fn(function() { return {
+    isApproved: () => true, // This fixture represents an already paired sender.
+    isBlocked: () => false,
     requiresPairing: jest.fn(() => false),
     checkSender: jest.fn(function() { return { approved: true, senderId: '', channelType: 'signal' }; }),
     getPairingMessage: jest.fn(() => null),
@@ -2050,6 +2052,8 @@ describe('SignalChannel', () => {
   describe('DM pairing integration', () => {
     it('should block messages when DM pairing is not approved', async () => {
       vi.mocked(getDMPairing).mockReturnValue({
+        isApproved: () => false,
+        isBlocked: () => false,
         requiresPairing: jest.fn(() => true),
         checkSender: jest.fn(function() { return {
           approved: false,
@@ -2081,6 +2085,8 @@ describe('SignalChannel', () => {
 
       // Reset mock to default
       getDMPairing.mockReturnValue({
+        isApproved: () => true, // This fixture represents an already paired sender.
+        isBlocked: () => false,
         requiresPairing: jest.fn(() => false),
         checkSender: jest.fn(function() { return { approved: true, senderId: '', channelType: 'signal' }; }),
         getPairingMessage: jest.fn(() => null),

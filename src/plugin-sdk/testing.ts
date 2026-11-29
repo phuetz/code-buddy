@@ -6,7 +6,7 @@
  * depending on the full Code Buddy runtime.
  */
 
-import type { PluginContext, PluginPermissions, PluginProvider } from '../plugins/types.js';
+import type { PluginContext, PluginHookRegistration, PluginPermissions, PluginProvider } from '../plugins/types.js';
 import type { LLMMessage } from '../providers/types.js';
 import type { ToolResult } from './tool.js';
 import type { LLMProviderPlugin, ModelInfo, LLMChatOptions } from './llm.js';
@@ -78,6 +78,8 @@ export interface MockPluginContext extends Omit<PluginContext, 'logger'> {
   readonly registeredCommands: Array<Record<string, unknown>>;
   /** All providers registered via registerProvider() */
   readonly registeredProviders: PluginProvider[];
+  /** All hooks registered via registerHook() */
+  readonly registeredHooks: PluginHookRegistration[];
   /** Reset all tracked registrations */
   reset(): void;
 }
@@ -104,6 +106,7 @@ export function createMockPluginContext(overrides?: MockPluginContextOptions): M
   const registeredTools: Array<Record<string, unknown>> = [];
   const registeredCommands: Array<Record<string, unknown>> = [];
   const registeredProviders: PluginProvider[] = [];
+  const registeredHooks: PluginHookRegistration[] = [];
 
   return {
     logger: mockLogger,
@@ -121,6 +124,9 @@ export function createMockPluginContext(overrides?: MockPluginContextOptions): M
     registerContextEngine(_engine) {
       // No-op in test mock
     },
+    registerHook(hook) {
+      registeredHooks.push(hook);
+    },
     get registeredTools() {
       return registeredTools;
     },
@@ -130,7 +136,11 @@ export function createMockPluginContext(overrides?: MockPluginContextOptions): M
     get registeredProviders() {
       return registeredProviders;
     },
+    get registeredHooks() {
+      return registeredHooks;
+    },
     reset() {
+      registeredHooks.length = 0;
       registeredTools.length = 0;
       registeredCommands.length = 0;
       registeredProviders.length = 0;

@@ -1,3 +1,4 @@
+import { anthropicDefaultModel } from '../../shared/anthropic-models';
 import { getModel, type Api, type Model } from '@mariozechner/pi-ai';
 import { isOfficialOpenAIBaseUrl } from '../config/auth-utils';
 
@@ -40,6 +41,7 @@ export interface SyntheticPiModelFallback {
 }
 
 export function resolvePiRouteProtocol(provider?: string, customProtocol?: string): string {
+  if (provider === 'chatgpt') return 'openai-codex';
   if (provider === 'custom') {
     if (customProtocol === 'openai' || customProtocol === 'gemini') {
       return customProtocol;
@@ -72,6 +74,9 @@ function shouldDisableDeveloperRoleForEndpoint(
 
 export function inferPiApi(protocol: string): string {
   switch (protocol) {
+    case 'chatgpt':
+    case 'openai-codex':
+      return 'openai-codex-responses';
     case 'anthropic':
       return 'anthropic-messages';
     case 'gemini':
@@ -156,6 +161,9 @@ export function resolveSyntheticPiModelFallback(
   const parsedProvider = parts.length >= 2 ? parts[0] : '';
   const strippedModelId = parts.length >= 2 ? parts.slice(1).join('/') : modelString;
   const baseUrl = input.baseUrl?.trim() || '';
+  if (input.rawProvider === 'chatgpt') {
+    return { provider: 'openai-codex', modelId: strippedModelId };
+  }
   const preservesExplicitPrefixedId =
     rawModel.includes('/') &&
     (input.rawProvider === 'openrouter' ||
@@ -185,8 +193,11 @@ export function resolveSyntheticPiModelFallback(
 
 export function resolvePiModelString(input: PiModelStringInput): string {
   const model = input.model?.trim();
+  if (input.provider === 'chatgpt' && model) {
+    return `openai-codex/${model.replace(/^(?:chatgpt|openai-codex|openai|anthropic)\//, '')}`;
+  }
   if (!model) {
-    return input.defaultModel || 'anthropic/claude-sonnet-4';
+    return input.defaultModel || `anthropic/${anthropicDefaultModel()}`;
   }
   if (model.includes('/')) {
     return model;
@@ -224,6 +235,10 @@ export function buildPiModelLookupCandidates(
   modelString: string,
   options: Pick<PiModelLookupOptions, 'configProvider' | 'rawProvider'> = {}
 ): PiModelLookupCandidate[] {
+  if (options.rawProvider === 'chatgpt' || options.configProvider === 'openai-codex') {
+    const model = modelString.trim().replace(/^(?:chatgpt|openai-codex|openai|anthropic)\//, '');
+    return [{ provider: 'openai-codex', model }, { provider: 'openai', model }];
+  }
   const keyProvider =
     options.configProvider === 'custom' ? 'anthropic' : options.configProvider || 'anthropic';
   const rawProvider = options.rawProvider?.trim() || '';
@@ -260,6 +275,16 @@ export function applyPiModelRuntimeOverrides(
   model: Model<Api>,
   options: PiModelLookupOptions = {}
 ): Model<Api> {
+  if (options.rawProvider === 'chatgpt' || options.configProvider === 'openai-codex') {
+    // Registry capabilities remain useful, but the subscription provider owns
+    // transport, endpoint and account-header handling.
+    return {
+      ...model,
+      provider: 'openai-codex',
+      api: 'openai-codex-responses',
+      baseUrl: options.customBaseUrl || 'https://chatgpt.com/backend-api/codex',
+    } as Model<Api>;
+  }
   let nextModel = model;
   const isCustomProvider = options.rawProvider === 'custom' || options.configProvider === 'custom';
   const shouldHonorConfiguredBaseUrl = options.rawProvider === 'openai' || isCustomProvider;

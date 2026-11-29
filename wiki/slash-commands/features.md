@@ -22,7 +22,6 @@ affichage de la liste des fonctionnalités implémentées issues de la recherche
 
 Attendu : Affichage des fonctionnalites de recherche implementees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/features/terminal.txt)
 
 ## Invocation prévue
 

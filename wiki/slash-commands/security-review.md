@@ -25,7 +25,6 @@ exécution d'une analyse rapide de sécurité (quick-scan).
 
 Attendu : Execution d'une analyse rapide de securite
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/security-review/terminal.txt)
 
 ## Invocation prévue
 

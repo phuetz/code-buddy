@@ -114,8 +114,9 @@ describe('peer.chat-session.goal — lifecycle', () => {
     expect(set.ok).toBe(true);
     expect(set.payload).toMatchObject({ goal: 'summarize the repo', status: 'active', maxTurns: 4, turnsUsed: 0 });
     expect(vi.mocked(broadcastChatSessionGoal)).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId, status: 'active' })
+      expect.objectContaining({ activityId: expect.any(String), status: 'active' })
     );
+    expect(JSON.stringify(vi.mocked(broadcastChatSessionGoal).mock.calls)).not.toContain(sessionId);
 
     const paused = await dispatch('peer.chat-session.goal', { sessionId, action: 'pause' });
     expect(paused.payload).toMatchObject({ status: 'paused', pausedReason: 'user-paused' });
@@ -236,8 +237,9 @@ describe('peer.chat-session.goal — judge loop on continue', () => {
     expect(String(payload.goal?.continuationPrompt)).toContain('[Continuing toward your standing goal]');
     expect(String(payload.goal?.message)).toContain('↻ Continuing toward goal (1/');
     expect(vi.mocked(broadcastChatSessionGoal)).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId, verdict: 'continue', turnsUsed: 1 })
+      expect.objectContaining({ activityId: expect.any(String), verdict: 'continue', turnsUsed: 1 })
     );
+    expect(JSON.stringify(vi.mocked(broadcastChatSessionGoal).mock.calls)).not.toContain(sessionId);
     // Two LLM calls: the turn + the judge.
     expect(client.chat).toHaveBeenCalledTimes(2);
     expect(client.chat.mock.calls[1]?.[2]).toMatchObject({
@@ -264,8 +266,9 @@ describe('peer.chat-session.goal — judge loop on continue', () => {
     });
     expect(client.chat).toHaveBeenCalledTimes(1);
     expect(vi.mocked(broadcastChatSessionGoal)).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId, status: 'paused', verdict: 'skipped', turnsUsed: 0 })
+      expect.objectContaining({ activityId: expect.any(String), status: 'paused', verdict: 'skipped', turnsUsed: 0 })
     );
+    expect(JSON.stringify(vi.mocked(broadcastChatSessionGoal).mock.calls)).not.toContain(sessionId);
 
     const persisted = await new PeerSessionStore({ storeDir: storeTmpDir }).load(sessionId);
     expect(persisted?.goal).toMatchObject({

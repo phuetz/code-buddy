@@ -46,7 +46,8 @@ describe('describeRemindersForSpeech reads back the cadence', () => {
   it('includes the one-shot date and the recurring cadence', () => {
     // A far date is deterministic regardless of when the suite runs.
     const summary = describeRemindersForSpeech([rem({ date: '2026-12-25', label: 'noël' }), rem({ label: 'médicaments', time: '09:00' })]);
-    expect(summary).toContain('le 2026-12-25');
+    expect(summary).toContain('vingt-cinq décembre');
+    expect(summary).not.toContain('2026-12-25');
     expect(summary).toContain('tous les jours');
   });
 });

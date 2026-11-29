@@ -1,5 +1,7 @@
 # PWA mobile
 
+Vue facultative **Lisa en 3D** : [activation, limites du modèle, licences et recette](mobile-lisa-3d.md).
+
 La coquille `/__codebuddy__/mobile/` et le pont d'approbation WebSocket
 (`confirmation_required` / `confirmation_response`) sont **opt-in**.
 
@@ -14,7 +16,9 @@ Sans cette variable :
   byte-identique à l'absence de PWA)
 - le repli Telegram / TTY d'approbation n'est pas capturé
 
-Le client PWA s'authentifie avec `approvalCapable: true` et la portée `tools`.
+Le client PWA s'authentifie avec `approvalCapable: true`, la portée `tools` et la portée `approvals`.
+`buddy token` ajoute `approvals` au rôle `user`. `buddy fleet token` ne l'ajoute pas : un socket `tools` + `approvalCapable` sans `approvals` n'est pas une surface d'approbation.
+L'appareil Android du propriétaire (`profile: agent`, `identity: owner`) reste une surface sans cette portée.
 Un `/fleet listen` n'est pas une surface d'approbation.
 
 L'exploitant du service mobile doit ajouter `CODEBUDDY_MOBILE_PWA=true` à
@@ -194,13 +198,13 @@ jetons, clés ni noms d'appareils.
 
 ## Reprendre une session CLI / Cowork
 
-Derrière le JWT (pas de repli loopback), la PWA expose :
+Derrière un JWT portant la portée dédiée `sessions` (ou `admin`, jamais une portée avatar seule ; pas de repli loopback), la PWA expose :
 
 - `GET /__codebuddy__/mobile/sessions` — sessions récentes du `SessionStore` (identifiant, titre, origine `cli`/`cowork`/`mobile`, dates, nombre de messages)
 - `GET /__codebuddy__/mobile/sessions/:id` — messages user/assistant, secrets masqués
 - `POST /__codebuddy__/mobile/sessions/:id/continue` — ajoute un tour et réutilise le chemin d'agent HTTP déjà en place
 
-L'onglet **Reprendre** charge cette liste. Ouvrir une session bascule le chat en assistant Agent, affiche le fil, et les messages WebSocket portent le `sessionId` pour continuer le même historique. Une session taguée `ownerUserId` n'est visible que par ce sujet JWT. Les jetons ne sont jamais renvoyés.
+L'onglet **Reprendre** charge cette liste. Ouvrir une session bascule le chat en assistant Agent, affiche le fil, et les messages WebSocket portent le `sessionId` pour continuer le même historique. Une session taguée `ownerUserId` n'est visible que par ce sujet JWT ou les profils explicitement listés dans `metadata.authorizedUserIds`. Une session CLI sans propriétaire exige `CODEBUDDY_OWNER_USER_ID` non vide et égal au sujet JWT ; sans cette configuration, elle n'est ni listée, ni lisible, ni reprenable. Une liste `authorizedUserIds` ne suffit pas pour une session sans propriétaire. Le premier tour du propriétaire configuré peut lui attribuer la session ; un autre sujet ne peut jamais la revendiquer. Les jetons ne sont jamais renvoyés.
 
 La base SQLite Electron de Cowork n'est pas lue en direct : un export handoff (`metadata.handoffSource = cowork`, id `cowork-…`) apparaît comme origine Cowork.
 
@@ -227,4 +231,3 @@ Lorsque l'interlocuteur est identifié et que le coupe-circuit `CODEBUDDY_COMPAN
 - **Liste noire absolue** : Les outils d'exécution shell (`bash`, `terminal`, `process`), de manipulation de fichiers (`create_file`, `write_file`, `str_replace_editor`, `apply_patch`), les outils MCP et fleet sont **strictement interdits** et filtrés en amont.
 - **Mots d'attente immédiats** : Dès qu'un outil plus long est déclenché, Lisa annonce immédiatement un mot d'attente naturel (« Je dessine… », « Je regarde… ») avant même la fin de l'appel.
 - **Livraison média et mémoire** : Une image produite (via ComfyUI local ou backend configuré) est automatiquement envoyée en média dans le flux (photo Telegram, image PWA, envoi Telegram pour la voix). L'historique conserve la trace sous `[Image générée : <chemin>]` ou `[Rappel créé : <label>]`, permettant à Lisa de s'en souvenir au tour suivant.
-

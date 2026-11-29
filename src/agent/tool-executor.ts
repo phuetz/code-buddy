@@ -455,6 +455,7 @@ export class ToolExecutor {
           caseSensitive: args.case_sensitive as boolean,
           regex: args.regex as boolean,
           maxResults: args.max_results as number,
+          offset: args.offset as number | undefined,
         });
 
       case "web_search":

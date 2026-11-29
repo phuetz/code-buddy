@@ -7,6 +7,7 @@
  * Inspired by hurry-mode's operation history capabilities.
  */
 
+import fs from 'fs-extra';
 import { UnifiedVfsRouter } from '../../services/vfs/unified-vfs-router.js';
 import * as path from "path";
 import * as os from "os";
@@ -42,7 +43,8 @@ export class OperationHistory {
   async initialize(): Promise<void> {
     // Ensure directory exists
     const dir = path.dirname(this.persistPath);
-    await this.vfs.ensureDir(dir);
+    // The configured history store is application state, not an agent document.
+    await fs.ensureDir(dir);
 
     // Load existing history
     await this.load();
@@ -368,7 +370,7 @@ export class OperationHistory {
         currentPosition: this.currentPosition,
         history: this.history,
       };
-      await this.vfs.writeFile(this.persistPath, JSON.stringify(data, null, 2));
+      await fs.writeFile(this.persistPath, JSON.stringify(data, null, 2));
     } catch (error) {
       logger.error("Failed to save operation history", { error });
     }
@@ -379,8 +381,8 @@ export class OperationHistory {
    */
   private async load(): Promise<void> {
     try {
-      if (await this.vfs.exists(this.persistPath)) {
-        const content = await this.vfs.readFile(this.persistPath, "utf-8");
+      if (await fs.pathExists(this.persistPath)) {
+        const content = await fs.readFile(this.persistPath, "utf-8");
         const data = JSON.parse(content);
         if (data.version === 1) {
           this.history = data.history || [];

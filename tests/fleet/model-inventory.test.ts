@@ -18,6 +18,12 @@ vi.mock('../../src/fleet/capability-registry.js', () => ({
         contextWindow: 200000,
         strengths: ['reasoning', 'tool-calling'],
       },
+      {
+        id: 'test-cli-model',
+        provider: 'agy-cli',
+        contextWindow: 8192,
+        strengths: [],
+      },
     ],
   })),
 }));
@@ -46,6 +52,12 @@ vi.mock('../../src/agent/model-benchmark.js', () => ({
 }));
 
 describe('model inventory', () => {
+  it('does not treat a native CLI transport as an HTTP model endpoint', async () => {
+    const snapshot = await buildModelInventory({ includeTailnetPeers: false, env: {} });
+    const native = snapshot.entries.find(entry => entry.provider === 'agy-cli');
+    expect(native?.model).toBe('test-cli-model');
+    expect(native?.baseURL).toBeUndefined();
+  });
   it('merges local capabilities, machine data, and tailnet peers', async () => {
     const snapshot = await buildModelInventory({ includeTailnetPeers: true, env: {} });
 

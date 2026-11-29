@@ -3,7 +3,12 @@ import path from 'path';
 import { spawn } from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
 import * as fs from 'node:fs';
+import { writeGuardRefusal } from '../security/write-guard.js';
+import { isAllowedArchiveEntry } from '../security/archive-entry-policy.js';
+import { assertWorkspaceReadTree, workspaceFileRefusal } from '../security/workspace-file-policy.js';
 import { checkSecretFileAccess, formatSecretRefusal, getHomeCredentialRoots, isSecretFileReadAllowedByOperator } from '../security/secret-files.js';
+import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 function isWithin(candidate: string, root: string): boolean {
   const relative = path.relative(root, candidate);
@@ -11,16 +16,40 @@ function isWithin(candidate: string, root: string): boolean {
 }
 
 function canonicalPath(candidate: string): string {
-  let ancestor = path.resolve(candidate);
-  while (!fs.existsSync(ancestor)) {
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) return path.resolve(candidate);
-    ancestor = parent;
+  // Follows dangling symlinks too (audit 2026-10-21, finding 14).
+  return canonicalViaExistingAncestor(candidate) ?? path.resolve(candidate);
+}
+
+function archiveWriteRefusal(destination: string): string | null {
+  const root = path.resolve(process.cwd());
+  const resolved = path.resolve(destination);
+  if (!isWithin(resolved, root) || !isWithin(canonicalPath(resolved), canonicalPath(root))) {
+    return 'Archive destination must be within the working directory';
   }
-  return path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, candidate));
+  const refusal = writeGuardRefusal({ resolvedPath: resolved, workspaceRoots: [root], access: 'write' });
+  if (refusal) return refusal.error;
+  for (const access of ['read', 'write'] as const) {
+    const verdict = checkSecretFileAccess(resolved, access);
+    if (verdict.secret) return formatSecretRefusal(resolved, verdict);
+  }
+  let current = resolved;
+  while (current !== root) {
+    try {
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) {
+        return 'Archive destination contains a symbolic or hard link';
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    current = path.dirname(current);
+  }
+  return null;
 }
 
 function archiveSourceRefusal(source: string): string | null {
+  const scopeRefusal = workspaceFileRefusal(source, 'read');
+  if (scopeRefusal) return scopeRefusal;
   const verdict = checkSecretFileAccess(source, 'read');
   if (verdict.secret) return formatSecretRefusal(source, verdict);
   if (isSecretFileReadAllowedByOperator()) return null;
@@ -31,18 +60,13 @@ function archiveSourceRefusal(source: string): string | null {
   return null;
 }
 
-function findSecretSource(source: string, seen = new Set<string>()): string | null {
-  const verdict = checkSecretFileAccess(source, 'read');
-  if (verdict.secret) return formatSecretRefusal(source, verdict);
-  const canonical = fs.realpathSync(source);
-  if (seen.has(canonical)) return null;
-  seen.add(canonical);
-  if (!fs.statSync(source).isDirectory()) return null;
-  for (const entry of fs.readdirSync(source)) {
-    const refused = findSecretSource(path.join(source, entry), seen);
-    if (refused) return refused;
+function findSecretSource(source: string): string | null {
+  try {
+    assertWorkspaceReadTree(source);
+    return null;
+  } catch (error) {
+    return getErrorMessage(error);
   }
-  return null;
 }
 
 export interface ArchiveInfo {
@@ -59,6 +83,8 @@ export interface ArchiveEntry {
   compressed?: number;
   isDirectory: boolean;
   modified?: string;
+  /** Only regular files and directories may be extracted. */
+  unsafeType?: boolean;
 }
 
 export interface ExtractOptions {
@@ -183,8 +209,7 @@ export class ArchiveTool {
       }
 
       const secretMember = files.find(entry =>
-        checkSecretFileAccess(entry.path, 'read').secret || path.isAbsolute(entry.path) ||
-        entry.path.split(/[\\/]/).includes('..'),
+        !isAllowedArchiveEntry(entry.path, entry.isDirectory) || checkSecretFileAccess(entry.path, 'read').secret,
       );
       if (secretMember) {
         return { success: false, error: 'Archive contains an unsafe or classified secret member' };
@@ -294,18 +319,47 @@ export class ArchiveTool {
       if (!isWithin(canonicalOutput, canonicalPath(process.cwd()))) {
         return { success: false, error: 'Extraction destination must be within the working directory' };
       }
+      const outputRefusal = archiveWriteRefusal(outputDir);
+      if (outputRefusal) return { success: false, error: outputRefusal };
+      // External listing output does not reliably expose link/special-file types.
+      if (type === '7z' || type === 'rar') {
+        return { success: false, error: 'Safe extraction requires ZIP or TAR entry metadata; convert this archive first' };
+      }
+
+      // Link members (symbolic or hard) can point outside the workspace; a later
+      // member, or any later write, would follow them (2026-10-22 review of n° 15).
+      const links = await this.linkMembers(resolvedPath, type);
+      if (links === null) {
+        return { success: false, error: 'Archive link members could not be checked; nothing extracted' };
+      }
+      if (links.length > 0) {
+        return {
+          success: false,
+          error: `Archive contains link members, nothing extracted: ${links.slice(0, 5).join(', ')}`,
+        };
+      }
 
       const preflight = await this.list(resolvedPath);
       if (!preflight.success) return { success: false, error: preflight.error ?? 'Archive preflight failed' };
       const info = preflight.data as ArchiveInfo;
       for (const entry of info.files ?? []) {
-        const memberName = options.preservePaths === false ? path.basename(entry.path) : entry.path;
+        const memberName = type === 'zip' && options.preservePaths === false ? path.basename(entry.path) : entry.path;
         const destination = path.resolve(outputDir, memberName);
-        if (!isWithin(destination, outputDir) ||
+        if (entry.unsafeType || !isWithin(destination, outputDir) ||
+            archiveWriteRefusal(destination) ||
             checkSecretFileAccess(entry.path, 'read').secret ||
             checkSecretFileAccess(destination, 'write').secret ||
             checkSecretFileAccess(destination, 'read').secret) {
           return { success: false, error: 'Archive contains an unsafe or classified secret member' };
+        }
+        // Same write gate as create_file (audit 2026-10-21, finding 15):
+        // workspace and symlinks (realpath), protected project paths.
+        const gate = validateWorkspacePath(destination, 'archive extract', 'write');
+        if (!gate.valid) {
+          return {
+            success: false,
+            error: `Archive member refused, nothing extracted: ${entry.path} (${gate.error ?? gate.reason ?? 'write refused'})`,
+          };
         }
       }
 
@@ -322,12 +376,6 @@ export class ArchiveTool {
         case 'tar.bz2':
         case 'tar.xz':
           result = await this.extractTar(resolvedPath, outputDir, type, options);
-          break;
-        case '7z':
-          result = await this.extract7z(resolvedPath, outputDir, options);
-          break;
-        case 'rar':
-          result = await this.extractRar(resolvedPath, outputDir, options);
           break;
         default:
           return {
@@ -457,7 +505,18 @@ export class ArchiveTool {
       const ext = format === 'tar.gz' ? '.tar.gz' : format === 'tar.bz2' ? '.tar.bz2' : format === 'tar.xz' ? '.tar.xz' : `.${format}`;
       const timestamp = Date.now();
       const archiveName = `archive_${timestamp}${ext}`;
-      const outputPath = options.outputPath || path.join(process.cwd(), archiveName);
+      // Same write gate as the file tools for the archive itself (2026-10-22 review of n° 15).
+      const outputGate = validateWorkspacePath(
+        options.outputPath || path.join(process.cwd(), archiveName),
+        'archive create',
+        'write',
+      );
+      if (!outputGate.valid) {
+        return { success: false, error: `Archive output refused: ${outputGate.error ?? outputGate.reason ?? 'write refused'}` };
+      }
+      const outputPath = outputGate.resolved;
+      const outputRefusal = archiveWriteRefusal(outputPath);
+      if (outputRefusal) return { success: false, error: outputRefusal };
 
       let success: boolean;
 
@@ -530,6 +589,7 @@ export class ArchiveTool {
       size: entry.header.size,
       compressed: entry.header.compressedSize,
       isDirectory: entry.isDirectory,
+      unsafeType: ((entry.header.attr >>> 16) & 0o170000) === 0o120000,
       modified: entry.header.time ? new Date(entry.header.time).toISOString() : undefined
     }));
   }
@@ -537,39 +597,81 @@ export class ArchiveTool {
   /**
    * List TAR contents
    */
-  private async listTar(archivePath: string, type: string): Promise<ArchiveEntry[]> {
-    return new Promise((resolve, reject) => {
-      const args = ['tf', archivePath];
-      if (type === 'tar.gz') args.splice(1, 0, '-z');
-      if (type === 'tar.bz2') args.splice(1, 0, '-j');
-      if (type === 'tar.xz') args.splice(1, 0, '-J');
-
-      const tar = spawn('tar', args);
+  /**
+   * Names of the symbolic/hard link members of an archive, `[]` when there are
+   * none, `null` when the archive cannot be inspected. tar: `tar -tv` type
+   * column (`l`, `h`); zip: Unix mode in the entry attributes; 7z/rar: the
+   * listing tools expose no reliable link marker, so they are not inspected.
+   */
+  private async linkMembers(archivePath: string, type: string): Promise<string[] | null> {
+    if (type === 'zip') {
+      try {
+        const AdmZip = (await import('adm-zip')).default;
+        return new AdmZip(archivePath).getEntries()
+          .filter((entry) => {
+            // Unix mode lives in the high 16 bits of the external attributes.
+            const attr = (entry as unknown as { attr?: number }).attr ?? 0;
+            return ((attr >>> 16) & 0o170000) === 0o120000;
+          })
+          .map((entry) => entry.entryName);
+      } catch {
+        return null;
+      }
+    }
+    if (!type.startsWith('tar')) return [];
+    return new Promise((resolve) => {
+      const args = ['-tvf', archivePath];
+      if (type === 'tar.gz') args.unshift('-z');
+      if (type === 'tar.bz2') args.unshift('-j');
+      if (type === 'tar.xz') args.unshift('-J');
+      const tar = spawn('tar', args, { env: { ...process.env, LC_ALL: 'C' } });
       let output = '';
-
-      tar.stdout.on('data', (data) => {
-        output += data.toString();
-      });
-
+      tar.stdout.on('data', (data) => { output += data.toString(); });
       tar.on('close', (code) => {
-        if (code !== 0) {
-          reject(new Error(`tar exited with code ${code}`));
-          return;
-        }
-
-        const entries = output.split('\n')
-          .filter(line => line.trim())
-          .map(line => ({
-            path: line,
-            size: 0,
-            isDirectory: line.endsWith('/')
-          }));
-
-        resolve(entries);
+        if (code !== 0) { resolve(null); return; }
+        resolve(output.split('\n')
+          .filter((line) => line.startsWith('l') || line.startsWith('h'))
+          .map((line) => line.trim()));
       });
-
-      tar.on('error', reject);
+      tar.on('error', () => resolve(null));
     });
+  }
+
+  private async listTar(archivePath: string, type: string): Promise<ArchiveEntry[]> {
+    const { list } = await import('tar');
+    const entries: ArchiveEntry[] = [];
+    // tar's parser exposes link types and PAX paths without ambiguous text parsing.
+    // bz2/xz are decompressed by the platform tool before parsing.
+    const onReadEntry = (entry: { path: string; size: number; type: string }) => {
+      entries.push({
+        path: entry.path,
+        size: entry.size,
+        isDirectory: entry.type === 'Directory',
+        unsafeType: entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory',
+      });
+    };
+    if (type === 'tar.bz2' || type === 'tar.xz') {
+      const parser = list({ strict: true, onReadEntry });
+      const unpack = spawn(type === 'tar.bz2' ? 'bzip2' : 'xz', ['-dc', '--', archivePath]);
+      try {
+        await Promise.all([
+          new Promise<void>((resolve, reject) => {
+            parser.on('error', reject);
+            parser.on('end', resolve);
+          }),
+          new Promise<void>((resolve, reject) => {
+            unpack.on('error', reject);
+            unpack.on('close', code => code === 0 ? resolve() : reject(new Error(`Decompression failed: ${code}`)));
+          }),
+          Promise.resolve(unpack.stdout.pipe(parser)),
+        ]);
+      } finally {
+        if (unpack.exitCode === null) unpack.kill();
+      }
+    } else {
+      await list({ file: archivePath, strict: true, onReadEntry });
+    }
+    return entries;
   }
 
   /**
@@ -684,14 +786,19 @@ export class ArchiveTool {
     const AdmZip = (await import('adm-zip')).default;
     const zip = new AdmZip(archivePath);
 
-    if (options.files && options.files.length > 0) {
+    if ((options.files && options.files.length > 0) || options.preservePaths === false) {
+      const entries = options.files && options.files.length > 0
+        ? options.files.map(file => zip.getEntry(file)).filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+        : zip.getEntries();
       const files: string[] = [];
-      for (const file of options.files) {
-        const entry = zip.getEntry(file);
-        if (entry) {
-          zip.extractEntryTo(entry.entryName, outputDir, options.preservePaths !== false, options.overwrite !== false);
-          files.push(file);
+      for (const entry of entries) {
+        // Flattened extraction has no member directories to create. Both the
+        // selected and complete paths must write the basename checked above.
+        if (options.preservePaths === false && entry.isDirectory) continue;
+        if (!zip.extractEntryTo(entry.entryName, outputDir, options.preservePaths !== false, options.overwrite !== false)) {
+          return { success: false, files };
         }
+        files.push(options.preservePaths === false ? path.basename(entry.entryName) : entry.entryName);
       }
       return { success: true, files };
     }
@@ -711,14 +818,18 @@ export class ArchiveTool {
     options: ExtractOptions
   ): Promise<{ success: boolean; files: string[] }> {
     return new Promise((resolve) => {
-      const args = ['xf', archivePath, '-C', outputDir];
+      const args = ['xf', archivePath, '-C', outputDir, '--no-same-permissions', '--no-overwrite-dir'];
 
-      if (type === 'tar.gz') args.splice(1, 0, '-z');
-      if (type === 'tar.bz2') args.splice(1, 0, '-j');
-      if (type === 'tar.xz') args.splice(1, 0, '-J');
+      // Keep existing files when the caller asked not to overwrite, like the ZIP/7z/RAR branches.
+      // --skip-old-files (not -k) so an existing file is skipped without a non-zero exit code.
+      if (options.overwrite === false) args.push('--skip-old-files');
+
+      if (type === 'tar.gz') args.push('-z');
+      if (type === 'tar.bz2') args.push('-j');
+      if (type === 'tar.xz') args.push('-J');
 
       if (options.files && options.files.length > 0) {
-        args.push(...options.files);
+        args.push('--', ...options.files);
       }
 
       const tar = spawn('tar', args);
@@ -855,11 +966,11 @@ export class ArchiveTool {
     _options: CreateOptions
   ): Promise<boolean> {
     return new Promise((resolve) => {
-      const args = ['cf', outputPath];
+      const args = ['-c', '-f', outputPath];
 
-      if (format === 'tar.gz') args.splice(1, 0, '-z');
-      if (format === 'tar.bz2') args.splice(1, 0, '-j');
-      if (format === 'tar.xz') args.splice(1, 0, '-J');
+      if (format === 'tar.gz') args.push('-z');
+      if (format === 'tar.bz2') args.push('-j');
+      if (format === 'tar.xz') args.push('-J');
 
       // Change to parent directory and use relative paths
       const firstSource = sourcePaths[0];
@@ -873,8 +984,7 @@ export class ArchiveTool {
       const parentDir = path.dirname(firstSource);
       const relPaths = sourcePaths.map(p => path.relative(parentDir, p));
 
-      args.push('-C', parentDir);
-      args.push(...relPaths);
+      args.push('-C', parentDir, '--', ...relPaths);
 
       const tar = spawn('tar', args);
 

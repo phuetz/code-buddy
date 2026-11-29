@@ -74,10 +74,13 @@ describe('slash surfaces (P4, core)', () => {
   });
 
   it('channel parity reads the same declaration: manifest unchanged from the base (non-regression)', () => {
-    // Literal copy of EXPECTED_SLASH_COMMANDS at d17a21cba.
+    for (const specs of Object.values(EXPECTED_SLASH_COMMANDS)) {
+      expect(specs.map((spec) => spec.name)).toEqual(expect.arrayContaining(['new', 'stop', 'goal']));
+    }
+    // Preserve all commands from d17a21cba; lot A adds three real controls.
     const R = (name: string, description: string) => ({ name, description });
     const O = (name: string, description: string) => ({ name, description, required: false });
-    expect(EXPECTED_SLASH_COMMANDS).toEqual({
+    expect(Object.fromEntries(Object.entries(EXPECTED_SLASH_COMMANDS).map(([platform, specs]) => [platform, specs.filter((spec) => !['new', 'stop', 'goal'].includes(spec.name))]))).toEqual({
       discord: [R('ask', 'Ask Code Buddy a question'), R('status', 'Show bot and channel status'), R('clear', 'Clear conversation history'), R('help', 'Show available commands'), R('model', 'Switch or show current model'), O('think', 'Set reasoning depth'), O('compact', 'Compact conversation context'), O('repo', 'Show repository info')],
       telegram: [R('ask', 'Ask Code Buddy a question'), R('status', 'Show bot and channel status'), R('clear', 'Clear conversation history'), R('help', 'Show available commands'), R('model', 'Switch or show current model'), O('yolo', 'Toggle YOLO mode'), O('repo', 'Show repository info'), O('branch', 'Show branch info')],
       slack: [R('ask', 'Ask Code Buddy a question'), R('status', 'Show bot and channel status'), R('clear', 'Clear conversation history'), R('help', 'Show available commands'), R('model', 'Switch or show current model'), O('compact', 'Compact conversation context'), O('think', 'Set reasoning depth')],

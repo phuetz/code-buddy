@@ -3,6 +3,7 @@
  * Tests API client initialization, chat completion, streaming, retry logic, and error handling
  */
 
+import { resetOllamaEndpointCache } from '../../src/codebuddy/providers/ollama-native-transport.js';
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyTool, hasToolCalls } from '../../src/codebuddy/client';
 import { getModelInfo } from '../../src/utils/model-utils';
 
@@ -64,7 +65,8 @@ const mockedGetModelInfo = getModelInfo as jest.MockedFunction<typeof getModelIn
  */
 function stubOllamaNativeWire(): () => Array<Record<string, unknown>> {
   const bodies: Array<Record<string, unknown>> = [];
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) => {
+    if (url.endsWith('/api/tags')) return Response.json({ models: [] });
     bodies.push(JSON.parse(init.body) as Record<string, unknown>);
     return {
       ok: true,
@@ -743,6 +745,7 @@ describe('CodeBuddyClient', () => {
         await client.chat(messages, tools);
       } finally {
         vi.unstubAllGlobals();
+        resetOllamaEndpointCache();
       }
 
       // Ollama should have tools enabled

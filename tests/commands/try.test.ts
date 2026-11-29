@@ -21,6 +21,76 @@ const chatGptProvider: TryProvider = {
 };
 
 describe('buddy try', () => {
+  it.each([
+    ['empty context', {}, 'http://127.0.0.1:11434'],
+    ['base URL alias', { OLLAMA_BASE_URL: 'http://chosen.example.test:11434' }, 'http://chosen.example.test:11434'],
+  ] as const)('uses the provided environment context for %s', async (_label, env, expectedHost) => {
+    vi.stubEnv('OLLAMA_HOST', 'http://ambient.example.test:11434');
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ models: [{ name: 'fixture-model' }] })));
+    try {
+      const provider = await resolveTryProvider({ env, hasChatGptCredentials: () => false, fetchImpl });
+      expect(fetchImpl).toHaveBeenCalledWith(`${expectedHost}/api/tags`, expect.anything());
+      expect(provider?.baseURL).toBe(`${expectedHost}/v1`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['http://remote:11434', 'http://remote:11434/v1'])('recognizes Ollama at %s without duplicating v1', async (baseUrlOverride) => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => String(input) === 'http://remote:11434/api/tags'
+      ? new Response(JSON.stringify({ models: [{ name: 'test-model' }] }))
+      : new Response('', { status: 404 }));
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride, modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://remote:11434/v1');
+  });
+  it('preserves a non-Ollama endpoint when the tags probe fails', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', { status: 404 }));
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://compatible:8000', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://compatible:8000');
+  });
+  // M-code-buddy-019 : un serveur qui ne sert que `/v1/…` (Ollama derrière un proxy,
+  // ou tout serveur OpenAI-compatible) et répond 404 à `/api/tags` et à la racine.
+  const serveOnly = (served: Record<string, unknown>) => vi.fn<typeof fetch>(async (input) => {
+    const body = served[String(input)];
+    return body === undefined ? new Response('404 page not found', { status: 404 }) : new Response(JSON.stringify(body));
+  });
+  it('adds the missing /v1 prefix when only /v1/models answers', async () => {
+    const fetchImpl = serveOnly({ 'http://remote:8080/v1/models': { data: [{ id: 'test-model' }] } });
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://remote:8080', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://remote:8080/v1');
+  });
+  it('keeps a root endpoint whose own /models answers', async () => {
+    const fetchImpl = serveOnly({
+      'http://compatible:8000/models': { data: [{ id: 'test-model' }] },
+      'http://compatible:8000/v1/models': { data: [{ id: 'test-model' }] },
+    });
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://compatible:8000', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://compatible:8000');
+  });
+  it('does not duplicate a /v1 the user already gave to a /v1-only server', async () => {
+    const fetchImpl = serveOnly({ 'http://remote:8080/v1/models': { data: [{ id: 'test-model' }] } });
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://remote:8080/v1/', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://remote:8080/v1');
+    expect(fetchImpl).not.toHaveBeenCalledWith('http://remote:8080/v1/v1/models', expect.anything());
+  });
+  it.each(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GROK_API_KEY'])('accepts %s when API billing is explicitly selected', async key => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const provider = await resolveTryProvider({
+      env: { [key]: 'test-placeholder-key' },
+      useApiKey: true,
+      hasChatGptCredentials: () => false,
+      fetchImpl,
+    });
+    expect(provider).toMatchObject({ kind: 'api', apiKey: 'test-placeholder-key' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('advertises the explicit API-key route when no free provider is available', () => {
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('buddy try --use-api-key');
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('OPENAI_API_KEY');
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('ANTHROPIC_API_KEY');
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('GROK_API_KEY');
+  });
   it('prefers a coding-oriented Ollama model while honoring an installed request', () => {
     const models = ['llama3.2:latest', 'qwen2.5-coder:7b', 'devstral:latest'];
 

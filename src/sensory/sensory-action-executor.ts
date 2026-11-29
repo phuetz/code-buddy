@@ -19,6 +19,11 @@ import { buildFilteredSubprocessEnv } from '../utils/subprocess-env.js';
 import { assertSafeUrl, isLoopbackHttpUrl } from '../security/ssrf-guard.js';
 import { safeFetchFollow } from '../security/safe-fetch.js';
 import { getGlobalEventBus } from '../events/event-bus.js';
+import {
+  getShellConfiguration,
+  type ShellConfiguration,
+} from '../utils/shell-configuration.js';
+import { BLOCKED_PATTERNS } from '../tools/bash/security-patterns.js';
 
 export interface SensoryEventContext {
   modality?: string;
@@ -95,13 +100,28 @@ function actionEnv(ctx: SensoryEventContext): NodeJS.ProcessEnv {
   });
 }
 
+/** PowerShell spellings of what the dangerous-command set refuses for POSIX rules (`kill`, `rm -r`).
+ *  Kept here rather than in BLOCKED_PATTERNS: that list hard-blocks every BashTool command, where
+ *  POSIX `kill` and `rm -r <dir>` only require confirmation. */
+const SENSORY_POWERSHELL_PATTERNS: RegExp[] = [
+  /\bstop-process\b/i,                                  // Terminate a process outside kill_process safeguards
+  /\bremove-item\b(?=[^|;&\r\n]*\s-(?:recurse|r)\b)/i,  // Recursive delete, with or without -Force
+];
+
 /** Refuse a command that contains a destructive pattern (guardrail even for user rules). */
-/** True when a shell command hits the dangerous-command set or a destructive bash pattern.
+/** True when a shell command hits the dangerous-command set or a destructive host-shell pattern.
  *  Exported so the rules admin can run the SAME gate at write-time (reject a bad rule on save),
  *  not only at fire-time. */
-export function isDestructive(command: string): boolean {
+export function isDestructive(
+  command: string,
+  shellConfiguration: ShellConfiguration = getShellConfiguration(),
+): boolean {
   const firstWord = command.trim().split(/\s+/)[0] ?? '';
-  return isDangerousCommand(firstWord) || matchAllDangerousPatterns(command, 'bash').length > 0;
+  const subsystem = shellConfiguration.shell === 'bash' ? 'bash' : 'command';
+  return isDangerousCommand(firstWord)
+    || matchAllDangerousPatterns(command, subsystem).length > 0
+    || (shellConfiguration.shell === 'powershell'
+      && [...BLOCKED_PATTERNS, ...SENSORY_POWERSHELL_PATTERNS].some((pattern) => pattern.test(command)));
 }
 
 /** Action-level destructive flag: a live kill_process (dryRun:false) is destructive.
@@ -118,7 +138,12 @@ function runShell(command: string, ctx: SensoryEventContext, timeoutMs: number):
     return Promise.resolve({ ok: false, detail: 'blocked: destructive pattern' });
   }
   return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', command], { env: actionEnv(ctx), stdio: ['pipe', 'pipe', 'pipe'] });
+    const shellConfiguration = getShellConfiguration();
+    const child = spawn(
+      shellConfiguration.executable,
+      [...shellConfiguration.argsPrefix, command],
+      { env: actionEnv(ctx), stdio: ['pipe', 'pipe', 'pipe'] },
+    );
     let out = '';
     const timer = setTimeout(() => child.kill('SIGTERM'), Math.max(1000, timeoutMs));
     child.stdout?.on('data', (d) => (out += String(d)));

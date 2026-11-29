@@ -2064,6 +2064,9 @@
     if (type === 'confirmation_required') {
       queueConfirmation(data.payload || {});
     }
+    if (type === 'confirmation_resolved' && data.payload) {
+      removeSharedConfirmation(data.payload.id);
+    }
   }
 
   function connectWs() {
@@ -2610,6 +2613,13 @@
       risk: payload.risk || 'medium',
     };
     if (!item.id) return;
+    if (payload.classe) {
+      item.choix = payload.choix;
+      item.expiresAt = payload.expiresAt;
+      if (item.expiresAt <= Date.now()) return;
+      state.confirmations = state.confirmations.filter(function (q) { return q.id !== item.id; });
+      setTimeout(function () { removeSharedConfirmation(item.id); }, Math.max(0, item.expiresAt - Date.now()));
+    }
     state.confirmations.push(item);
     refreshConfirmationBadge();
     openConfirmation(item);
@@ -2622,8 +2632,36 @@
     body.innerHTML = '<p class="risk-' + escapeHtml(item.risk) + '">' + escapeHtml(item.risk) + '</p>'
       + '<p>' + escapeHtml(item.tool || '') + '</p>'
       + '<p>' + escapeHtml(item.summary || '') + '</p>';
+    var shared = Array.isArray(item.choix) && item.choix.length > 0;
+    ['confirm-deny', 'confirm-approve'].forEach(function (id) {
+      var button = el(id);
+      if (button) button.hidden = shared;
+    });
+    if (shared) item.choix.forEach(function (choice) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn primary';
+      button.textContent = choice.texte;
+      button.addEventListener('click', function () {
+        send('confirmation_response', { id: item.id, choix: choice.id });
+        removeSharedConfirmation(item.id);
+      });
+      body.appendChild(button);
+    });
     var dialog = el('confirmation-modal');
+    var title = dialog && dialog.querySelector('h2');
+    if (title) title.textContent = item.choix ? 'Question de Lisa' : 'Confirmation requise';
     if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
+  }
+
+  function removeSharedConfirmation(id) {
+    state.confirmations = state.confirmations.filter(function (item) { return item.id !== id; });
+    refreshConfirmationBadge();
+    if (state.activeConfirmationId === id) {
+      state.activeConfirmationId = null;
+      var dialog = el('confirmation-modal');
+      if (dialog && dialog.open) dialog.close();
+    }
   }
 
   function answerConfirmation(approved) {

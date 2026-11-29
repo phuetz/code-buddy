@@ -718,6 +718,33 @@ export const REMIND_TOOL: CodeBuddyTool = {
   },
 };
 
+export const FLAG_INCONSISTENT_TEST_TOOL: CodeBuddyTool = {
+  type: 'function',
+  function: {
+    name: 'flag_inconsistent_test',
+    description:
+      'Report that an existing test looks wrong or contradictory WITHOUT editing it. Use this during buddy loop / /loop when existing tests are read-only. The report is journaled and shown to the Verifier and in the end-of-loop report. Creating a new test file remains allowed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        file: {
+          type: 'string',
+          description: 'Path of the existing test file. Do not modify it.',
+        },
+        test: {
+          type: 'string',
+          description: 'Name of the test or suite that looks wrong',
+        },
+        reason: {
+          type: 'string',
+          description: 'Why the test looks contradictory or wrong',
+        },
+      },
+      required: ['file', 'test', 'reason'],
+    },
+  },
+};
+
 // Audit 2026-09-02 : le prompt système (prompt-builder.ts) ordonne d'utiliser
 // memory_propose pour les faits inférés/ambigus et tool-selection-strategy.ts
 // le force-inclut — mais aucune définition LLM n'existait : la boucle « agent
@@ -1506,6 +1533,7 @@ export const AGENT_TOOLS: CodeBuddyTool[] = [
   REMEMBER_TOOL,
   REPLACE_MEMORY_TOOL,
   REMIND_TOOL,
+  FLAG_INCONSISTENT_TEST_TOOL,
   MEMORY_PROPOSE_TOOL,
   RECALL_TOOL,
   FORGET_TOOL,

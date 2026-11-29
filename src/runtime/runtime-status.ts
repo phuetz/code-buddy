@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /** Read-only, evidence-based view of the code and services serving this process. */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -125,7 +126,7 @@ function distDigest(root: string): { value: string; fileCount: number } | null {
 
 function git(cwd: string, args: string[]): string | null {
   try {
-    return execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+    return execFileSync('git', withGitSafety(['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], cwd), {
       cwd, encoding: 'utf8', timeout: 1_500, maxBuffer: 1024 * 1024,
       windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();

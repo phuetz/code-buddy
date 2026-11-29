@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * AI Code Review Tool
  *
@@ -175,7 +176,7 @@ export class CodeReviewTool extends EventEmitter {
       diffArgs = ['diff', `${sanitizedBranch}...HEAD`];
     }
 
-    const diffResult = await this.bash.execute(`git ${diffArgs.join(' ')}`);
+    const diffResult = await this.bash.execute(safeGitCommand(`git ${diffArgs.join(' ')}`));
     if (!diffResult.success || !diffResult.output) {
       return this.createEmptyResult([], startTime);
     }

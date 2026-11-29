@@ -1,8 +1,14 @@
+import { getStartupProviderModels } from '../config/provider-model-data.js';
+import { fallbackData } from '../config/model-fallbacks.js';
+import { getAnthropicModel } from '../config/model-defaults.js';
 import type { ChatEntry, StreamingChunk } from '../agent/types.js';
 import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import type { ContextManagerConversationState } from '../context/context-manager-v2.js';
 import type { ToolResult } from '../types/index.js';
-import { detectProviderFromEnv } from '../utils/provider-detector.js';
+import { isInternalStreamContent } from '../utils/internal-stream-content.js';
+import { detectProviderFromEnv, type DetectedProvider } from '../utils/provider-detector.js';
+import { resolveOnboardedLocalProvider } from '../utils/onboarded-local-provider.js';
+import { getSettingsManager } from '../utils/settings-manager.js';
 
 export interface ServerAgentConfig {
   apiKey: string;
@@ -40,10 +46,13 @@ export interface ServerTurnUsage {
 }
 
 export interface ServerAgent {
-  processUserMessage(message: string, options?: { surface?: string }): Promise<ChatEntry[]>;
+  processUserMessage(
+    message: string,
+    options?: { surface?: string; locationContext?: string; maxTokens?: number }
+  ): Promise<ChatEntry[]>;
   processUserMessageStream(
     message: string,
-    options?: { surface?: string }
+    options?: { surface?: string; locationContext?: string; maxTokens?: number }
   ): AsyncIterable<StreamingChunk>;
   getChatHistory(): ChatEntry[];
   getCurrentModel(): string;
@@ -85,30 +94,71 @@ export interface ServerAgentCompletion {
 }
 
 export interface ServerAgentRequestOptions {
+  maxTokens?: number;
   model?: string;
   /** Transport that originated this turn; defaults to HTTP for route callers. */
   surface?: string;
+  /**
+   * Rounded `<location_context>` block shared from the phone, for this turn's
+   * provider request only. Kept out of `input` so it never reaches history.
+   */
+  locationContext?: string;
+}
+
+/**
+ * Same order as the CLI: environment detection, then an explicit xAI key,
+ * then the local provider persisted by `buddy onboard` / `doctor --fix`.
+ * (The CLI's async xAI OAuth step is not mirrored here.)
+ */
+function detectServerProviderWithOrigin(): { detected: DetectedProvider | null; fromUserSettings: boolean } {
+  const detected = detectProviderFromEnv();
+  if (detected || process.env.GROK_API_KEY || process.env.XAI_API_KEY) return { detected, fromUserSettings: false };
+  try {
+    // A copy: the server resolves on every request, and an OLLAMA_HOST left in
+    // process.env would make the next detectProviderFromEnv() return Ollama
+    // with the catalogue default model instead of the onboarded one.
+    const onboarded = resolveOnboardedLocalProvider(getSettingsManager().readUserSettingsIfPresent(), { ...process.env });
+    return { detected: onboarded, fromUserSettings: onboarded !== null };
+  } catch {
+    return { detected: null, fromUserSettings: false };
+  }
+}
+
+function detectServerProvider(): DetectedProvider | null {
+  return detectServerProviderWithOrigin().detected;
+}
+
+/** Provider the server will answer with, and whether it came from user-settings.json. */
+export function resolveServerProviderOrigin(): { provider: string | undefined; fromUserSettings: boolean } {
+  const { detected, fromUserSettings } = detectServerProviderWithOrigin();
+  return { provider: detected?.provider, fromUserSettings };
+}
+
+/** The provider persisted by onboard / `doctor --fix`, only when the server answers with it. */
+export function resolveServerOnboardedProvider(): DetectedProvider | null {
+  const { detected, fromUserSettings } = detectServerProviderWithOrigin();
+  return fromUserSettings ? detected : null;
 }
 
 export function resolveServerAgentConfig(): ServerAgentConfig {
-  const detected = detectProviderFromEnv();
+  const detected = detectServerProvider();
 
   return {
     apiKey: detected?.apiKey || process.env.GROK_API_KEY || process.env.XAI_API_KEY || '',
     baseURL: detected?.baseURL || process.env.GROK_BASE_URL,
-    model: process.env.GROK_MODEL || detected?.defaultModel || 'grok-3-latest',
+    model: process.env.GROK_MODEL || detected?.defaultModel || fallbackData.offlineGrokDefault,
   };
 }
 
 export function listServerModels(): ServerModelInfo[] {
-  const detected = detectProviderFromEnv();
+  const detected = detectServerProvider();
   const created = Math.floor(Date.now() / 1000);
   const configuredModel = process.env.GROK_MODEL || detected?.defaultModel;
 
   if (detected?.provider === 'chatgpt') {
     return [
       {
-        id: configuredModel || 'gpt-6-sol',
+        id: configuredModel || getStartupProviderModels().chatgpt.defaultModel,
         object: 'model',
         created,
         owned_by: 'chatgpt',
@@ -119,7 +169,7 @@ export function listServerModels(): ServerModelInfo[] {
   if (detected?.provider === 'openai') {
     return [
       {
-        id: configuredModel || 'gpt-4o',
+        id: configuredModel || getStartupProviderModels().openai.defaultModel,
         object: 'model',
         created,
         owned_by: 'openai',
@@ -130,7 +180,7 @@ export function listServerModels(): ServerModelInfo[] {
   if (detected?.provider === 'gemini') {
     return [
       {
-        id: configuredModel || 'gemini-2.5-flash',
+        id: configuredModel || getStartupProviderModels().gemini.defaultModel,
         object: 'model',
         created,
         owned_by: 'google',
@@ -141,7 +191,7 @@ export function listServerModels(): ServerModelInfo[] {
   if (detected?.provider === 'anthropic') {
     return [
       {
-        id: configuredModel || 'claude-sonnet-4-20250514',
+        id: configuredModel || getAnthropicModel(),
         object: 'model',
         created,
         owned_by: 'anthropic',
@@ -152,7 +202,7 @@ export function listServerModels(): ServerModelInfo[] {
   if (detected?.provider === 'ollama') {
     return [
       {
-        id: configuredModel || 'qwen2.5-coder:7b',
+        id: configuredModel || fallbackData.serverModels.ollama,
         object: 'model',
         created,
         owned_by: 'ollama',
@@ -162,19 +212,19 @@ export function listServerModels(): ServerModelInfo[] {
 
   return [
     {
-      id: process.env.GROK_MODEL || 'grok-3-latest',
+      id: process.env.GROK_MODEL || fallbackData.offlineGrokDefault,
       object: 'model',
       created,
       owned_by: 'xai',
     },
     {
-      id: 'grok-3-fast',
+      id: getStartupProviderModels().grok.defaultModel,
       object: 'model',
       created,
       owned_by: 'xai',
     },
     {
-      id: 'grok-2-latest',
+      id: fallbackData.serverModels.legacyGrok,
       object: 'model',
       created,
       owned_by: 'xai',
@@ -202,11 +252,15 @@ export async function runAgentCompletion(
 ): Promise<ServerAgentCompletion> {
   return withRequestModel(agent, options.model, async () => {
     await agent.systemPromptReady;
-    const entries = await agent.processUserMessage(input, { surface: options.surface ?? 'http' });
+    const entries = await agent.processUserMessage(input, {
+      surface: options.surface ?? 'http',
+      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+      ...(options.locationContext ? { locationContext: options.locationContext } : {}),
+    });
     const content = entries
       .filter((entry) => entry.type === 'assistant' && entry.content.trim().length > 0)
       .map((entry) => entry.content)
-      .filter((text) => !isInternalUsageContent(text) && !isInternalContextNotice(text))
+      .filter((text) => !isInternalStreamContent(text))
       .join('\n')
       .trim();
 
@@ -266,9 +320,11 @@ export async function* streamAgentDeltas(
 
     for await (const chunk of agent.processUserMessageStream(input, {
       surface: options.surface ?? 'http',
+      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+      ...(options.locationContext ? { locationContext: options.locationContext } : {}),
     })) {
       if (chunk.type === 'content' && chunk.content) {
-        if (isInternalUsageContent(chunk.content) || isInternalContextNotice(chunk.content)) {
+        if (isInternalStreamContent(chunk.content)) {
           continue;
         }
         emittedContent = true;
@@ -293,14 +349,6 @@ export async function* streamAgentDeltas(
       agent.setModel(originalModel);
     }
   }
-}
-
-function isInternalUsageContent(content: string): boolean {
-  return /^\s*\[tokens:\s[\s\S]*\|\scost:\s\$/.test(content);
-}
-
-function isInternalContextNotice(content: string): boolean {
-  return /Context (Info|Notice|Warning|Critical):\sYou have used /.test(content);
 }
 
 async function withRequestModel<T>(

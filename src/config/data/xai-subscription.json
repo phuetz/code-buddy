@@ -1,0 +1,4 @@
+{
+  "note": "Politique hors ligne. SuperGrok OAuth et la cle d'API partagent cet hote : seul un jeton egal au access_token enregistre est un abonnement, au cout marginal nul. Une surcharge remplace cette politique au prochain demarrage.",
+  "baseUrl": "https://api.x.ai/v1"
+}

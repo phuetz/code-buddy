@@ -351,7 +351,7 @@ export class VerifierAgent extends SpecializedAgent {
       // No tool calls => the model has produced its final verdict.
       if (!response.tool_calls?.length) {
         return {
-          output: response.content || lastContent || 'NEEDS REVIEW — verifier produced no output.',
+          output: response.content?.trim() ? response.content : 'NEEDS REVIEW — verifier produced no output.',
           oracleCount,
         };
       }

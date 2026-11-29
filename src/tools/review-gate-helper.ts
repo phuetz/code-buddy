@@ -15,6 +15,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import type { ActionDecision } from '../security/action-decision.js';
 
 /**
  * Canonical form of a path whose leaf may not exist yet: realpath the nearest
@@ -62,7 +63,7 @@ export type GatedWriteRequest = SingleGatedWriteRequest | BatchGatedWriteRequest
 export type GatedWriteResult =
   | { gated: false }
   | { gated: true; ok: true; summary: string }
-  | { gated: true; ok: false; error: string };
+  | { gated: true; ok: false; error: string; actionDecision?: ActionDecision };
 
 export async function maybeReviewGatedWrite(req: GatedWriteRequest): Promise<GatedWriteResult> {
   const mode = (process.env.CODEBUDDY_DIFF_REVIEW ?? 'off').toLowerCase();
@@ -135,5 +136,6 @@ export async function maybeReviewGatedWrite(req: GatedWriteRequest): Promise<Gat
     },
     { mode: mode as 'static' | 'full' },
   );
-  return outcome.ok ? { gated: true, ok: true, summary: outcome.summary } : { gated: true, ok: false, error: outcome.summary };
+  return outcome.ok ? { gated: true, ok: true, summary: outcome.summary }
+    : { gated: true, ok: false, error: outcome.summary, actionDecision: outcome.actionDecision };
 }

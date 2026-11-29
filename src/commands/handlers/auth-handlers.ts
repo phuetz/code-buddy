@@ -8,14 +8,14 @@
  * - `/whoami` — shows the current ChatGPT auth state (email, plan,
  *   FedRAMP marker) or "Anonymous".
  *
- * `chatgpt` is the only provider routed here; other providers (Gemini,
- * Anthropic) use API-key env vars and don't need a login command.
+ * `chatgpt` and `xai` share this path with the CLI (`buddy login`).
+ * Gemini and Anthropic still use API-key env vars.
  */
 
+import { existsSync } from 'node:fs';
 import { ChatEntry } from '../../agent/codebuddy-agent.js';
 import type { CommandHandlerResult } from './branch-handlers.js';
 import {
-  loginInteractive,
   clearCodexCredentials,
   getChatGptAuth,
   getLastChatGptRefreshFailure,
@@ -30,7 +30,10 @@ import {
   selectChatGptOAuthModel,
 } from '../../providers/chatgpt-models.js';
 
+import { loginChatGptWithBrowser } from '../login-chatgpt.js';
+import { isXaiLoginProvider, loginXai, XAI_LOGIN_FAILED } from '../login-xai.js';
 import { announcesSlashFailure, failureFlag } from '../slash-failure.js';
+import { formatXaiConnectionLine } from '../whoami-status.js';
 
 function makeEntry(content: string): ChatEntry {
   return {
@@ -40,12 +43,20 @@ function makeEntry(content: string): ChatEntry {
   };
 }
 
-function describeProvider(args: string[]): 'chatgpt' | 'unknown' {
+function describeProvider(args: string[]): 'chatgpt' | 'xai' | 'unknown' {
   const raw = (args[0] ?? 'chatgpt').toLowerCase().trim();
   if (raw === '' || raw === 'chatgpt' || raw === 'codex' || raw === 'openai') {
     return 'chatgpt';
   }
+  if (isXaiLoginProvider(raw)) return 'xai';
   return 'unknown';
+}
+
+function rejectUnknownProvider(name: string | undefined): string[] {
+  return [
+    `Unknown provider: "${name}". Supported: \`chatgpt\`, \`xai\`.`,
+    'Other providers (Gemini, Anthropic) authenticate via API key env vars.',
+  ];
 }
 
 async function appendModelStatus(
@@ -69,21 +80,45 @@ export async function handleLogin(args: string[]): Promise<CommandHandlerResult>
   const lines: string[] = [];
   let loginFailed = false;
 
+  if (provider === 'xai') {
+    const code = args.slice(1).join(' ').trim();
+    try {
+      await loginXai({
+        stdout: (message) => lines.push(message),
+        error: (message) => lines.push(message),
+        ...(code ? { code } : {}),
+      });
+    } catch (err) {
+      loginFailed = true;
+      if ((err as { code?: string }).code !== XAI_LOGIN_FAILED) {
+        lines.push('❌ Login failed');
+        lines.push(`   ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const text = lines.join('\n');
+    return {
+      handled: true,
+      ...(loginFailed || announcesSlashFailure(text) ? { failed: true } : {}),
+      entry: makeEntry(text),
+    };
+  }
+
   if (provider !== 'chatgpt') {
-    lines.push(`Unknown provider: "${args[0]}". Only \`chatgpt\` is supported.`);
-    lines.push('Other providers (Gemini, Anthropic, Grok) authenticate via API key env vars.');
+    lines.push(...rejectUnknownProvider(args[0]));
     const text = lines.join('\n');
     return { handled: true, ...failureFlag(text), entry: makeEntry(text) };
   }
 
   lines.push('🔐 ChatGPT login');
   lines.push('='.repeat(50));
-  lines.push('Opening your browser to https://auth.openai.com/oauth/authorize ...');
-  lines.push('Sign in with your ChatGPT account, then return to this terminal.');
   lines.push('');
 
   try {
-    const auth = await loginInteractive();
+    // Same path as `buddy login`: prerequisite check first, manual URL kept.
+    const auth = await loginChatGptWithBrowser({
+      stdout: (message) => lines.push(message),
+      warn: (message) => lines.push(`⚠️ ${message}`),
+    });
     lines.push('✅ Authenticated successfully');
     if (auth.email) lines.push(`   Account: ${auth.email}`);
     if (auth.plan_type) lines.push(`   Plan:    ${auth.plan_type}`);
@@ -116,8 +151,22 @@ export async function handleLogout(args: string[]): Promise<CommandHandlerResult
   const provider = describeProvider(args);
   const lines: string[] = [];
 
+  if (provider === 'xai') {
+    const { clearXaiCredentials, getXaiAuthFilePath, hasXaiCredentials } = await import(
+      '../../providers/xai-oauth.js'
+    );
+    if (!existsSync(getXaiAuthFilePath()) && !hasXaiCredentials()) {
+      lines.push('No xAI credentials on disk — already logged out.');
+      return { handled: true, ...failureFlag(lines.join('\n')), entry: makeEntry(lines.join('\n')) };
+    }
+    clearXaiCredentials();
+    lines.push(`✅ xAI credentials cleared (${getXaiAuthFilePath()})`);
+    lines.push('Run `/login xai` to authenticate again.');
+    return { handled: true, entry: makeEntry(lines.join('\n')) };
+  }
+
   if (provider !== 'chatgpt') {
-    lines.push(`Unknown provider: "${args[0]}". Only \`chatgpt\` is supported.`);
+    lines.push(...rejectUnknownProvider(args[0]));
     return { handled: true,
     ...failureFlag(lines.join('\n')), entry: makeEntry(lines.join('\n')) };
   }
@@ -145,39 +194,39 @@ export async function handleWhoami(): Promise<CommandHandlerResult> {
   const lines: string[] = [];
   lines.push('Authentication status');
   lines.push('='.repeat(50));
+  lines.push(formatXaiConnectionLine());
+  let hardFailed = false;
 
   if (!hasCodexCredentials()) {
     lines.push('ChatGPT: not connected (run `/login chatgpt`)');
-    return { handled: true,
-    ...failureFlag(lines.join('\n')), entry: makeEntry(lines.join('\n')) };
-  }
-
-  try {
-    const auth = await getChatGptAuth();
-    if (!auth) {
-      const refreshFailure = getLastChatGptRefreshFailure();
-      if (refreshFailure) {
-        lines.push('ChatGPT: token refresh failed.');
-        lines.push(`  ${describeChatGptRefreshFailure(refreshFailure)}`);
+  } else {
+    try {
+      const auth = await getChatGptAuth();
+      if (!auth) {
+        hardFailed = true;
+        const refreshFailure = getLastChatGptRefreshFailure();
+        if (refreshFailure) {
+          lines.push('ChatGPT: token refresh failed.');
+          lines.push(`  ${describeChatGptRefreshFailure(refreshFailure)}`);
+        } else {
+          lines.push('ChatGPT: token unreadable (file present but no access_token).');
+          lines.push('  Try `/logout chatgpt` then `/login chatgpt`.');
+        }
       } else {
-        lines.push('ChatGPT: token unreadable (file present but no access_token).');
-        lines.push('  Try `/logout chatgpt` then `/login chatgpt`.');
+        lines.push('ChatGPT: ✅ connected');
+        if (auth.email) lines.push(`  Account: ${auth.email}`);
+        if (auth.plan_type) lines.push(`  Plan:    ${auth.plan_type}`);
+        if (auth.is_fedramp) lines.push(`  FedRAMP: yes`);
+        await appendModelStatus(lines, auth);
       }
-      const unreadable = lines.join('\n');
-      return { handled: true, failed: true, entry: makeEntry(unreadable) };
+    } catch (err) {
+      hardFailed = true;
+      lines.push('ChatGPT: ⚠️  error reading credentials');
+      lines.push(`  ${err instanceof Error ? err.message : String(err)}`);
     }
-    lines.push('ChatGPT: ✅ connected');
-    if (auth.email) lines.push(`  Account: ${auth.email}`);
-    if (auth.plan_type) lines.push(`  Plan:    ${auth.plan_type}`);
-    if (auth.is_fedramp) lines.push(`  FedRAMP: yes`);
-    await appendModelStatus(lines, auth);
-  } catch (err) {
-    lines.push('ChatGPT: ⚠️  error reading credentials');
-    lines.push(`  ${err instanceof Error ? err.message : String(err)}`);
-    const text = lines.join('\n');
-    return { handled: true, failed: true, entry: makeEntry(text) };
   }
 
   const text = lines.join('\n');
+  if (hardFailed) return { handled: true, failed: true, entry: makeEntry(text) };
   return { handled: true, ...failureFlag(text), entry: makeEntry(text) };
 }

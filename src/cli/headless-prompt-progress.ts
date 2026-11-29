@@ -1,6 +1,9 @@
+import { t } from '../i18n/index.js';
+import { isLocalLlmProvider } from '../config/headless-local-prompt.js';
+
 /**
- * TTY-only wait indicator for `buddy -p` while the local model is still
- * evaluating the prompt (no token yet).
+ * TTY-only wait indicator for `buddy -p`. The sequential collector buffers
+ * response text and tool arguments, so receiving tokens is not visible output.
  */
 
 export interface HeadlessPromptProgressIo {
@@ -20,8 +23,16 @@ export function shouldShowHeadlessPromptProgress(
   return stdout.isTTY === true;
 }
 
-export function formatHeadlessPromptProgress(elapsedSeconds: number): string {
-  return `évaluation du prompt… (${Math.max(0, Math.round(elapsedSeconds))} s)\n`;
+export function formatLocalPromptActivity(inputTokens?: number): string {
+  const tokens = inputTokens !== undefined && Number.isFinite(inputTokens)
+    ? t('progress.input_tokens', { count: String(Math.max(0, Math.round(inputTokens))) }) : '';
+  return `${t('progress.local_prompt')}…${tokens}`;
+}
+
+export function formatHeadlessPromptProgress(elapsedSeconds: number, receiving = false, inputTokens?: number): string {
+  const phase = receiving ? t('progress.response')
+    : inputTokens === undefined ? t('progress.prompt') : formatLocalPromptActivity(inputTokens).replace('…', '');
+  return `\r\x1b[2K${phase}… (${Math.max(0, Math.round(elapsedSeconds))} s)`;
 }
 
 export function startHeadlessPromptProgress(options?: {
@@ -30,10 +41,12 @@ export function startHeadlessPromptProgress(options?: {
   stderr?: HeadlessPromptProgressWriter;
   now?: () => number;
   intervalMs?: number;
+  inputTokens?: number;
+  targetIsLocal?: boolean;
 }): { onFirstToken: () => void; stop: () => void } {
   const env = options?.env ?? process.env;
   const stdout = options?.stdout ?? process.stdout;
-  if (!shouldShowHeadlessPromptProgress(env, stdout)) {
+  if (!(options?.targetIsLocal ?? isLocalLlmProvider(env)) || !shouldShowHeadlessPromptProgress(env, stdout)) {
     return { onFirstToken() {}, stop() {} };
   }
   const write = options?.stderr?.write.bind(options.stderr)
@@ -41,12 +54,22 @@ export function startHeadlessPromptProgress(options?: {
   const now = options?.now ?? Date.now;
   const started = now();
   const intervalMs = options?.intervalMs ?? 10_000;
+  let visible = false;
+  let receiving = false;
   const tick = (): void => {
     const seconds = (now() - started) / 1000;
-    write(formatHeadlessPromptProgress(seconds));
+    write(formatHeadlessPromptProgress(seconds, receiving, options?.inputTokens));
+    visible = true;
   };
+  if (options?.inputTokens !== undefined) tick();
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
-  const stop = (): void => { clearInterval(timer); };
-  return { onFirstToken: stop, stop };
+  const stop = (): void => {
+    clearInterval(timer);
+    if (visible) {
+      write('\r\x1b[2K');
+      visible = false;
+    }
+  };
+  return { onFirstToken: () => { receiving = true; }, stop };
 }

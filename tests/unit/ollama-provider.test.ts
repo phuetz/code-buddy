@@ -6,6 +6,7 @@
 
 import { OllamaProvider } from '../../src/providers/local-llm-provider.js';
 import type { LocalLLMMessage, LocalProviderConfig } from '../../src/providers/local-llm-provider.js';
+import { vi } from 'vitest';
 
 // Mock global fetch
 const mockFetch = jest.fn();
@@ -15,12 +16,15 @@ describe('OllamaProvider', () => {
   let provider: OllamaProvider;
 
   beforeEach(() => {
+    vi.stubEnv('OLLAMA_HOST', '');
+    vi.stubEnv('OLLAMA_BASE_URL', '');
     provider = new OllamaProvider();
     mockFetch.mockClear();
   });
 
   afterEach(() => {
     provider.dispose();
+    vi.unstubAllEnvs();
   });
 
   describe('Provider Properties', () => {

@@ -22,7 +22,6 @@ basculement effectif de l'agent vers le mode plan.
 
 Attendu : Basculement effectif de l'agent en mode plan
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/plan/terminal.txt)
 
 ## Invocation prévue
 

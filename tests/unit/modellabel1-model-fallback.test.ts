@@ -93,7 +93,8 @@ vi.mock('../../src/config/model-tools.js', () => ({
   getModelToolConfig: vi.fn(() => ({ contextWindow: 32768, maxOutputTokens: 4096 })),
 }));
 
-vi.mock('../../src/providers/provider-fallback.js', () => ({
+vi.mock('../../src/providers/provider-fallback.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/providers/provider-fallback.js')>(),
   resolveRuntimeCredentialPoolProviders: vi.fn(() => []),
   resolveRuntimeFallbackProviders: vi.fn(() => []),
 }));

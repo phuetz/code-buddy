@@ -13,13 +13,15 @@
  *   short-circuits every string that carries no tell-tale secret prefix. On the
  *   overwhelmingly common secret-free line the cost is one regex test.
  * - Idempotent: scrub(scrub(x)) === scrub(x). Placeholders carry no secret body.
- * - Never-throws: any regex/traversal error returns the original value.
- * - Reference-preserving: a value with nothing to redact comes back byte- AND
+ * - Never-throws legacy API: errors return the original unless the boundary
+ *   opt-in is active, when diagnostics become a constant blocked-output notice.
+ * - Reference-preserving without the opt-in: a clean value comes back byte- AND
  *   reference-identical, so structured logs / span attrs are untouched (no false
  *   positives, no needless allocation).
  */
 
 import { SECRET_PATTERNS } from './secret-patterns.js';
+import { isSecretBoundaryEnabled, runtimeSecretValues } from './runtime-secrets.js';
 
 // ============================================================================
 // Fast-path sentinel
@@ -136,6 +138,7 @@ const MAX_DEPTH = 6;
 export function scrubSecrets(text: string): string {
   if (typeof text !== 'string' || text.length === 0) return text;
   try {
+    if (isSecretBoundaryEnabled()) return scrubBoundaryValue(text).value;
     // Fast path: no tell-tale prefix ⇒ nothing to do.
     if (!SENTINEL_RE.test(text)) return text;
 
@@ -147,7 +150,7 @@ export function scrubSecrets(text: string): string {
     return out;
   } catch {
     // A malformed input or engine hiccup must never break logging/telemetry.
-    return text;
+    return isSecretBoundaryEnabled() ? '[Secret boundary blocked output]' : text;
   }
 }
 
@@ -158,6 +161,7 @@ export function scrubSecrets(text: string): string {
  */
 export function scrubValue(value: unknown, depth = 0): unknown {
   try {
+    if (isSecretBoundaryEnabled()) return scrubBoundaryValue(value).value;
     if (typeof value === 'string') return scrubSecrets(value);
     if (value === null || typeof value !== 'object') return value;
     if (depth >= MAX_DEPTH) return value;
@@ -184,6 +188,64 @@ export function scrubValue(value: unknown, depth = 0): unknown {
     }
     return changed ? out : value;
   } catch {
-    return value;
+    return isSecretBoundaryEnabled() ? '[Secret boundary blocked output]' : value;
+  }
+}
+
+
+/** Strict boundary variant: no sentinel, depth escape, or original-on-error fallback. */
+export function scrubBoundaryValue<T>(value: T): { value: T; redactionCount: number } {
+  try {
+    // Short values cause pervasive false matches and placeholder collisions.
+    // Pattern-based redaction remains active regardless of this threshold.
+    const secrets = runtimeSecretValues().filter(secret => secret.length >= 8);
+    let redactionCount = 0;
+    const ancestors = new Set<object>();
+    const text = (raw: string): string => {
+      // One pass over the original avoids replacements themselves matching a short secret.
+      let out = '';
+      for (let i = 0; i < raw.length;) {
+        const match = secrets.find(secret => raw.startsWith(secret, i));
+        if (match) {
+          out += '[REDACTED:runtime]';
+          redactionCount++;
+          i += match.length;
+        } else {
+          out += raw[i++];
+        }
+      }
+      for (const { regex, replacement } of SCRUB_PATTERNS) {
+        regex.lastIndex = 0;
+        out = out.replace(regex, () => { redactionCount++; return replacement; });
+      }
+      if (secrets.some(secret => out.includes(secret))) throw new Error('placeholder collision');
+      return out;
+    };
+    const visit = (item: unknown, depth: number): unknown => {
+      if (depth > 64) throw new Error('depth');
+      if (typeof item === 'string') return text(item);
+      if (item === null || item === undefined || typeof item === 'boolean' || typeof item === 'number') return item;
+      if (typeof item !== 'object' || ancestors.has(item)) throw new Error('unsupported');
+      if (item instanceof Date) return new Date(item.getTime());
+      const proto = Object.getPrototypeOf(item);
+      if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) throw new Error('unsupported');
+      ancestors.add(item);
+      const out: Record<string, unknown> | unknown[] = Array.isArray(item) ? [] : {};
+      for (const key of Object.keys(item)) {
+        const descriptor = Object.getOwnPropertyDescriptor(item, key);
+        if (!descriptor || !('value' in descriptor)) throw new Error('accessor');
+        const safeKey = Array.isArray(item) ? key : text(key);
+        if (Object.hasOwn(out, safeKey)) throw new Error('key collision');
+        Object.defineProperty(out, safeKey, {
+          value: visit(descriptor.value, depth + 1), enumerable: true, writable: true, configurable: true,
+        });
+      }
+      ancestors.delete(item);
+      return out;
+    };
+    return { value: visit(value, 0) as T, redactionCount };
+  } catch {
+    // Never attach a cause, argument, path or original exception to this error.
+    throw new Error('Secret boundary blocked output');
   }
 }

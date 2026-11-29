@@ -1,3 +1,4 @@
+import { getTrustFolderManager, resetTrustFolderManager } from '../../src/security/trust-folders.js';
 /**
  * Tests for Moltbot-Inspired Hooks
  */
@@ -640,6 +641,8 @@ describe("Moltbot Hooks", () => {
     });
 
     it("should save and load configuration", () => {
+      resetTrustFolderManager();
+      getTrustFolderManager().trustFolder(projectDir);
       const configPath = path.join(projectDir, ".codebuddy", "moltbot-hooks.json");
 
       manager.getIntroManager().updateConfig({ maxLength: 5000 });

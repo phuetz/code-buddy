@@ -1,3 +1,4 @@
+import { isPathWithinRoot, isContainedRelativePath } from '../utils/path-containment.js';
 import { createHash, randomUUID } from 'crypto';
 import { constants as fsConstants, createReadStream } from 'fs';
 import { access, copyFile, lstat, mkdir, readFile, realpath, stat } from 'fs/promises';
@@ -295,7 +296,10 @@ export class CreativeAssetRegistry {
     if (!value || !isAbsolute(value) || value.includes('\0')) throw new Error('Dossier projet invalide.');
     const candidate = resolve(value);
     const roots = await this.canonicalRoots();
-    if (!roots.some((root) => isWithin(candidate, root))) throw new Error('Le projet cible est hors des workspaces autorisés.');
+    if (!roots.some((root) => isContainedRelativePath(relative(root, candidate)))) throw new Error('Le projet cible est hors des workspaces autorisés.');
+    if (!roots.some((root) => isPathWithinRoot(root, candidate))) {
+      throw new Error('Le projet cible traverse un lien symbolique hors des workspaces autorisés.');
+    }
     await mkdir(candidate, { recursive: true });
     const canonical = await realpath(candidate);
     if (!roots.some((root) => isWithin(canonical, root))) {
@@ -349,8 +353,7 @@ function safeStem(value: string): string {
 }
 
 function isWithin(path: string, root: string): boolean {
-  const rel = relative(resolve(root), resolve(path));
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return isPathWithinRoot(root, path);
 }
 
 async function optionalRealpath(path: string): Promise<string | null> {

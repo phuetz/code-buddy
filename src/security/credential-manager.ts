@@ -10,6 +10,7 @@
  * 3. Plain-text storage (with warning)
  */
 
+import { rememberRuntimeSecret } from './runtime-secrets.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -171,6 +172,7 @@ export class CredentialManager extends EventEmitter {
         const value = process.env[envVar];
         if (value) {
           logger.debug(`Credential ${key} loaded from environment variable ${envVar}`);
+          rememberRuntimeSecret(value);
           return value;
         }
       }
@@ -178,6 +180,7 @@ export class CredentialManager extends EventEmitter {
 
     // 2. Try stored credentials
     const stored = this.loadCredentials();
+    rememberRuntimeSecret(stored[key]);
     return stored[key];
   }
 
@@ -187,6 +190,7 @@ export class CredentialManager extends EventEmitter {
    */
   public setCredential(key: keyof StoredCredentials, value: string): void {
     const credentials = this.loadCredentials();
+    rememberRuntimeSecret(value);
     credentials[key] = value;
     this.saveCredentials(credentials);
 

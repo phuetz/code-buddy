@@ -27,6 +27,23 @@ describe('onboarding demo uses the selected route and reports failure', () => {
     } finally { rl.close(); }
   });
 
+  // Banc v2 : après une démo verte, onboard se terminait sur le chemin du bac
+  // à sable, sans dire comment ouvrir le chat.
+  it.each([['y\n', true], ['n\n', false]])('ends by telling how to start chatting (answer %j)', async (answer, ran) => {
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line?: unknown) => { lines.push(String(line)); });
+    vi.mocked(runTryDemo).mockResolvedValue(0);
+    const input = new PassThrough();
+    const rl = createInterface({ input, output: new PassThrough() });
+    try {
+      const pending = offerOnboardingDemo(rl, { provider: 'ollama', model: 'chosen-model', apiKey: '', ttsEnabled: false });
+      input.write(answer);
+      await pending;
+      expect(vi.mocked(runTryDemo).mock.calls.length > 0).toBe(ran);
+      expect(lines.join('\n')).toMatch(/Start chatting:\s+buddy\b/);
+    } finally { rl.close(); }
+  });
+
   it('does not silently test a free provider after a cloud provider was selected', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const rl = createInterface({ input: new PassThrough(), output: new PassThrough() });

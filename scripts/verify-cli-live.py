@@ -14,6 +14,9 @@ parser.add_argument('--base-url', default='http://127.0.0.1:11434/v1')
 parser.add_argument('--node', default='node')
 parser.add_argument('--peer-url')
 parser.add_argument('--timeout', type=int, default=300)
+parser.add_argument('--bash-command', help='also ask for this exact shell command and approve its real confirmation dialog once')
+parser.add_argument('--peer-tool-file', help='with --peer-url: read this file through /fleet tool view_file, then check that bash is refused by the allowlist')
+parser.add_argument('--peer-tool-expect', help='text the peer file must contain')
 args = parser.parse_args()
 out = pathlib.Path(args.output); out.mkdir(parents=True, exist_ok=True)
 if (out/'events.jsonl').exists(): parser.error('Use a fresh output directory to preserve earlier captures')
@@ -85,8 +88,11 @@ with tempfile.TemporaryDirectory(prefix='cb-live-pty-') as home:
     visible=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',buffer[approved_through:])
     if b'Do you want to proceed with this operation?' in visible and b'Enter select' in visible:
      operations=re.findall(rb'Execute tool: ([a-z_]+)',visible)
+     shell=re.findall(rb'Run command outside the workspace sandbox(?: \(streaming\))?\((.*?)\)\s',visible)
      if operations and operations[-1] in (b'list_peers',b'self_describe',b'peer_delegate',b'route_peer'):
       event('approval',tool=operations[-1].decode(),choice='Yes once');os.write(master,b'\r');approved_through=len(buffer)
+     elif args.bash_command and shell and shell[-1].decode(errors='replace').strip()==args.bash_command:
+      event('approval',tool='bash',command=args.bash_command,choice='Yes once');os.write(master,b'\r');approved_through=len(buffer)
 
  def until(condition, timeout):
   end=time.monotonic()+timeout
@@ -108,9 +114,18 @@ with tempfile.TemporaryDirectory(prefix='cb-live-pty-') as home:
   saved=json.loads(pathlib.Path(home,'.codebuddy/theme-preferences.json').read_text());assert saved['activeTheme']=='matrix'
   theme_calls=prompt('Quel est ton thème actuellement actif ? Réponds brièvement avec son identifiant exact.')
   if args.peer_url: slash('/fleet listen '+args.peer_url+' --name qa-peer','qa-peer')
+  peer_tool={}
+  if args.peer_url and args.peer_tool_file:
+   for key,command,expected in (('allowed','/fleet tool qa-peer view_file '+json.dumps({'file_path':args.peer_tool_file}),'qa-peer" → view_file'),
+                                ('refused','/fleet tool qa-peer bash '+json.dumps({'command':'id'}),'qa-peer" → bash')):
+    position=len(buffer); slash(command,expected); collect(1)
+    peer_tool[key]=re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]',b'',buffer[position:]).decode(errors='replace')
+    event('peer_tool',case=key,command=command,visible=peer_tool[key][-1500:])
   fleet_calls=prompt("Y a-t-il d'autres Code Buddy actifs avec lesquels tu peux travailler ? Vérifie leur disponibilité et réponds brièvement.")
   delegated=[]
   if args.peer_url: delegated=prompt('Demande au pair qa-peer de proposer un test concret pour vérifier un changement de thème dans un terminal. Rapporte sa réponse.')
+  bash_calls=[]
+  if args.bash_command: bash_calls=prompt('Exécute avec ton outil bash exactement cette commande, sans la modifier : `'+args.bash_command+'`. Puis rapporte sa sortie.')
   code_calls=prompt('Lis ton propre code pour expliquer comment le changement de thème est propagé à Ink. Cite le fichier et les lignes que tu as réellement lus. Réponse courte.')
   send('/exit');until(lambda:process.poll() is not None,20);assert process.returncode==0
   def invoked(records,name):
@@ -122,6 +137,12 @@ with tempfile.TemporaryDirectory(prefix='cb-live-pty-') as home:
    'core_inspected': invoked(code_calls,'self_describe'),
   }
   if args.peer_url: checks['peer_delegated']=invoked(delegated,'peer_delegate')
+  if peer_tool:
+   checks['peer_tool_allowed']='view_file OK' in peer_tool['allowed'] and (args.peer_tool_expect or '') in peer_tool['allowed']
+   checks['peer_tool_refused']='bash FAILED' in peer_tool['refused'] and 'TOOL_NOT_ALLOWED_FOR_PEER_INVOKE' in peer_tool['refused']
+  if args.bash_command:
+   approvals=[json.loads(line) for line in (out/'events.jsonl').read_text().splitlines()]
+   checks['bash_confirmed']=any(e.get('kind')=='approval' and e.get('tool')=='bash' for e in approvals) and invoked(bash_calls,'bash')
   event('validation',checks=checks,passed=all(checks.values()))
   event('finished',executionComplete=True,validationPassed=all(checks.values()))
   if not all(checks.values()): raise AssertionError('Real behavior checks failed: '+', '.join(key for key,value in checks.items() if not value))

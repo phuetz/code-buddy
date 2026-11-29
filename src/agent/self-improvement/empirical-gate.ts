@@ -14,6 +14,7 @@
 import { scoreBenchmark, findRegressions, type LessonSearchPort } from './capability-benchmark.js';
 import type { BenchmarkScenario, GateOutcome, ImprovementProposal } from './types.js';
 import { randomUUID } from 'node:crypto';
+import { lessonFormatProblem } from '../lessons-tracker.js';
 import type { CollectiveKnowledgeGraph } from '../../memory/collective-knowledge-graph.js';
 import { parseExperimentFiche, type ExperimentFiche } from './evolution/experiment-fiche.js';
 import { recordExperimentLesson, type ExperimentProvenance } from './evolution/experiment-lessons.js';
@@ -40,7 +41,8 @@ function structuralProblem(proposal: ImprovementProposal): string | null {
   if (SECRET_RE.test(content) || SECRET_RE.test(proposal.lesson.context ?? '')) {
     return 'lesson content looks like it contains a secret';
   }
-  return null;
+  // LessonsTracker.add() throws on these (they would corrupt lessons.md): reject before applying.
+  return lessonFormatProblem(content, proposal.lesson.context);
 }
 
 export interface GateResult {

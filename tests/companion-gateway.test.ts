@@ -64,8 +64,8 @@ describe('companion gateway', () => {
 
     const result = await recordCompanionGatewayMessage({
       channel: 'telegram',
-      senderId: 'patrice',
-      senderName: 'Patrice',
+      senderId: 'Auteur',
+      senderName: 'Auteur',
       threadId: 'dm-1',
       messageId: 'm-1',
       text: 'Buddy, prepare a voice check-in.',
@@ -392,7 +392,7 @@ describe('companion gateway', () => {
 
     const replyDraft = await draftCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Approved response for the sender. access_token=reply-secret-fixture',
-      reviewedBy: 'Patrice',
+      reviewedBy: 'Auteur',
     }, {
       cwd: tempDir,
       now: new Date('2026-05-24T14:04:00.000Z'),
@@ -405,7 +405,7 @@ describe('companion gateway', () => {
       channelId: 'dm-reply',
       threadId: 'dm-reply',
       replyTo: 'm-reply',
-      reviewedBy: 'Patrice',
+      reviewedBy: 'Auteur',
       autoDispatch: false,
       requiresLocalApproval: true,
       readyToSend: false,
@@ -440,7 +440,7 @@ describe('companion gateway', () => {
     expect(inbox.items[0]?.draft?.fleet?.outboundReply).toMatchObject({
       id: replyDraft.id,
       draftFile: replyDraft.draftFile,
-      reviewedBy: 'Patrice',
+      reviewedBy: 'Auteur',
       autoDispatch: false,
       readyToSend: false,
     });
@@ -477,7 +477,7 @@ describe('companion gateway', () => {
     });
     await draftCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Approved preview for the sender.',
-      reviewedBy: 'Patrice',
+      reviewedBy: 'Auteur',
     }, {
       cwd: tempDir,
       now: new Date('2026-05-24T15:04:00.000Z'),
@@ -485,7 +485,7 @@ describe('companion gateway', () => {
 
     await expect(sendCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Final approved response.',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: false,
     }, {
       cwd: tempDir,
@@ -494,7 +494,7 @@ describe('companion gateway', () => {
 
     const sendResult = await sendCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Final approved response.',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: true,
     }, {
       cwd: tempDir,
@@ -507,7 +507,7 @@ describe('companion gateway', () => {
     expect(sendResult).toMatchObject({
       kind: 'companion_gateway_outbound_reply_send_result',
       sourceItemId: result.inboxItem!.id,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: true,
       send: {
         ok: true,
@@ -519,7 +519,7 @@ describe('companion gateway', () => {
           channelId: 'dm-send',
           threadId: 'dm-send',
           replyTo: 'm-send',
-          approvedBy: 'Patrice',
+          approvedBy: 'Auteur',
           content: 'Final approved response.',
         },
       },
@@ -533,7 +533,7 @@ describe('companion gateway', () => {
         channelId: 'dm-send',
         status: 'preview',
         dryRun: true,
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         content: 'Final approved response.',
       }),
     ]);
@@ -544,7 +544,7 @@ describe('companion gateway', () => {
       kind: 'outbound_reply_send',
       status: 'preview',
       dryRun: true,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       autoDispatch: false,
       requiresLocalApproval: true,
     });
@@ -581,14 +581,14 @@ describe('companion gateway', () => {
     });
     await draftCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Reviewed reply. secret=reply-secret-fixture',
-      reviewedBy: 'Patrice',
+      reviewedBy: 'Auteur',
     }, {
       cwd: tempDir,
       now: new Date('2026-05-24T16:04:00.000Z'),
     });
     await sendCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Final approved lifecycle reply.',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: true,
     }, {
       cwd: tempDir,
@@ -679,14 +679,14 @@ describe('companion gateway', () => {
     });
     await draftCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Reviewed admin reply. secret=admin-reply-secret',
-      reviewedBy: 'Patrice',
+      reviewedBy: 'Auteur',
     }, {
       cwd: tempDir,
       now: new Date('2026-05-24T17:03:00.000Z'),
     });
     await sendCompanionGatewayOutboundReply(result.inboxItem!.id, {
       text: 'Final approved admin reply.',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: true,
     }, {
       cwd: tempDir,
@@ -778,7 +778,7 @@ describe('companion gateway', () => {
     const result = await executeCompanionGatewayAdminAction({
       action: 'start',
       channel: 'telegram',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAdminConfirmed: false,
     }, {
       cwd: tempDir,
@@ -796,7 +796,7 @@ describe('companion gateway', () => {
       status: 'blocked',
       action: 'start',
       channel: 'telegram',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAdminConfirmed: false,
       result: {
         error: 'live_admin_confirmed is required for companion gateway admin execution',
@@ -823,7 +823,7 @@ describe('companion gateway', () => {
     const result = await executeCompanionGatewayAdminAction({
       action: 'stop',
       channel: 'telegram',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAdminConfirmed: true,
     }, {
       cwd: tempDir,
@@ -839,7 +839,7 @@ describe('companion gateway', () => {
       status: 'completed',
       action: 'stop',
       channel: 'telegram',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAdminConfirmed: true,
       result: {
         stopped: true,
@@ -899,7 +899,7 @@ describe('companion gateway', () => {
     const result = await executeCompanionGatewayAdminAction({
       action: 'start',
       channel: 'telegram',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAdminConfirmed: true,
     }, {
       cwd: tempDir,
@@ -989,7 +989,7 @@ describe('companion gateway', () => {
     const result = await executeCompanionGatewayAdminAction({
       action: 'start',
       channel: 'telegram',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAdminConfirmed: true,
     }, {
       cwd: tempDir,

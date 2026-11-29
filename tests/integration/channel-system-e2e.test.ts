@@ -13,7 +13,7 @@ import {
   type InboundMessage,
 } from '../../src/channels/index.js';
 import { resetSessionIsolator } from '../../src/channels/session-isolation.js';
-import { resetDMPairing } from '../../src/channels/dm-pairing.js';
+import { getDMPairing, resetDMPairing } from '../../src/channels/dm-pairing.js';
 import { resetPeerRouter } from '../../src/channels/peer-routing.js';
 
 function makeMessage(overrides: Partial<InboundMessage> = {}): InboundMessage {
@@ -49,10 +49,15 @@ describe('Channel System E2E', () => {
       expect(sessionKey).toBeDefined();
       expect(typeof sessionKey).toBe('string');
 
-      // Step 2: DM pairing check
+      // Step 2: DM pairing check. Pairing is on by default and, since the
+      // 2026-10-21 security audit (finding 8), a non-direct message is no
+      // longer approved for an unpaired sender: pair the sender first.
+      const pairingRefused = await checkDMPairing(msg);
+      expect(pairingRefused.approved).toBe(false);
+      await getDMPairing().approveDirectly('telegram', 'user-1');
       const pairingStatus = await checkDMPairing(msg);
       expect(pairingStatus).toBeDefined();
-      expect(pairingStatus.approved).toBe(true); // DM pairing disabled by default
+      expect(pairingStatus.approved).toBe(true);
 
       // Step 3: Route resolution
       const route = resolveRoute(msg);

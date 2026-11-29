@@ -269,7 +269,7 @@ describe('politiques affichées comme diagnostic', () => {
     }
   });
 
-  it('doctor annonce le même diagnostic, sans le mot effective', () => {
+  it('doctor annonce le diagnostic en anglais, sans le mot effective', () => {
     const { home } = isolate();
     const missing = path.join(home, 'absent.json');
     const check = checkDomainPolicy({
@@ -277,7 +277,7 @@ describe('politiques affichées comme diagnostic', () => {
       userPath: path.join(home, 'autre-absent.json'),
       configFile: path.join(home, '.codebuddy', 'config.toml'),
     });
-    expect(check.message).toContain('DIAGNOSTIC NON APPLIQUÉ');
+    expect(check.message).toBe('NOT APPLIED — no domain policy');
     expect(check.message.toLowerCase()).not.toContain('effective');
   });
 });

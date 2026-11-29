@@ -16,7 +16,7 @@ IP `203.0.113.10` (`hub-linux`).
 - Auth: the server logs showed `Auth: Enabled` + a `cb_sk_` API key requirement on
   the A2A intake (the 401 we hit earlier). So the API is auth-gated already.
 
-## Decisions to confirm (ask Patrice)
+## Decisions to confirm
 1. **Which surface?** (a) the **web chat UI** (`chat-ui`, talks to `serve --http 8080`
    via JSON-RPC+SSE) for a browser experience from any device, or (b) the **API**
    for programmatic/agent access, or both.
@@ -35,7 +35,7 @@ IP `203.0.113.10` (`hub-linux`).
 4. **Auth**: keep `Auth: Enabled`; mint a `cb_sk_` key for the remote client. Store
    it in `Acces_Centralises.md` (private) — do not expose in the URL.
 5. **Tailscale ACL** (per `propositions/SECURISATION-RESEAU-HUB-*.md`): scope
-   who on the tailnet can reach :3000/:8080 (e.g. only Patrice's devices, not
+   who on the tailnet can reach :3000/:8080 (e.g. only the operator’s devices, not
    Sébastien's) via the Tailscale admin ACL.
 
 ## Security notes (important)

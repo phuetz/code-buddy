@@ -11,12 +11,14 @@
 
 import { CodeBuddyClient, type CodeBuddyMessage, type CodeBuddyResponse, type CodeBuddyTool } from '../codebuddy/client.js';
 import { logger } from '../utils/logger.js';
+import { renderOutput, resolveOutputMode, SPOKEN_OUTPUT_GUIDANCE, type OutputMode } from '../conversation/output-presentation.js';
 import { DEFAULT_GUEST_IDENTITY, type CompanionIdentity } from '../companion/companion-identity.js';
 import {
   companionHistorySessionKey,
   rememberCompanionChannelTurn,
 } from '../companion/channel-history.js';
 import { channelCompanionSessionKey } from './channel-companion-session.js';
+import { DEFAULT_CHANNEL_TURN_TIMEOUT_MS } from './channel-turn-timeout.js';
 import {
   isCompanionToolsEnabled,
   getCompanionToolDefinitions,
@@ -69,6 +71,8 @@ export interface CompanionChannelTurnInput {
   ) => Promise<CodeBuddyResponse>;
   identity?: CompanionIdentity;
   surface?: string;
+  voiceInput?: boolean;
+  outputMode?: OutputMode;
   env?: NodeJS.ProcessEnv;
   onWaitingWord?: (word: string) => Promise<void> | void;
   deliverMedia?: (media: CompanionChannelMedia) => Promise<void>;
@@ -85,6 +89,8 @@ export interface CompanionChannelTurnInput {
 }
 
 export interface CompanionChannelTurnResult {
+  outputMode?: OutputMode;
+  spokenText?: string;
   text: string;
   model: string;
   promptTokens?: number;
@@ -130,7 +136,18 @@ function persistCompanionTurn(input: CompanionChannelTurnInput, assistantText: s
   );
 }
 
-export async function runCompanionChannelTurn(
+export async function runCompanionChannelTurn(input: CompanionChannelTurnInput): Promise<CompanionChannelTurnResult> {
+  const outputMode = resolveOutputMode(input);
+  const messages = outputMode === 'spoken'
+    ? [{ role: 'system' as const, content: SPOKEN_OUTPUT_GUIDANCE }, ...input.messages]
+    : input.messages;
+  const result = await generateCompanionChannelTurn({ ...input, outputMode, messages });
+  const { spokenText, ...canonical } = result;
+  return { ...canonical, outputMode, ...(outputMode === 'spoken'
+    ? { spokenText: renderOutput(spokenText ?? result.text, 'spoken', { env: input.env }) } : {}) };
+}
+
+async function generateCompanionChannelTurn(
   input: CompanionChannelTurnInput,
 ): Promise<CompanionChannelTurnResult> {
   const env = input.env ?? process.env;
@@ -147,6 +164,15 @@ export async function runCompanionChannelTurn(
     );
     if (confirmation.handled) {
       return { text: confirmation.text ?? 'Confirmation refusée.', model: input.model };
+    }
+  }
+  if (env.CODEBUDDY_REMINDERS === 'true' && identity) {
+    const { reminderVoiceCoordinator } = await import('../companion/reminder-voice-auth.js');
+    const request = await reminderVoiceCoordinator.handleOwnerRequest(confirmationText, identity);
+    if (request.handled) {
+      const text = request.text ?? 'Peux-tu reformuler ton rappel avec l’heure ?';
+      persistCompanionTurn(input, text);
+      return { text, model: input.model };
     }
   }
   const toolsEnabled = isCompanionToolsEnabled(env) && Boolean(identity && identity.role !== 'guest');
@@ -200,7 +226,7 @@ export async function runCompanionChannelTurn(
 
   const defaultTimeout = env.CODEBUDDY_CHANNEL_TURN_TIMEOUT_MS
     ? parseInt(env.CODEBUDDY_CHANNEL_TURN_TIMEOUT_MS, 10)
-    : 120_000;
+    : DEFAULT_CHANNEL_TURN_TIMEOUT_MS;
   const effectiveTimeout = input.timeoutMs ?? defaultTimeout;
 
   let combinedSignal = input.signal;
@@ -214,6 +240,7 @@ export async function runCompanionChannelTurn(
   const activeMessages: CodeBuddyMessage[] = [...input.messages];
   const mediaProduced: CompanionChannelMedia[] = [];
   const executedTools: CompanionExecutedTool[] = [];
+  const speechVariants: Array<{ written: string; spoken: string }> = [];
   const historyNotes: string[] = [];
   const registeredReminders: RegisteredReminderProof[] = [];
 
@@ -284,6 +311,10 @@ export async function runCompanionChannelTurn(
             success: false,
             error: toolErr instanceof Error ? toolErr.message : String(toolErr),
           };
+        }
+
+        if (toolRes.success && toolRes.output && toolRes.spokenOutput) {
+          speechVariants.push({ written: toolRes.output, spoken: toolRes.spokenOutput });
         }
 
         const imagePath = extractImagePathFromToolResult(toolRes, input.cwd);
@@ -409,6 +440,8 @@ export async function runCompanionChannelTurn(
 
   return {
     text: finalText,
+    ...(speechVariants.find((variant) => variant.written.trim() === finalText.trim())
+      ? { spokenText: speechVariants.find((variant) => variant.written.trim() === finalText.trim())!.spoken } : {}),
     model: finalModel,
     ...(totalPromptTokens !== undefined ? { promptTokens: totalPromptTokens } : {}),
     ...(mediaProduced.length > 0 ? { media: mediaProduced } : {}),

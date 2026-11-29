@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   makeWorkDir,
+  removeGk23Root,
   snapshotEnv,
   restoreEnv,
   isolateStores,
@@ -31,6 +32,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await whenRemindersPersisted();
   restoreEnv(snap);
+  removeGk23Root();
 });
 
 const T0 = new Date('2026-09-03T09:00:30');

@@ -22,7 +22,7 @@ describe('HooksBridge / prompt dry-run', () => {
   it('returns the LLM text on success', async () => {
     vi.doMock('../src/main/claude/claude-sdk-one-shot', () => ({
       dryRunPromptHook: vi.fn(async () => ({
-        text: 'Salut Patrice — dry-run OK',
+        text: 'Salut Auteur — dry-run OK',
         hasThinking: false,
         durationMs: 142,
       })),
@@ -42,7 +42,7 @@ describe('HooksBridge / prompt dry-run', () => {
     const result = await b.test(handler);
     expect(result.success).toBe(true);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe('Salut Patrice — dry-run OK');
+    expect(result.stdout).toBe('Salut Auteur — dry-run OK');
     expect(result.durationMs).toBe(142);
   });
 

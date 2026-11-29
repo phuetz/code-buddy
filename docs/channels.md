@@ -16,7 +16,7 @@ Code Buddy supports 20+ messaging channels for remote interaction.
 | **Signal** | signal-cli REST API | Polling, groups |
 | **Google Chat** | Workspace API | JWT auth, webhook events |
 | **Microsoft Teams** | Bot Framework | OAuth2, adaptive cards |
-| **Matrix** | matrix-js-sdk | E2EE, threads, media |
+| **Matrix** | matrix-js-sdk | Threads, media; no E2EE |
 | **DingTalk** | Custom robot webhook | Text/markdown messages, HMAC-signed webhooks |
 | **WeCom** | Group robot webhook | Text/markdown messages, group mentions |
 | **Weixin/WeChat Official Account** | Customer service API | Text messages to OpenID recipients |
@@ -43,6 +43,40 @@ Code Buddy supports 20+ messaging channels for remote interaction.
 > socket to reconnect. Live delivery on any platform still requires that platform's
 > token/account.
 
+Matrix does not initialize a crypto backend. `enableEncryption: true` is rejected before loading the SDK or connecting. Do not use this adapter for a room that requires end-to-end encryption.
+
+At startup and after reconnecting from a sync error, Matrix creates a new client
+and waits for it to finish its initial sync before passing live messages to the
+agent. Messages delivered in that initial history are skipped, including those
+sent while the bot was stopped or disconnected. Synapse caches `/sync` responses
+(2 minutes by default) per request, filter included. Each new client therefore
+sends a sync filter of its own, which excludes an account data type that nobody
+sends. This prevents the homeserver from serving the initial history of a
+previous process or client and then replaying the messages that followed it.
+Each start adds one filter to the bot's account on the homeserver.
+
+As a second safeguard, the bot skips any message whose `unsigned.age` shows that
+the homeserver received it before the new client started listening. The age is a
+duration computed by the homeserver, so a clock difference between the bot and
+the server does not matter. Synapse does not provide this age for events received
+over federation, so this check applies to messages from the bot's homeserver.
+Within a running process, the bot also remembers the last 1,000 message IDs it
+passed on and does not pass them on again. When the SDK client itself resumes
+after a short network error (`RECONNECTING` then `SYNCING`), it continues from
+its sync token and messages received after the resume are processed.
+
+When the bot joins a new room after that sync, including through `initialRooms`
+or an invitation accepted by `autoJoin`, it skips messages from before its own
+join. Within the batch that delivers the join, messages from the bot's homeserver
+must have a server timestamp strictly later than the join. For other homeservers,
+the join must precede the message in the same SDK timeline. Once the SDK has
+finished processing that batch, the room is open, and later batches are newer
+than the join. This holds even when a limited batch replaces the timeline without
+the join. If the join appears only in the room state of its batch, without the
+join event in the timeline, messages from other homeservers in that batch cannot
+be told apart from history, so they are skipped. Later messages are processed
+normally.
+
 ## Starting a Channel
 
 ```bash
@@ -54,6 +88,56 @@ buddy channels start --type telegram   # same Telegram start, explicit subcomman
 ```
 
 ## DM Pairing (Access Control)
+
+### Group mentions and persisted settings
+
+Telegram/Discord/Slack group senders must first pass the sender allowlist or prior
+pairing check. Unknown group senders on these channels are ignored, including when the allowlist is
+empty; a group message never initiates pairing. A mention cannot grant access.
+
+For an authenticated bot, group mention gating uses its actual identity:
+Telegram `@username` from `getMe`, Discord `<@id>` / `<@!id>` from READY, and Slack
+`<@id>` from `auth.test`. Generic aliases such as `@buddy` are not accepted unless
+they are the bot's identity or explicitly configured. The owner must mention the
+bot in these groups by default; private messages do not require a mention.
+
+A reply to one of the bot's own messages also addresses it: on Telegram (Telegram
+also delivers such replies to a bot in privacy mode), except the implicit link a
+forum topic adds to every post, and on Discord (a reply to the bot, or a message
+whose mention entities include the bot). This only lifts the mention requirement:
+the sender check, blocklist and rate limit still apply. Slack thread replies are
+not treated this way; mention the bot. The Slack adapter applies mention gating to
+private channels and group DMs (`is_group` / `is_mpim`), not to public channels,
+where only the sender check applies.
+
+For other channels, or when no native bot identity is available, mention gating
+is off by default rather than guessing an alias. Blocklists, group activation,
+rate limits and sender authentication remain independent of this choice.
+
+Persist the policy per channel in `.codebuddy/channels.json` and restart intake:
+
+```json
+{
+  "channels": [{
+    "type": "telegram",
+    "enabled": true,
+    "allowedUsers": ["101"],
+    "options": {
+      "groupSecurity": { "requireMention": false }
+    }
+  }]
+}
+```
+
+The token still comes from the configured credential source. To enable mention
+gating for a channel without a native bot identity, use
+`"groupSecurity": { "requireMention": true, "mentionPatterns": ["@salon-bot"] }`
+inside its `options`. Explicit patterns replace the derived patterns. These
+settings are loaded from disk by the normal channel factory, not only stored in
+the process's group singleton. Invalid option types are rejected. An explicit
+runtime per-group setting takes priority over the channel's mention defaults.
+
+### Pairing commands
 
 Prevents unauthorized users from consuming API credits:
 
@@ -205,3 +289,53 @@ Configure channels in `.codebuddy/settings.json`:
   }
 }
 ```
+
+### Widgets HTML Telegram (Bot API 10.4, opt-in)
+
+`CODEBUDDY_TELEGRAM_WIDGETS=true` active les cartes dans les conversations privées.
+Sans cette variable, les envois et abonnements aux updates restent inchangés.
+Une carte de run affiche étape, catégorie d’outil, durée, coût et statut final ;
+les changements sont regroupés, espacés d’au moins une seconde et sérialisés.
+La réponse finale de l’agent reste un message texte. Le suivi est également
+conservé dans le RunTracker accessible par `/runs`.
+
+Les confirmations shell/fichier et les aperçus diff-first peuvent employer une
+carte Approuver / Refuser / Voir le diff. La confirmation est liée à l’utilisateur,
+la conversation, le message et l’expiration ; la décision scoped-auth est consommée
+avant tout travail asynchrone. La décision shell/fichier conserve la portée du
+RemoteApprovalService. Voir le diff envoie le diff existant dans la conversation ;
+le bouton est masqué en absence de diff. Pour shell/fichier, « Voir l’opération »
+renvoie le nom de l’outil et le résumé de la demande au seul utilisateur autorisé,
+après masquage des secrets reconnus. Cette réponse privée ne rejoint jamais
+`chat_data`. Une description trop longue déclenche le parcours historique complet
+plutôt qu’une approbation sur un résumé tronqué. Les cartes expirées sont mises à
+jour à la prochaine requête de leur propriétaire ; un rejeu conserve la décision
+finale. Les traces terminales restent bornées par `maxApprovalRecords` et
+`approvalRetentionMs`, sans tâche de fond. Ni arguments, ni contenu des fichiers,
+ni chemins ne sont placés dans le HTML ou l’état des cartes.
+
+Le HTML est fixe ; seul `chat_data` change. Le bot vérifie les octets UTF‑8 et
+zlib niveau 9 avant envoi (32 768 / 4 096), les états/réponses (1 024) et les
+requêtes (64). L’accusé de réception précède une application potentiellement
+longue. Telegram impose cinq requêtes par cinq secondes et une réponse sous
+quinze secondes. La compression Node peut différer de quelques octets de la
+référence Python de Telegram : conserver une marge pour les gabarits personnalisés ;
+un rejet serveur emprunte le même repli. Les widgets ne sont pas transférables en production.
+
+Les gabarits et limites sont dans `src/config/data/telegram-widgets.json`.
+Une surcharge partielle stricte est lue dans `~/.codebuddy/telegram-widgets.json`,
+ou le fichier indiqué par `CODEBUDDY_TELEGRAM_WIDGETS_CONFIG`. Les valeurs hors
+plafonds Telegram et les clés inconnues sont refusées ; une configuration ou un
+envoi invalide déclenche le repli, avec un seul avertissement par canal.
+
+Telegram ne fournit pas au bot la capacité widget du client. Les anciens clients
+voient la légende et les boutons inline de la carte d’approbation, qui passent par
+la même garde ; la réponse finale du run reste lisible en texte. Les groupes
+restent sur le parcours historique. Un échec d’envoi d’approbation envoie un nouveau
+message au format historique ; un échec de suivi envoie son statut final en texte.
+
+Recette réelle réservée au pilote : arrêter d’abord l’autre poller de ce bot,
+fournir `TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID` dans l’environnement, puis
+lancer `scripts/essai-widgets-telegram.sh`. Ce script envoie deux cartes réelles,
+simule une décision sans exécuter de commande et n’affiche jamais le jeton.
+Tester un client récent et un ancien client ; relancer ensuite le poller habituel.

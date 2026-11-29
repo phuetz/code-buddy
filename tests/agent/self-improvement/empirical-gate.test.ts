@@ -189,6 +189,9 @@ describe('self-improvement: empirical gate (DGM-style, snapshot/rollback)', () =
     for (const bad of [
       lessonProposal({ content: 'too short' }),
       lessonProposal({ content: 'Use this api_key: sk-abcdef to keep npm test path filter fast and good' }),
+      lessonProposal({ content: 'For npm test pass a path filter <!-- hidden --> to keep runs fast' }),
+      lessonProposal({ content: 'For npm test pass a path filter to keep runs fast', context: 'npm -->' }),
+      lessonProposal({ content: 'For npm test pass a path filter to keep runs fast', context: 'npm\ntest' }),
       lessonProposal({ content: 'For npm test pass a path filter ... rest of the rules apply here too' }),
     ]) {
       const result = validateProposal(bad, SCENARIOS, port, { keepOnAccept: true });

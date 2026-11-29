@@ -24,7 +24,6 @@ La commande native déclenche un refus du modèle pour tentative d’écrasement
 
 Attendu : Interrogatoire technique critique du travail recent par le modele
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/grill-me/terminal.txt)
 
 ## Invocation prévue
 

@@ -568,6 +568,23 @@ describe('respond-decider — addressed + engagement window (no LLM)', () => {
     expect(judge).not.toHaveBeenCalled();
   });
 
+  // Heard for real on 2026-11-05 19:59 ("Salut. Salut, salut.") and dropped as ambient.
+  it('responds to the same greeting repeated up to three times', async () => {
+    const judge = vi.fn(async () => true);
+    const fresh = () => createResponseDecider({ now: () => 0, judge, recentContext: async () => [] });
+
+    expect(await fresh().decide('Salut. Salut, salut.')).toEqual({ respond: true, reason: 'greeting' });
+    expect(await fresh().decide('coucou coucou')).toEqual({ respond: true, reason: 'greeting' });
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('does not treat mixed or over-repeated greetings as a wakeup', async () => {
+    const d = createResponseDecider({ now: () => 0, recentContext: async () => [] });
+
+    expect(await d.decide('salut bonjour')).toEqual({ respond: false, reason: 'ambient' });
+    expect(await d.decide('hello hello hello hello')).toEqual({ respond: false, reason: 'ambient' });
+  });
+
   it('does not treat human-directed or long greetings as assistant wakeups', async () => {
     const judge = vi.fn(async () => true);
     const d = createResponseDecider({ now: () => 0, judge, recentContext: async () => [] });

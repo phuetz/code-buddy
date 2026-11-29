@@ -122,13 +122,7 @@
     },
     "2402.06627": {
       "title": "Feedback Loops Drive In-Context Reward Hacking",
-      "citedIn": [
-        "docs/archive/internal/self-improvement-research-2026.md:38",
-        "docs/archive/internal/self-improvement-research-2026.md:102",
-        "docs/archive/internal/self-improvement-research-2026.md:122",
-        "docs/archive/internal/self-improvement-research-2026.md:140",
-        "docs/reports/2026-09/AUDIT-DGM2.md:59"
-      ],
+      "citedIn": [],
       "verified": true,
       "year": null
     },
@@ -174,9 +168,7 @@
       "title": "Automated Design of Agentic Systems",
       "authors": "Shengran Hu, Cong Lu, Jeff Clune (UBC, Vector Institute)",
       "year": 2024,
-      "citedIn": [
-        "docs/reports/2026-09/AUDIT-DGM2.md:52"
-      ],
+      "citedIn": [],
       "verified": true
     },
     "2409.09584": {
@@ -204,11 +196,7 @@
       "title": "Gödel Agent: A Self-Referential Agent Framework for Recursively Self-Improvement",
       "authors": "Xunjian Yin, Xinyi Wang, Liangming Pan, Li Lin, Xiaojun Wan, William Yang Wang",
       "year": 2024,
-      "citedIn": [
-        "docs/archive/internal/self-improvement-research-2026.md:51",
-        "docs/archive/internal/self-improvement-research-2026.md:140",
-        "docs/reports/2026-09/AUDIT-DGM2.md:40"
-      ],
+      "citedIn": [],
       "verified": true
     },
     "2410.07408": {
@@ -240,13 +228,7 @@
     },
     "2503.01747": {
       "title": "CLT misuse in LLM evals (paraphrased in repo)",
-      "citedIn": [
-        "docs/archive/internal/self-improvement-research-2026.md:33",
-        "docs/archive/internal/self-improvement-research-2026.md:115",
-        "docs/archive/internal/self-improvement-research-2026.md:119",
-        "docs/archive/internal/self-improvement-research-2026.md:138",
-        "docs/reports/2026-09/AUDIT-DGM2.md:60"
-      ],
+      "citedIn": [],
       "verified": true,
       "year": null
     },
@@ -262,9 +244,7 @@
       "title": "A Self-Improving Coding Agent",
       "authors": "Maxime Robeyns, Martin Szummer, Laurence Aitchison",
       "year": 2025,
-      "citedIn": [
-        "docs/reports/2026-09/AUDIT-DGM2.md:46"
-      ],
+      "citedIn": [],
       "verified": true
     },
     "2504.19874": {
@@ -288,22 +268,12 @@
       "title": "Darwin Gödel Machine: Open-Ended Evolution of Self-Improving Agents",
       "authors": "Jenny Zhang, Shengran Hu, Cong Lu, Robert Lange, Jeff Clune (Sakana AI, UBC, Vector Institute)",
       "year": 2025,
-      "citedIn": [
-        "docs/FABLE5-CODEX-COORDINATION.md:522",
-        "docs/archive/internal/self-improvement-research-2026.md:22",
-        "docs/archive/internal/self-improvement-research-2026.md:114",
-        "docs/archive/internal/self-improvement-research-2026.md:117",
-        "docs/archive/internal/self-improvement-research-2026.md:122",
-        "docs/archive/internal/self-improvement-research-2026.md:138",
-        "docs/reports/2026-09/AUDIT-DGM2.md:20"
-      ],
+      "citedIn": [],
       "verified": true
     },
     "2506.09985": {
       "title": "V-JEPA 2 (informal name used in repo)",
       "citedIn": [
-        "docs/archive/internal/self-improvement-research-2026.md:84",
-        "docs/archive/internal/self-improvement-research-2026.md:139",
         "docs/research/ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:314"
       ],
       "verified": true,
@@ -311,11 +281,7 @@
     },
     "2506.12286": {
       "title": "SWE-bench Illusion",
-      "citedIn": [
-        "docs/archive/internal/self-improvement-research-2026.md:43",
-        "docs/archive/internal/self-improvement-research-2026.md:141",
-        "docs/reports/2026-09/AUDIT-DGM2.md:58"
-      ],
+      "citedIn": [],
       "verified": true,
       "year": null
     },
@@ -323,49 +289,31 @@
       "title": "AlphaEvolve: A coding agent for scientific and algorithmic discovery",
       "authors": "Google DeepMind",
       "year": 2025,
-      "citedIn": [
-        "docs/FABLE5-CODEX-COORDINATION.md:522",
-        "docs/reports/2026-09/AUDIT-DGM2.md:33"
-      ],
+      "citedIn": [],
       "verified": true
     },
     "2507.08794": {
       "title": "One Token to Fool LLM-as-a-Judge",
-      "citedIn": [
-        "docs/archive/internal/self-improvement-research-2026.md:37",
-        "docs/archive/internal/self-improvement-research-2026.md:102",
-        "docs/archive/internal/self-improvement-research-2026.md:122",
-        "docs/archive/internal/self-improvement-research-2026.md:140",
-        "docs/reports/2026-09/AUDIT-DGM2.md:59"
-      ],
+      "citedIn": [],
       "verified": true,
       "year": null
     },
     "2509.16941": {
       "title": "SWE-bench Pro",
-      "citedIn": [
-        "docs/FABLE5-CODEX-COORDINATION.md:522",
-        "docs/archive/internal/self-improvement-research-2026.md:43",
-        "docs/archive/internal/self-improvement-research-2026.md:141",
-        "docs/reports/2026-09/AUDIT-DGM2.md:58"
-      ],
+      "citedIn": [],
       "verified": true,
       "year": null
     },
     "2509.19349": {
       "title": "ShinkaEvolve: Towards Open-Ended And Sample-Efficient Program Evolution",
       "year": 2025,
-      "citedIn": [
-        "docs/reports/2026-09/AUDIT-DGM2.md:26"
-      ],
+      "citedIn": [],
       "verified": true,
       "authors": "Robert Tjarko Lange, Yuki Imajuku, Edoardo Cetin"
     },
     "2511.14972": {
       "title": "Harmful traits of AI companions",
-      "citedIn": [
-        "docs/audits/2026-07-16-lisa-personality-audit.md:82"
-      ],
+      "citedIn": [],
       "verified": true,
       "year": null
     },
@@ -383,12 +331,7 @@
       "title": "A Programming Paradigm for Spatiotemporal Composability",
       "authors": "Yifan Shi (Peking University, DeepSeek-AI), Wei Zhang (Peking University), Tianyi Cui (DeepSeek-AI)",
       "year": 2026,
-      "citedIn": [
-        "docs/audits/2026-09-06-deepseek-harness-etude.md:15",
-        "docs/audits/2026-09-06-deepseek-harness-etude.md:23",
-        "docs/audits/2026-09-06-deepseek-harness-etude.md:33",
-        "docs/audits/2026-09-06-deepseek-harness-etude.md:347"
-      ],
+      "citedIn": [],
       "verified": true
     }
   },
@@ -688,7 +631,7 @@
           "evidence": "src/agent/self-improvement/paired-gate.ts:8"
         }
       ],
-      "notes": "empirical-gate.ts:4 dit « Inspired by the Darwin Gödel Machine » sans l'identifiant (cité en docs/reports/2026-09/AUDIT-DGM2.md:20) ; paired-gate.ts:8 renvoie à la doc archivée docs/archive/internal/self-improvement-research-2026.md:33 qui cite 2503.01747. Opt-in non marqué 💤."
+      "notes": "empirical-gate.ts:4 dit « Inspired by the Darwin Gödel Machine » sans l'identifiant. paired-gate.ts:8 renvoie à une note de recherche qui n'est pas dans l'arbre public (arXiv 2503.01747). Opt-in non marqué 💤."
     },
     {
       "id": "oubli-ebbinghaus",
@@ -1022,14 +965,9 @@
           "arxiv": "2505.22954",
           "link": "implements",
           "evidence": "src/agent/self-improvement/empirical-gate.ts:4"
-        },
-        {
-          "arxiv": "2503.01747",
-          "link": "implements",
-          "evidence": "docs/reports/2026-09/AUDIT-DGM2.md:80"
         }
       ],
-      "notes": "Le code nomme DGM sans numéro arXiv (numéro dans docs/reports/2026-09/AUDIT-DGM2.md:20) ; paired-gate.ts:9 renvoie à docs/self-improvement-research-2026.md, absent du dépôt."
+      "notes": "Le code nomme DGM sans numéro arXiv. paired-gate.ts:9 renvoie à docs/self-improvement-research-2026.md, absent du dépôt."
     },
     {
       "id": "si-outils",
@@ -1107,7 +1045,7 @@
           "evidence": "src/agent/self-improvement/strategy-gate.ts:8"
         }
       ],
-      "notes": "La génération par l'engine suppose aussi CODEBUDDY_SELF_IMPROVE ; le lien 2503.01747 passe par pairedBayesianDecision (paired-gate), que l'audit DGM2:60 rattache à cet article. Surface proposée par l'audit (Proposition 4, docs/reports/2026-09/AUDIT-DGM2.md:151)."
+      "notes": "La génération par l'engine suppose aussi CODEBUDDY_SELF_IMPROVE ; le lien 2503.01747 passe par pairedBayesianDecision (paired-gate). L'audit interne qui proposait cette surface n'est pas dans l'arbre public."
     },
     {
       "id": "perception-systeme-nerveux",

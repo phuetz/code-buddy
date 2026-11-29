@@ -109,6 +109,7 @@ export class RucheJournal {
     private readonly identity: RucheIdentity,
     private readonly trust: ReadonlyMap<string, RucheTrust>,
     private readonly now: () => number = Date.now,
+    private readonly assertEnabled: () => void = assertRucheEnabled,
   ) {
     if (identity.id !== publicKeyId(identity.publicKey)) throw new Error('RUCHE_IDENTITY_MISMATCH');
     if (trust.get(identity.id)?.publicKey !== identity.publicKey) throw new Error('RUCHE_UNTRUSTED_SELF');
@@ -128,7 +129,7 @@ export class RucheJournal {
   }
 
   append(type: RucheEventType, payload: Record<string, unknown>): RucheEvent {
-    assertRucheEnabled();
+    this.assertEnabled();
     const head = this.head(this.identity.id);
     const unsigned: UnsignedEvent = {
       v: 1, agentId: this.identity.id, seq: (head?.seq ?? 0) + 1,
@@ -143,7 +144,7 @@ export class RucheJournal {
   }
 
   ingest(raw: unknown): RucheEvent {
-    assertRucheEnabled();
+    this.assertEnabled();
     if (!isRecord(raw) || !exactKeys(raw, ['v', 'agentId', 'seq', 'prevHash', 'at', 'type', 'payload', 'hash', 'signature'])) {
       throw new Error('RUCHE_INVALID_EVENT');
     }

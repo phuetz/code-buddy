@@ -62,6 +62,51 @@ describe('PeerToolBridge', () => {
     await fs.rm(tempWorkspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
+  it.each([false, true])('caviarde le résultat et les morceaux, flux=%s, avant découpage', async (stream) => {
+    vi.stubEnv('CODEBUDDY_SECRET_BOUNDARY', 'true');
+    const secret = 'qa_runtime_boundary_' + 'x'.repeat(30);
+    vi.stubEnv('GROK_API_KEY', secret);
+    try {
+      // Cross the read stream boundary (16KB) with the synthetic credential.
+      const text = 'a'.repeat(16374) + secret + ' ordinary';
+      await fs.writeFile(path.join(tempWorkspace, 'ordinary.txt'), text);
+      const chunks: string[] = [];
+      const res = await dispatchPeerRequest({ id: 'qa-boundary', method: stream ? 'peer.tool.invoke.stream' : 'peer.tool.invoke', params: { tool: 'view_file', args: { file_path: 'ordinary.txt' } } }, { ...defaultCtx, emitChunk: (chunk) => { chunks.push(String(chunk)); } });
+      expect(res.ok).toBe(true);
+      expect((res.payload as InvokePayload).output).not.toContain(secret);
+      expect((res.payload as InvokePayload).output).toContain('[REDACTED:runtime]');
+      if (stream) {
+        expect(chunks.join('')).not.toContain(secret);
+        expect(chunks.join('')).toContain('[REDACTED:runtime]');
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('redacts a value crossing the file truncation limit before cutting output', async () => {
+    vi.stubEnv('CODEBUDDY_SECRET_BOUNDARY', 'true');
+    const secret = 'qa_truncated_secret_' + 'y'.repeat(30);
+    vi.stubEnv('GROK_API_KEY', secret);
+    try {
+      await fs.writeFile(path.join(tempWorkspace, 'ordinary.txt'), 'a'.repeat(256 * 1024 - 10) + secret);
+      const res = await dispatchPeerRequest({ id: 'qa-truncated', method: 'peer.tool.invoke', params: { tool: 'view_file', args: { file_path: 'ordinary.txt' } } }, defaultCtx);
+      expect(res.ok).toBe(true);
+      expect((res.payload as InvokePayload).truncated).toBe(true);
+      expect((res.payload as InvokePayload).output.includes('qa_truncat')).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('allows ordinary code paths with the real policy but still refuses credential files', async () => {
+    vi.mocked(PolicyEngine.getInstance().evaluate).mockRestore();
+    await fs.mkdir(path.join(tempWorkspace, 'src/security'), { recursive: true });
+    await fs.writeFile(path.join(tempWorkspace, 'src/security/secret-files.ts'), 'ordinary source');
+    await fs.writeFile(path.join(tempWorkspace, 'secrets.json'), '{}');
+    const invoke = (file_path: string) => dispatchPeerRequest({ id: 'qa-policy', method: 'peer.tool.invoke', params: { tool: 'view_file', args: { file_path } } }, defaultCtx);
+    expect((await invoke('src/security/secret-files.ts')).ok).toBe(true);
+    const refused = await invoke('secrets.json');
+    expect(refused.ok).toBe(false);
+    expect(refused.error?.message).toContain('SECRET_FILE_REFUSED');
+  });
+
   it('fails closed when workspace root is not configured', async () => {
     delete process.env.CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT;
     await fs.writeFile(path.join(tempWorkspace, 'test.txt'), 'hello');
@@ -159,7 +204,7 @@ describe('PeerToolBridge', () => {
   });
 
   describe('scope validation', () => {
-    it('allows invocation if scopes is undefined (defaults to *)', async () => {
+    it('rejects invocation if scopes is undefined (fail closed)', async () => {
       await fs.writeFile(path.join(tempWorkspace, 'test.txt'), 'hello');
       const ctxWithUndefinedScopes: PeerMethodContext = {
         connectionId: defaultCtx.connectionId,
@@ -177,8 +222,8 @@ describe('PeerToolBridge', () => {
       };
 
       const res = await dispatchPeerRequest(frame, ctxWithUndefinedScopes);
-      expect(res.ok).toBe(true);
-      expect((res.payload as InvokePayload).output).toBe('hello');
+      expect(res.ok).toBe(false);
+      expect(res.error?.message).toContain('PEER_SCOPE_DENIED');
     });
 
     it('rejects invocation if scopes is empty list []', async () => {

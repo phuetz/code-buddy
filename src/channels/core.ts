@@ -5,8 +5,12 @@
  * Provides unified interface for Telegram, Discord, Slack, and more.
  */
 
+import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled, rememberRuntimeSecret } from '../security/runtime-secrets.js';
+import { ChannelOfflineDelivery } from './offline-delivery.js';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
+import { getGroupSecurity, type GroupMentionPolicy } from './group-security.js';
 import { getSessionIsolator, resetSessionIsolator, SessionIsolator } from './session-isolation.js';
 export { resetSessionIsolator, SessionIsolator };
 import { getIdentityLinker, resetIdentityLinker, IdentityLinker, type CanonicalIdentity, type ChannelIdentity } from './identity-links.js';
@@ -182,6 +186,8 @@ export interface InboundMessage {
  * Outgoing message
  */
 export interface OutboundMessage {
+  /** Transient preview/notice: never retain for offline delivery. */
+  ephemeral?: boolean;
   /** Target channel */
   channelId: string;
   /** Message content */
@@ -291,7 +297,7 @@ export interface ChannelConfig {
   autoReply?: boolean;
   /** Rate limit (messages per minute) */
   rateLimit?: number;
-  /** Custom options */
+  /** Custom options, including groupSecurity: { requireMention?, mentionPatterns? }. */
   options?: Record<string, unknown>;
 }
 
@@ -426,18 +432,26 @@ export function isOnStaticAllowlist(
   return false;
 }
 
-export type InboundSenderAccess = 'allow' | 'pair' | 'refuse';
+export type InboundSenderAccess = 'allow' | 'pair' | 'refuse' | 'ignore';
 
 /**
- * Static allowlist members skip pairing. Anyone else must pair when pairing
- * is on; when pairing is off they are refused (fail-closed).
+ * Group access uses the stable sender id (first identity), never a username.
+ * Unknown group senders are ignored, including with an empty allowlist.
+ * Pairing requests can only originate in direct messages.
  */
 export function resolveInboundSenderAccess(options: {
   allowedUsers?: string[];
+  /** Stable sender id first, followed by optional usernames for DMs. */
   identities: Array<string | null | undefined>;
   pairingRequired: boolean;
   pairingApproved?: boolean;
+  /** `false` for a group/guild/channel message; omitted when unknown. */
+  isDirect?: boolean;
 }): InboundSenderAccess {
+  if (options.isDirect === false) {
+    if (isOnStaticAllowlist(options.allowedUsers, [options.identities[0]])) return 'allow';
+    return !options.allowedUsers?.length && options.pairingApproved ? 'allow' : 'ignore';
+  }
   if (isOnStaticAllowlist(options.allowedUsers, options.identities)) return 'allow';
   if (options.pairingRequired) return options.pairingApproved ? 'allow' : 'pair';
   return 'refuse';
@@ -447,6 +461,27 @@ export function resolveInboundSenderAccess(options: {
 // Base Channel Class
 // ============================================================================
 
+function parseGroupMentionPolicy(value: unknown): GroupMentionPolicy {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Channel options.groupSecurity must be an object');
+  }
+  const policy = value as Record<string, unknown>;
+  if (policy.requireMention !== undefined && typeof policy.requireMention !== 'boolean') {
+    throw new Error('Channel options.groupSecurity.requireMention must be a boolean');
+  }
+  if (policy.mentionPatterns !== undefined && (
+    !Array.isArray(policy.mentionPatterns)
+    || !policy.mentionPatterns.every((pattern: unknown) => typeof pattern === 'string' && pattern.trim().length > 0)
+  )) {
+    throw new Error('Channel options.groupSecurity.mentionPatterns must be an array of nonempty strings');
+  }
+  return {
+    requireMention: policy.requireMention as boolean | undefined,
+    mentionPatterns: (policy.mentionPatterns as string[] | undefined)?.map(pattern => pattern.trim()),
+  };
+}
+
 /**
  * Abstract base class for channel implementations
  */
@@ -454,11 +489,19 @@ export abstract class BaseChannel extends EventEmitter {
   readonly type: ChannelType;
   protected config: ChannelConfig;
   protected status: ChannelStatus;
+  private inboundDecisions = new WeakMap<InboundMessage, boolean>();
+  private readonly groupMentionPolicy: GroupMentionPolicy;
 
   constructor(type: ChannelType, config: ChannelConfig) {
     super();
     this.type = type;
     this.config = config;
+    this.groupMentionPolicy = parseGroupMentionPolicy(config.options?.groupSecurity);
+    if (isSecretBoundaryEnabled()) {
+      for (const [name, value] of Object.entries(config)) {
+        if (typeof value === 'string' && /token|secret|password|apiKey/i.test(name)) rememberRuntimeSecret(value);
+      }
+    }
     this.status = {
       type,
       connected: false,
@@ -494,6 +537,47 @@ export abstract class BaseChannel extends EventEmitter {
    */
   getAllowedUsers(): string[] {
     return this.config.allowedUsers ? [...this.config.allowedUsers] : [];
+  }
+
+  /** Use identities learned by getMe, Discord READY or Slack auth.test. */
+  private getNativeMentionPatterns(): string[] {
+    const info = this.status.info;
+    if (this.type === 'telegram' && typeof info?.botUsername === 'string' && info.botUsername) {
+      return [`@${info.botUsername}`];
+    }
+    if (this.type === 'discord' && typeof info?.botId === 'string' && info.botId) {
+      return [`<@${info.botId}>`, `<@!${info.botId}>`];
+    }
+    if (this.type === 'slack' && typeof info?.botId === 'string' && info.botId) {
+      return [`<@${info.botId}>`];
+    }
+    return [];
+  }
+
+  /**
+   * Platform signal that a group message is addressed to this bot without a
+   * text mention (e.g. a reply to one of the bot's own messages). It only
+   * relaxes the mention requirement: the sender filter has already run, and
+   * the blocklist and rate limit still apply.
+   */
+  protected isNativelyAddressed(_message: InboundMessage): boolean {
+    return false;
+  }
+
+  /** Gate one inbound message once, including its paired message/command events. */
+  acceptsInboundMessage(message: InboundMessage): boolean {
+    const cached = this.inboundDecisions.get(message);
+    if (cached !== undefined) return cached;
+    const patterns = this.groupMentionPolicy.mentionPatterns ?? this.getNativeMentionPatterns();
+    // Without a known native identity, don't silently require guessed aliases.
+    // A persisted per-channel policy can still opt in with explicit patterns.
+    const requireMention = this.groupMentionPolicy.requireMention ?? patterns.length > 0;
+    const result = getGroupSecurity().shouldProcess(message, {
+      mentionPatterns: patterns,
+      requireMention: requireMention && !this.isNativelyAddressed(message),
+    });
+    this.inboundDecisions.set(message, result.allowed);
+    return result.allowed;
   }
 
   /**
@@ -649,27 +733,53 @@ export class MockChannel extends BaseChannel {
  * Manages multiple channels
  */
 export class ChannelManager extends EventEmitter {
+  private connectingAll = false;
+  private offlineDelivery = new Map<ChannelType, ChannelOfflineDelivery>();
   private channels: Map<ChannelType, BaseChannel> = new Map();
+  private boundaryChannels = new WeakSet<BaseChannel>();
   private messageHandlers: Array<(message: InboundMessage, channel: BaseChannel) => Promise<void>> = [];
 
   /**
    * Register a channel
    */
   registerChannel(channel: BaseChannel): void {
+    if (this.channels.has(channel.type)) this.unregisterChannel(channel.type);
+    if (isSecretBoundaryEnabled() && !this.boundaryChannels.has(channel)) {
+      const send = channel.send.bind(channel);
+      channel.send = async message => {
+        const safe = secretBoundary(message); // outside catch: failure blocks transport
+        if (isSecretBoundaryEnabled() && (safe.channelId !== message.channelId || safe.threadId !== message.threadId || safe.replyTo !== message.replyTo)) {
+          throw new Error('Secret boundary refused sensitive message routing');
+        }
+        try {
+          return secretBoundary(await send(safe));
+        } catch (error) {
+          if (!isSecretBoundaryEnabled()) throw error;
+          throw new Error(boundaryDiagnostic(error));
+        }
+      };
+      this.boundaryChannels.add(channel);
+    }
     this.channels.set(channel.type, channel);
+    if (process.env.CODEBUDDY_CHANNEL_OFFLINE_QUEUE === 'true') {
+      this.offlineDelivery.set(channel.type, new ChannelOfflineDelivery(channel));
+    }
 
     // Forward events
     channel.on('message', (message: InboundMessage) => {
+      if (!channel.acceptsInboundMessage(message)) return;
       this.emit('message', message, channel);
       this.handleMessage(message, channel);
     });
 
     channel.on('command', (message: InboundMessage) => {
+      if (!channel.acceptsInboundMessage(message)) return;
       this.emit('command', message, channel);
     });
 
     channel.on('connected', (type: ChannelType) => {
       this.emit('channel-connected', type);
+      if (!this.connectingAll) void this.offlineDelivery.get(type)?.flush();
     });
 
     channel.on('disconnected', (type: ChannelType, error?: Error) => {
@@ -687,6 +797,8 @@ export class ChannelManager extends EventEmitter {
   unregisterChannel(type: ChannelType): void {
     const channel = this.channels.get(type);
     if (channel) {
+      this.offlineDelivery.get(type)?.dispose();
+      this.offlineDelivery.delete(type);
       channel.removeAllListeners();
       this.channels.delete(type);
     }
@@ -710,8 +822,13 @@ export class ChannelManager extends EventEmitter {
    * Connect all channels
    */
   async connectAll(): Promise<void> {
-    const promises = Array.from(this.channels.values()).map(c => c.connect());
-    await Promise.all(promises);
+    this.connectingAll = true;
+    try {
+      await Promise.all(Array.from(this.channels.values(), (channel) => channel.connect()));
+    } finally {
+      this.connectingAll = false;
+    }
+    await Promise.all(Array.from(this.offlineDelivery.values(), (delivery) => delivery.flush()));
   }
 
   /**
@@ -967,16 +1084,24 @@ export { DMPairingManager, getDMPairing, resetDMPairing, UNPAIRED_SENDER_REPLY }
 export type { PairingStatus };
 
 /**
- * Check if a DM sender is approved via the pairing system.
- *
- * When DM pairing is disabled (the default), this always returns
- * `{ approved: true }` so callers can skip gating logic.
+ * Check sender approval. Groups never create a pairing request: they require
+ * a stable sender id on the adapter's static allowlist or a prior DM pairing,
+ * even when DM pairing is disabled. Private messages retain their policy.
  *
  * @param message - The inbound message to check
  * @returns PairingStatus indicating approval state and pairing code if needed
  */
-export async function checkDMPairing(message: InboundMessage): Promise<PairingStatus> {
+export async function checkDMPairing(message: InboundMessage, allowedUsers?: readonly string[]): Promise<PairingStatus> {
   const pairing = getDMPairing();
+
+  if (message.channel.isGroup || message.channel.isDM === false) {
+    const senderId = message.sender.id;
+    const channelType = message.channel.type;
+    const approved = Boolean(senderId) && !pairing.isBlocked(`${channelType}:${senderId}`) && (
+      isOnStaticAllowlist(allowedUsers, [senderId]) || pairing.isApproved(channelType, senderId)
+    );
+    return { approved, ...(!approved ? { silent: true } : {}), senderId, channelType };
+  }
 
   // If pairing is not enabled, always approve
   if (!pairing.requiresPairing(message.channel.type)) {
@@ -987,13 +1112,15 @@ export async function checkDMPairing(message: InboundMessage): Promise<PairingSt
     };
   }
 
-  // Only gate DM messages, not group messages
+  // Group, guild or channel message: pairing is still the access control, so
+  // only an already paired sender gets through (audit 2026-10-21, finding 8).
+  // Anyone else is ignored silently — no pairing code in a shared chat, no
+  // reply for each message of each stranger.
   if (!message.channel.isDM) {
-    return {
-      approved: true,
-      senderId: message.sender.id,
-      channelType: message.channel.type,
-    };
+    const approved = await pairing.isSenderApproved(message.channel.type, message.sender.id);
+    return approved
+      ? { approved: true, senderId: message.sender.id, channelType: message.channel.type }
+      : { approved: false, silent: true, senderId: message.sender.id, channelType: message.channel.type };
   }
 
   return pairing.checkSender(message);

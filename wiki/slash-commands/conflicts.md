@@ -24,7 +24,6 @@ Le gestionnaire annonce Git absent ou dossier hors dépôt. La fixture est pourt
 
 Attendu : Detection et rapport des conflits de fusion git
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/conflicts/terminal.txt)
 
 ## Invocation prévue
 

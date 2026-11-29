@@ -14,6 +14,7 @@ import * as path from 'path';
 import { homedir } from 'os';
 import { watch, type FSWatcher } from 'fs';
 import { logger } from '../utils/logger.js';
+import { projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
 import { writeFileAtomic } from '../utils/atomic-write.js';
 
 // ============================================================================
@@ -219,7 +220,10 @@ export class IdentityManager extends EventEmitter {
   ): Promise<IdentityFile | null> {
     // Project-level (overrides global)
     const projectPath = path.join(cwd, this.config.projectDir, fileName);
-    const projectFile = await this.readIdentityFile(projectPath, fileName, 'project');
+    // A project identity file can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+    const projectFile = projectInstructionFileAllowed(projectPath, cwd)
+      ? await this.readIdentityFile(projectPath, fileName, 'project')
+      : null;
     if (projectFile) {
       return projectFile;
     }

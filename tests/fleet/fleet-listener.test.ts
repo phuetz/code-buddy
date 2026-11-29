@@ -1,3 +1,4 @@
+import { peerCallContext } from '../../src/fleet/peer-call-context.js';
 /**
  * Phase (d).5 V0.4.1 — FleetListener client tests with mocked ws.
  *
@@ -1191,6 +1192,24 @@ describe('FleetListener — Phase (d).5 V0.4.1', () => {
         if (orig === undefined) delete process.env.CODEBUDDY_PEER_ROLE;
         else process.env.CODEBUDDY_PEER_ROLE = orig;
       }
+    });
+
+    it.each([false, true])('derives outgoing depth from server context (stream=%s)', async streaming => {
+      const { l, fake } = await authedListener();
+      await peerCallContext.run({ traceId: 'trusted-chain', depth: 2 }, async () => {
+        const call = () => streaming
+          ? l.requestStream('peer.ping', {}, () => {}, { timeoutMs: 100 })
+          : l.request('peer.ping', {}, { timeoutMs: 100 });
+        void call().catch(() => {});
+        const frame = fake.sentMessages.map(m => JSON.parse(m)).find(m => m.type === 'peer:request');
+        expect(frame.payload.depth).toBe(3);
+        expect(frame.payload.traceId).toBe('trusted-chain');
+        const reset = streaming
+          ? l.requestStream('peer.ping', {}, () => {}, { depth: 0, timeoutMs: 100 })
+          : l.request('peer.ping', {}, { depth: 0, timeoutMs: 100 });
+        await expect(reset).rejects.toThrow('INVALID_DEPTH');
+      });
+      await l.disconnect();
     });
 
     it('Phase (d).14 — propagates traceId + depth in the wire frame when caller passes them', async () => {

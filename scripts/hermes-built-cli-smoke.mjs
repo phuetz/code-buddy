@@ -4,7 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tscBin = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+// The native TypeScript 7 compiler; `typescript` itself is the TypeScript 6 API package.
+const tscBin = path.join(repoRoot, 'node_modules', 'typescript7', 'bin', 'tsc');
 
 function run(label, command, args, timeoutMs) {
   const result = spawnSync(command, args, {
@@ -72,7 +73,7 @@ console.log(
     {
       ok: true,
       checked: [
-        'node node_modules/typescript/bin/tsc',
+        'node node_modules/typescript7/bin/tsc',
         'node dist/index.js hermes tools --json',
         'node dist/index.js hermes doctor safe --json',
       ],

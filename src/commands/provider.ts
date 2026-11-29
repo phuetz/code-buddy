@@ -20,6 +20,7 @@ import {
 } from '../providers/provider-catalog.js';
 import { buildModelInventory } from '../fleet/model-inventory.js';
 import { fetchOllamaStatus } from './ollama.js';
+import { modelProviderEndpoint } from '../config/model-role-resolver.js';
 
 interface ProviderInfo {
   name: string;
@@ -37,6 +38,7 @@ interface ProviderInfo {
 const PROVIDER_COMMAND_KEYS: Record<RuntimeProviderId, string> = {
   chatgpt: 'chatgpt',
   'agy-cli': 'agy-cli',
+  'claude-cli': 'claude-cli',
   ollama: 'ollama',
   lemonade: 'lemonade',
   'ollama-cloud': 'ollama-cloud',
@@ -323,7 +325,9 @@ export function createProviderCommand(): Command {
       console.log(`Model: ${model || info?.defaultModel || 'default'}`);
 
       const configured = getConfiguredProviders();
-      if (!configured.includes(key)) {
+      if (key === 'claude-cli') {
+        console.log('Claude Code CLI login is checked on first request; run `claude auth login` if needed.');
+      } else if (!configured.includes(key)) {
         console.log(`\n⚠️  Warning: ${info?.envVar || 'API key'} not set`);
       }
     });
@@ -344,7 +348,9 @@ export function createProviderCommand(): Command {
       }
 
       const configured = getConfiguredProviders();
-      if (!configured.includes(key)) {
+      if (key === 'claude-cli') {
+        console.log('Claude Code CLI login is checked on first request; run `claude auth login` if needed.');
+      } else if (!configured.includes(key)) {
         console.warn(`⚠️  Warning: ${PROVIDERS[key].envVar} not set`);
         console.warn(`   Provider will fail without API key`);
       }
@@ -376,10 +382,13 @@ export function createProviderCommand(): Command {
 
       const info = PROVIDERS[key];
       const currentModel = getCurrentModel();
-      const inventoryProvider = key === 'lmstudio' ? 'lm-studio' : key;
+      const inventoryProvider = key === 'lmstudio' ? 'lm-studio' : info.providerId;
+      const baseURL = modelProviderEndpoint(info.providerId);
       const inventory = key === 'ollama' || key === 'lmstudio'
         ? await buildModelInventory({ includeTailnetPeers: key === 'ollama' })
-        : null;
+        : baseURL ? await buildModelInventory({ discoveryTarget: {
+          provider: info.providerId, baseURL, apiKey: firstEnvValue(info.apiKeyEnvVars),
+        } }).catch(() => null) : null;
       const discoveredModels = inventory?.entries.filter((entry) => entry.provider === inventoryProvider) ?? [];
       const models = discoveredModels.length > 0
         ? discoveredModels.map((entry) => ({

@@ -13,6 +13,7 @@
  */
 
 import { logger } from '../../utils/logger.js';
+import { loadProviderModelData } from '../../config/provider-model-data.js';
 import type { PluginProvider, DiscoveredModel, ProviderOnboardingHooks } from '../types.js';
 
 export const GROQ_PROVIDER_ID = 'bundled-groq';
@@ -20,17 +21,10 @@ export const GROQ_PROVIDER_ID = 'bundled-groq';
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 
 /**
- * Known Groq models with context window sizes.
+ * Known Groq models with context window sizes (from validated provider-models.json).
  */
-const KNOWN_MODELS: Record<string, { name: string; contextWindow: number }> = {
-  'qwen/qwen3.8-27b': { name: 'Qwen 3.8 27B', contextWindow: 131072 },
-  'openai/gpt-oss-120b': { name: 'GPT OSS 120B', contextWindow: 131072 },
-  'openai/gpt-oss-20b': { name: 'GPT OSS 20B', contextWindow: 131072 },
-  'qwen/qwen3.6-27b': { name: 'Qwen 3.6 27B', contextWindow: 131072 },
-  'groq/compound': { name: 'Compound', contextWindow: 128000 },
-  'groq/compound-mini': { name: 'Compound Mini', contextWindow: 128000 },
-  'whisper-large-v3': { name: 'Whisper Large v3', contextWindow: 8192 },
-};
+const groqCatalog = loadProviderModelData().groq;
+const KNOWN_MODELS: Record<string, { name: string; contextWindow: number }> = groqCatalog.knownModels;
 
 const DEFAULT_CONTEXT_WINDOW = 8192;
 
@@ -93,8 +87,7 @@ function buildOnboardingHooks(apiKey: string): ProviderOnboardingHooks {
     },
 
     async 'wizard.modelPicker'(models: DiscoveredModel[]) {
-      // Default: prefer qwen/qwen3.8-27b if available
-      const preferred = models.find(m => m.id === 'qwen/qwen3.8-27b');
+      const preferred = models.find(m => m.id === groqCatalog.defaultModel);
       return preferred?.id ?? models[0]?.id ?? '';
     },
 
@@ -139,7 +132,7 @@ export function createGroqProvider(): PluginProvider | null {
           'Authorization': `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
-          model: 'qwen/qwen3.8-27b',
+          model: groqCatalog.defaultModel,
           messages,
           max_tokens: 4096,
           stream: false,

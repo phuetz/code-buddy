@@ -32,7 +32,7 @@ const executor: TaskExecutor = async task => {
   task.messages.push({ role: 'agent', parts: [{ type: 'text', text: await fs.readFile(path.join(work, 'oracle.txt'), 'utf8') }] });
   return task;
 };
-beforeEach(async () => { calls = 0; work = await fs.mkdtemp(path.join(os.tmpdir(), 'a2a-interop-')); await fs.writeFile(path.join(work, 'oracle.txt'), 'HELIOS-42 native file oracle'); vi.stubEnv('A2A_TEST_A', tokenA); vi.stubEnv('A2A_TEST_B', tokenB); });
+beforeEach(async () => { calls = 0; work = await fs.mkdtemp(path.join(os.tmpdir(), 'a2a-interop-')); await fs.writeFile(path.join(work, 'oracle.txt'), 'ORACLE-42 native file oracle'); vi.stubEnv('A2A_TEST_A', tokenA); vi.stubEnv('A2A_TEST_B', tokenB); });
 afterEach(async () => { if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } vi.unstubAllEnvs(); unwirePeerToolBridge(); await fs.rm(work, { recursive: true, force: true }); });
 
 describe('A2A JSON-RPC over real HTTP', () => {
@@ -43,7 +43,7 @@ describe('A2A JSON-RPC over real HTTP', () => {
     expect(card.capabilities.streaming).toBe(false);
     const response = await send(request());
     expect(response.json.result.task.status.state).toBe('TASK_STATE_COMPLETED');
-    expect(response.json.result.task.artifacts[0].parts[0].text).toContain('HELIOS-42'); expect(calls).toBe(1);
+    expect(response.json.result.task.artifacts[0].parts[0].text).toContain('ORACLE-42'); expect(calls).toBe(1);
     const get = { jsonrpc: '2.0', id: 2, method: 'GetTask', params: { id: response.json.result.task.id } };
     expect((await send(get)).json.result.id).toBe(response.json.result.task.id);
     expect((await send(get, tokenB)).json.error.code).toBe(-32001);
@@ -146,17 +146,17 @@ describe('A2A JSON-RPC over real HTTP', () => {
     const modelServer = http.createServer(modelApp); await new Promise<void>(resolve => modelServer.listen(0, '127.0.0.1', resolve));
     const address = modelServer.address(); if (!address || typeof address === 'string') throw new Error('missing address');
     vi.stubEnv('GROK_API_KEY', 'fixture-api-key-not-real'); vi.stubEnv('GROK_BASE_URL', `http://127.0.0.1:${address.port}/v1`); vi.stubEnv('GROK_MODEL', 'fixture-model');
-    await fs.mkdir(path.join(work, 'inside')); await fs.writeFile(path.join(work, 'inside', 'oracle.txt'), 'HELIOS-42 native file oracle');
+    await fs.mkdir(path.join(work, 'inside')); await fs.writeFile(path.join(work, 'inside', 'oracle.txt'), 'ORACLE-42 native file oracle');
     vi.stubEnv('CODEBUDDY_PROVIDER_FALLBACK', 'false'); vi.stubEnv('CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT', path.join(work, 'inside')); vi.stubEnv('CODEBUDDY_PEER_TOOL_ALLOWLIST', 'view_file,list_directory,search');
     wirePeerToolBridge();
     try {
       await start(); const result = await send(request());
       expect(result.json.result.task.status.state).toBe('TASK_STATE_COMPLETED');
-      expect(result.json.result.task.artifacts[0].parts[0].text).toContain('HELIOS-42 native file oracle');
+      expect(result.json.result.task.artifacts[0].parts[0].text).toContain('ORACLE-42 native file oracle');
       expect(modelCalls).toBe(2);
       const denied = await send(request('outside', 'outside-1'));
       expect(denied.json.result.task.artifacts[0].parts[0].text).toContain('PATH_OUTSIDE_PEER_WORKSPACE');
-      expect(denied.json.result.task.artifacts[0].parts[0].text).not.toContain('HELIOS-42');
+      expect(denied.json.result.task.artifacts[0].parts[0].text).not.toContain('ORACLE-42');
     } finally { modelServer.closeAllConnections(); await new Promise<void>(resolve => modelServer.close(() => resolve())); }
   }, 15000);
 });

@@ -1,6 +1,6 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { type WebSocketServer } from 'ws';
 import { logger } from '../../src/utils/logger.js';
 
@@ -14,6 +14,11 @@ import {
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 
 const SECRET = 'mobile-confirm-test-secret-32b-minimum';
+const PWA_SCOPES = ['chat', 'tools', 'approvals'] as const;
+
+beforeAll(async () => {
+  await import('../../src/channels/index.js');
+});
 const previousPwaFlag = process.env.CODEBUDDY_MOBILE_PWA;
 
 function enableMobilePwa(): void {
@@ -98,7 +103,7 @@ describe('Mobile WS confirmations', () => {
 
   async function authedClient(): Promise<{ ws: WebSocket; events: Frame[] }> {
     const { ws, events } = await connect(`${wsBase}/ws`);
-    const token = createUserToken('mobile-user', ['chat', 'tools'], SECRET);
+    const token = createUserToken('mobile-user', [...PWA_SCOPES], SECRET);
     ws.send(JSON.stringify({ type: 'authenticate', payload: { token, approvalCapable: true } }));
     await waitUntil(() => events.some((event) => event.type === 'authenticated'));
     return { ws, events };
@@ -123,7 +128,7 @@ describe('Mobile WS confirmations', () => {
       type: 'confirmation_response',
       payload: { id, approved: true },
     }));
-    await expect(pending).resolves.toEqual({ confirmed: true });
+    await expect(pending).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
     ws.close();
   });
 
@@ -133,10 +138,9 @@ describe('Mobile WS confirmations', () => {
       { operation: 'bash', filename: 'ls', toolName: 'bash', forcePrompt: true, riskLevel: 'high' },
       'bash',
     );
-    await expect(pending).resolves.toEqual({
+    await expect(pending).resolves.toMatchObject({
       confirmed: false,
-      feedback: 'Confirmation timed out',
-    });
+      feedback: 'Confirmation timed out', actionDecision: { outcome: 'deny', scope: expect.any(String) } });
     ws.close();
   });
 
@@ -149,7 +153,7 @@ describe('Mobile WS confirmations', () => {
     await waitUntil(() => events.some((event) => event.type === 'confirmation_required'));
     const id = events.find((event) => event.type === 'confirmation_required')?.payload?.id;
     ws.send(JSON.stringify({ type: 'confirmation_response', payload: { id, approved: false } }));
-    await expect(pending).resolves.toEqual({ confirmed: false });
+    await expect(pending).resolves.toMatchObject({ confirmed: false, actionDecision: { outcome: 'deny', scope: expect.any(String) } });
     ws.send(JSON.stringify({ type: 'confirmation_response', payload: { id, approved: true } }));
     await waitUntil(() => events.some((event) => event.error?.code === 'ALREADY_ANSWERED'
       || event.error?.code === 'UNKNOWN_CONFIRMATION'));
@@ -243,7 +247,7 @@ describe('A-1 confirmation_response rejects anonymousRemote', () => {
       type: 'confirmation_response',
       payload: { id, approved: true },
     }));
-    await expect(pending).resolves.toEqual({ confirmed: true });
+    await expect(pending).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
 
     remote.ws.close();
     loopback.ws.close();
@@ -336,15 +340,14 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
       { operation: 'write', filename: 'notes.md', toolName: 'write_file', forcePrompt: true },
       'file',
     );
-    await expect(pending).resolves.toEqual({ confirmed: true });
+    await expect(pending).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
     expect(requestApproval).toHaveBeenCalledTimes(1);
     expect(fleet.events.some((event) => event.type === 'confirmation_required')).toBe(false);
     fleet.ws.close();
   });
 
   it('sends confirmation_required only to the PWA and ignores a fleet listen reply', async () => {
-    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    const pwa = await clientWith(['chat', 'tools'], { approvalCapable: true, userId: 'pwa-user' });
+    const pwa = await clientWith([...PWA_SCOPES], { approvalCapable: true, userId: 'pwa-user' });
     const fleet = await clientWith(['fleet:listen', 'chat', 'tools'], { userId: 'fleet-peer' });
 
     const pending = ConfirmationService.getInstance().requestConfirmation(
@@ -364,24 +367,21 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
       type: 'confirmation_response',
       payload: { id, approved: true },
     }));
-    await waitUntil(() => warn.mock.calls.some((call) => String(call[0]).includes('not a recipient')
-      || String(call[0]).includes('non destinataire')
-      || String(call[0]).includes('ignored')));
+    await waitUntil(() => fleet.events.some((event) => event.error?.code === 'FORBIDDEN'));
     expect(settled).toBeUndefined();
 
     pwa.ws.send(JSON.stringify({
       type: 'confirmation_response',
       payload: { id, approved: true },
     }));
-    await expect(pending).resolves.toEqual({ confirmed: true });
+    await expect(pending).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
 
-    warn.mockRestore();
     pwa.ws.close();
     fleet.ws.close();
   });
 
   it('requires the tools scope to answer confirmation_response', async () => {
-    const pwa = await clientWith(['chat', 'tools'], { approvalCapable: true, userId: 'pwa-user' });
+    const pwa = await clientWith([...PWA_SCOPES], { approvalCapable: true, userId: 'pwa-user' });
     const chatOnly = await clientWith(['chat'], { approvalCapable: true, userId: 'chat-user' });
 
     const pending = ConfirmationService.getInstance().requestConfirmation(
@@ -406,7 +406,7 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
       type: 'confirmation_response',
       payload: { id, approved: false },
     }));
-    await expect(pending).resolves.toEqual({ confirmed: false });
+    await expect(pending).resolves.toMatchObject({ confirmed: false, actionDecision: { outcome: 'deny', scope: expect.any(String) } });
     pwa.ws.close();
     chatOnly.ws.close();
   });
@@ -436,9 +436,9 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
     );
     expect(collectApprovalSurfaceIds()).toHaveLength(0);
 
-    // 3. Authenticated socket with 'tools' scope
+    // 3. Authenticated socket with tools and approvals
     warn.mockClear();
-    const toolsUser = await clientWith(['chat', 'tools'], { userId: 'tools-user' });
+    const toolsUser = await clientWith([...PWA_SCOPES], { userId: 'tools-user' });
     toolsUser.ws.send(JSON.stringify({ type: 'status', payload: { approvalCapable: true } }));
     await waitUntil(() => toolsUser.events.some((event) => event.type === 'status'));
     expect(warn).not.toHaveBeenCalled();
@@ -451,7 +451,7 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
   });
 
   it('C-2 approvalCapable is cleared when omitted or false in status, and on socket close — Telegram fallback resumes', async () => {
-    const pwa = await clientWith(['chat', 'tools'], { approvalCapable: true, userId: 'pwa-user' });
+    const pwa = await clientWith([...PWA_SCOPES], { approvalCapable: true, userId: 'pwa-user' });
     expect(collectApprovalSurfaceIds()).toEqual([expect.any(String)]);
 
     const requestApproval = vi.fn(async () => true);
@@ -473,7 +473,7 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
       { operation: 'write', filename: 'fallback.md', toolName: 'write_file', forcePrompt: true },
       'file',
     );
-    await expect(pending).resolves.toEqual({ confirmed: true });
+    await expect(pending).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
     expect(requestApproval).toHaveBeenCalledTimes(1);
     expect(pwa.events.some((e) => e.type === 'confirmation_required')).toBe(false);
 
@@ -502,12 +502,12 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
       { operation: 'write', filename: 'fallback-after-close.md', toolName: 'write_file', forcePrompt: true },
       'file',
     );
-    await expect(pendingAfterClose).resolves.toEqual({ confirmed: true });
+    await expect(pendingAfterClose).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
     expect(requestApproval).toHaveBeenCalledTimes(1);
   });
 
   it('C-3 falls back to Telegram immediately if all approval sockets drop under backpressure', async () => {
-    const pwa = await clientWith(['chat', 'tools'], { approvalCapable: true, userId: 'pwa-user' });
+    const pwa = await clientWith([...PWA_SCOPES], { approvalCapable: true, userId: 'pwa-user' });
     expect(collectApprovalSurfaceIds()).toHaveLength(1);
 
     // Mock high bufferedAmount on the server-side socket to simulate backpressure
@@ -526,10 +526,45 @@ describe('B-2 confirmation is scoped, bound, and opt-in as an approval surface',
       'file',
     );
     // Must fall back to Telegram immediately without waiting for timeout
-    await expect(pending).resolves.toEqual({ confirmed: true });
+    await expect(pending).resolves.toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow', scope: expect.any(String) } });
     expect(requestApproval).toHaveBeenCalledTimes(1);
     expect(pwa.events.some((e) => e.type === 'confirmation_required')).toBe(false);
 
     pwa.ws.close();
+  });
+
+  it('a second socket with tools and approvalCapable but without approvals cannot approve', async () => {
+    const owner = await clientWith([...PWA_SCOPES], { approvalCapable: true, userId: 'owner' });
+    const other = await clientWith(
+      ['chat', 'tools', 'fleet:listen', 'peer:invoke'],
+      { approvalCapable: true, userId: 'other' },
+    );
+
+    expect(collectApprovalSurfaceIds()).toHaveLength(1);
+
+    const pending = ConfirmationService.getInstance().requestConfirmation(
+      { operation: 'write', filename: 'owned.md', toolName: 'write_file', forcePrompt: true },
+      'file',
+    );
+    await waitUntil(() => owner.events.some((event) => event.type === 'confirmation_required'));
+    expect(other.events.some((event) => event.type === 'confirmation_required')).toBe(false);
+
+    const id = owner.events.find((event) => event.type === 'confirmation_required')?.payload?.id;
+    let settled: unknown;
+    void pending.then((value) => { settled = value; });
+    other.ws.send(JSON.stringify({
+      type: 'confirmation_response',
+      payload: { id, approved: true },
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(settled).toBeUndefined();
+
+    owner.ws.send(JSON.stringify({
+      type: 'confirmation_response',
+      payload: { id, approved: true },
+    }));
+    await expect(pending).resolves.toMatchObject({ confirmed: true });
+    owner.ws.close();
+    other.ws.close();
   });
 });

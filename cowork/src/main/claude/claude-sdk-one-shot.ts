@@ -15,6 +15,7 @@ import {
 import { log, logWarn } from '../utils/logger';
 import { normalizeGeneratedTitle } from '../session/session-title-utils';
 import { getSharedAuthStorage } from './shared-auth';
+import { resolvePiApiKey } from './pi-api-key';
 import {
   applyPiModelRuntimeOverrides,
   buildSyntheticPiModel,
@@ -182,10 +183,13 @@ function mapPiAiError(errorText: string, durationMs: number, provider?: string):
 async function runPiAiOneShot(
   prompt: string,
   systemPrompt: string,
-  config: AppConfig
+  config: AppConfig,
+  oneShot: { disableReasoning?: boolean } = {}
 ): Promise<{ text: string; hasThinking: boolean; durationMs: number }> {
   const modelString = resolvePiModelString(config);
-  const keyProvider = config.customProtocol || config.provider || 'anthropic';
+  const keyProvider = config.provider === 'chatgpt'
+    ? 'openai-codex'
+    : config.customProtocol || config.provider || 'anthropic';
   const parts = modelString.split('/');
   const provider = parts.length >= 2 ? parts[0] : keyProvider || 'anthropic';
 
@@ -238,7 +242,7 @@ async function runPiAiOneShot(
   const resolvedModel = piModel!;
 
   // Set API key via AuthStorage (for agent sessions) AND env vars (for pi-ai completeSimple)
-  const apiKey = config.apiKey?.trim();
+  const apiKey = await resolvePiApiKey(config);
   if (apiKey) {
     const authStorage = getSharedAuthStorage();
     // Set for the config provider
@@ -269,8 +273,18 @@ async function runPiAiOneShot(
       systemPrompt,
       messages: [userMsg],
     },
-    { apiKey: apiKey || undefined }
+    {
+      apiKey: apiKey || undefined,
+      ...(oneShot.disableReasoning && config.provider === 'ollama'
+        ? { onPayload: (payload: unknown) => withReasoningOff(payload) }
+        : {}),
+    }
   );
+
+  // pi-ai resolves provider failures as AssistantMessages rather than rejecting.
+  if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+    throw new Error(response.errorMessage || 'Provider request failed without an error message.');
+  }
 
   // Extract text and thinking content from response
   const textBlocks = response.content.filter((b) => b.type === 'text');
@@ -293,6 +307,17 @@ async function runPiAiOneShot(
     thinkingBlocks.length
   );
   return { text, hasThinking, durationMs: Date.now() - start };
+}
+
+/**
+ * Ollama (OpenAI route) honours `reasoning_effort: "none"`; without it a thinking model such as
+ * gemma4 spends ~500 tokens reasoning before a three-word title (measured 21-22/11).
+ */
+function withReasoningOff(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const body = payload as Record<string, unknown>;
+  if (body.reasoning_effort !== undefined) return undefined;
+  return { ...body, reasoning_effort: 'none' };
 }
 
 function normalizeProbeAck(raw: string): string {
@@ -371,7 +396,8 @@ export async function generateTitleWithClaudeSdk(
     const result = await runPiAiOneShot(
       titlePrompt,
       'Generate a concise title. Reply with only the title text and no extra markup.',
-      config
+      config,
+      { disableReasoning: true }
     );
     const title = normalizeGeneratedTitle(result.text);
     if (!title && result.hasThinking) {

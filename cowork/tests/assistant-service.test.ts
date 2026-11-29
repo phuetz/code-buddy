@@ -64,6 +64,7 @@ describe('AssistantService Voicebox studio', () => {
       models: [],
       languages: ['fr'],
       engine: 'qwen',
+      presetVoices: [],
     }));
     const service = new AssistantService(
       async () => ({ readAssistantConfig: () => ({ CODEBUDDY_VOICEBOX_URL: 'http://gpuNode:17493' }) }),

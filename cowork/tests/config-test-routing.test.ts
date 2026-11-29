@@ -36,6 +36,11 @@ import { runConfigApiTest } from '../src/main/config/config-test-routing';
 
 function createConfig(): AppConfig {
   return {
+    onboardingCompleted: true,
+    theme: 'light',
+    thinkingLevel: 'off',
+    contextOptimizationMode: 'auto',
+    memoryStrategy: 'auto',
     provider: 'openai',
     apiKey: 'sk-test',
     baseUrl: 'https://api.openai.com/v1',

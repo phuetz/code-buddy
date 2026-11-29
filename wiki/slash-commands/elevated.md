@@ -24,7 +24,6 @@ consultation du statut des privilèges et permissions élevées.
 
 Attendu : Affichage du statut des privileges et permissions elevees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/elevated/terminal.txt)
 
 ## Invocation prévue
 

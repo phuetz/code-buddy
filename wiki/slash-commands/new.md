@@ -24,7 +24,6 @@ Ouvrir une nouvelle conversation.
 
 Attendu : Demarrage d'une nouvelle session de conversation
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/new/terminal.txt)
 
 ## Invocation prévue
 

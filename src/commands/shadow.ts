@@ -70,9 +70,18 @@ export function createShadowCommand(): Command {
     .command('clean')
     .description('Remove the persistent shadow worktree for a repository')
     .option('-d, --directory <dir>', 'repository directory whose shadow to remove')
-    .action(async (options: ShadowDirectoryOptions) => {
-      const result = await new ShadowWorkspace(options.directory ?? process.cwd()).clean();
+    .option('--archive', 'move retained data to a recoverable Git worktree archive, without forcing deletion')
+    .action(async (options: ShadowDirectoryOptions & { archive?: boolean }) => {
+      const result = await new ShadowWorkspace(options.directory ?? process.cwd()).clean({ archive: options.archive });
+      if (result.archivedPath) {
+        console.log(`Archived shadow ${result.shadowPath} to ${result.archivedPath}; data and Git registration preserved.`);
+        return;
+      }
       if (!result.removed) {
+        if (result.detail?.startsWith('shadow retained:')) {
+          console.log(`Kept shadow ${result.shadowPath}: ${result.detail}`);
+          return;
+        }
         console.log(`Nothing to clean${result.shadowPath ? `: ${result.shadowPath}` : ''}${result.detail ? ` (${result.detail})` : ''}.`);
         return;
       }

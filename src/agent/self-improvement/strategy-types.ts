@@ -67,6 +67,12 @@ export const strategyProvenanceSchema = z
     createdAt: z.string().datetime({ offset: true }).or(z.string().datetime()),
     /** Mutation operator that produced this candidate (audit trail). */
     operator: z.string().max(80).optional(),
+    /**
+     * Composition audit (`kept|revised|dropped -> frame:operator -> wins/losses/ties …`),
+     * written by `composeStrategies`. Audit only: never rendered into a prompt, never
+     * read by the runtime overlay or by the gate's inert check.
+     */
+    decisions: z.array(z.string().max(200)).max(20).optional(),
   })
   .strict();
 

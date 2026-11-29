@@ -1,3 +1,5 @@
+import type { TFunction } from 'i18next';
+
 export interface CheckpointEntry {
   id: string;
   label: string;
@@ -15,21 +17,26 @@ function startOfLocalDay(timestamp: number): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
-function sectionLabel(timestamp: number, now: number): string {
+function sectionLabel(timestamp: number, now: number, t: TFunction, locale?: string): string {
   const day = startOfLocalDay(timestamp);
   const today = startOfLocalDay(now);
   const yesterday = today - 24 * 60 * 60 * 1000;
 
-  if (day === today) return "Aujourd'hui";
-  if (day === yesterday) return 'Hier';
-  return new Date(timestamp).toLocaleDateString();
+  if (day === today) return t('studio.checkpointTimeline.today', 'Today');
+  if (day === yesterday) return t('studio.checkpointTimeline.yesterday', 'Yesterday');
+  return new Date(timestamp).toLocaleDateString(locale);
 }
 
-export function groupByDay(entries: readonly CheckpointEntry[], now: number): CheckpointDaySection[] {
+export function groupByDay(
+  entries: readonly CheckpointEntry[],
+  now: number,
+  t: TFunction,
+  locale?: string,
+): CheckpointDaySection[] {
   const sections = new Map<string, CheckpointEntry[]>();
 
   for (const entry of [...entries].sort((a, b) => b.createdAt - a.createdAt)) {
-    const label = sectionLabel(entry.createdAt, now);
+    const label = sectionLabel(entry.createdAt, now, t, locale);
     const sectionEntries = sections.get(label) ?? [];
     sectionEntries.push(entry);
     sections.set(label, sectionEntries);
@@ -41,7 +48,9 @@ export function groupByDay(entries: readonly CheckpointEntry[], now: number): Ch
   }));
 }
 
-export function summarize(entry: CheckpointEntry): string {
-  const count = entry.files.length;
-  return `${count} fichier${count > 1 ? 's' : ''}`;
+export function summarize(entry: CheckpointEntry, t: TFunction): string {
+  const n = entry.files.length;
+  return n > 1
+    ? t('studio.checkpointTimeline.fileOther', { n, defaultValue: '{{n}} files' })
+    : t('studio.checkpointTimeline.fileOne', { n, defaultValue: '{{n}} file' });
 }

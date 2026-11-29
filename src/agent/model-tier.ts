@@ -77,7 +77,7 @@ export interface AutonomousModelChoice {
 }
 
 const DEFAULT_LOCAL_MODEL = 'llama3.2';
-const DEFAULT_LOCAL_BASE_URL = getOllamaV1BaseUrl();
+const DEFAULT_LOCAL_BASE_URL = getOllamaV1BaseUrl({});
 const DEFAULT_ESCALATE_AFTER_FAILURES = 2;
 
 /**

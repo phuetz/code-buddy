@@ -125,8 +125,11 @@ export async function safeFetchFollow(
     const nextUrl = new URL(location, currentUrl);
     const currentOrigin = new URL(currentUrl).origin;
     if (nextUrl.origin !== currentOrigin) {
+      // Like undici's own redirect handling: credentials never cross origins.
       currentHeaders = new Headers(currentHeaders);
       currentHeaders.delete('authorization');
+      currentHeaders.delete('cookie');
+      currentHeaders.delete('proxy-authorization');
     }
 
     if (shouldRewriteToGet(response.status, currentMethod)) {

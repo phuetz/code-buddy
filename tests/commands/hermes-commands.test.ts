@@ -598,7 +598,7 @@ describe('Hermes CLI commands', () => {
         content: 'Wants real tests before marking a task done.',
         kind: 'working-style',
       });
-      model.accept(accepted.observation.id, { reviewedBy: 'Patrice' });
+      model.accept(accepted.observation.id, { reviewedBy: 'Auteur' });
       model.observe({
         content: 'Pending observations must stay out of prompts.',
         kind: 'preference',
@@ -813,7 +813,7 @@ describe('Hermes CLI commands', () => {
         content: privatePreference,
         kind: 'working-style',
       });
-      userModel.accept(observation.observation.id, { reviewedBy: 'Patrice' });
+      userModel.accept(observation.observation.id, { reviewedBy: 'Auteur' });
 
       const program = createProgram();
       registerHermesCommands(program);
@@ -1662,7 +1662,7 @@ describe('Hermes CLI commands', () => {
     expect(textOutput).toContain('    - POST /api/a2a/tasks/:id/cancel');
     expect(textOutput).toContain('    - POST /api/acp/tasks/:id/resume');
     expect(textOutput).toContain('Evidence: 5 file/test reference(s)');
-    expect(textOutput).toContain('Notes: The stdio ACP transport supports initialize, session/new, in-process session/list, session/load replay, session/prompt, session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.');
+    expect(textOutput).toContain('Notes: The stdio ACP transport supports initialize (version negotiation), session/new, session/list, session/load (replay + restored engine context), session/set_mode, session/prompt (text, resource_link, embedded resource), session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.');
   });
 
   it('prints Hermes mobile supervision readiness as a dedicated status command', async () => {
@@ -1977,7 +1977,7 @@ describe('Hermes CLI commands', () => {
           type: 'telegram',
           enabled: true,
           token: 'secret-telegram-token',
-          allowedUsers: ['patrice'],
+          allowedUsers: ['Auteur'],
           options: { parseMode: 'markdown' },
         },
         {
@@ -2077,7 +2077,7 @@ describe('Hermes CLI commands', () => {
           type: 'telegram',
           enabled: true,
           token: 'secret-telegram-token',
-          allowedUsers: ['patrice'],
+          allowedUsers: ['Auteur'],
         },
         {
           type: 'discord',

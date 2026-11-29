@@ -108,11 +108,11 @@ describe('buddy spec plan', () => {
     const id = await start(program);
     const store = getSpecStore(tmpDir);
 
-    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Patrice']);
+    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Auteur']);
     expect(store.getProject(id)?.phase).toBe('architecture');
     expect(store.readArtifact(id, 'architecture')).toContain('# Architecture: Radar');
 
-    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Patrice']);
+    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Auteur']);
     expect(store.getProject(id)?.phase).toBe('sharding');
     const stories = store.listStories(id);
     expect(stories.length).toBe(2);
@@ -121,13 +121,13 @@ describe('buddy spec plan', () => {
     expect(stories[0].verification).toContain('npm test');
     expect(store.listEpics(id).map((e) => e.title)).toEqual(['Map']); // grouped, de-duped
 
-    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Patrice']);
+    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Auteur']);
     expect(store.getProject(id)?.phase).toBe('implementation');
 
     // the per-phase approvals were recorded
     const approvals = store.getProject(id)?.planApprovals;
-    expect(approvals?.prd?.by).toBe('Patrice');
-    expect(approvals?.architecture?.by).toBe('Patrice');
+    expect(approvals?.prd?.by).toBe('Auteur');
+    expect(approvals?.architecture?.by).toBe('Auteur');
   });
 
   it('--auto runs every phase in one shot (but still requires --by)', async () => {
@@ -137,7 +137,7 @@ describe('buddy spec plan', () => {
     await program.parseAsync(['node', 'buddy', 'plan', 'start', 'thing', '--auto']);
     expect(logText(consoleErrSpy)).toMatch(/requires --by/i);
 
-    const id = await start(program, '--auto', '--by', 'Patrice');
+    const id = await start(program, '--auto', '--by', 'Auteur');
     expect(getSpecStore(tmpDir).getProject(id)?.phase).toBe('implementation');
     expect(getSpecStore(tmpDir).listStories(id).length).toBe(2);
   });
@@ -162,9 +162,9 @@ describe('buddy spec plan', () => {
 
   it('continue after completion is a no-op message, not a crash', async () => {
     const program = createProgram();
-    const id = await start(program, '--auto', '--by', 'Patrice');
+    const id = await start(program, '--auto', '--by', 'Auteur');
     consoleSpy.mockClear();
-    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Patrice', '-p', id]);
+    await program.parseAsync(['node', 'buddy', 'plan', 'continue', '--by', 'Auteur', '-p', id]);
     expect(logText(consoleSpy)).toMatch(/already complete/i);
   });
 });

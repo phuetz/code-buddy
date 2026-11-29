@@ -25,7 +25,7 @@ import {
   renderTomlExample,
 } from '../../src/config/config-schema.js';
 import { setConfigValue } from '../../src/config/config-mutator.js';
-import { assertUserCatalogue, resolveStartupModel } from '../../src/config/model-catalogue.js';
+import { assertUserCatalogue, parseCatalogueConfig, resolveStartupModel } from '../../src/config/model-catalogue.js';
 import { resetModelCatalogueOverlays } from '../../src/config/model-tools.js';
 import {
   assessUserConfigText,
@@ -185,13 +185,20 @@ describe('buddy config set, patch et unset', () => {
     expect(readFileSync(file, 'utf8')).toBe(before);
   });
 
-  it('un rôle autre que primary est refusé', async () => {
+  it('un rôle inconnu est refusé', async () => {
     const { file } = prepare('home', USER);
     const before = readFileSync(file, 'utf8');
-    const report = await runConfigSet({ key: 'model_roles.fast', value: 'grok-4' });
+    const report = await runConfigSet({ key: 'model_roles.unknown', value: 'grok-4' });
     expect(report.ok).toBe(false);
     expect(report.errors.join('\n')).toMatch(/inconnue|pas pris en charge/);
     expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('écrit et relit un rôle rapide valide', async () => {
+    const { file } = prepare('home', USER);
+    const report = await runConfigSet({ key: 'model_roles.fast', value: 'grok-4' });
+    expect(report.ok).toBe(true);
+    expect(parseCatalogueConfig(readFileSync(file, 'utf8')).roles.fast).toBe('grok-4');
   });
 
   it('mode replace est refusé et le fichier actif reste identique', async () => {
@@ -324,7 +331,7 @@ describe('buddy config schema', () => {
     expect(toml.properties.ui.properties.theme.type).toBe('string');
     expect(toml.properties.models.additionalProperties.properties.model_id).toBeUndefined();
     expect(toml.properties.catalogue.properties.mode.enum).toEqual(['merge']);
-    expect(Object.keys(toml.properties.model_roles.properties)).toEqual(['primary']);
+    expect(Object.keys(toml.properties.model_roles.properties)).toEqual(['primary', 'fast', 'vision', 'companion', 'video', 'reasoning', 'a2a']);
     const env = document.env as { properties: Record<string, { type?: string }> };
     expect(env.properties.CODEBUDDY_MAX_TOKENS?.type).toBe('number');
   });
@@ -332,9 +339,9 @@ describe('buddy config schema', () => {
   it('les clés retirées du catalogue ne sont pas des chemins d\'écriture', () => {
     const paths = listWritableConfigPaths();
     expect(paths).not.toContain('models.*.model_id');
-    expect(paths).not.toContain('model_roles.fast');
+    expect(paths).toContain('model_roles.fast');
     expect(paths).not.toContain('model_roles.compact');
-    expect(paths).not.toContain('model_roles.vision');
+    expect(paths).toContain('model_roles.vision');
     expect(paths).not.toContain('catalogue.context_cache_ttl_seconds');
     expect(paths).toContain('catalogue.mode');
     expect(paths).toContain('model_roles.primary');

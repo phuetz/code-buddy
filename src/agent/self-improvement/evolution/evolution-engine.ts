@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../../utils/git-safety.js';
 /**
  * Evolution engine (Phase D): the mutation→evaluate→record loop. One cycle:
  *   1. branch `codebuddy/evolve/<id>` off the baseline ref;
@@ -146,7 +147,7 @@ export function beatsBaseline(report: FitnessReport, baseline?: FitnessReport): 
 }
 
 function git(args: string[], cwd: string): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  return execFileSync('git', withGitSafety(args, cwd), { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
 /** True if a ref/sha resolves to a reachable commit (used to guard compounding off a maybe-pruned elite). */
@@ -453,8 +454,8 @@ export async function runEvolutionCycle(opts: EvolutionCycleOptions): Promise<Ev
     if (dirty) {
       execFileSync(
         'git',
-        ['-c', 'user.name=Code Buddy Evolve', '-c', 'user.email=evolve@codebuddy', '-c', 'commit.gpgsign=false',
-         'commit', '-q', '-m', `evolve(${opts.weakness.id}): ${opts.weakness.goal}`],
+        withGitSafety(['-c', 'user.name=Code Buddy Evolve', '-c', 'user.email=evolve@codebuddy', '-c', 'commit.gpgsign=false',
+         'commit', '-q', '-m', `evolve(${opts.weakness.id}): ${opts.weakness.goal}`], session.worktreePath),
         { cwd: session.worktreePath, stdio: ['ignore', 'ignore', 'ignore'] },
       );
       mutated = true;

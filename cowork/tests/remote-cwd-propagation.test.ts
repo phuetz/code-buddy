@@ -30,7 +30,7 @@ describe('remote cwd propagation', () => {
     const continueCalls: Array<{ sessionId: string; prompt: string; cwd?: string }> = [];
 
     manager.setAgentExecutor({
-      startSession: async () => ({ id: 'session-1' } as unknown as import('../src/main/session/types').Session),
+      startSession: async () => ({ id: 'session-1' } as unknown as import('../src/renderer/types').Session),
       continueSession: async (sessionId, prompt, _content, cwd) => {
         continueCalls.push({ sessionId, prompt, cwd });
       },

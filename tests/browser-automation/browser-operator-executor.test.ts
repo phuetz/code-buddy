@@ -298,7 +298,7 @@ describe('BrowserOperatorExecutor', () => {
         title: 'Fill email',
         requiresConsent: true,
         status: 'planned',
-        inputs: { selector: '#email', value: 'patrice@example.com' },
+        inputs: { selector: '#email', value: 'user@example.com' },
       },
       {
         id: 'press-enter',
@@ -345,7 +345,7 @@ describe('BrowserOperatorExecutor', () => {
     const result = await executor.execute(tempDir);
 
     expect(result.success).toBe(true);
-    expect(mockFill).toHaveBeenCalledWith('patrice@example.com');
+    expect(mockFill).toHaveBeenCalledWith('user@example.com');
     expect(mockPress).toHaveBeenCalledWith('Enter');
     expect(mockWheel).toHaveBeenCalledWith(0, 480);
     expect(mockEvaluate).toHaveBeenCalled();

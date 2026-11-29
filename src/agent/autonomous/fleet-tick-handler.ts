@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Fleet tick handler — Phase (d).18 (Autonomous Fleet Protocol v0.1).
  *
@@ -192,7 +193,7 @@ async function defaultGitRun(
   cwd: string,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   try {
-    const { stdout, stderr } = await execFileP('git', args, { cwd, maxBuffer: 10 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileP('git', withGitSafety(args, cwd), { cwd, maxBuffer: 10 * 1024 * 1024 });
     return { stdout, stderr, code: 0 };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; code?: number; message?: string };
@@ -669,7 +670,23 @@ export async function runFleetTick(opts: FleetTickOptions): Promise<FleetTickOut
   } catch (err) {
     timedOut = (err as Error).message === 'FLEET_TICK_TIMEOUT';
     if (!timedOut) {
-      stdout = '';
+      // An agent failure (auth error, import/constructor crash, …) must not
+      // fall through to step 9 and mark the task `completed` with no work.
+      const message = err instanceof Error ? err.message : String(err);
+      logger.warn('[fleet-tick] agent run failed — marking task blocked', {
+        taskId: task.id,
+        error: message,
+      });
+      return await markBlocked(repoPath, host, task, tasksDoc, tasksPath, git, {
+        reason: 'agent_error',
+        summary: `AGENT_ERROR — ${message}`,
+        issues: [`agent_error: ${message}`],
+        nextSteps: ['check provider credentials/configuration, then reopen the task'],
+        filesModified: [],
+        elapsedSeconds: Math.round((Date.now() - t0) / 1000),
+        provider: provider.provider,
+        model: provider.model,
+      });
     }
   }
   const elapsedMs = Date.now() - t0;
@@ -688,11 +705,21 @@ export async function runFleetTick(opts: FleetTickOptions): Promise<FleetTickOut
   }
 
   // 8. Scope guard
+  //    The pre-flight guarantees a clean tree, so every change seen here comes
+  //    from the agent: unstaged, staged AND newly created (untracked) files.
+  //    `git diff --name-only` alone misses the last two.
+  const splitNames = (out: string): string[] =>
+    out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
   const diff = await git(['diff', '--name-only'], repoPath);
-  const modifiedFiles = diff.stdout
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+  const staged = await git(['diff', '--name-only', '--cached'], repoPath);
+  const untracked = await git(['ls-files', '--others', '--exclude-standard'], repoPath);
+  const untrackedFiles = splitNames(untracked.stdout);
+  const modifiedFiles = [
+    ...new Set([...splitNames(diff.stdout), ...splitNames(staged.stdout), ...untrackedFiles]),
+  ];
   const allowed = new Set(task.filesToModify ?? []);
   const outOfScope =
     allowed.size > 0 ? modifiedFiles.filter((f) => !allowed.has(f)) : [];
@@ -701,7 +728,11 @@ export async function runFleetTick(opts: FleetTickOptions): Promise<FleetTickOut
       taskId: task.id,
       outOfScope,
     });
+    await git(['reset', '-q', '--', '.'], repoPath);
     await git(['checkout', '--', '.'], repoPath);
+    if (untrackedFiles.length > 0) {
+      await git(['clean', '-f', '--', ...untrackedFiles], repoPath);
+    }
     return await markBlocked(repoPath, host, task, tasksDoc, tasksPath, git, {
       reason: 'out_of_scope',
       summary: `BLOCKED — agent wrote outside scope: ${outOfScope.join(', ')}`,

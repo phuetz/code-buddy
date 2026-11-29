@@ -11,6 +11,7 @@ import { verifyToken } from '../auth/jwt.js';
 import { isDeviceAccessTokenActive } from '../auth/device-token.js';
 import type { ApiScope, AuthenticatedRequest, ServerConfig } from '../types.js';
 import { API_ERRORS } from '../types.js';
+import { browserRequestRefusal } from './anonymous-browser-guard.js';
 
 // Re-export for external use
 export const hasScope = _hasScope;
@@ -28,7 +29,7 @@ declare global {
 /**
  * Extract token from request
  */
-function extractToken(req: Request): string | null {
+export function extractToken(req: Request): string | null {
   // Check Authorization header
   const authHeader = req.headers.authorization;
   if (authHeader) {
@@ -64,7 +65,7 @@ function extractToken(req: Request): string | null {
 /**
  * Create authentication middleware
  */
-export function createAuthMiddleware(config: ServerConfig) {
+export function createAuthMiddleware(config: ServerConfig, dashboardSession?: (req: Request) => boolean) {
   return async (req: Request, res: Response, next: NextFunction) => {
     // AgentCard discovery is public (Google A2A well-known). Tasks still require auth.
     if (req.method === 'GET' && req.path === '/api/a2a/.well-known/agent.json') {
@@ -77,6 +78,17 @@ export function createAuthMiddleware(config: ServerConfig) {
         scopes: ['admin'] as ApiScope[],
         type: 'api_key',
         anonymous: true,
+      };
+      return next();
+    }
+
+    if (dashboardSession?.(req) && !req.headers.authorization && !req.headers['x-api-key']) {
+      // Local dashboard authentication is not an ownership bypass. Only the
+      // explicitly configured machine owner can act as a session subject.
+      req.auth = {
+        userId: process.env.CODEBUDDY_OWNER_USER_ID?.trim() || undefined,
+        scopes: ['admin'],
+        type: 'user',
       };
       return next();
     }
@@ -163,7 +175,9 @@ export function isDirectLoopbackRequest(
   remoteAddress: string | undefined,
   headers: IncomingHttpHeaders,
 ): boolean {
-  return isLoopbackRemoteAddress(remoteAddress) && !hasProxyForwardingHeaders(headers);
+  return isLoopbackRemoteAddress(remoteAddress)
+    && !hasProxyForwardingHeaders(headers)
+    && browserRequestRefusal(headers) === null;
 }
 
 /**

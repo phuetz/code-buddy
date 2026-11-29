@@ -148,8 +148,13 @@ mac:
 
 linux:
   icon: public/logo.png
+  # Stable, root-owned binary path for the Ubuntu AppArmor userns profile.
+  executableName: code-buddy-cowork
   target:
     - target: AppImage
+      arch:
+        - x64
+    - target: deb
       arch:
         - x64
   artifactName: ${productName}-${version}-linux-${arch}.${ext}
@@ -173,6 +178,14 @@ linux:
     # Tray icon asset — see comment on win.extraResources.
     - from: resources/tray-icon.png
       to: tray-icon.png
+
+deb:
+  # electron-builder installs this profile with its standard Debian postinst.
+  appArmorProfile: resources/apparmor-profile.tpl
+  # gzip trades a larger package for practical build times on large runtimes.
+  compression: gz
+  # The project publishes issue tracking, not a maintainer email address.
+  maintainer: Code Buddy Cowork Team
 
 nsis:
   oneClick: false

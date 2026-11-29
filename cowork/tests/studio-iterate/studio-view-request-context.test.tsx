@@ -244,10 +244,11 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     fireEvent.click(screen.getByText('Send'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(1));
     const sent = sentText(0);
-    expect(sent).toContain("Élément ciblé dans l'aperçu");
-    expect(sent).toContain('- source : src/AddButton.tsx, lignes 3 à 5 (localisé par : source React exacte)');
+    // Reprise 7 : interface anglaise → consignes anglaises (le texte du code et des fichiers reste tel quel).
+    expect(sent).toContain('Element targeted in the preview');
+    expect(sent).toContain('- source: src/AddButton.tsx, lines 3 to 5 (located by: exact React source)');
     expect(sent).toContain('3|     <button className="btn btn-primary">');
-    expect(sent).toContain('- composant : AddButton');
+    expect(sent).toContain('- component: AddButton');
     expect(sent.endsWith('Rends ce bouton rouge')).toBe(true);
     // Usage unique : la pastille disparaît une fois la demande partie.
     await waitFor(() => expect(screen.queryByTestId('studio-attachment-cible')).toBeNull());
@@ -263,22 +264,23 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     fireEvent.click(screen.getByTestId('studio-bottom-console'));
     expect(await screen.findByText(/reading 'map'/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('studio-console-attach'));
-    expect((await screen.findByTestId('studio-attachment-journaux')).textContent).toContain('1 ligne(s) — console du navigateur');
+    expect((await screen.findByTestId('studio-attachment-journaux')).textContent).toContain('1 line(s) — browser console');
 
     fireEvent.click(screen.getByTestId('studio-console-tab-serveur'));
     expect(await screen.findByText(/Failed to resolve import/, {}, { timeout: 5000 })).toBeTruthy();
     fireEvent.click(screen.getByTestId('studio-console-fix'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(1));
     const sent = sentText(0);
-    expect(sent).toContain('Journaux joints — console du navigateur (aperçu) (1 ligne(s))');
+    expect(sent).toContain('Attached logs — browser console (preview) (1 line(s))');
     expect(sent).toContain("[error] Uncaught TypeError: Cannot read properties of undefined (reading 'map') (/src/main.js:4)");
     expect(sent).not.toContain('rendu ok');
-    expect(sent).toContain('Journaux joints — serveur de dev');
+    expect(sent).toContain('Attached logs — dev server');
     expect(sent).toContain('Failed to resolve import "./Nope"');
-    expect(sent).toContain('Corrige les erreurs du serveur de dev');
+    expect(sent).toContain('Fix the dev server errors attached above');
+    expect(sent.startsWith('[App Studio · consoleFix server]\n')).toBe(true);
   }, 30_000);
 
-  it('image : refusée avec un message clair sans modèle multimodal, jointe sinon', async () => {
+  it('image : reste jointe en attente du choix d’un modèle multimodal en deux actions', async () => {
     render(
       <Suspense fallback={<div>chargement</div>}>
         <StudioView />
@@ -287,24 +289,29 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     await screen.findByLabelText('Iteration message', {}, { timeout: 5000 });
     const png = new File([Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])], 'maquette.png', { type: 'image/png' });
     fireEvent.change(screen.getByTestId('studio-attach-image-input'), { target: { files: [png] } });
-    expect((await screen.findByTestId('studio-chat-notice')).textContent).toContain('ne lit pas les images');
-    expect(capabilities).toHaveBeenCalledWith('modele-texte');
-    expect(screen.queryByTestId('studio-attachment-image')).toBeNull();
-
-    capabilities.mockResolvedValue({ supportsVision: true });
-    const drop = new Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', { value: { files: [png] } });
-    act(() => {
-      screen.getByTestId('studio-chat').dispatchEvent(drop);
-    });
     expect((await screen.findByTestId('studio-attachment-image')).textContent).toContain('maquette.png');
+    expect((await screen.findByTestId('model-vision-notice')).textContent).toContain('cannot read images');
+    expect(capabilities).toHaveBeenCalledWith('modele-texte');
     fireEvent.change(screen.getByLabelText('Iteration message'), { target: { value: 'Reproduis cette maquette' } });
+    expect(screen.getByText('Send')).toHaveProperty('disabled', true);
+    expect(ipc.continueSession).not.toHaveBeenCalled();
+    // Only the catalogue is a fixture; the rendered chip calls both existing bridges.
+    window.electronAPI.config = { listModels: vi.fn(async () => [{ id: 'modele-texte', name: 'Texte' }, { id: 'vision', name: 'Vision' }]) } as never;
+    window.electronAPI.model.switch = vi.fn(async () => true);
+    window.electronAPI.session = { updateSettings: vi.fn(async () => true) } as never;
+    capabilities.mockImplementation(async (model: string) => ({ supportsVision: model === 'vision' }));
+    fireEvent.click(screen.getByText('Choose a model that can see'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Vision' }));
+    await waitFor(() => expect(screen.getByText('Send')).toHaveProperty('disabled', false));
+    expect(screen.queryByTestId('model-vision-notice')).toBeNull();
+    expect(window.electronAPI.model.switch).toHaveBeenCalledWith('vision');
+    expect((await screen.findByTestId('studio-attachment-image')).textContent).toContain('maquette.png');
     fireEvent.click(screen.getByText('Send'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(1));
     const content = ipc.continueSession.mock.calls[0]?.[1] as { type: string; source?: { media_type: string; data: string } }[];
     expect(Array.isArray(content)).toBe(true);
     expect(content[1]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString('base64') } });
-    expect(sentText(0)).toContain('Une image de référence (maquette ou capture) est jointe');
+    expect(sentText(0)).toContain('A reference image (mockup or screenshot) is attached');
   }, 30_000);
 
   it('contexte : fichiers inclus/exclus avec estimation en jetons ; .env jamais proposé', async () => {
@@ -332,9 +339,9 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     fireEvent.click(screen.getByText('Send'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(1));
     const sent = sentText(0);
-    expect(sent).toContain(`<fichier chemin="src/AddButton.tsx">\n${BUTTON_TSX}\n</fichier>`);
-    expect(sent).toContain('Hors contexte — ne lis pas et ne modifie pas : src/main.js');
-    expect(sent).toContain("Variables d'environnement du projet");
+    expect(sent).toContain(`<file path="src/AddButton.tsx">\n${BUTTON_TSX}\n</file>`);
+    expect(sent).toContain('Out of context — do not read or modify: src/main.js');
+    expect(sent).toContain('Project environment variables');
     expect(sent).toContain('VITE_API_KEY');
   }, 30_000);
 
@@ -354,7 +361,7 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     });
     fireEvent.change(screen.getByLabelText('Iteration message'), { target: { value: 'Long travail' } });
     fireEvent.click(screen.getByText('Send'));
-    fireEvent.click(await screen.findByText('Stop', { selector: 'form button' }, { timeout: 5000 }));
+    fireEvent.click(await screen.findByTestId('studio-agent-stop', {}, { timeout: 5000 }));
     expect(ipc.stopSession).toHaveBeenCalledWith('s1');
   }, 30_000);
 
@@ -401,9 +408,9 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     fireEvent.click(screen.getByText('Send'));
     const gitDir = path.join(root, '.codebuddy', 'studio-versions.git');
     const log = () => execFileSync('git', ['--git-dir', gitDir, 'log', '--all', '--format=%B'], { encoding: 'utf8' });
-    await waitFor(() => expect(log()).toContain('Tour : '), { timeout: 5000 });
+    await waitFor(() => expect(log()).toContain('auto/turn: '), { timeout: 5000 });
     expect(log()).not.toContain(SECRET);
-    expect(log()).toContain("Tour : Branche l'API avec [secret masqué]");
+    expect(log()).toContain("auto/turn: Branche l'API avec [secret masqué]");
     fireEvent.click(screen.getByTestId('studio-tab-versions'));
     await screen.findByText(/Branche l'API avec \[secret masqué\]/, {}, { timeout: 5000 });
     expect(document.body.innerHTML).not.toContain(SECRET);
@@ -428,7 +435,7 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     fireEvent.change(screen.getByLabelText('Iteration message'), { target: { value: 'Autre demande' } });
     await waitFor(() => expect((screen.getByLabelText('Iteration message') as HTMLTextAreaElement).disabled).toBe(false));
     fireEvent.click(screen.getByText('Send'));
-    expect((await screen.findByTestId('studio-chat-notice')).textContent).toContain('Envoi annulé');
+    expect((await screen.findByTestId('studio-chat-notice')).textContent).toContain('Send cancelled');
     expect(ipc.continueSession).toHaveBeenCalledTimes(1);
 
     // Onglet Secrets : noms seulement, jamais la valeur dans le DOM.

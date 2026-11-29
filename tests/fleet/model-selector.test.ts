@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { selectFastestModel, type LlmCandidate } from '../../src/fleet/model-selector.js';
+import { getModelPricing, installCataloguePriceOverlays } from '../../src/config/model-pricing.js';
 import { ModelScoreboard } from '../../src/fleet/model-scoreboard.js';
 import type { TurnMetricsRecord } from '../../src/observability/turn-metrics.js';
 
@@ -262,6 +263,24 @@ describe('model-selector — latency-aware selection', () => {
       scoreboard: emptyScoreboard(),
     });
     expect(sel?.model).toBe('grok-3-fast');
+  });
+
+  it('freeOnly checks both catalogue rates', async () => {
+    const model = 'pricing-fixture';
+    const options = {
+      freeOnly: true,
+      scoreboard: emptyScoreboard(),
+      candidates: [{ ...GROK_FAST, model, costInputUsdPerMtok: 0 }],
+    };
+    try {
+      installCataloguePriceOverlays({ [model]: { inputPerMillion: 0, outputPerMillion: 20 } });
+      expect(getModelPricing(model).outputPerMillion).toBe(20);
+      expect(await selectFastestModel('Bonjour', options)).toBeNull();
+      installCataloguePriceOverlays({ [model]: { inputPerMillion: 0, outputPerMillion: 0 } });
+      expect((await selectFastestModel('Bonjour', options))?.model).toBe(model);
+    } finally {
+      installCataloguePriceOverlays(null);
+    }
   });
 
   it('freeOnly excludes paid cloud models', async () => {

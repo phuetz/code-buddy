@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs/promises';
 import path from 'path';
-import { fileURLToPath } from 'node:url';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 import { defaultReply } from '../../src/sensory/voice-loop.js';
 import * as lisaSelfieRouter from '../../src/companion/lisa-selfie-router.js';
 
-const QA = fileURLToPath(new URL('../../_qa/selfie', import.meta.url));
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
@@ -21,7 +20,7 @@ afterEach(async () => {
   delete process.env.CODEBUDDY_LISA_SELFIE;
   delete process.env.CODEBUDDY_SENSORY_ALERT_TOKEN;
   delete process.env.CODEBUDDY_SENSORY_ALERT_CHAT;
-  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+  for (const root of roots.splice(0)) removeTestDir(root);
 });
 
 beforeEach(() => {
@@ -58,8 +57,7 @@ describe('voice companion selfie cache-first', () => {
   });
 
   it('defaultReply returns a cache caption without calling a generator', async () => {
-    await fs.mkdir(QA, { recursive: true });
-    const root = await fs.mkdtemp(path.join(QA, 'voice-'));
+    const root = makeTmpDir('selfie-voice-');
     roots.push(root);
     const cacheDir = path.join(root, 'cache');
     const image = path.join(cacheDir, 'safe', 'portrait', 'portrait-001.png');

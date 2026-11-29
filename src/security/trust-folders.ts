@@ -13,6 +13,8 @@ import * as path from 'path';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getHomeCredentialRoots } from './secret-files.js';
+import { canonicalViaExistingAncestor } from './protected-project-paths.js';
 
 const CONFIG_DIR = path.join(os.homedir(), '.codebuddy');
 const TRUST_FILE = path.join(CONFIG_DIR, 'trusted-folders.json');
@@ -49,6 +51,7 @@ const ALWAYS_BLOCKED: string[] = [
 
 export class TrustFolderManager {
   private trustedFolders: Set<string> = new Set();
+  private sessionFolders: Set<string> = new Set();
   private enforcementEnabled: boolean = true;
   private readonly isTestMode: boolean = process.env.NODE_ENV === 'test';
 
@@ -67,15 +70,11 @@ export class TrustFolderManager {
   isTrusted(targetPath: string): boolean {
     if (!this.enforcementEnabled) return true;
 
-    let resolved: string;
-    try {
-      resolved = fs.realpathSync(targetPath);
-    } catch {
-      resolved = path.resolve(targetPath);
-    }
+    // A dangling symlink is followed to its target (audit 2026-10-21, n° 14).
+    const resolved = canonicalViaExistingAncestor(targetPath) ?? path.resolve(targetPath);
 
     // Check if the path is within any trusted folder
-    for (const trusted of this.trustedFolders) {
+    for (const trusted of [...this.trustedFolders, ...this.sessionFolders]) {
       if (resolved === trusted || resolved.startsWith(trusted + path.sep)) {
         return true;
       }
@@ -88,6 +87,23 @@ export class TrustFolderManager {
     }
 
     return false;
+  }
+
+  /** Explicit approval only: never inherits cwd or disabled enforcement. */
+  isExplicitlyTrusted(targetPath: string): boolean {
+    try {
+      const resolved = fs.realpathSync(targetPath);
+      return [...this.trustedFolders].some((trusted) => {
+        try {
+          if (fs.realpathSync(trusted) !== trusted) return false;
+          return resolved === trusted || resolved.startsWith(trusted + path.sep);
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -141,8 +157,24 @@ export class TrustFolderManager {
       return false;
     }
 
-    this.trustedFolders.add(resolved);
+    let canonical: string;
+    try { canonical = fs.realpathSync(resolved); } catch { canonical = resolved; }
+    if (this.isBlocked(canonical)) return false;
+    this.trustedFolders.add(canonical);
     this.save();
+    return true;
+  }
+
+  /** Explicit CLI --add-dir grant, never persisted or exposed as project trust. */
+  trustSessionFolder(dirPath: string): boolean {
+    const lexical = path.resolve(dirPath);
+    const canonical = canonicalViaExistingAncestor(lexical);
+    if (!canonical) return false;
+    for (const root of [lexical, canonical]) {
+      if (this.isBlocked(root) || getHomeCredentialRoots().some(secret =>
+        root === secret || root.startsWith(secret + path.sep) || secret.startsWith(root + path.sep))) return false;
+    }
+    this.sessionFolders.add(canonical);
     return true;
   }
 
@@ -151,9 +183,12 @@ export class TrustFolderManager {
    */
   untrustFolder(dirPath: string): boolean {
     const resolved = path.resolve(dirPath);
+    let canonical = resolved;
+    try { canonical = fs.realpathSync(resolved); } catch { /* Allow removal of stale approvals. */ }
     const removed = this.trustedFolders.delete(resolved);
-    if (removed) this.save();
-    return removed;
+    const canonicalRemoved = this.trustedFolders.delete(canonical);
+    if (removed || canonicalRemoved) this.save();
+    return removed || canonicalRemoved;
   }
 
   /**

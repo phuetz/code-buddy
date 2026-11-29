@@ -37,6 +37,7 @@ import {
   STARTUP_PROJECT_CONTEXT_FILES,
   type ResolvedContextConfig,
 } from './instruction-excludes.js';
+import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 export { STARTUP_PROJECT_CONTEXT_FILES };
 
@@ -288,6 +289,8 @@ function collectDir(
 
     // Project files honor codebuddyMdExcludes; global files are never excluded.
     if (!isGlobal && shouldExcludeInstructionFile(chosen.filePath, root)) continue;
+    // A project file can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+    if (!isGlobal && !projectInstructionFileAllowed(chosen.filePath, root)) continue;
 
     let realpath: string;
     try {

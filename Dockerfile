@@ -5,7 +5,7 @@
 # ============================================================================
 # Stage 1: Build
 # ============================================================================
-FROM node:20-bookworm AS builder
+FROM node:22-bookworm AS builder
 
 WORKDIR /app
 
@@ -17,7 +17,8 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package files
-COPY package*.json ./
+COPY package*.json check-node-version.cjs ./
+COPY packages ./packages
 
 # Install dependencies (including devDependencies for build)
 RUN npm ci
@@ -31,21 +32,34 @@ RUN npm run build
 # Prune dev dependencies
 RUN npm prune --production
 
+# Optional peers the image keeps shipping: the browser operator (Stagehand) and
+# the PPTX output (pptxgenjs). The npm package no longer installs them, and a
+# container has no npm prefix where a user could add them. They are dev
+# dependencies of the repository, which `--omit=dev` always skips, so they are
+# promoted to dependencies for this one install, then package.json is restored.
+# Installed here, they still follow the repository overrides (undici 6,
+# image-size 2) and the lockfile versions.
+RUN cp package.json package.json.orig \
+    && npm pkg delete "devDependencies.@browserbasehq/stagehand" "devDependencies.pptxgenjs" \
+    && npm pkg set "dependencies.@browserbasehq/stagehand=^3.6.0" "dependencies.pptxgenjs=^4.0.1" \
+    && npm install --omit=dev --no-save --no-audit --no-fund \
+    && mv package.json.orig package.json
+
 # ============================================================================
 # Stage 2: Production
 # ============================================================================
-FROM node:20-bookworm-slim AS production
+FROM node:22-bookworm-slim AS production
 
-# Image version — override at build time: --build-arg CODEBUDDY_VERSION=1.8.0
-ARG CODEBUDDY_VERSION=1.8.0
+# Image version — override at build time: --build-arg CODEBUDDY_VERSION=2.4.0-rc.1
+ARG CODEBUDDY_VERSION=2.4.0-rc.1
 
 # Labels for container registry
 LABEL org.opencontainers.image.title="Code Buddy"
-LABEL org.opencontainers.image.description="Open-source multi-provider AI coding agent (terminal, HTTP server, desktop)"
+LABEL org.opencontainers.image.description="Source-available multi-provider AI coding agent (terminal, HTTP server, desktop)"
 LABEL org.opencontainers.image.version="${CODEBUDDY_VERSION}"
 LABEL org.opencontainers.image.vendor="phuetz"
 LABEL org.opencontainers.image.source="https://github.com/phuetz/code-buddy"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.licenses="BUSL-1.1"
 LABEL org.opencontainers.image.documentation="https://github.com/phuetz/code-buddy#readme"
 
 WORKDIR /app
@@ -64,7 +78,10 @@ RUN useradd -m -s /bin/bash -u 1001 codebuddy
 # Copy built application from builder stage
 COPY --from=builder --chown=codebuddy:codebuddy /app/dist ./dist
 COPY --from=builder --chown=codebuddy:codebuddy /app/node_modules ./node_modules
+COPY --from=builder --chown=codebuddy:codebuddy /app/packages ./packages
 COPY --from=builder --chown=codebuddy:codebuddy /app/package.json ./
+COPY --from=builder --chown=codebuddy:codebuddy /app/codebuddy-runtime.json ./
+COPY --from=builder --chown=codebuddy:codebuddy /app/docs/catalog ./docs/catalog
 
 # Create directories for config and data
 RUN mkdir -p /home/codebuddy/.codebuddy /home/codebuddy/data \
@@ -99,7 +116,7 @@ CMD ["--help"]
 # ============================================================================
 # Stage 3: Development
 # ============================================================================
-FROM node:20-bookworm AS development
+FROM node:22-bookworm AS development
 
 WORKDIR /app
 
@@ -114,7 +131,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package files and install
-COPY package*.json ./
+COPY package*.json check-node-version.cjs ./
+COPY packages ./packages
 RUN npm ci
 
 # Copy source

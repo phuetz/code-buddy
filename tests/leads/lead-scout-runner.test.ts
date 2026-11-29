@@ -31,14 +31,14 @@ describe('runLeadScout', () => {
       },
       {
         name: 'Atelier Lumiere',
-        phone: '01 23 45 67 89',
+        phone: '01 00 00 00 00',
         website: 'https://atelier.example',
         city: 'Epinay-sur-Seine',
       },
       {
         nom: 'Syndic Nord',
         type: 'syndic',
-        telephone: '01 98 76 54 32',
+        telephone: '01 00 00 00 01',
         ville: 'Saint-Denis',
         url: 'https://syndic.example',
       },

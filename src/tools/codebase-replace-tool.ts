@@ -11,7 +11,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
+import { rootForms } from '../security/protected-project-paths.js';
 import { checkSecretFileAccess } from '../security/secret-files.js';
+import { writeGuardRefusal } from '../security/write-guard.js';
+import { binaryRefusalMessage, decodeStrictUtf8 } from '../utils/edit-safety.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +42,8 @@ export interface CodebaseReplaceResult {
   changes: { file: string; count: number }[];
   /** Preview text (for dryRun mode) */
   preview?: string;
+  /** Écritures refusées par la garde (chemin protégé ou test verrouillé). */
+  refusals?: string[];
 }
 
 // ============================================================================
@@ -133,12 +138,15 @@ export async function codebaseReplace(
   const changes: { file: string; count: number }[] = [];
   let totalReplacements = 0;
   const previewLines: string[] = [];
+  const refusals: string[] = [];
+  const guardRoots = rootForms(process.cwd());
 
   // Build the regex for replacement
   let regex: RegExp;
   if (isRegex) {
     try {
-      regex = new RegExp(searchPattern, 'g');
+      // 'm': anchors are line-based, like ripgrep's file selection and the dry-run preview.
+      regex = new RegExp(searchPattern, 'gm');
     } catch (err) {
       throw new Error(`Invalid regex pattern: ${(err as Error).message}`);
     }
@@ -147,6 +155,10 @@ export async function codebaseReplace(
     const escaped = searchPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     regex = new RegExp(escaped, 'g');
   }
+  // Literal mode writes the replacement verbatim: a function bypasses the
+  // `$&`, `$'`, `` $` ``, `$$` and `$n` patterns of String.prototype.replace.
+  const applyReplacement = (text: string): string =>
+    isRegex ? text.replace(regex, replacement) : text.replace(regex, () => replacement);
 
   for (const file of matchingFiles) {
     const filePath = path.resolve(process.cwd(), file);
@@ -163,15 +175,26 @@ export async function codebaseReplace(
       continue;
     }
 
-    let content: string;
+    let bytes: Buffer;
     try {
-      content = fs.readFileSync(filePath, 'utf-8');
+      bytes = fs.readFileSync(filePath);
     } catch {
       continue; // Skip files that can't be read (binary, permissions, etc.)
     }
 
     // Check if file is binary (contains null bytes)
-    if (content.includes('\0')) {
+    if (bytes.includes(0)) {
+      continue;
+    }
+
+    // Strict UTF-8 only: a lossy decode would rewrite invalid bytes as U+FFFD.
+    const content = decodeStrictUtf8(bytes);
+    if (content === null) {
+      regex.lastIndex = 0;
+      if (regex.test(bytes.toString('utf-8'))) {
+        refusals.push(binaryRefusalMessage(file));
+      }
+      regex.lastIndex = 0;
       continue;
     }
 
@@ -195,7 +218,7 @@ export async function codebaseReplace(
         if (regex.test(line)) {
           regex.lastIndex = 0; // Reset after test
           const before = line.trim();
-          const after = line.replace(regex, replacement).trim();
+          const after = applyReplacement(line).trim();
           previewLines.push(`  ${file}:${i + 1}`);
           previewLines.push(`    - ${before}`);
           previewLines.push(`    + ${after}`);
@@ -209,7 +232,17 @@ export async function codebaseReplace(
     } else {
       // Actually perform replacement
       if (checkSecretFileAccess(filePath, 'read').secret) continue;
-      const newContent = content.replace(regex, replacement);
+      const guard = writeGuardRefusal({
+        resolvedPath: filePath,
+        workspaceRoots: guardRoots,
+        access: 'write',
+        displayPath: file,
+      });
+      if (guard) {
+        refusals.push(guard.error);
+        continue;
+      }
+      const newContent = applyReplacement(content);
       fs.writeFileSync(filePath, newContent, 'utf-8');
     }
 
@@ -221,6 +254,7 @@ export async function codebaseReplace(
     filesChanged: changes.length,
     totalReplacements,
     changes,
+    ...(refusals.length > 0 ? { refusals } : {}),
   };
 
   if (dryRun) {
@@ -242,8 +276,10 @@ export function formatReplaceResult(result: CodebaseReplaceResult): string {
     return result.preview;
   }
 
+  const refusalBlock = result.refusals?.length ? result.refusals.join('\n') : '';
+
   if (result.filesChanged === 0) {
-    return 'No matches found.';
+    return refusalBlock || 'No matches found.';
   }
 
   const lines: string[] = [
@@ -253,6 +289,10 @@ export function formatReplaceResult(result: CodebaseReplaceResult): string {
 
   for (const change of result.changes) {
     lines.push(`  ${change.file}: ${change.count} replacement(s)`);
+  }
+
+  if (refusalBlock) {
+    lines.push('', refusalBlock);
   }
 
   return lines.join('\n');

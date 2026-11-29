@@ -17,7 +17,7 @@ suppriment et ne republient aucune vidéo existante.
    `TODO`, `FIXME`, `TBD`, placeholder ou libellé tronqué).
 3. **Porte visuelle** : chaque plan porte le type `persona`, `broll` ou
    `slide`. ArcFace ne s’exécute que sur `persona`. Les dix SHA-256 déjà
-   approuvés par Patrice conservent leur plafond positif : un rejet automatique
+   approuvés en revue éditoriale conservent leur plafond positif : un rejet automatique
    ne peut pas annuler cette autorité.
 4. **Porte d’inventaire** : les plans sont indexés par SHA-256 et dHash de
    frames. Une réutilisation perceptuelle entre deux titres est refusée sans

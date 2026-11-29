@@ -5,6 +5,23 @@ import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-f
 import { inferColumnTypes, numericStats, parseCsv } from './csv/csv-parse.js';
 
 const MAX_CSV_BYTES = 5 * 1024 * 1024;
+
+export const CSV_ANALYZE_TOOL_DEFINITION = {
+  type: 'function' as const,
+  function: {
+    name: 'csv_analyze',
+    description: 'Read a CSV file: dimensions, column types, numeric statistics, and row preview.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to the CSV file.' },
+        delimiter: { type: 'string', description: 'Field delimiter, default comma.' },
+        maxPreview: { type: 'number', description: 'Maximum preview rows.' },
+      },
+      required: ['path'],
+    },
+  },
+};
 const DEFAULT_PREVIEW_ROWS = 5;
 const MAX_PREVIEW_ROWS = 50;
 

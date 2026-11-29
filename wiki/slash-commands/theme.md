@@ -24,7 +24,6 @@ Changer le thème de couleurs du terminal.
 
 Attendu : Liste des themes visuels disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/theme/terminal.txt)
 
 ## Invocation prévue
 

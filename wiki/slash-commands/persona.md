@@ -24,7 +24,6 @@ affichage de la liste des personas d'agent disponibles.
 
 Attendu : Affichage de la liste des personas d'agent disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/persona/terminal.txt)
 
 ## Invocation prévue
 

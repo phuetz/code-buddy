@@ -209,10 +209,10 @@ export function registerImproveCommands(program: Command): void {
         }
 
         const markdown = renderImprovementDigestMarkdown(digest);
-        console.log(htmlPath ? `${markdown}\n\n_Carte HTML écrite : ${htmlPath}_` : markdown);
+        console.log(htmlPath ? `${markdown}\n\n_HTML card written: ${htmlPath}_` : markdown);
       } catch (error) {
         logger.error(
-          `Impossible de générer le digest d’auto-amélioration : ${error instanceof Error ? error.message : String(error)}`
+          `Could not generate the self-improvement digest: ${error instanceof Error ? error.message : String(error)}`
         );
         process.exitCode = 1;
       }
@@ -477,7 +477,8 @@ export function registerImproveCommands(program: Command): void {
     .option('--scope <scope>', 'strategy scope: default|headless|code-edit|audit|research', 'headless')
     .option('--experiences <file>', 'JSONL of Experience records carrying run facts (rounds=, cost=, outcome=, failure=)')
     .option('--live', 'also run live paired tasks (directives) on the configured provider, merged with the replay')
-    .action(async (options: ImproveOptions & { scope?: string; experiences?: string; live?: boolean }) => {
+    .option('--compose', 'framed INV (procedure) + DOM (scope directives) candidates, each gated, then a composite re-gated by the same gate (opt-in)')
+    .action(async (options: ImproveOptions & { scope?: string; experiences?: string; live?: boolean; compose?: boolean }) => {
       if (options.apply && refuseApplyWithoutOptIn('strategies')) return;
       const { StrategyImprovementEngine } = await import('../../agent/self-improvement/strategy-engine.js');
       const { HeuristicStrategyProposer } = await import('../../agent/self-improvement/strategy-proposer.js');
@@ -509,7 +510,8 @@ export function registerImproveCommands(program: Command): void {
         ...(options.apply ? { autonomy: 'auto-apply' as const } : {}),
       });
       const before = engine.activeStrategy;
-      const r = await engine.runCycle(experiences);
+      const r = options.compose ? await engine.runComposedCycle(experiences) : await engine.runCycle(experiences);
+      const composition = 'composition' in r ? (r as import('../../agent/self-improvement/strategy-engine.js').StrategyComposedCycleResult).composition : null;
       const paired = r.gate?.paired ? ` wins=${r.gate.paired.wins} losses=${r.gate.paired.losses} ties=${r.gate.paired.ties} P=${r.gate.paired.pImprove.toFixed(3)} (${r.gate.paired.evidence})` : '';
       const text = [
         `Autonomy: ${r.autonomy} · scope: ${scope} · experiences: ${experiences.length}`,
@@ -524,6 +526,12 @@ export function registerImproveCommands(program: Command): void {
               ? `Gate: accepted (propose-only) — re-run with --apply to install${paired}`
               : `Gate: rejected (${r.gate.rejectionReason})${paired} — ${r.gate.reasons.join('; ')}`
           : '',
+        ...(composition
+          ? [
+              `Composition: ${composition.keepBase ? 'KEEP_BASE' : 'composite'} · ${composition.candidates.length} framed candidate(s) · ${composition.compositeAttempts} composite gate pass(es)`,
+              ...composition.decisions.map((d) => `  ${d.verdict} -> ${d.operator} -> ${d.wins}/${d.losses}/${d.ties}${d.stage === 'candidate' ? '' : ` [${d.stage}]`} (${d.reason})`),
+            ]
+          : []),
         `Active after: ${engine.activeStrategy.id}`,
       ].filter(Boolean).join('\n');
       print({ kind: 'self_improvement_strategies', cycle: r }, options, text);
@@ -783,7 +791,15 @@ export function registerImproveCommands(program: Command): void {
       const store = createWorkspaceLearningStore();
       const target =
         typeof options.commit === 'string' ? { commit: options.commit } : { best: true };
-      const result = await store.restore(target);
+      let result: Awaited<ReturnType<typeof store.restore>>;
+      try {
+        result = await store.restore(target);
+      } catch (error) {
+        // A refused snapshot leaves the live lessons untouched: report it, don't crash.
+        logger.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+        return;
+      }
       if (!result) {
         print({ kind: 'self_improvement_restore', restored: false }, options, 'No known-good version to restore.');
         return;

@@ -105,6 +105,12 @@ export interface ProcessResult {
   reason: string;
 }
 
+/** Per-channel mention defaults; an explicit group configuration takes priority. */
+export interface GroupMentionPolicy {
+  requireMention?: boolean;
+  mentionPatterns?: string[];
+}
+
 // ============================================================================
 // Default Configuration
 // ============================================================================
@@ -170,14 +176,14 @@ export class GroupSecurityManager extends EventEmitter {
    * Group messages are checked against activation mode, mention patterns,
    * allowlists, blocklist, and rate limits.
    */
-  shouldProcess(message: InboundMessage): ProcessResult {
+  shouldProcess(message: InboundMessage, mentions: GroupMentionPolicy = {}): ProcessResult {
     // If security is disabled, allow everything
     if (!this.config.enabled) {
       return { allowed: true, reason: 'group security disabled' };
     }
 
     // DMs always pass through - group security only applies to groups
-    if (message.channel.isDM || !message.channel.isGroup) {
+    if (!message.channel.isGroup) {
       return { allowed: true, reason: 'direct message' };
     }
 
@@ -232,10 +238,10 @@ export class GroupSecurityManager extends EventEmitter {
       }
 
       case 'mention-only': {
-        const requireMention = groupConfig?.requireMention ?? this.config.requireMentionInGroups;
+        const requireMention = groupConfig?.requireMention ?? mentions.requireMention ?? this.config.requireMentionInGroups;
 
         if (requireMention) {
-          const patterns = groupConfig?.mentionPatterns ?? this.config.mentionPatterns;
+          const patterns = groupConfig?.mentionPatterns ?? mentions.mentionPatterns ?? this.config.mentionPatterns;
           const hasMention = this.containsMention(message.content, patterns);
 
           if (!hasMention) {
@@ -281,7 +287,13 @@ export class GroupSecurityManager extends EventEmitter {
    */
   private containsMention(content: string, patterns: string[]): boolean {
     const lower = content.toLowerCase();
-    return patterns.some(pattern => lower.includes(pattern.toLowerCase()));
+    return patterns.some(pattern => {
+      if (!pattern.startsWith('@')) return lower.includes(pattern.toLowerCase());
+      // Telegram usernames must be complete tokens, not an email address or
+      // a longer username beginning with the bot's name.
+      const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(^|[^\\w@]|(?:^|\\s)/\\w+)${escaped}(?=$|[^\\w])`, 'i').test(content);
+    });
   }
 
   // ==========================================================================

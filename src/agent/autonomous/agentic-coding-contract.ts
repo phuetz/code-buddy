@@ -39,7 +39,8 @@ const allowedPathSchema = trimmedString
 const agenticCodingEditSchema = z.object({
   type: z.literal('replace_text'),
   path: allowedPathSchema,
-  find: trimmedString,
+  // Exact text: never trim, leading indentation and trailing newlines are significant.
+  find: z.string().refine((value) => value.trim().length > 0, { message: 'find must not be blank' }),
   replace: z.string(),
   expectedOccurrences: z.number().int().positive().max(20).default(1),
 }).strict();

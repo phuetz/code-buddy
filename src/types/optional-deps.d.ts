@@ -3,6 +3,14 @@
  * These modules may or may not be installed
  */
 
+// tree-sitter is optional; callers already fall back when its import fails.
+declare module 'tree-sitter' {
+  export default class Parser {
+    setLanguage(language: unknown): this;
+    parse(input: string): unknown;
+  }
+}
+
 // node-llama-cpp (optional)
 declare module 'node-llama-cpp' {
   export class LlamaModel {
@@ -41,6 +49,7 @@ declare module 'adm-zip' {
       size: number;
       compressedSize: number;
       time: Date;
+      attr: number;
     };
     getData(): Buffer;
   }
@@ -51,6 +60,7 @@ declare module 'adm-zip' {
     readAsText(entry: string | ZipEntry, encoding?: string): string;
     extractAllTo(targetPath: string, overwrite?: boolean): void;
     extractEntryTo(entryName: string, targetPath: string, maintainEntryPath?: boolean, overwrite?: boolean): boolean;
+    addFile(entryName: string, content: Buffer, comment?: string, attr?: number): void;
     addLocalFile(localPath: string, zipPath?: string, zipName?: string): void;
     addLocalFolder(localPath: string, zipPath?: string): void;
     writeZip(targetFileName?: string): void;

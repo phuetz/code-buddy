@@ -76,7 +76,6 @@ export class ModelRoutingFacade {
   private readonly costTracker: CostTracker;
 
   private useModelRouting: boolean = false;
-  private autoRoutingEnabled: boolean = false;
   private lastRoutingDecision: RoutingDecision | null = null;
   private sessionCostLimit: number = 10;
   private sessionCost: number = 0;
@@ -101,6 +100,7 @@ export class ModelRoutingFacade {
    */
   setModelRouting(enabled: boolean): void {
     this.useModelRouting = enabled;
+    this.modelRouter.updateConfig({ enabled });
   }
 
   /**
@@ -110,23 +110,31 @@ export class ModelRoutingFacade {
     return this.useModelRouting;
   }
 
+  /** Resolve and retain the same decision consumed by the running stream. */
+  routeForTurn(message: string, history: string[], currentModel: string): RoutingDecision {
+    // This router's catalogue is Grok-only. Never send a Grok identifier to
+    // an Ollama/other-provider client because its model was absent here.
+    const decision: RoutingDecision = Object.hasOwn(GROK_MODELS, currentModel)
+      ? this.modelRouter.route(message, history, currentModel)
+      : { recommendedModel: currentModel, tier: 'standard', reason: 'Current model outside the routing catalogue', estimatedCost: 0 };
+    this.lastRoutingDecision = decision;
+    return decision;
+  }
+
   /**
    * Enable or disable automatic model routing by task complexity.
    * When enabled, each user message is classified and routed to the
    * optimal model before the LLM call.
    */
   setAutoRouting(enabled: boolean): void {
-    this.autoRoutingEnabled = enabled;
-    // Also enable/disable the underlying model routing engine
-    this.useModelRouting = enabled;
-    this.modelRouter.updateConfig({ enabled });
+    this.setModelRouting(enabled);
   }
 
   /**
    * Check if automatic model routing is enabled
    */
   isAutoRoutingEnabled(): boolean {
-    return this.autoRoutingEnabled;
+    return this.useModelRouting;
   }
 
   /**
@@ -143,7 +151,7 @@ export class ModelRoutingFacade {
     availableModels?: string[],
     opts?: AutoRouteOptions,
   ): string | null {
-    if (!this.autoRoutingEnabled) {
+    if (!this.useModelRouting) {
       return null;
     }
 
@@ -272,7 +280,7 @@ export class ModelRoutingFacade {
   /**
    * Set the last routing decision (called after routing)
    */
-  setLastRoutingDecision(decision: RoutingDecision): void {
+  setLastRoutingDecision(decision: RoutingDecision | null): void {
     this.lastRoutingDecision = decision;
   }
 
@@ -358,7 +366,7 @@ export class ModelRoutingFacade {
     }
 
     // Priority 3: auto-routing
-    if (userMessage && this.autoRoutingEnabled) {
+    if (userMessage && this.useModelRouting) {
       return this.autoRouteIfEnabled(userMessage);
     }
 

@@ -24,7 +24,6 @@ Découvrir les sous-agents conversationnels prédéfinis.
 
 Attendu : Liste des sous-agents predefinis
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/subagent/terminal.txt)
 
 ## Invocation prévue
 

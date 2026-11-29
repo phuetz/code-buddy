@@ -21,11 +21,14 @@ export function assertSafeOutDir(outDir: string): string {
 export async function writeGeneratedProject(
   outDir: string,
   files: GeneratedFile[],
-  options: { designSystemId?: string } = {},
+  options: { designSystemId?: string; validateDestination?: (absolutePath: string) => void } = {},
 ): Promise<string[]> {
   const root = assertSafeOutDir(outDir);
+  options.validateDestination?.(root);
   const written: string[] = [];
 
+  // Preflight every generated file, including symlinks below an allowed root.
+  for (const file of files) options.validateDestination?.(path.resolve(root, file.relativePath));
   for (const file of files) {
     const absolute = path.resolve(root, file.relativePath);
     const relative = path.relative(root, absolute);
@@ -33,13 +36,14 @@ export async function writeGeneratedProject(
       throw new FigmaImportError(`Refusing to write outside outDir: ${file.relativePath}`);
     }
     await mkdir(path.dirname(absolute), { recursive: true });
+    options.validateDestination?.(absolute);
     await writeFile(absolute, file.content, 'utf8');
     written.push(file.relativePath.split(path.sep).join('/'));
   }
 
   const designSystemId = options.designSystemId?.trim();
   if (designSystemId) {
-    const applied = applyDesignSystem(root, designSystemId);
+    const applied = applyDesignSystem(root, designSystemId, options.validateDestination);
     written.push(...applied.files);
   }
 

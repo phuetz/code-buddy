@@ -29,6 +29,8 @@ export interface LocalModelTaskExecutorOptions {
   timeoutMs?: number;
   /** Optional API key for the paid tier (sent as Bearer). */
   apiKey?: string;
+  /** Service stop (reliable mode): aborts the in-flight model call. */
+  signal?: AbortSignal;
 }
 
 function safeName(value: string): string {
@@ -82,7 +84,7 @@ export function createLocalModelTaskExecutor(opts: LocalModelTaskExecutorOptions
           ],
           stream: false,
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: opts.signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), opts.signal]) : AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
         return { ok: false, summary: `model returned HTTP ${res.status}`, error: `${res.status} ${res.statusText}` };
@@ -102,6 +104,9 @@ export function createLocalModelTaskExecutor(opts: LocalModelTaskExecutorOptions
         elapsedSeconds: (now() - start) / 1000,
       };
     } catch (err) {
+      if (opts.signal?.aborted) {
+        return { ok: false, aborted: true, summary: `interrupted ${task.id}: service stopping`, error: 'interrupted: service stopping' };
+      }
       return { ok: false, summary: 'executor error', error: err instanceof Error ? err.message : String(err) };
     }
   };

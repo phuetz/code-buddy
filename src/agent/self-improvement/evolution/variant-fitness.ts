@@ -67,14 +67,39 @@ function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * The checkout's TypeScript compiler CLI: the native 7.x installed under the
+ * `typescript7` alias (`typescript` itself is the TypeScript 6 API package,
+ * whose `tsc6` is not the build compiler), else `typescript`'s own `bin/tsc`.
+ */
+export const TSC_CLIS = ['typescript7/bin/tsc', 'typescript/bin/tsc'];
+
+/** Resolve `pkg/sub/path` from the package directory: `exports` may hide CLI subpaths (Vitest, TypeScript 7). */
+function resolveCliPath(require: NodeJS.Require, modulePath: string): string {
+  const parts = modulePath.split('/');
+  const pkgLength = modulePath.startsWith('@') ? 2 : 1;
+  const pkg = parts.slice(0, pkgLength).join('/');
+  const cli = join(dirname(require.resolve(`${pkg}/package.json`)), ...parts.slice(pkgLength));
+  if (!existsSync(cli)) throw new Error(`Cannot find module '${modulePath}'`);
+  return cli;
+}
+
 /** Execute checkout-owned JavaScript CLIs directly, preserving argv on every OS. */
-export function runCheckoutCli(modulePath: string, args: string[], ctx: FitnessContext) {
+export function runCheckoutCli(modulePath: string | readonly string[], args: string[], ctx: FitnessContext) {
+  const candidates = typeof modulePath === 'string' ? [modulePath] : modulePath;
   try {
     const require = createRequire(resolve(ctx.checkoutDir, 'package.json'));
-    // Vitest exports its manifest but deliberately does not export its CLI subpath.
-    const cli = modulePath === 'vitest/vitest.mjs'
-      ? join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs')
-      : require.resolve(modulePath);
+    let cli: string | undefined;
+    const errors: string[] = [];
+    for (const candidate of candidates) {
+      try {
+        cli = resolveCliPath(require, candidate);
+        break;
+      } catch (error) {
+        errors.push(msg(error));
+      }
+    }
+    if (!cli) throw new Error(errors.join('; '));
     return runProc(process.execPath, [cli, ...args], ctx);
   } catch (error) {
     return Promise.resolve({ code: 1, stdout: '', stderr: msg(error), timedOut: false });
@@ -213,7 +238,7 @@ export function typecheckComponent(weight = 3): FitnessComponent {
     weight,
     deterministic: true,
     async run(ctx) {
-      const r = await runCheckoutCli('typescript/bin/tsc', ['--noEmit'], ctx);
+      const r = await runCheckoutCli(TSC_CLIS, ['--noEmit'], ctx);
       const passed = r.code === 0 && !r.timedOut;
       return {
         name: 'typecheck',
@@ -286,7 +311,7 @@ export function evalTasksComponent(tasks?: string[], weight = 5): FitnessCompone
       if (all.length === 0) {
         return { name: 'eval-tasks', weight, score: 0, passed: false, detail: 'no eval tasks found' };
       }
-      const build = await runCheckoutCli('typescript/bin/tsc', [], ctx);
+      const build = await runCheckoutCli(TSC_CLIS, [], ctx);
       if (build.code !== 0 || build.timedOut) return { name: 'eval-tasks', weight, score: 0, passed: false, detail: 'candidate build failed' };
       let pass = 0;
       let completed = true;
@@ -316,7 +341,7 @@ export function harnessTasksComponent(weight = 5): FitnessComponent {
   return {
     name: 'harness-tasks', weight, deterministic: true,
     async run(ctx) {
-      const build = await runCheckoutCli('typescript/bin/tsc', [], ctx);
+      const build = await runCheckoutCli(TSC_CLIS, [], ctx);
       if (build.code !== 0 || build.timedOut) return { name: 'harness-tasks', weight, score: 0, passed: false, detail: 'candidate build failed' };
       const result = await runProc(process.execPath, ['eval/harness-benchmark.mjs'], ctx);
       try {

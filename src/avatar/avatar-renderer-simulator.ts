@@ -34,6 +34,7 @@ export class AvatarRendererSimulator {
   private activeTurnId: string | undefined;
   private lastSequence = -1;
   private droppedAudioChunks = 0;
+  private purgedTurns = new Set<string>();
 
   constructor(readonly rendererId = 'codebuddy-avatar-simulator') {}
 
@@ -87,6 +88,7 @@ export class AvatarRendererSimulator {
   consumeEvent(event: AvatarEvent): AvatarPlaybackState {
     if (event.sequence <= this.lastSequence) return this.playback.snapshot();
     this.lastSequence = event.sequence;
+    if (this.purgedTurns.has(event.turnId)) return this.playback.snapshot();
     const state = this.playback.consume(event);
     switch (event.type) {
       case 'avatar.turn.started':
@@ -115,6 +117,12 @@ export class AvatarRendererSimulator {
         break;
       case 'avatar.speech.interrupted':
         this.streams.clear();
+        if (event.purge) {
+          this.completedAudio = [];
+          this.purgedTurns.add(event.turnId);
+          // Bound the fence to recent turns; renderer sessions can be long lived.
+          if (this.purgedTurns.size > 128) this.purgedTurns.delete(this.purgedTurns.values().next().value!);
+        }
         this.phase = 'interrupted';
         this.activeTurnId = undefined;
         break;

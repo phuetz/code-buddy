@@ -24,7 +24,6 @@ consultation du statut et de la table de routage des modèles.
 
 Attendu : Affichage du statut et des statistiques du routeur de modeles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/model-router/terminal.txt)
 
 ## Invocation prévue
 

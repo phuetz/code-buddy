@@ -22,9 +22,10 @@
  *   YOLO configuration disables it. A new guard instance is created per task.
  *
  * Optional `[tool_loop_guardrails]` in config.toml (Hermes-shaped keys).
- * Defaults reproduce the contract above. `exact_failure` and
- * `same_tool_failure` stay off (0) until set, because the historical guard
- * does not count a different error or different arguments as the same loop.
+ * Identical failed arguments warn at 2 and stop at 3: one retry is
+ * allowed, then one opportunity to react to the warning. Error text may vary.
+ * `same_tool_failure` stays off (0), so changing arguments remains possible.
+ * Explicit 0 disables either exact-failure threshold.
  * `0` does not disable `idempotent_no_progress`: an explicit 0 keeps the
  * default, and the value cannot fall below 2. `same_tool_failure` adds every
  * failure of that tool in the turn, even when the arguments change, so a low
@@ -42,6 +43,8 @@ import type { ToolResult } from '../../types/index.js';
 import { TOOL_METADATA } from '../../tools/metadata.js';
 import { getCodeBuddyPath } from '../../utils/codebuddy-home.js';
 import { logger } from '../../utils/logger.js';
+
+import { LOOP_GUARD_STOP_PREFIX } from './loop-guard-stop.js';
 
 export type ToolLoopKind =
   | 'repeated_call'
@@ -81,12 +84,12 @@ export const DEFAULT_TOOL_LOOP_GUARDRAILS: ToolLoopGuardrailsConfig = {
   warningsEnabled: true,
   hardStopEnabled: true,
   warnAfter: {
-    exact_failure: 0,
+    exact_failure: 2,
     same_tool_failure: 0,
     idempotent_no_progress: 5,
   },
   hardStopAfter: {
-    exact_failure: 0,
+    exact_failure: 3,
     same_tool_failure: 0,
     idempotent_no_progress: 8,
   },
@@ -151,8 +154,13 @@ const A2A_TASK_KEYS = new Set(['peer', 'taskId', 'contextId', 'state', 'text', '
  * dropped; peer, state, text and instruction stay. Anything else (another tool, invalid JSON,
  * another shape such as a message result) is fingerprinted raw, so changing output is progress.
  */
+/** Suffix the search tool appends to a cache hit; not a change of result. */
+const CACHED_RESULT_MARKER = /\n*\[Cached result\]\s*$/;
+
 export function loopFingerprintOutput(toolName: string, output: string): string {
-  if (toolName !== 'a2a_call') return output;
+  // Banc Hermes 20/10 (v18-12): 13 identical searches escaped the guard
+  // because only some outputs carried the cache marker.
+  if (toolName !== 'a2a_call') return output.replace(CACHED_RESULT_MARKER, '');
   let parsed: unknown;
   try {
     parsed = JSON.parse(output);
@@ -382,14 +390,14 @@ export class ToolLoopGuard {
     const what = kind === 'repeated_cycle'
       ? `the sequence ${toolNames.join(' → ')} kept repeating`
       : `${toolNames[0]} kept returning the same result`;
-    return `Stopped by the loop guard: ${what} after a warning, so no further progress was possible in this turn. Review the last results or rephrase the task.`;
+    return `${LOOP_GUARD_STOP_PREFIX} ${what} after a warning, so no further progress was possible in this turn. Review the last results or rephrase the task.`;
   }
 
   private modeStopMessage(kind: ToolLoopKind, toolName: string, repetitions: number): string {
     const what = kind === 'same_tool_failure'
       ? `${toolName} failed ${repetitions} times in this turn`
       : `${toolName} failed ${repetitions} times with the same arguments`;
-    return `Stopped by the loop guard: ${what}. Review the last error or rephrase the task.`;
+    return `${LOOP_GUARD_STOP_PREFIX} ${what}. Review the last error or rephrase the task.`;
   }
 }
 
@@ -455,11 +463,11 @@ function readHomeConfigToml(): string | null {
     const linked = lstatSync(filePath);
     const info = linked.isSymbolicLink() ? statSync(filePath) : linked;
     if (!info.isFile()) {
-      logger.warn('tool loop guardrails: config.toml is not a regular file, historical thresholds kept');
+      logger.warn('tool loop guardrails: config.toml is not a regular file, default thresholds kept');
       return null;
     }
     if (info.size > TOOL_LOOP_CONFIG_MAX_BYTES) {
-      logger.warn('tool loop guardrails: config.toml exceeds the read bound, historical thresholds kept', {
+      logger.warn('tool loop guardrails: config.toml exceeds the read bound, default thresholds kept', {
         bytes: info.size,
       });
       return null;
@@ -471,7 +479,7 @@ function readHomeConfigToml(): string | null {
     try {
       const opened = fstatSync(fd);
       if (!opened.isFile() || opened.size > TOOL_LOOP_CONFIG_MAX_BYTES) {
-        logger.warn('tool loop guardrails: config.toml is not a bounded regular file, historical thresholds kept');
+        logger.warn('tool loop guardrails: config.toml is not a bounded regular file, default thresholds kept');
         return null;
       }
       const buf = Buffer.alloc(opened.size);
@@ -490,12 +498,12 @@ function readHomeConfigToml(): string | null {
       ? String((error as { code?: string }).code ?? '')
       : '';
     if (code === 'ENOENT') return null;
-    logger.warn('tool loop guardrails: config.toml unreadable, historical thresholds kept', { code });
+    logger.warn('tool loop guardrails: config.toml unreadable, default thresholds kept', { code });
     return null;
   }
 }
 
-/** Options for one task. Missing or unreadable config keeps the historical guard. */
+/** Options for one task. Missing or unreadable config keeps the default guard. */
 export function loadToolLoopGuardOptions(
   readConfig: () => string | null = readHomeConfigToml,
 ): ToolLoopGuardOptions {
@@ -503,7 +511,7 @@ export function loadToolLoopGuardOptions(
   try {
     text = readConfig();
   } catch (error) {
-    logger.warn('tool loop guardrails: config read failed, historical thresholds kept', {
+    logger.warn('tool loop guardrails: config read failed, default thresholds kept', {
       error: error instanceof Error ? error.message : String(error),
     });
     return {};
@@ -514,7 +522,7 @@ export function loadToolLoopGuardOptions(
     if (parsed.tool_loop_guardrails === undefined) return {};
     return { guardrails: resolveToolLoopGuardrails(parsed.tool_loop_guardrails) };
   } catch (error) {
-    logger.warn('tool loop guardrails: config.toml rejected, historical thresholds kept', {
+    logger.warn('tool loop guardrails: config.toml rejected, default thresholds kept', {
       error: error instanceof Error ? error.message : String(error),
     });
     return {};

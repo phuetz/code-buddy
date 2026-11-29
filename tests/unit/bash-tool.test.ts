@@ -30,6 +30,9 @@ jest.mock('child_process', () => ({
   SpawnOptions: {},
 }));
 
+// This unit suite replaces the process launcher. The real Git boundary has its own integration tests.
+vi.mock('../../src/security/tracked-secret-shell.js', () => ({ trackedSecretShellRefusal: async () => undefined }));
+
 // Mock fs for any file system operations
 jest.mock('fs', async () => {
   const impl = {
@@ -756,7 +759,8 @@ describe('BashTool', () => {
         }),
         'bash',
       );
-      expect(result).toMatchObject({ success: false, error: 'deny transformed' });
+      // Refusal now retains the execution policy reason as well as user feedback.
+      expect(result).toMatchObject({ success: false, error: 'Workspace sandbox: unit-test policy\ndeny transformed' });
       expect(mockSpawn).not.toHaveBeenCalled();
     });
   });

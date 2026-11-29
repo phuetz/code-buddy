@@ -11,9 +11,12 @@
  * @module renderer/components/studio/use-studio-request-context
  */
 
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ContentBlock } from '../../types';
 import { buildIterationPrompt, type IterationMode } from './iteration-prompt.js';
+import { bodyLang, promptLang } from './prompt-lang.js';
+import type { ChatAction } from './chat-actions.js';
 import {
   buildContextBlock,
   cycleContextState,
@@ -54,7 +57,8 @@ export interface UseStudioRequestContextOptions {
   model: string;
   lockedFiles: () => string[];
   /** Déclenche une demande de correction immédiate (journaux joints). */
-  onFixWithLogs?: (text: string, logs: AttachedLogs) => void;
+  /** « Corriger avec ces journaux » : l'appelant fabrique la consigne (langue de l'interface, action `consoleFix`). */
+  onFixWithLogs?: (logs: AttachedLogs) => void;
   /** Incrémenté en fin de tour : la liste des fichiers du contexte est relue. */
   refreshKey?: number;
 }
@@ -80,7 +84,15 @@ function readAsBase64(file: File): Promise<string> {
   });
 }
 
+/** Cas du message sous le champ (voir `useStudioRequestContext`). */
+type NoticeCase =
+  | { kind: 'selection'; code?: string; raw?: string }
+  | { kind: 'imageFormat' | 'imageSize' | 'imageRead' };
+
 export function useStudioRequestContext(options: UseStudioRequestContextOptions) {
+  const { t, i18n } = useTranslation();
+  // Langue des consignes envoyées au modèle : celle de l'interface, lue à chaque rendu.
+  const lang = promptLang(i18n.language);
   const { root, previewUrl, previewRunning, devPid, model, lockedFiles, onFixWithLogs, refreshKey = 0 } = options;
   const previewApi = window.electronAPI?.studio?.preview;
   const contextApi = window.electronAPI?.studio?.context;
@@ -94,7 +106,24 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
   const serverClearedRef = useRef<string | null>(null);
   const [logs, setLogs] = useState<AttachedLogs[]>([]);
   const [image, setImage] = useState<AttachedImage | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  /*
+   * Le message sous le champ retient un CAS (et, pour un refus du pont, son message technique brut),
+   * jamais une phrase déjà traduite : la phrase est calculée au rendu, dans la langue active, et suit
+   * donc un changement de langue. Le brut ne va que dans « Détails techniques ».
+   */
+  const [noticeCase, setNotice] = useState<NoticeCase | null>(null);
+  const selectionFailure = (code: string | undefined): string =>
+    code === 'frame-missing'
+      ? t('studio.requestContext.selectionFrameMissing', 'Selection failed: the preview is not displayed yet. Reload the preview, then try again.')
+      : code === 'not-loopback'
+        ? t('studio.requestContext.selectionNotLocal', 'Selection failed: only local previews can be inspected.')
+        : t('studio.requestContext.selectionFailed', 'Selection failed. See the technical details.');
+  const notice: string | null = !noticeCase
+    ? null
+    : noticeCase.kind === 'selection'
+      ? selectionFailure(noticeCase.code)
+      : t(`composer.${noticeCase.kind}`);
+  const noticeDetails: string | null = noticeCase?.kind === 'selection' ? (noticeCase.raw ?? null) : null;
   const [candidates, setCandidates] = useState<ContextCandidate[]>([]);
   const [states, setStates] = useState<Record<string, ContextState>>({});
   const [secretNames, setSecretNames] = useState<string[]>([]);
@@ -194,7 +223,7 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
       if (res.ok) {
         setSelecting(enable);
         setNotice(null);
-      } else setNotice(`Sélection impossible : ${res.error ?? 'aperçu introuvable'}`);
+      } else setNotice({ kind: 'selection', code: res.code, raw: res.error });
     });
   }, [previewUrl, previewApi, selecting]);
 
@@ -238,12 +267,7 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
     (source: LogSource) => {
       const lines = source === 'navigateur' ? pickLogLines(browser, browser.some((e) => e.level === 'error' || e.level === 'warning')) : server.slice(-60);
       if (lines.length === 0 || !onFixWithLogs) return;
-      onFixWithLogs(
-        source === 'navigateur'
-          ? "Corrige les erreurs de la console du navigateur jointes ci-dessus (cause racine, modification ciblée)."
-          : 'Corrige les erreurs du serveur de dev jointes ci-dessus (cause racine, modification ciblée).',
-        { source, lines },
-      );
+      onFixWithLogs({ source, lines });
     },
     [browser, server, onFixWithLogs],
   );
@@ -261,31 +285,22 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
   const attachImage = useCallback(
     async (file: File) => {
       if (!IMAGE_TYPES.includes(file.type as ImageType)) {
-        setNotice('Image refusée : formats acceptés PNG, JPEG, WebP ou GIF.');
+        setNotice({ kind: 'imageFormat' });
         return;
       }
       if (file.size > MAX_IMAGE_BYTES) {
-        setNotice('Image refusée : 5 Mo au plus.');
-        return;
-      }
-      const caps = model && window.electronAPI?.model?.capabilities ? await window.electronAPI.model.capabilities(model).catch(() => null) : null;
-      if (!caps?.supportsVision) {
-        setImage(null);
-        setNotice(
-          `Le modèle « ${model || 'inconnu'} » ne lit pas les images : l'image n'est pas jointe. ` +
-            'Choisissez un modèle multimodal (vision) dans les réglages pour donner une maquette au modèle.',
-        );
+        setNotice({ kind: 'imageSize' });
         return;
       }
       const data = await readAsBase64(file).catch(() => null);
       if (!data) {
-        setNotice("Lecture de l'image impossible.");
+        setNotice({ kind: 'imageRead' });
         return;
       }
       setNotice(null);
       setImage({ name: file.name || 'image', mediaType: file.type as ImageType, data });
     },
-    [model],
+    [],
   );
 
   const included = useMemo(() => candidates.filter((c) => states[c.path] === 'inclus'), [candidates, states]);
@@ -308,11 +323,12 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
       const prompt = buildIterationPrompt(draft || '…', {
         lockedFiles: lockedFiles(),
         mode,
-        context: buildContextBlock(baseContext()),
+        context: buildContextBlock(baseContext(), lang),
+        lang,
       });
       return estimateTokens(prompt) + included.reduce((s, c) => s + c.tokens, 0) + (image ? IMAGE_TOKEN_ESTIMATE : 0);
     },
-    [baseContext, included, image, lockedFiles],
+    [baseContext, included, image, lockedFiles, lang],
   );
 
   /**
@@ -321,22 +337,40 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
    * de fichiers reste pour les demandes suivantes.
    */
   const compose = useCallback(
-    async (text: string, mode: IterationMode, extra?: { logs?: AttachedLogs }): Promise<string | ContentBlock[]> => {
+    async (
+      text: string,
+      mode: IterationMode,
+      extra?: { logs?: AttachedLogs; action?: ChatAction; composerMode?: 'act' | 'discuss' | 'plan' },
+    ): Promise<string | ContentBlock[]> => {
       let files: { path: string; content: string }[] = [];
       if (included.length > 0 && root && contextApi) {
         const res = await contextApi.read(root, included.map((c) => c.path)).catch(() => null);
         if (res?.ok) files = res.data.map((f) => ({ path: f.path, content: f.content }));
       }
       const ctx: RequestContext = { ...baseContext(), files, logs: extra?.logs ? [...logs.filter((l) => l.source !== extra.logs?.source), extra.logs] : logs };
-      const prompt = buildIterationPrompt(text, { lockedFiles: lockedFiles(), mode, context: buildContextBlock(ctx) });
+      const prompt = buildIterationPrompt(text, {
+        lockedFiles: lockedFiles(),
+        mode,
+        context: buildContextBlock(ctx, lang),
+        lang,
+        ...(extra?.action ? { action: extra.action } : {}),
+        // Consigne du mode discuter / planifier, dans la langue des consignes (le chinois reprend l'anglais).
+        ...(extra?.composerMode && extra.composerMode !== 'act'
+          ? { instruction: i18n.t(`composer.${extra.composerMode}Prompt`, { lng: bodyLang(lang) }) }
+          : {}),
+      });
       const sentImage = image;
       if (!sentImage) return prompt;
+      const caps = model && window.electronAPI?.model?.capabilities
+        ? await window.electronAPI.model.capabilities(model).catch(() => null) : null;
+      if (!caps?.supportsVision) throw new Error(t('composer.noVision'));
+
       return [
         { type: 'text', text: prompt },
         { type: 'image', source: { type: 'base64', media_type: sentImage.mediaType, data: sentImage.data } },
       ];
     },
-    [included, root, contextApi, baseContext, logs, lockedFiles, image],
+    [included, root, contextApi, baseContext, logs, lockedFiles, image, model, t, lang, i18n],
   );
 
   const attachments: StudioChatAttachment[] = [];
@@ -345,9 +379,14 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
       id: 'cible',
       kind: 'cible',
       label: target.location
-        ? `${elementLabel(target.element)} — ${target.location.file}:${target.location.startLine}-${target.location.endLine}`
-        : `${elementLabel(target.element)} — source en cours de localisation…`,
-      ...(target.element.component ? { detail: `Composant ${target.element.component}` } : {}),
+        ? `${elementLabel(target.element, lang)} — ${target.location.file}:${target.location.startLine}-${target.location.endLine}`
+        : t('studio.requestContext.locating', {
+            label: elementLabel(target.element, lang),
+            defaultValue: '{{label}} — locating the source…',
+          }),
+      ...(target.element.component ? { detail: t('studio.requestContext.component', { name: target.element.component, defaultValue: 'Component {{name}}' }) } : {}),
+      // Élément localisé : son fichier s'ouvre dans Code d'un clic sur la pastille (E9).
+      ...(target.location ? { openPath: target.location.file } : {}),
       onRemove: () => setTarget(null),
     });
   }
@@ -355,7 +394,10 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
     attachments.push({
       id: `journaux-${l.source}`,
       kind: 'journaux',
-      label: `${l.lines.length} ligne(s) — ${l.source === 'navigateur' ? 'console du navigateur' : 'serveur de dev'}`,
+      label:
+        l.source === 'navigateur'
+          ? t('studio.requestContext.logsBrowser', { n: l.lines.length, defaultValue: '{{n}} line(s) — browser console' })
+          : t('studio.requestContext.logsServer', { n: l.lines.length, defaultValue: '{{n}} line(s) — dev server' }),
       onRemove: () => setLogs((prev) => prev.filter((x) => x.source !== l.source)),
     });
   }
@@ -401,6 +443,7 @@ export function useStudioRequestContext(options: UseStudioRequestContextOptions)
     target,
     attachments,
     notice,
+    noticeDetails,
     attachImage: (file: File) => void attachImage(file),
     consoleProps,
     contextPanel,

@@ -5,6 +5,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BedDouble,
   BriefcaseBusiness,
@@ -36,10 +37,12 @@ import { GuidedTooltip } from '../Tooltip';
 import {
   buildMaisonCardModel,
   DEFAULT_MAISON_MODES,
-  MAISON_MODE_PRESENTATION,
+  maisonModePresentation,
+  maisonTranslateFrom,
   type MaisonContextPresentation,
   type MaisonFreshness,
   type MaisonTone,
+  type MaisonTranslate,
 } from './maison-model.js';
 import type {
   MaisonCardProps,
@@ -75,21 +78,27 @@ function freshnessClasses(freshness: MaisonFreshness): string {
   return 'text-text-muted';
 }
 
-function statusPresentation(status: MaisonDataStatus): {
+/** `t` d'i18next adapté au modèle : clés `maison.*`, texte français de référence en repli. */
+function useMaisonText(): MaisonTranslate {
+  const { t } = useTranslation();
+  return maisonTranslateFrom(t as unknown as (key: string, options: Record<string, unknown>) => string);
+}
+
+function statusPresentation(status: MaisonDataStatus, tm: MaisonTranslate): {
   icon: LucideIcon;
   label: string;
   className: string;
 } {
   if (status === 'ready') {
-    return { icon: ShieldCheck, label: 'Prêt', className: 'border-success/20 bg-success/5 text-success' };
+    return { icon: ShieldCheck, label: tm('maison.card.status.ready', 'Prêt'), className: 'border-success/20 bg-success/5 text-success' };
   }
   if (status === 'loading') {
-    return { icon: Loader2, label: 'Actualisation', className: 'border-accent/20 bg-accent/5 text-accent' };
+    return { icon: Loader2, label: tm('maison.card.status.loading', 'Actualisation'), className: 'border-accent/20 bg-accent/5 text-accent' };
   }
   if (status === 'offline') {
-    return { icon: CloudOff, label: 'Hors ligne', className: 'border-warning/25 bg-warning/10 text-warning' };
+    return { icon: CloudOff, label: tm('maison.card.status.offline', 'Hors ligne'), className: 'border-warning/25 bg-warning/10 text-warning' };
   }
-  return { icon: CircleHelp, label: 'À confirmer', className: 'border-border bg-background/60 text-text-muted' };
+  return { icon: CircleHelp, label: tm('maison.card.status.unknown', 'À confirmer'), className: 'border-border bg-background/60 text-text-muted' };
 }
 
 function dayIcon(kind: MaisonDayKind): LucideIcon {
@@ -118,9 +127,10 @@ function ContextTile({
   testId: string;
   tooltip: string;
 }) {
+  const tm = useMaisonText();
   return (
     <div className="min-w-0 [&>span]:flex [&>span]:h-full [&>span]:w-full">
-      <GuidedTooltip title={eyebrow} description={tooltip} kicker="Contexte Maison" side="top">
+      <GuidedTooltip title={eyebrow} description={tooltip} kicker={tm('maison.card.contextKicker', 'Contexte Maison')} side="top">
         <div
           className={`flex h-full w-full min-w-0 items-start gap-2.5 rounded-2xl border p-3 ${toneClasses(value.tone)}`}
           data-testid={testId}
@@ -129,8 +139,10 @@ function ContextTile({
             <Icon className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <div className="text-[9px] font-semibold uppercase tracking-[0.14em] opacity-75">{eyebrow}</div>
-            <div className="mt-0.5 truncate text-xs font-semibold text-text-primary">{value.label}</div>
+            {/* Recette du 11/10 : surtitre sans opacité réduite (3,3:1 → AA) et libellé sur deux lignes
+                plutôt que coupé (« Présence incon… »). */}
+            <div className="text-[9px] font-semibold uppercase tracking-[0.14em]">{eyebrow}</div>
+            <div className="mt-0.5 line-clamp-2 break-words text-xs font-semibold text-text-primary">{value.label}</div>
             <div className="mt-0.5 line-clamp-2 text-[10px] leading-relaxed text-text-secondary">{value.detail}</div>
           </div>
         </div>
@@ -150,6 +162,7 @@ function ModePicker({
   disabled: boolean;
   onChange: (mode: MaisonMode) => void;
 }) {
+  const tm = useMaisonText();
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -218,7 +231,7 @@ function ModePicker({
       data-testid="maison-change-mode"
     >
       <Sparkles className="h-4 w-4" aria-hidden="true" />
-      Changer
+      {tm('maison.card.change', 'Changer')}
       <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
     </button>
   );
@@ -226,9 +239,9 @@ function ModePicker({
   return (
     <div ref={rootRef} className="relative [&>span]:flex [&>span]:w-full">
       <GuidedTooltip
-        title="Changer le rythme de la maison"
-        description="Choisis un contexte explicite. Aucun mode n’est déduit ou activé silencieusement depuis cette carte."
-        kicker="Contrôle"
+        title={tm('maison.card.changeTitle', 'Changer le rythme de la maison')}
+        description={tm('maison.card.changeHelp', 'Choisis un contexte explicite. Aucun mode n’est déduit ou activé silencieusement depuis cette carte.')}
+        kicker={tm('maison.card.changeKicker', 'Contrôle')}
         side="top"
       >
         {trigger}
@@ -238,18 +251,18 @@ function ModePicker({
         <div
           id={menuId}
           role="menu"
-          aria-label="Choisir le mode Maison"
+          aria-label={tm('maison.card.chooseMode', 'Choisir le mode Maison')}
           onKeyDown={onMenuKeyDown}
           className="absolute bottom-full left-0 z-30 mb-2 max-h-[420px] w-[calc(200%+0.5rem)] overflow-y-auto rounded-2xl border border-border bg-surface p-2 shadow-elevated animate-slide-up sm:bottom-auto sm:top-full sm:mb-0 sm:mt-2 sm:max-h-none sm:w-[min(390px,calc(100vw-32px))] sm:overflow-visible"
           data-testid="maison-mode-menu"
         >
           <div className="px-2 pb-2 pt-1">
-            <div className="text-xs font-semibold text-text-primary">Rythme de la maison</div>
-            <div className="mt-0.5 text-[10px] text-text-muted">Le changement reste local et immédiatement réversible.</div>
+            <div className="text-xs font-semibold text-text-primary">{tm('maison.card.rhythm', 'Rythme de la maison')}</div>
+            <div className="mt-0.5 text-[10px] text-text-muted">{tm('maison.card.rhythmHelp', 'Le changement reste local et immédiatement réversible.')}</div>
           </div>
           <div className="grid gap-1 sm:grid-cols-2">
             {options.map((mode, index) => {
-              const option = MAISON_MODE_PRESENTATION[mode];
+              const option = maisonModePresentation(mode, tm);
               const Icon = MODE_ICONS[mode];
               const selected = currentMode === mode;
               return (
@@ -296,9 +309,10 @@ export function MaisonCard({
   onRefresh,
 }: MaisonCardProps) {
   const titleId = useId();
-  const model = buildMaisonCardModel(snapshot, status, now);
-  const StatusIcon = statusPresentation(model.status).icon;
-  const statusView = statusPresentation(model.status);
+  const tm = useMaisonText();
+  const model = buildMaisonCardModel(snapshot, status, now, tm);
+  const statusView = statusPresentation(model.status, tm);
+  const StatusIcon = statusView.icon;
   const DayIcon = dayIcon(snapshot?.day?.kind ?? 'unknown');
   const PresenceIcon = presenceIcon(snapshot?.presence?.state ?? 'unknown');
   const ModeIcon = snapshot?.mode ? MODE_ICONS[snapshot.mode] : CircleHelp;
@@ -327,11 +341,11 @@ export function MaisonCard({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-text-muted">Maison</span>
+              <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-text-muted">{tm('maison.card.title', 'Maison')}</span>
               <GuidedTooltip
-                title="D’où vient ce contexte ?"
-                description="Cette indication distingue un réglage manuel, le calendrier ou un signal local, et montre quand il a été observé."
-                kicker="Transparence"
+                title={tm('maison.card.provenanceTitle', 'D’où vient ce contexte ?')}
+                description={tm('maison.card.provenanceHelp', 'Cette indication distingue un réglage manuel, le calendrier ou un signal local, et montre quand il a été observé.')}
+                kicker={tm('maison.card.provenanceKicker', 'Transparence')}
                 side="bottom"
               >
                 <span
@@ -360,9 +374,9 @@ export function MaisonCard({
             </span>
             {onRefresh ? (
               <GuidedTooltip
-                title="Actualiser Maison"
-                description="Relit les signaux déjà autorisés. Cette action ne change aucun mode et ne démarre aucune routine."
-                kicker="Contexte"
+                title={tm('maison.card.refresh', 'Actualiser Maison')}
+                description={tm('maison.card.refreshHelp', 'Relit les signaux déjà autorisés. Cette action ne change aucun mode et ne démarre aucune routine.')}
+                kicker={tm('maison.card.refreshKicker', 'Contexte')}
                 side="left"
               >
                 <button
@@ -370,7 +384,7 @@ export function MaisonCard({
                   onClick={onRefresh}
                   disabled={model.status === 'loading'}
                   className="rounded-xl p-2 text-text-muted transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45"
-                  aria-label="Actualiser Maison"
+                  aria-label={tm('maison.card.refresh', 'Actualiser Maison')}
                   data-testid="maison-refresh"
                 >
                   <RefreshCw className={`h-4 w-4 ${model.status === 'loading' ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />
@@ -400,25 +414,25 @@ export function MaisonCard({
 
         <div className={`mt-4 grid gap-2.5 sm:grid-cols-3 ${model.status === 'loading' ? 'opacity-65' : ''}`}>
           <ContextTile
-            eyebrow="Type de journée"
+            eyebrow={tm('maison.card.dayEyebrow', 'Type de journée')}
             value={model.day}
             icon={DayIcon}
             testId="maison-day"
-            tooltip="Le calendrier et les jours fériés décrivent le rythme possible ; ils ne prouvent jamais à eux seuls que tu es disponible."
+            tooltip={tm('maison.card.dayHelp', 'Le calendrier et les jours fériés décrivent le rythme possible ; ils ne prouvent jamais à eux seuls que tu es disponible.')}
           />
           <ContextTile
-            eyebrow="Présence"
+            eyebrow={tm('maison.card.presenceEyebrow', 'Présence')}
             value={model.presence}
             icon={PresenceIcon}
             testId="maison-presence"
-            tooltip="La présence est affichée séparément du mode. En cas de doute, Code Buddy choisit le silence et ne révèle rien de personnel."
+            tooltip={tm('maison.card.presenceHelp', 'La présence est affichée séparément du mode. En cas de doute, Code Buddy choisit le silence et ne révèle rien de personnel.')}
           />
           <ContextTile
-            eyebrow="Mode Maison"
+            eyebrow={tm('maison.card.modeEyebrow', 'Mode Maison')}
             value={model.mode}
             icon={ModeIcon}
             testId="maison-mode"
-            tooltip="Le mode règle la proactivité et la confidentialité. Il reste toujours modifiable et immédiatement réversible."
+            tooltip={tm('maison.card.modeHelp', 'Le mode règle la proactivité et la confidentialité. Il reste toujours modifiable et immédiatement réversible.')}
           />
         </div>
 
@@ -431,21 +445,21 @@ export function MaisonCard({
           </span>
           <div className="min-w-0 flex-1">
             <div className="text-[9px] font-semibold uppercase tracking-[0.14em] text-text-muted">
-              {model.meal?.whenLabel ?? 'Prochain repas'}
+              {model.meal?.whenLabel ?? tm('maison.meal.defaultWhen', 'Prochain repas')}
             </div>
             <div className="mt-0.5 text-sm font-semibold text-text-primary">
-              {model.meal?.title ?? 'Rien n’est encore prévu'}
+              {model.meal?.title ?? tm('maison.card.mealNone', 'Rien n’est encore prévu')}
             </div>
             <div className="mt-0.5 text-[10px] leading-relaxed text-text-secondary">
-              {model.meal?.detail ?? 'Demande une idée avec ce qui est réellement disponible, sans objectif médical ni jugement.'}
+              {model.meal?.detail ?? tm('maison.card.mealNoneHelp', 'Demande une idée avec ce qui est réellement disponible, sans objectif médical ni jugement.')}
             </div>
           </div>
           <span className="w-fit shrink-0 rounded-full border border-border bg-surface px-2.5 py-1 text-[10px] font-medium text-text-muted">
-            {model.meal ? `${model.meal.planned ? 'Prévu' : 'Suggestion'} · ${model.meal.originLabel}` : 'À choisir'}
+            {model.meal ? `${model.meal.planned ? tm('maison.card.mealPlanned', 'Prévu') : tm('maison.card.mealSuggested', 'Suggestion')} · ${model.meal.originLabel}` : tm('maison.card.mealToChoose', 'À choisir')}
           </span>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Actions Maison">
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={tm('maison.card.actions', 'Actions Maison')}>
           <ModePicker
             currentMode={snapshot?.mode}
             options={uniqueModeOptions}
@@ -455,9 +469,9 @@ export function MaisonCard({
 
           <div className="[&>span]:flex [&>span]:w-full">
             <GuidedTooltip
-              title="Passer en cuisine mains libres"
-              description="Ouvre l’expérience dédiée aux étapes courtes, substitutions explicites et minuteurs nommés. Aucun repas n’est lancé automatiquement."
-              kicker="Cuisine"
+              title={tm('maison.card.cookTitle', 'Passer en cuisine mains libres')}
+              description={tm('maison.card.cookHelp', 'Ouvre l’expérience dédiée aux étapes courtes, substitutions explicites et minuteurs nommés. Aucun repas n’est lancé automatiquement.')}
+              kicker={tm('maison.card.cookKicker', 'Cuisine')}
               side="top"
             >
               <button
@@ -468,16 +482,16 @@ export function MaisonCard({
                 data-testid="maison-start-cooking"
               >
                 <CookingPot className="h-4 w-4" aria-hidden="true" />
-                {snapshot?.mode === 'cooking' ? 'Cuisine active' : 'Cuisiner'}
+                {snapshot?.mode === 'cooking' ? tm('maison.card.cookActive', 'Cuisine active') : tm('maison.card.cook', 'Cuisiner')}
               </button>
             </GuidedTooltip>
           </div>
 
           <div className="[&>span]:flex [&>span]:w-full">
             <GuidedTooltip
-              title={guests ? 'Quitter le mode invités' : 'Protéger la vie privée des invités'}
-              description="Le mode invités masque souvenirs, messages et projets personnels. Il ne mémorise personne sans consentement."
-              kicker="Confidentialité"
+              title={guests ? tm('maison.card.guestsLeave', 'Quitter le mode invités') : tm('maison.card.guestsProtect', 'Protéger la vie privée des invités')}
+              description={tm('maison.card.guestsHelp', 'Le mode invités masque souvenirs, messages et projets personnels. Il ne mémorise personne sans consentement.')}
+              kicker={tm('maison.card.privacyKicker', 'Confidentialité')}
               side="top"
             >
               <button
@@ -493,16 +507,16 @@ export function MaisonCard({
                 data-testid="maison-guests"
               >
                 <UsersRound className="h-4 w-4" aria-hidden="true" />
-                {guests ? 'Invités actifs' : 'Invités'}
+                {guests ? tm('maison.card.guestsActive', 'Invités actifs') : tm('maison.card.guests', 'Invités')}
               </button>
             </GuidedTooltip>
           </div>
 
           <div className="[&>span]:flex [&>span]:w-full">
             <GuidedTooltip
-              title={silent ? 'Réactiver les propositions sonores' : 'Demander le silence'}
-              description="Le silence suspend toute initiative vocale. Les informations peuvent rester visibles sans interrompre la maison."
-              kicker="Quiet mode"
+              title={silent ? tm('maison.card.silenceOffTitle', 'Réactiver les propositions sonores') : tm('maison.card.silenceOnTitle', 'Demander le silence')}
+              description={tm('maison.card.silenceHelp', 'Le silence suspend toute initiative vocale. Les informations peuvent rester visibles sans interrompre la maison.')}
+              kicker={tm('maison.card.silenceKicker', 'Mode silencieux')}
               side="top"
             >
               <button
@@ -518,7 +532,7 @@ export function MaisonCard({
                 data-testid="maison-silence"
               >
                 {silent ? <Volume2 className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
-                {silent ? 'Réactiver' : 'Silence'}
+                {silent ? tm('maison.card.silenceOff', 'Réactiver') : tm('maison.card.silenceOn', 'Silence')}
               </button>
             </GuidedTooltip>
           </div>

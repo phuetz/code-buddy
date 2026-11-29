@@ -1,0 +1,5 @@
+# Example project npm settings. Do not put _authToken or any credential in this file.
+engine-strict=true
+package-lock=true
+save-exact=true
+legacy-peer-deps=true

@@ -1,10 +1,11 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import { BackgroundTaskManager } from '../../src/agent/background-tasks.js';
 
 vi.mock('child_process', () => {
   const impl = {
   spawn: vi.fn(),
+  spawnSync: vi.fn(),
 };
   return { ...impl, default: impl };
 });
@@ -30,15 +31,29 @@ function createMockChildProcess(pid: number = 12345): ChildProcess & EventEmitte
 describe('BackgroundTaskManager (agent)', () => {
   let manager: BackgroundTaskManager;
   let mockSpawn: import('vitest').MockedFunction<typeof spawn>;
+  let mockSpawnSync: import('vitest').MockedFunction<typeof spawnSync>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     manager = new BackgroundTaskManager();
     mockSpawn = spawn as import('vitest').MockedFunction<typeof spawn>;
+    mockSpawnSync = spawnSync as import('vitest').MockedFunction<typeof spawnSync>;
+    // `bash --version` reports no Bash (the Windows cmd path below); taskkill succeeds.
+    mockSpawnSync.mockImplementation(((command: string) => ({
+      status: command === 'bash' ? 1 : 0,
+      stdout: '',
+      stderr: '',
+    })) as unknown as typeof spawnSync);
   });
 
   afterEach(() => {
-    manager.cleanup();
+    // Mocked children carry a fake PID: never signal a real process group while cleaning up.
+    const processKillSpy = vi.spyOn(process, 'kill').mockImplementation((() => true) as typeof process.kill);
+    try {
+      manager.cleanup();
+    } finally {
+      processKillSpy.mockRestore();
+    }
   });
 
   it('launchTask uses platform-appropriate shell arguments', () => {
@@ -64,7 +79,7 @@ describe('BackgroundTaskManager (agent)', () => {
     expect(options?.stdio).toEqual(['ignore', 'pipe', 'pipe']);
   });
 
-  it('killTask targets process group on Unix and child on Windows', () => {
+  it('killTask targets process group on Unix and the process tree on Windows', () => {
     const child = createMockChildProcess();
     mockSpawn.mockReturnValue(child);
 
@@ -76,7 +91,11 @@ describe('BackgroundTaskManager (agent)', () => {
       expect(killed).toBe(true);
 
       if (process.platform === 'win32') {
-        expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+        expect(mockSpawnSync).toHaveBeenCalledWith(
+          expect.stringMatching(/taskkill\.exe$/i),
+          ['/PID', '12345', '/T', '/F'],
+          expect.objectContaining({ windowsHide: true }),
+        );
       } else {
         expect(processKillSpy).toHaveBeenCalledWith(-12345, 'SIGTERM');
       }
@@ -85,7 +104,9 @@ describe('BackgroundTaskManager (agent)', () => {
     }
   });
 
-  it('killTask swallows kill errors and still marks task as failed', () => {
+  // A kill that could not be delivered is reported, not announced as done: the task stays
+  // tracked so cleanup() and the caller can see it is still running.
+  it('killTask reports kill errors and keeps tracking the task', () => {
     const child = createMockChildProcess();
     child.kill = vi.fn().mockImplementation(function() {
       throw new Error('kill failed');
@@ -97,13 +118,30 @@ describe('BackgroundTaskManager (agent)', () => {
       throw new Error('group kill failed');
     });
 
+    const programFiles = process.env.ProgramFiles;
+    const programW6432 = process.env.ProgramW6432;
+    // Windows: taskkill fails and the PowerShell 7 fallback cannot be found.
+    mockSpawnSync.mockImplementation(((command: string) => ({
+      status: 1,
+      stdout: '',
+      stderr: command === 'bash' ? '' : 'Access is denied.',
+    })) as unknown as typeof spawnSync);
+    process.env.ProgramFiles = '/nonexistent-program-files';
+    delete process.env.ProgramW6432;
+
     try {
-      expect(() => manager.killTask(id)).not.toThrow();
+      let killed: boolean | undefined;
+      expect(() => { killed = manager.killTask(id); }).not.toThrow();
+      expect(killed).toBe(false);
       const task = manager.getTask(id);
-      expect(task?.status).toBe('failed');
-      expect(task?.exitCode).toBe(137);
+      expect(task?.status).toBe('running');
+      expect(manager.getTaskOutput(id)).toContain(`Failed to terminate task ${id}`);
     } finally {
       processKillSpy.mockRestore();
+      if (programFiles === undefined) delete process.env.ProgramFiles;
+      else process.env.ProgramFiles = programFiles;
+      if (programW6432 === undefined) delete process.env.ProgramW6432;
+      else process.env.ProgramW6432 = programW6432;
     }
   });
 

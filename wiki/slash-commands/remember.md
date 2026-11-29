@@ -25,7 +25,6 @@ La clé test\_key et la valeur test\_valeur sont réellement persistées dans la
 
 Attendu : Enregistrement d'une paire cle-valeur dans la memoire persistante
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays-memory/cases/remember/terminal.txt)
 
 ## Invocation prévue
 

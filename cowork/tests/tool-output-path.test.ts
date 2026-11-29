@@ -7,18 +7,18 @@ import {
 
 describe('extractFilePathFromToolOutput', () => {
   it('extracts path from File written output', () => {
-    const output = 'File written: /Users/haoqing/Desktop/report.docx';
-    expect(extractFilePathFromToolOutput(output)).toBe('/Users/haoqing/Desktop/report.docx');
+    const output = 'File written: /Users/example/Desktop/report.docx';
+    expect(extractFilePathFromToolOutput(output)).toBe('/Users/example/Desktop/report.docx');
   });
 
   it('extracts path from File edited output', () => {
-    const output = 'File edited: /Users/haoqing/Desktop/report.docx';
-    expect(extractFilePathFromToolOutput(output)).toBe('/Users/haoqing/Desktop/report.docx');
+    const output = 'File edited: /Users/example/Desktop/report.docx';
+    expect(extractFilePathFromToolOutput(output)).toBe('/Users/example/Desktop/report.docx');
   });
 
   it('extracts path from File created successfully output', () => {
-    const output = 'File created successfully at: /Users/haoqing/Desktop/report.docx';
-    expect(extractFilePathFromToolOutput(output)).toBe('/Users/haoqing/Desktop/report.docx');
+    const output = 'File created successfully at: /Users/example/Desktop/report.docx';
+    expect(extractFilePathFromToolOutput(output)).toBe('/Users/example/Desktop/report.docx');
   });
 
   it('extracts generated document paths from generate_document output', () => {
@@ -245,8 +245,8 @@ describe('extractFilePathFromToolOutput', () => {
   });
 
   it('extracts absolute path from updated-file messages', () => {
-    const output = 'The file /Users/haoqing/Library/Application Support/open-cowork/default_working_dir/slide2.html has been updated successfully.';
-    expect(extractFilePathFromToolOutput(output)).toBe('/Users/haoqing/Library/Application Support/open-cowork/default_working_dir/slide2.html');
+    const output = 'The file /Users/example/Library/Application Support/open-cowork/default_working_dir/slide2.html has been updated successfully.';
+    expect(extractFilePathFromToolOutput(output)).toBe('/Users/example/Library/Application Support/open-cowork/default_working_dir/slide2.html');
   });
 
   it('extracts screenshot path from wrapped screenshot output', () => {
@@ -254,11 +254,11 @@ describe('extractFilePathFromToolOutput', () => {
       content: [
         {
           type: 'text',
-          text: 'Took a screenshot of the full current page.\nSaved screenshot to /Users/haoqing/Desktop/open-cowork/agent_papers_summary_screenshot.png.',
+          text: 'Took a screenshot of the full current page.\nSaved screenshot to /Users/example/Desktop/open-cowork/agent_papers_summary_screenshot.png.',
         },
       ],
     });
-    expect(extractFilePathFromToolOutput(output)).toBe('/Users/haoqing/Desktop/open-cowork/agent_papers_summary_screenshot.png');
+    expect(extractFilePathFromToolOutput(output)).toBe('/Users/example/Desktop/open-cowork/agent_papers_summary_screenshot.png');
   });
 
   it('returns null for unrelated output', () => {

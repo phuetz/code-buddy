@@ -1,0 +1,205 @@
+{
+  "locations": {
+    "homeEnv": [
+      "CODEBUDDY_HOME",
+      "HOME"
+    ],
+    "directory": [
+      ".codebuddy",
+      "models"
+    ],
+    "filename": "client-runtime.json"
+  },
+  "models": {
+    "default": "grok-code-fast-1",
+    "geminiFallback": "gemini-2.5-flash"
+  },
+  "endpoints": {
+    "lmStudio": "http://127.0.0.1:1234/v1",
+    "chatgpt": "https://chatgpt.com/backend-api/codex",
+    "geminiCli": "gemini-cli://local",
+    "agyCli": "agy-cli://local",
+    "claudeCli": "claude-cli://local",
+    "geminiCliPrefix": "gemini-cli://",
+    "agyCliPrefix": "agy-cli://",
+    "claudeCliPrefix": "claude-cli://",
+    "geminiHost": "generativelanguage.googleapis.com",
+    "geminiPath": "^/(?:v1beta|v1)?/?$",
+    "chatgptHost": "chatgpt.com",
+    "chatgptPath": "^/backend-api/codex/?$",
+    "secureProtocol": "https:",
+    "securePort": "443",
+    "localProtocol": "http:",
+    "localPorts": [
+      "11434",
+      "1234"
+    ],
+    "localPortPattern": ":(?:11434|1234)(?:/|$)",
+    "generate": "/models/{model}:generateContent",
+    "stream": "/models/{model}:streamGenerateContent?alt=sse"
+  },
+  "advisorProcess": {
+    "timeoutMs": 300000,
+    "agyGraceMs": 5000,
+    "claudeGraceMs": 1000,
+    "stopSignal": "SIGTERM",
+    "forceSignal": "SIGKILL"
+  },
+  "providerNames": [
+    {
+      "patterns": [
+        "api.x.ai",
+        "xai"
+      ],
+      "name": "xAI"
+    },
+    {
+      "patterns": [
+        "openai.com"
+      ],
+      "name": "OpenAI"
+    },
+    {
+      "patterns": [
+        "anthropic.com"
+      ],
+      "name": "Anthropic"
+    },
+    {
+      "patterns": [
+        "openrouter.ai"
+      ],
+      "name": "OpenRouter"
+    },
+    {
+      "patterns": [
+        "groq.com"
+      ],
+      "name": "Groq"
+    },
+    {
+      "patterns": [
+        "together.xyz"
+      ],
+      "name": "Together"
+    },
+    {
+      "patterns": [
+        "fireworks.ai"
+      ],
+      "name": "Fireworks"
+    },
+    {
+      "patterns": [
+        "localhost",
+        "127.0.0.1"
+      ],
+      "name": "Local"
+    }
+  ],
+  "defaults": {
+    "temperature": 0.7,
+    "minimumRequestTimeoutMs": 1000,
+    "minimumGeminiTimeoutMs": 5000,
+    "geminiTimeoutMs": 60000,
+    "ollamaTagsTimeoutMs": 300,
+    "fleetAgyDiscoveryTimeoutMs": 3000,
+    "runtimeContextTimeoutMs": 2000,
+    "defaultMaxTokens": 16384,
+    "retryTimeoutMultiplier": 2,
+    "malformedRetries": 2,
+    "claudeBinary": "claude",
+    "geminiBinary": "gemini",
+    "agyBinary": "agy"
+  },
+  "env": {
+    "baseUrl": "GROK_BASE_URL",
+    "claudeModel": "CODEBUDDY_CLAUDE_CLI_MODEL",
+    "geminiTimeout": "CODEBUDDY_GEMINI_TIMEOUT_MS",
+    "requestTimeout": "CODEBUDDY_REQUEST_TIMEOUT_MS",
+    "googleSearch": "GEMINI_GOOGLE_SEARCH",
+    "maxTokens": "CODEBUDDY_MAX_TOKENS",
+    "claudeTimeout": "CODEBUDDY_CLAUDE_CLI_TIMEOUT_MS",
+    "claudePath": "CODEBUDDY_CLAUDE_CLI_PATH",
+    "anthropicNative": "CODEBUDDY_ANTHROPIC_NATIVE",
+    "codexReasoningEffort": "CODEBUDDY_CODEX_REASONING_EFFORT",
+    "geminiPath": "GEMINI_CLI_PATH",
+    "agyPath": "AGY_CLI_PATH",
+    "agyTimeout": "CODEBUDDY_AGY_TIMEOUT_MS",
+    "provider": "CODEBUDDY_PROVIDER",
+    "streamRetry": "CODEBUDDY_STREAM_RETRY"
+  },
+  "agentEnv": {
+    "codebuddyBackgroundReview": "CODEBUDDY_BACKGROUND_REVIEW",
+    "codebuddyDisableMcp": "CODEBUDDY_DISABLE_MCP",
+    "codebuddyHeadless": "CODEBUDDY_HEADLESS",
+    "codebuddyLaneReadTimeoutMs": "CODEBUDDY_LANE_READ_TIMEOUT_MS",
+    "codebuddyLaneToolTimeoutMs": "CODEBUDDY_LANE_TOOL_TIMEOUT_MS",
+    "codebuddyLearningBackgroundReview": "CODEBUDDY_LEARNING_BACKGROUND_REVIEW",
+    "codebuddyMaxContext": "CODEBUDDY_MAX_CONTEXT",
+    "codebuddyMaxEmptyRetries": "CODEBUDDY_MAX_EMPTY_RETRIES",
+    "codebuddyMaxLengthContinuations": "CODEBUDDY_MAX_LENGTH_CONTINUATIONS",
+    "codebuddyOpenaiStableContext": "CODEBUDDY_OPENAI_STABLE_CONTEXT",
+    "codebuddyPocketVoice": "CODEBUDDY_POCKET_VOICE",
+    "codebuddyProvider": "CODEBUDDY_PROVIDER",
+    "codebuddyRobotName": "CODEBUDDY_ROBOT_NAME",
+    "codebuddySensoryCamera": "CODEBUDDY_SENSORY_CAMERA",
+    "codebuddySensorySpeak": "CODEBUDDY_SENSORY_SPEAK",
+    "codebuddySessionId": "CODEBUDDY_SESSION_ID",
+    "codebuddyTimeline": "CODEBUDDY_TIMELINE",
+    "codebuddyTtsEngine": "CODEBUDDY_TTS_ENGINE",
+    "codebuddyTtsPiperModel": "CODEBUDDY_TTS_PIPER_MODEL",
+    "codebuddyTtsVoice": "CODEBUDDY_TTS_VOICE",
+    "codebuddyVisionGroundingApiKey": "CODEBUDDY_VISION_GROUNDING_API_KEY",
+    "codebuddyVisionGroundingBaseUrl": "CODEBUDDY_VISION_GROUNDING_BASE_URL",
+    "codebuddyVisionGroundingModel": "CODEBUDDY_VISION_GROUNDING_MODEL",
+    "codebuddyVisionGroundingTextOnly": "CODEBUDDY_VISION_GROUNDING_TEXT_ONLY",
+    "codebuddyVoiceboxProfile": "CODEBUDDY_VOICEBOX_PROFILE",
+    "codebuddyVoiceActShort": "CODEBUDDY_VOICE_ACT_SHORT",
+    "grokBaseUrl": "GROK_BASE_URL",
+    "grokForceTools": "GROK_FORCE_TOOLS",
+    "maxCost": "MAX_COST",
+    "nodeEnv": "NODE_ENV",
+    "yoloMode": "YOLO_MODE"
+  },
+  "agentDefaults": {
+    "responseReserveRatio": 0.125,
+    "autoCompactTokens": 200000,
+    "autoFileIntervalMinutes": 30,
+    "autoFileInitialDelayMs": 60000,
+    "smallModelPrefixes": [
+      "qwen",
+      "llama",
+      "deepseek",
+      "gemma",
+      "mistral",
+      "ollama/"
+    ],
+    "intentScanChars": 2000,
+    "gitTimeoutMs": 3000,
+    "minimumLaneTimeoutMs": 1000,
+    "laneReadTimeoutMs": 120000,
+    "laneToolTimeoutMs": 300000,
+    "streamPreviewBytes": 262144,
+    "maxStreamChunks": 1024,
+    "maxLengthContinuations": 3,
+    "streamRetries": 2,
+    "streamRetryDelayMs": 500,
+    "fallbackContextTokens": 128000,
+    "toolOutputTokenBudget": 5000,
+    "maxToolOutputChars": 80000,
+    "minToolOutputChars": 8000,
+    "charsPerToken": 4,
+    "conversationMaxTools": 5
+  },
+  "diagnostics": {
+    "toolNameLimit": 10,
+    "errorChars": 500,
+    "snippetChars": 200,
+    "streamPreviewChars": 120,
+    "executorErrorChars": 2000,
+    "episodeChars": 500,
+    "retrievalLimit": 3,
+    "missedToolLimit": 10
+  }
+}

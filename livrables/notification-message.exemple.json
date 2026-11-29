@@ -1,0 +1,17 @@
+{
+  "timestamp": "DATE_ISO_UTC_A_REMPLACER",
+  "referenceId": "QuestionTemoinUnique",
+  "expiryTime": "DATE_ISO_UTC_ENTRE_5_MIN_ET_24_H_A_REMPLACER",
+  "event": {
+    "name": "AMAZON.MessageAlert.Activated",
+    "payload": {
+      "state": { "status": "UNREAD", "freshness": "NEW" },
+      "messageGroup": { "creator": { "name": "Lisa" }, "count": 1 }
+    }
+  },
+  "localizedAttributes": [{ "locale": "fr-FR" }],
+  "relevantAudience": {
+    "type": "Unicast",
+    "payload": { "user": "IDENTIFIANT_DU_COMPTE_TEST_A_REPRENDRE_PAR_PATRICE" }
+  }
+}

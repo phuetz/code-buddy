@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "fs-extra";
 import * as path from "path";
 import { measureLatency } from "../../optimization/latency-optimizer.js";
@@ -7,6 +8,7 @@ import {
   formatSecretRefusal,
   type SecretFileAccess,
 } from "../../security/secret-files.js";
+import { writeGuardRefusal } from "../../security/write-guard.js";
 
 export interface IFileStat {
   isDirectory(): boolean;
@@ -42,6 +44,19 @@ export interface IVfsProvider {
 }
 
 /**
+ * Text file I/O delegated to another surface for one async flow — an ACP
+ * editor (`fs/read_text_file` / `fs/write_text_file`) so the agent reads
+ * unsaved buffers and its edits land in the editor. A missing method keeps the
+ * disk path for that operation.
+ */
+export interface TextFileDelegate {
+  readTextFile?(absolutePath: string): Promise<string>;
+  writeTextFile?(absolutePath: string, content: string): Promise<void>;
+}
+
+const UTF8_ENCODINGS = new Set(["utf-8", "utf8"]);
+
+/**
  * Unified Virtual File System Router
  * Centralizes all file operations to prevent "Split Brain" scenarios and enable
  * virtual file systems (e.g. for testing, archives, or remote sync).
@@ -49,8 +64,14 @@ export interface IVfsProvider {
 export class UnifiedVfsRouter implements IVfsProvider {
   private static instance: UnifiedVfsRouter;
   private providers: Map<string, IVfsProvider> = new Map();
+  private readonly textFileDelegate = new AsyncLocalStorage<TextFileDelegate>();
 
   private constructor() {}
+
+  /** Route utf-8 text reads/writes of `fn`'s async flow through `delegate`. */
+  withTextFileDelegate<T>(delegate: TextFileDelegate, fn: () => Promise<T>): Promise<T> {
+    return this.textFileDelegate.run(delegate, fn);
+  }
 
   static get Instance(): UnifiedVfsRouter {
     if (!UnifiedVfsRouter.instance) {
@@ -66,6 +87,10 @@ export class UnifiedVfsRouter implements IVfsProvider {
   async readFile(filePath: string, encoding: string = "utf-8"): Promise<string> {
     const verdict = checkSecretFileAccess(filePath, 'read');
     if (verdict.secret) throw new Error(formatSecretRefusal(filePath, verdict));
+    const delegate = this.textFileDelegate.getStore();
+    if (delegate?.readTextFile && UTF8_ENCODINGS.has(encoding.toLowerCase())) {
+      return measureLatency('file_read', () => delegate.readTextFile!(path.resolve(filePath)));
+    }
     return measureLatency('file_read', () =>
       fs.readFile(filePath, encoding as BufferEncoding)
     );
@@ -80,12 +105,19 @@ export class UnifiedVfsRouter implements IVfsProvider {
   }
 
   async writeFile(filePath: string, content: string, encoding: string = "utf-8"): Promise<void> {
+    filePath = this.resolveWritePath(filePath);
+    const delegate = this.textFileDelegate.getStore();
+    if (delegate?.writeTextFile && UTF8_ENCODINGS.has(encoding.toLowerCase())) {
+      await measureLatency('file_write', () => delegate.writeTextFile!(path.resolve(filePath), content));
+      return;
+    }
     await measureLatency('file_write', () =>
       fs.writeFile(filePath, content, encoding as BufferEncoding)
     );
   }
 
   async writeFileBuffer(filePath: string, content: Buffer): Promise<void> {
+    filePath = this.resolveWritePath(filePath);
     await measureLatency('file_write_buffer', () =>
       fs.writeFile(filePath, content)
     );
@@ -113,7 +145,20 @@ export class UnifiedVfsRouter implements IVfsProvider {
   }
 
   async ensureDir(dirPath: string): Promise<void> {
-    return fs.ensureDir(dirPath);
+    return fs.ensureDir(this.resolveWritePath(dirPath));
+  }
+
+  /** Enforce the editor's destination policy at the effect, including delegates. */
+  private resolveWritePath(filePath: string): string {
+    const result = this.resolvePath(
+      path.resolve(filePath),
+      getWorkspaceIsolation().getConfig().workspaceRoot,
+      'write'
+    );
+    if (!result.valid) {
+      throw new Error(result.error ?? `Write access denied: ${filePath}`);
+    }
+    return result.resolved;
   }
 
   async remove(filePath: string): Promise<void> {
@@ -147,7 +192,10 @@ export class UnifiedVfsRouter implements IVfsProvider {
     }
 
     // Use workspace isolation for comprehensive validation
-    const result = isolation.validatePath(filePath, 'vfs_resolve', access);
+    const target = typeof filePath === 'string' && filePath
+      ? path.resolve(baseDir, filePath)
+      : filePath;
+    const result = isolation.validatePath(target, 'vfs_resolve', access);
 
     return {
       valid: result.valid,
@@ -165,7 +213,7 @@ export class UnifiedVfsRouter implements IVfsProvider {
     baseDir: string,
     access: SecretFileAccess = 'read'
   ): { valid: boolean; resolved: string; error?: string } {
-    const resolved = path.resolve(filePath);
+    const resolved = path.resolve(baseDir, filePath);
 
     const secret = checkSecretFileAccess(resolved, access);
     if (secret.secret) {
@@ -224,6 +272,18 @@ export class UnifiedVfsRouter implements IVfsProvider {
         resolved,
         error: `Symlink traversal not allowed: ${filePath} points outside project directory`
       };
+    }
+
+    if (access === 'write') {
+      const guard = writeGuardRefusal({
+        resolvedPath: resolved,
+        workspaceRoots: [path.resolve(baseDir), realBase],
+        access,
+        displayPath: filePath,
+      });
+      if (guard) {
+        return { valid: false, resolved, error: guard.error };
+      }
     }
 
     return { valid: true, resolved };

@@ -211,7 +211,8 @@ describe('shared session — HTTP + two WebSocket clients', () => {
   });
 
   function token(userId: string): string {
-    return createUserToken(userId, ['chat'], SECRET);
+    // Chat alone does not authorize the HTTP session API (audit F2).
+    return createUserToken(userId, ['chat', 'sessions'], SECRET);
   }
 
   async function seedOwned(): Promise<string> {

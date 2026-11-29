@@ -1,6 +1,6 @@
 # Tools
 
-Code Buddy includes ~110 tools organized into categories. Tools are selected per query via RAG embedding to minimize prompt tokens.
+Code Buddy includes tools organized into categories. Tools are selected per query via RAG embedding to minimize prompt tokens.
 
 ## Tool Categories
 
@@ -24,7 +24,7 @@ Code Buddy includes ~110 tools organized into categories. Tools are selected per
 
 ## RAG Tool Selection
 
-Not all ~110 tools are sent to the LLM every turn. The RAG-based tool selector (`src/codebuddy/tools.ts`) filters tools per query using embedding similarity. Only relevant tools are included in each API call, reducing prompt tokens significantly. Tools are cached after the first selection round.
+The full tool catalogue is not sent to the LLM every turn. The RAG-based tool selector (`src/codebuddy/tools.ts`) filters tools per query using embedding similarity. Only relevant tools are included in each API call, reducing prompt tokens significantly. Tools are cached after the first selection round.
 
 ## Computer Use (desktop automation over MCP)
 
@@ -108,7 +108,7 @@ execution and the default rewrite timeout is `CODEBUDDY_RTK_TIMEOUT_MS=1000`.
 RTK is disabled by default. Existing environment flags and explicit
 `[integrations].rtk_enabled = true` configurations remain supported.
 
-For the preferred post-execution path, enable Patrice's recoverable
+For the preferred post-execution path, enable the recoverable
 `lm-resizer` integration with `CODEBUDDY_LM_RESIZER=true`. Optional
 `CODEBUDDY_LM_RESIZER_BIN` and `CODEBUDDY_LM_RESIZER_STORE` overrides select
 the binary and CCR store. The client first tries the low-latency local sidecar
@@ -189,3 +189,6 @@ buddy tools browser-operator draft "verify a public form" \
 ## Code Exec Tool
 
 JavaScript sandbox with a tool bridge. The LLM writes JavaScript that calls `await tools.<name>(args)`. Helpers: `text()`, `store(key,val)`, `load(key)`, `yield_control()`. Runs in `vm.createContext` with no process/require access. 30s timeout.
+
+
+Provider/tool declaration inventory: `npx tsx scripts/generate-catalog.ts --json` (filter `entries` by `family`). Active tools vary by configuration and query. Test counts are reported by the filtered `npm test -- <path>` run; no fixed total is maintained here.

@@ -241,7 +241,7 @@ export function GpuMediaAdminPanel() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold">
-                <Gauge size={15} className="text-accent" /> Worker GPU GPU node
+                <Gauge size={15} className="text-accent" /> Worker GPU node
               </h2>
               <p className="mt-1 text-xs text-text-muted">
                 {capabilities

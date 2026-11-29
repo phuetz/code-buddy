@@ -17,12 +17,14 @@
  * - `stop`/`logs` only accept PIDs of servers this tool started.
  */
 
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { spawn } from 'child_process';
 import net from 'net';
 import type { ToolResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { getProcessTool } from './process-tool.js';
 import { isLoopbackHost, registerDevOrigin, unregisterDevOrigin } from '../security/dev-origins.js';
+import { confirmImportedSkillCode } from './bash/imported-skill-guard.js';
 
 export interface AppServerStartInput {
   /** Shell command that starts the server, e.g. "npm run dev". */
@@ -133,6 +135,10 @@ export class AppServerTool {
     }
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
 
+    const cwd = input.cwd ?? process.cwd();
+    const refusal = await refuseTrackedSecretExecution(cwd);
+    if (refusal) return refusal;
+
     // Never adopt a pre-existing service: the port must be ours to open.
     if (await isPortListening(parsed.hostname, port)) {
       return {
@@ -141,8 +147,16 @@ export class AppServerTool {
       };
     }
 
-    const cwd = input.cwd ?? process.cwd();
     const timeoutMs = Math.max(1_000, input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+
+    const importedGuard = await confirmImportedSkillCode(command, cwd, 'shell');
+    if (importedGuard && !importedGuard.confirmed) {
+      return { success: false, error: importedGuard.error ?? 'Imported skill script not approved' };
+    }
+    const finalRefusal = await refuseTrackedSecretExecution(cwd);
+    if (finalRefusal) return finalRefusal;
+    const importedChanged = importedGuard?.verifyUnchanged() ?? null;
+    if (importedChanged) return { success: false, error: importedChanged };
 
     const childEnv: NodeJS.ProcessEnv = { ...process.env, ...input.env };
     for (const [key, value] of Object.entries(input.env ?? {})) {
@@ -294,6 +308,8 @@ export class AppServerTool {
       };
     }
 
+    const refusal = await refuseTrackedSecretExecution(record.cwd);
+    if (refusal) return refusal;
     const bin = process.env.CODEBUDDY_TUNNEL_BIN || 'cloudflared';
     const ttlMs = Math.min(
       Math.max(60_000, (opts?.ttlMinutes ?? 0) * 60_000 || Number(process.env.CODEBUDDY_PREVIEW_TTL_MS) || DEFAULT_TUNNEL_TTL_MS),

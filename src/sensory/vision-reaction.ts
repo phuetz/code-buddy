@@ -25,18 +25,12 @@ import {
 import { redactVisionDescriptionForEgress } from './vision-description-safety.js';
 import { DARK_SCENE_SALIENCE, isDarkScenePerception } from './dreaming.js';
 import { DARK_SCENE_LUMA_THRESHOLD } from '../tools/vision/mean-luma.js';
-
-/** Varied prefixes for the motion Telegram caption (the `${desc}` suffix already
- *  varies with the scene) so the notification isn't the exact same opening
- *  every time. `pickMotionPrefix` rotates and avoids the consecutive repeat. */
-export const MOTION_PREFIXES = ['👁️ Mouvement', '👀 Ça bouge', '🎥 J’ai vu bouger', '🌟 Du mouvement'];
-let lastMotionPrefixIdx = -1;
-export function pickMotionPrefix(rng: () => number = Math.random): string {
-  let idx = Math.floor(rng() * MOTION_PREFIXES.length) % MOTION_PREFIXES.length;
-  if (idx === lastMotionPrefixIdx) idx = (idx + 1) % MOTION_PREFIXES.length;
-  lastMotionPrefixIdx = idx;
-  return MOTION_PREFIXES[idx]!;
-}
+import { VisionPresenceTracker, decideVisionAlert } from './vision-presence.js';
+import {
+  buildVisionCaption,
+  defaultVisionDetailReformulator,
+  type VisionDetailReformulator,
+} from './vision-caption.js';
 
 export interface VisionAnalysis {
   success: boolean;
@@ -55,6 +49,14 @@ export interface VisionReactionOptions {
   debounceMs?: number;
   cwd?: string;
   now?: () => number;
+  /** Presence fed by the person detector; defaults to a tracker on the same bus.
+   *  An injected tracker is NOT fed here: its owner must observe the events. */
+  presence?: VisionPresenceTracker;
+  /** Detail reformulator for the caption; `null` disables it. Defaults to the
+   *  local voice model under `CODEBUDDY_VISION_CAPTION_DETAIL=true` (vision-caption.ts). */
+  reformulate?: VisionDetailReformulator | null;
+  /** Household time zone override for the night window (tests). */
+  timeZone?: string;
 }
 
 const DEFAULT_VISION_DEBOUNCE_MS = 8000;
@@ -173,6 +175,11 @@ export function wireVisionReaction(options: VisionReactionOptions = {}): () => v
   );
   const now = options.now ?? (() => Date.now());
   const analyzer: VisionAnalyzer = options.analyzer ?? { analyze: defaultAnalyze };
+  const presence = options.presence ?? new VisionPresenceTracker({ now });
+  const ownsPresence = !options.presence;
+  const reformulate = options.reformulate === null
+    ? undefined
+    : options.reformulate ?? defaultVisionDetailReformulator();
   // Anti-spam: for a remote watch, only alert when the scene meaningfully CHANGES
   // vs the last alerted scene, or after a long cooldown (periodic refresh).
   const alertCooldownMs = resolveNonNegativeMs(
@@ -193,7 +200,9 @@ export function wireVisionReaction(options: VisionReactionOptions = {}): () => v
 
   const id = bus.on('sensory:perception', (evt: BaseEvent) => {
     const p = perceptionOf(evt);
-    if (p.modality !== 'vision' || p.kind !== 'motion') return;
+    if (p.modality !== 'vision') return;
+    if (ownsPresence) presence.observe(p.kind, p.payload);
+    if (p.kind !== 'motion') return;
     const payload = (p.payload ?? {}) as {
       imagePath?: string;
       camera?: string;
@@ -241,7 +250,7 @@ export function wireVisionReaction(options: VisionReactionOptions = {}): () => v
           logger.warn('[vision] analyzer reported success without a description; ignoring result');
           return;
         }
-        const alertDescription = redactVisionDescriptionForEgress(desc, 900) ?? '(description indisponible)';
+        const alertDescription = redactVisionDescriptionForEgress(desc, 900) ?? '';
         const frame = await safeCameraKeyframePath(res.imagePath ?? suppliedFrame);
         const scenePayload = {
           meanLuma: payload.meanLuma,
@@ -290,12 +299,31 @@ export function wireVisionReaction(options: VisionReactionOptions = {}): () => v
           options.cwd ? { cwd: options.cwd } : {},
         );
         logger.info(`[vision] motion analyzed → ${desc}`);
+        // Presence is read NOW (after the 1–10 s VLM call), not at motion time.
+        const seen = presence.snapshot();
+        const gate = decideVisionAlert({
+          presence: seen,
+          now: now(),
+          ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+        });
+        if (!gate.send) {
+          logger.info(`[vision] alert not sent (${gate.reason})`);
+          return;
+        }
         // Alert only on a meaningfully different scene OR after the cooldown.
         if (sceneSimilarity(desc, lastAlertedDesc) < alertSimThreshold || now() - lastAlertAt >= alertCooldownMs) {
-          const delivered = await sendTelegramAlert(
-            `${pickMotionPrefix()}${payload.camera ? ' (caméra locale)' : ''} : ${alertDescription}`,
-            telegramVisionPhotoPath(frame),
-          );
+          const caption = await buildVisionCaption({
+            description: alertDescription,
+            occupancy: seen.occupancy,
+            ...(reformulate ? { reformulate } : {}),
+          });
+          if (disposed) return;
+          if (reformulate) {
+            logger.info(
+              `[vision] caption reformulated in ${caption.reformulateMs} ms (detail ${caption.detailKept ? 'kept' : 'dropped'})`,
+            );
+          }
+          const delivered = await sendTelegramAlert(`🎥 ${caption.text}`, telegramVisionPhotoPath(frame));
           if (delivered) {
             lastAlertAt = now();
             lastAlertedDesc = desc;

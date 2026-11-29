@@ -20,6 +20,8 @@ export interface ImportFigmaDeps {
   readFile?: (filePath: string, encoding: 'utf8') => Promise<string>;
   fetch?: FigmaFetchLike;
   writeProject?: typeof writeGeneratedProject;
+  /** Agent entry points supply their write gate; CLI destinations are human-selected. */
+  validateDestination?: (absolutePath: string) => void;
 }
 
 export function buildGeneratedFiles(ir: ReturnType<typeof extractIr>): GeneratedFile[] {
@@ -52,7 +54,8 @@ export async function importFigma(
 
   const cwd = options.cwd ?? process.cwd();
   const outDir = path.isAbsolute(options.outDir) ? options.outDir : path.resolve(cwd, options.outDir);
+  deps.validateDestination?.(outDir);
   const write = deps.writeProject ?? writeGeneratedProject;
-  const written = await write(outDir, files, { designSystemId: options.designSystemId });
+  const written = await write(outDir, files, { designSystemId: options.designSystemId, validateDestination: deps.validateDestination });
   return { ir, files, reportMarkdown, outDir, written };
 }

@@ -73,6 +73,7 @@ export interface ToolTaskLifecycle {
 }
 
 interface PendingApproval {
+  stepId: string;
   resolve: (approved: boolean) => void;
   reject: (err: Error) => void;
   timeoutHandle: ReturnType<typeof setTimeout>;
@@ -196,25 +197,18 @@ export class CoworkToolAgent {
         : 60000;
 
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      // Reject any prior pending approval for the same stepId — should not
-      // happen in practice, but keeps the map sane.
-      const prior = this.pending.get(stepId);
-      if (prior) {
-        clearTimeout(prior.timeoutHandle);
-        prior.reject(new Error('Approval superseded by a new request'));
-      }
-
       const timeoutHandle = setTimeout(() => {
-        const entry = this.pending.get(stepId);
+        const entry = this.pending.get(approvalId);
         if (!entry) return;
-        this.pending.delete(stepId);
+        this.pending.delete(approvalId);
         reject(new Error(`Approval for step '${stepId}' timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
-      this.pending.set(stepId, {
+      this.pending.set(approvalId, {
+        stepId,
         resolve: (approved: boolean) => {
           clearTimeout(timeoutHandle);
-          this.pending.delete(stepId);
+          this.pending.delete(approvalId);
           if (approved) {
             resolve({ approved: true, stepId });
           } else {
@@ -223,7 +217,7 @@ export class CoworkToolAgent {
         },
         reject: (err: Error) => {
           clearTimeout(timeoutHandle);
-          this.pending.delete(stepId);
+          this.pending.delete(approvalId);
           reject(err);
         },
         timeoutHandle,
@@ -262,10 +256,10 @@ export class CoworkToolAgent {
       } catch (err) {
         // Failing to surface the request is fatal for this task — the user
         // can never answer, so we reject early.
-        const entry = this.pending.get(stepId);
+        const entry = this.pending.get(approvalId);
         if (entry) {
           clearTimeout(entry.timeoutHandle);
-          this.pending.delete(stepId);
+          this.pending.delete(approvalId);
         }
         logWarn('[CoworkToolAgent] onApprovalRequired threw:', err);
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -279,10 +273,10 @@ export class CoworkToolAgent {
    * returns false otherwise (stale, duplicate or another run's answer).
    */
   resolveApproval(answer: WorkflowApprovalAnswer): boolean {
-    const entry = this.pending.get(answer.stepId);
+    const entry = this.pending.get(answer.approvalId);
     if (
       !entry ||
-      entry.approvalId !== answer.approvalId ||
+      entry.stepId !== answer.stepId ||
       entry.workflowInstanceId !== answer.workflowInstanceId
     ) {
       return false;

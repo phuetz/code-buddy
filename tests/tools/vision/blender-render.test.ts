@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { EventEmitter } from 'events';
 import { join } from 'path';
 import {
+  buildBlenderFramedPreviewArgs,
   buildBlenderProcArgs,
   renderScenes,
   type BlenderRenderOptions,
@@ -61,6 +62,28 @@ describe('buildBlenderProcArgs', () => {
   it('appends optional seed / resolution / devices', () => {
     const a = buildBlenderProcArgs({ ...BASE, seed: 42, width: 640, height: 480, devices: ['CUDA', 'HIP'] });
     expect(a).toEqual(expect.arrayContaining(['--seed', '42', '--width', '640', '--height', '480', '--devices', 'CUDA,HIP']));
+  });
+
+  it('validates and forwards volumeShare and cameraMargin overrides', () => {
+    const a = buildBlenderProcArgs({ ...BASE, volumeShare: 0.9, cameraMargin: 1.2 });
+    expect(a).toEqual(expect.arrayContaining(['--volume-share', '0.9', '--camera-margin', '1.2']));
+    expect(() => buildBlenderProcArgs({ ...BASE, volumeShare: 0 })).toThrow(/volumeShare/);
+  });
+
+  it('builds headless blender preview args using validated 0.95 JSON defaults', () => {
+    const a = buildBlenderFramedPreviewArgs({ outPath: '/x/preview.png', pythonScript: '/x/make.py' }, '/x/framing.py', {});
+    expect(a).toEqual(
+      expect.arrayContaining([
+        '-b',
+        '--factory-startup',
+        '--python',
+        '/x/framing.py',
+        '--volume-share',
+        '0.95',
+        '--camera-margin',
+        '1.15',
+      ]),
+    );
   });
 });
 

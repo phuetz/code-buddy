@@ -31,6 +31,8 @@ function makeChannel(overrides: Partial<FeishuChannelConfig> = {}): FeishuChanne
     type: 'feishu',
     appId: 'cli_test',
     appSecret: 'secret_test',
+    dm: { policy: 'pairing' },
+    groups: {},
     ...overrides,
   };
   return new FeishuChannel(config);

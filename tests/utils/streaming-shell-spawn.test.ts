@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
 }));
 
+vi.mock('../../src/security/tracked-secret-shell.js', () => ({ trackedSecretShellRefusal: async () => undefined }));
+
 vi.mock('child_process', () => ({
   spawn: mocks.spawn,
 }));
@@ -60,7 +62,10 @@ class FakeChildProcess extends EventEmitter {
 
 async function assertStreamingSpawn(): Promise<void> {
   const child = new FakeChildProcess();
-  mocks.spawn.mockReturnValue(child as unknown as ChildProcess);
+  mocks.spawn.mockImplementation(() => {
+    setImmediate(() => child.emit('close', 0));
+    return child as unknown as ChildProcess;
+  });
   const { executeStreaming } = await import('../../src/tools/bash/streaming-executor.js');
   const command = 'Write-Output "spawn arguments"';
   const generator = executeStreaming(command, 1000, {
@@ -69,7 +74,6 @@ async function assertStreamingSpawn(): Promise<void> {
     getRunningProcesses: () => new Set<ChildProcess>(),
   });
 
-  setImmediate(() => child.emit('close', 0));
   const result = await generator.next();
   expect(result.done).toBe(true);
 

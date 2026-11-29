@@ -1,3 +1,5 @@
+import { fallbackData, MODEL_DEFAULTS } from '../config/model-fallbacks.js';
+import bundledFallbacks from '../config/data/fallbacks.json' with { type: 'json' };
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -76,14 +78,10 @@ export interface ProjectSettings {
  */
 const DEFAULT_USER_SETTINGS: Partial<UserSettings> = {
   baseURL: DEFAULT_BASE_URL,
-  defaultModel: "grok-code-fast-1",
-  models: [
-    "grok-code-fast-1",
-    "grok-4-latest",
-    "grok-3-latest",
-    "grok-3-fast",
-    "grok-3-mini-fast",
-  ],
+  get defaultModel() {
+    return MODEL_DEFAULTS.xai;
+  },
+  models: [...fallbackData.userSettingsModels],
 };
 
 const repairedEmptyUserSettings = new Set<string>();
@@ -92,7 +90,9 @@ const repairedEmptyUserSettings = new Set<string>();
  * Default values for project settings
  */
 const DEFAULT_PROJECT_SETTINGS: Partial<ProjectSettings> = {
-  model: "grok-code-fast-1",
+  get model() {
+    return MODEL_DEFAULTS.xai;
+  },
 };
 
 /**
@@ -160,29 +160,30 @@ export class SettingsManager {
   /**
    * Read user settings when the file exists. Does not create defaults.
    * Diagnostics (`buddy doctor`) must not invent a grok profile on a
-   * missing file.
+   * missing file or mistake a defaulted model for the user's selection.
    */
-  public readUserSettingsIfPresent(): UserSettings | undefined {
+  public readUserSettingsIfPresent(options: { preserveMissingModelFields?: boolean } = {}): UserSettings | undefined {
     if (!fs.existsSync(this.userSettingsPath)) {
       return undefined;
     }
-    return this.loadUserSettings();
+    return this.loadUserSettings(options);
   }
 
   /**
    * Load user settings from ~/.codebuddy/user-settings.json
    * Uses Zod validation for type safety and defaults
    */
-  public loadUserSettings(): UserSettings {
+  public loadUserSettings({ preserveMissingModelFields = false } = {}): UserSettings {
     try {
       if (!fs.existsSync(this.userSettingsPath)) {
-        // Create default user settings if file doesn't exist
-        this.saveUserSettings(DEFAULT_USER_SETTINGS);
+        // Reading settings (including doctor) must not persist an unselected
+        // cloud provider on a fresh local installation. Setup owns writes.
         return { ...DEFAULT_USER_SETTINGS };
       }
 
       const rawSettings = readJsonAtomicSync<unknown | null>(this.userSettingsPath, null, { mode: 0o600 });
       if (rawSettings === null) {
+        if (preserveMissingModelFields) return {};
         if (!repairedEmptyUserSettings.has(this.userSettingsPath)) {
           repairedEmptyUserSettings.add(this.userSettingsPath);
           logger.warn('user-settings.json was empty or unreadable; restored defaults once', {
@@ -192,6 +193,7 @@ export class SettingsManager {
         this.saveUserSettings(DEFAULT_USER_SETTINGS);
         return { ...DEFAULT_USER_SETTINGS };
       }
+      const omitDefaultModel = preserveMissingModelFields && !Object.hasOwn(Object(rawSettings), 'defaultModel');
 
       // Validate with Zod schema
       const validator = getZodConfigValidator();
@@ -202,7 +204,7 @@ export class SettingsManager {
         return {
           apiKey: result.data.apiKey,
           baseURL: result.data.baseURL ?? DEFAULT_USER_SETTINGS.baseURL,
-          defaultModel: result.data.defaultModel ?? DEFAULT_USER_SETTINGS.defaultModel,
+          defaultModel: omitDefaultModel ? undefined : result.data.defaultModel ?? DEFAULT_USER_SETTINGS.defaultModel,
           models: result.data.models ?? DEFAULT_USER_SETTINGS.models,
           provider: result.data.provider,
           model: result.data.model,
@@ -216,13 +218,14 @@ export class SettingsManager {
 
       // Merge with defaults to ensure all required fields exist
       const merged = { ...DEFAULT_USER_SETTINGS, ...(rawSettings as object) };
+      if (omitDefaultModel) merged.defaultModel = undefined;
       return merged as UserSettings;
     } catch (error) {
       logger.warn(
         "Failed to load user settings",
         { error: error instanceof Error ? error.message : "Unknown error" }
       );
-      return { ...DEFAULT_USER_SETTINGS };
+      return preserveMissingModelFields ? {} : { ...DEFAULT_USER_SETTINGS };
     }
   }
 
@@ -369,7 +372,7 @@ export class SettingsManager {
   /**
    * Save project settings to .codebuddy/settings.json
    */
-  public saveProjectSettings(settings: Partial<ProjectSettings>): void {
+  public saveProjectSettings(settings: Partial<ProjectSettings>, preserveAbsentModel = false): void {
     try {
       if (!shouldWriteProjectRuntimeFiles() && !fs.existsSync(this.projectSettingsPath)) {
         return;
@@ -378,7 +381,7 @@ export class SettingsManager {
       this.ensureDirectoryExists(this.projectSettingsPath);
 
       // Read existing settings directly to avoid recursion
-      let existingSettings: ProjectSettings = { ...DEFAULT_PROJECT_SETTINGS };
+      let existingSettings: ProjectSettings = preserveAbsentModel ? {} : { ...DEFAULT_PROJECT_SETTINGS };
       if (fs.existsSync(this.projectSettingsPath)) {
         try {
           const parsed = readJsonAtomicSync<Record<string, unknown> | null>(this.projectSettingsPath, null, {
@@ -387,7 +390,7 @@ export class SettingsManager {
               value && typeof value === 'object' && !Array.isArray(value),
             ),
           });
-          if (parsed) existingSettings = { ...DEFAULT_PROJECT_SETTINGS, ...parsed };
+          if (parsed) existingSettings = preserveAbsentModel ? parsed : { ...DEFAULT_PROJECT_SETTINGS, ...parsed };
         } catch (_error) {
           // If file is corrupted, use defaults
           logger.warn("Corrupted project settings file, using defaults");
@@ -414,7 +417,8 @@ export class SettingsManager {
     value: ProjectSettings[K]
   ): void {
     const settings = { [key]: value } as Partial<ProjectSettings>;
-    this.saveProjectSettings(settings);
+    // MCP changes must not pin an otherwise unset project model.
+    this.saveProjectSettings(settings, key === "mcpServers");
   }
 
   /**
@@ -441,7 +445,8 @@ export class SettingsManager {
       const projectModel = this.getProjectSetting("model");
       if (projectModel) {
         const userModel = this.getUserSetting("model");
-        const isDefaultProjectModel = projectModel === DEFAULT_PROJECT_SETTINGS.model;
+        const isDefaultProjectModel = projectModel === DEFAULT_PROJECT_SETTINGS.model
+          || projectModel === bundledFallbacks.defaults.xai;
         if (!isDefaultProjectModel || !userModel) {
           return projectModel;
         }
@@ -458,7 +463,7 @@ export class SettingsManager {
       return userDefaultModel;
     }
 
-    return DEFAULT_PROJECT_SETTINGS.model || "grok-code-fast-1";
+    return DEFAULT_PROJECT_SETTINGS.model || MODEL_DEFAULTS.xai;
   }
 
   /**

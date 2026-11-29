@@ -129,6 +129,34 @@ function toolContents(request: CodeBuddyMessage[], id: string): unknown[] {
 }
 
 describe('runTurnLoop: pending tool calls survive pre-execution compaction', () => {
+  it.each(['streaming', 'sequential'])('sends desktop screenshots as images after the entire tool batch (%s)', async (mode) => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=';
+    const deps = createDeps({});
+    vi.mocked(deps.tokenCounter.countMessageTokens).mockReturnValue(100);
+    vi.mocked(deps.toolHandler.executeTool).mockResolvedValue({
+      success: true, output: 'Screen captured',
+      data: { screenshot: png, screenshotContentType: 'image/png', screenshotWidth: 1, screenshotHeight: 1 },
+    });
+    const calls: Call[] = ['screen1', 'screen2'].map(id => ({
+      id, type: 'function', function: { name: 'computer_control', arguments: '{"action":"snapshot_with_screenshot"}' },
+    }));
+    const provider = scriptProvider(deps, calls, ['Screen captured']);
+    const executor = new AgentExecutor(deps, createConfig());
+    const messages: CodeBuddyMessage[] = [{ role: 'user', content: 'Observe the desktop' }];
+    if (mode === 'streaming') await runStream(executor, messages, 'Observe the desktop');
+    else await executor.processUserMessage('Observe the desktop', [], messages);
+    const second = provider.requests[1]!;
+    const imageIndex = second.findIndex(m => m.role === 'user' && Array.isArray(m.content)
+      && m.content.some(p => p.type === 'image_url' && p.image_url.url === `data:image/png;base64,${png}`));
+    expect(imageIndex).toBeGreaterThan(-1);
+    for (const call of calls) {
+      const index = second.findIndex(m => m.role === 'tool' && m.tool_call_id === call.id);
+      expect(index).toBeGreaterThan(-1);
+      expect(index).toBeLessThan(imageIndex);
+    }
+    expect(second.filter(m => m.role === 'tool').map(m => m.content).join('')).not.toContain(png);
+  });
+
   const outputs = {
     'invoice.json': '{"invoice":"DS-8F32","total":21.75}',
     'a.json': '{"a":"ALPHA-REAL"}',

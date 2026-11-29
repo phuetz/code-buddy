@@ -18,6 +18,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger.js';
+import { isHeadlessProjectStateSuspended } from '../utils/headless-project-state.js';
 
 const CODEBUDDY_DIR = '.codebuddy';
 const METRICS_FILE = 'session-metrics.json';
@@ -43,7 +44,14 @@ function metricsPath(cwd: string) {
 }
 
 /** Read the current snapshot, or an empty one. */
+/** In-process snapshots while project state is suspended (`buddy -p`). */
+const inMemory = new Map<string, SessionMetrics>();
+
 export function loadSessionMetrics(workDir: string = process.cwd()): SessionMetrics {
+  if (isHeadlessProjectStateSuspended()) {
+    const held = inMemory.get(path.resolve(workDir));
+    return held ? { ...held, filesTouched: [...held.filesTouched] } : { ...EMPTY, filesTouched: [] };
+  }
   const p = metricsPath(workDir);
   if (!fs.existsSync(p)) return { ...EMPTY, filesTouched: [] };
   try {
@@ -72,10 +80,14 @@ export function loadSessionMetricsFromDisk(workDir: string = process.cwd()): Ses
 }
 
 function persist(metrics: SessionMetrics, cwd: string) {
-  const dir = path.join(cwd, CODEBUDDY_DIR);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const out: SessionMetrics = { ...metrics, updatedAt: new Date().toISOString() };
-  fs.writeFileSync(metricsPath(cwd), JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
+  if (isHeadlessProjectStateSuspended()) {
+    inMemory.set(path.resolve(cwd), { ...out, filesTouched: [...out.filesTouched] });
+  } else {
+    const dir = path.join(cwd, CODEBUDDY_DIR);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(metricsPath(cwd), JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
+  }
   // Also expose to the process env so in-process consumers see it.
   process.env.SESSION_METRICS = JSON.stringify({
     toolCalls: out.toolCalls,

@@ -1,3 +1,4 @@
+import { DEFAULT_TOKENIZER_MODEL } from '../config/model-fallbacks.js';
 import { MODEL_PRICE_DATA } from '../config/model-price-data.js';
 
 /**
@@ -51,7 +52,7 @@ export class TokenCounter {
   private model: string;
   private initialized = false;
 
-  constructor(model: string = 'gpt-4') {
+  constructor(model: string = DEFAULT_TOKENIZER_MODEL) {
     this.model = model;
   }
 
@@ -84,7 +85,10 @@ export class TokenCounter {
     this.ensureInitialized();
 
     if (this.encoder) {
-      return this.encoder.encode(text).length;
+      // Message content is data: by default tiktoken THROWS on special-token
+      // strings such as "<|endoftext|>" (disallowed_special = 'all'), which
+      // made every later turn of a session fail. Count them as plain text.
+      return this.encoder.encode(text, [], []).length;
     }
     // Fallback: estimate ~4 chars per token
     return Math.ceil(text.length / 4);

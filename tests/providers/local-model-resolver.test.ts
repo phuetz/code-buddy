@@ -111,6 +111,68 @@ describe('resolveInstalledOllamaModel', () => {
     expect(res.model).toBe('devstral-small-2:24b-instruct-2512-q4_K_M');
   });
 
+  // Relecture « première heure » (16/10/2026) : avec OLLAMA_HOST défini, buddy
+  // saute l'assistant ; le modèle par défaut (qwen2.5-coder:7b) n'étant pas
+  // installé, le repli prenait le premier tag de /api/tags, c'est-à-dire le plus
+  // récemment modifié (un 4.7B). Il suit maintenant le classement de l'assistant.
+  it('falls back to the wizard ranking, not the most recently pulled tag', async () => {
+    const GiB = 1024 ** 3;
+    const fetchImpl = fakeFetch({
+      models: [
+        { name: 'qwen3.5-4b-ctx32k:latest', size: 3389983751, details: { parameter_size: '4.7B' } },
+        { name: 'qwen3:4b-instruct', size: 2497293819, details: { parameter_size: '4.0B' } },
+        { name: 'nomic-embed-text:latest', size: 274302450, details: { parameter_size: '137M' } },
+        { name: 'qwen3.8-ctx32k:latest', size: 17741861244, details: { parameter_size: '27.3B' } },
+        { name: 'gemma4:12b', size: 7556508396, details: { parameter_size: '11.9B' } },
+      ],
+    });
+    const res = await resolveInstalledOllamaModel({
+      baseURL: 'http://127.0.0.1:11434/v1',
+      requested: DEFAULT_OLLAMA_MODEL,
+      fetchImpl,
+      availableMemoryBytes: 45 * GiB,
+    });
+    expect(res.model).toBe('gemma4:12b');
+    expect(res.model).not.toBe('qwen3.5-4b-ctx32k:latest');
+
+    const small = await resolveInstalledOllamaModel({
+      baseURL: 'http://127.0.0.1:11434/v1',
+      requested: DEFAULT_OLLAMA_MODEL,
+      fetchImpl,
+      availableMemoryBytes: 12 * GiB,
+    });
+    expect(small.model).toBe('gemma4:12b');
+  });
+
+  // Relecture indépendante (17/10/2026) : un nom « coder » passait encore avant
+  // le classement ; avec qwen2.5-coder:7b (sans appels d'outils déclarés) et le
+  // 27B, le résolveur prenait le 7B alors que l'assistant classe le 27B premier.
+  it('ranks before the coder-name heuristic when metadata is available', async () => {
+    const GiB = 1024 ** 3;
+    const fetchImpl = fakeFetch({
+      models: [
+        { name: 'qwen2.5-coder:7b', size: 4000000000, details: { parameter_size: '7B' } },
+        { name: 'qwen3.8-ctx32k:latest', size: 18000000000, details: { parameter_size: '27.3B' } },
+      ],
+    });
+    const res = await resolveInstalledOllamaModel({
+      baseURL: 'http://127.0.0.1:11434/v1',
+      requested: 'missing-model',
+      fetchImpl,
+      availableMemoryBytes: 45 * GiB,
+    });
+    expect(res.model).toBe('qwen3.8-ctx32k:latest');
+
+    // An explicit, installed choice of the user still wins.
+    const explicit = await resolveInstalledOllamaModel({
+      baseURL: 'http://127.0.0.1:11434/v1',
+      requested: 'qwen2.5-coder:7b',
+      fetchImpl,
+      availableMemoryBytes: 45 * GiB,
+    });
+    expect(explicit.model).toBe('qwen2.5-coder:7b');
+  });
+
   it('reports reachable-but-empty (no models installed)', async () => {
     const fetchImpl = fakeFetch({ models: [] });
     const res = await resolveInstalledOllamaModel({

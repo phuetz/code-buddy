@@ -40,7 +40,7 @@ describe('normalizePhrase', () => {
   it('matches phrases a listener would hear as identical', () => {
     // The library was built over months by different tools: the same sentence can
     // differ by a curly apostrophe, doubled spaces or capitalization.
-    expect(normalizePhrase('Coucou Patrice.')).toBe(normalizePhrase('  coucou   patrice.  '));
+    expect(normalizePhrase('Coucou Auteur.')).toBe(normalizePhrase('  coucou   Auteur.  '));
     expect(normalizePhrase("Je t'écoute")).toBe(normalizePhrase('Je t’écoute'));
   });
 
@@ -54,13 +54,13 @@ describe('normalizePhrase', () => {
 describe('ElevenLabsVoiceLibrary', () => {
   it('returns a paid recording for a known phrase', () => {
     writeLibrary(
-      [{ key: 'a', text: 'Coucou Patrice. Je suis là.', voice: 'elevenlabs:x', file: 'a.wav' }],
+      [{ key: 'a', text: 'Coucou Auteur. Je suis là.', voice: 'elevenlabs:x', file: 'a.wav' }],
       { 'a.wav': 'RIFFdata' },
     );
-    const hit = new ElevenLabsVoiceLibrary({ dir }).lookup('Coucou Patrice. Je suis là.');
+    const hit = new ElevenLabsVoiceLibrary({ dir }).lookup('Coucou Auteur. Je suis là.');
     expect(hit).not.toBeNull();
     expect(hit?.file).toBe(path.join(dir, 'a.wav'));
-    expect(hit?.text).toBe('Coucou Patrice. Je suis là.');
+    expect(hit?.text).toBe('Coucou Auteur. Je suis là.');
   });
 
   it('matches despite a curly apostrophe and stray whitespace', () => {

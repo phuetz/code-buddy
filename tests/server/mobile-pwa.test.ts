@@ -433,7 +433,7 @@ describe('B-1 CODEBUDDY_MOBILE_PWA opt-in', () => {
         ws.once('error', reject);
       });
       const { createUserToken } = await import('../../src/server/auth/jwt.js');
-      const token = createUserToken('mobile-user', ['chat', 'tools'], process.env.JWT_SECRET!);
+      const token = createUserToken('mobile-user', ['chat', 'tools', 'approvals'], process.env.JWT_SECRET!);
 
       const authedPromise = new Promise<void>((resolve) => {
         ws.on('message', function handler(data) {

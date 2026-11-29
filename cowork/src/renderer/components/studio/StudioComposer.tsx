@@ -1,8 +1,10 @@
 import { ImagePlus, Layers, LayoutGrid, Palette, Send, Sparkles, Wand2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { isSubmitEnter } from '../../utils/submit-key.js';
+import { useTranslation } from 'react-i18next';
 import { suggestTemplate, type StudioTemplateId } from './utils/studio-intent.js';
-import { designSystemsByCategory, findDesignSystem } from './design-systems-catalog.js';
-import { GENERATION_STACKS } from './generation-stacks.js';
+import { categoryLabel, designSystemsByCategory, findDesignSystem, taglineOf } from './design-systems-catalog.js';
+import { GENERATION_STACKS, stackCopy } from './generation-stacks.js';
 import { DesignSystemGallery } from './DesignSystemGallery.js';
 import { PromptEnhancer } from './PromptEnhancer.js';
 import { enhancePrompt } from './prompt-enhance-model.js';
@@ -35,7 +37,20 @@ export interface StudioComposerProps {
   seedPrompt?: string;
 }
 
-const SUGGESTIONS = ['a React todo app', 'an Express CRUD API', 'a landing page', 'an Expo mobile app'];
+/** Clé de traduction + texte anglais par défaut de chaque puce de suggestion. */
+const SUGGESTIONS: ReadonlyArray<{ key: string; text: string }> = [
+  { key: 'studio.composer.suggestion.todo', text: 'a React todo app' },
+  { key: 'studio.composer.suggestion.api', text: 'an Express CRUD API' },
+  { key: 'studio.composer.suggestion.landing', text: 'a landing page' },
+  { key: 'studio.composer.suggestion.mobile', text: 'an Expo mobile app' },
+];
+
+/** Nom affiché d'une variable de gabarit (l'identifiant reste la clé de `vars`). */
+const VAR_LABELS: Record<string, string> = {
+  projectName: 'projectName',
+  binName: 'binName',
+  description: 'description',
+};
 
 const VARS_BY_TEMPLATE: Record<StudioTemplateId, string[]> = {
   'react-tailwind': ['projectName', 'description'],
@@ -69,6 +84,7 @@ function joinPath(base: string, child: string): string {
 }
 
 export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onPrompt, busy = false, workingDir = '', seedPrompt }: StudioComposerProps) {
+  const { t } = useTranslation();
   const [prompt, setPrompt] = useState('');
   const [template, setTemplate] = useState<StudioTemplateId>('react-tailwind');
   const [projectName, setProjectName] = useState('app-studio-project');
@@ -90,7 +106,7 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
   const requiredVars = VARS_BY_TEMPLATE[template];
   // bolt.new's "enhance prompt": offered only when the enrichment would
   // actually change the description (terse prompt missing stack/style/features).
-  const enhancement = useMemo(() => enhancePrompt(prompt), [prompt]);
+  const enhancement = useMemo(() => enhancePrompt(prompt, t), [prompt, t]);
   const showEnhancer = Boolean(prompt.trim()) && enhancement.enriched !== prompt.trim();
 
   useEffect(() => {
@@ -200,17 +216,25 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
             value={prompt}
             onChange={(event) => updatePrompt(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              // Même loi que l'accueil et le chat d'itération (E2).
+              if (isSubmitEnter(event)) {
                 event.preventDefault();
                 handleGenerate();
               }
             }}
             disabled={busy}
             rows={4}
-            placeholder="Describe the app to build — e.g. “a React todo app with filters, dark theme, and local persistence”. Ctrl/⌘+Enter to generate."
+            placeholder={t(
+              'studio.composerPlaceholder',
+              'Describe the app to build — e.g. “a React todo app with filters, dark theme, and local persistence”.'
+            )}
+            aria-describedby="studio-composer-key-hint"
             className="min-h-[104px] min-w-0 flex-1 resize-y bg-transparent py-1 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
           />
         </div>
+        <p id="studio-composer-key-hint" className="-mt-2 px-1 text-xs text-muted-foreground" data-testid="studio-composer-key-hint">
+          {t('studioChat.keyHint', 'Enter to send · Shift+Enter for a new line')}
+        </p>
         {showEnhancer ? (
           <PromptEnhancer
             suggestions={enhancement.suggestions}
@@ -225,11 +249,11 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
             onChange={(event) => setTemplate(event.target.value as StudioTemplateId)}
             disabled={busy || templates.length === 0}
             className="h-10 rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label="Template"
+            aria-label={t('studio.composer.template', 'Template')}
           >
             {templates.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.label}
+                {t(`studio.composer.templates.${item.id}`, item.label)}
               </option>
             ))}
           </select>
@@ -237,31 +261,34 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
             value={targetDir}
             onChange={(event) => handleTargetChange(event.target.value)}
             disabled={busy}
-            placeholder="Destination folder"
+            placeholder={t('studio.composer.destinationFolder', 'Destination folder')}
             className="h-10 rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label="Destination folder"
+            aria-label={t('studio.composer.destinationFolder', 'Destination folder')}
           />
           <div className="flex gap-2">
             <button
               type="button"
               onClick={handleGenerate}
               disabled={!canGenerate}
-              title="Generate from a template (fast, no AI)"
+              title={t('studio.composer.templateTitle', 'Generate from a template (fast, no AI)')}
               className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-medium text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
-              Template
+              {t('studio.composer.template', 'Template')}
             </button>
             {onGenerateWithAI ? (
               <button
                 type="button"
                 onClick={handleGenerateWithAI}
                 disabled={!canGenerateAI}
-                title="The agent generates a custom, branded app by reading the chosen design system"
+                title={t(
+                  'studio.composer.generateWithAITitle',
+                  'The agent generates a custom, branded app by reading the chosen design system'
+                )}
                 className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-5 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
-                Generate with AI
+                {t('studio.composer.generateWithAI', 'Generate with AI')}
               </button>
             ) : null}
           </div>
@@ -273,20 +300,26 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
             onChange={(event) => setStack(event.target.value)}
             disabled={busy}
             className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label="Type d'application (stack)"
+            aria-label={t('studio.composer.stackLabel', 'App type (stack)')}
           >
-            {GENERATION_STACKS.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label} — {s.description}
-              </option>
-            ))}
+            {GENERATION_STACKS.map((s) => {
+              const copy = stackCopy(t, s);
+              return (
+                <option key={s.id} value={s.id}>
+                  {copy.label} — {copy.description}
+                </option>
+              );
+            })}
           </select>
         </div>
         {creativeAssets.length ? (
           <div className="rounded-md border border-border bg-background p-2" data-testid="studio-creative-assets">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium"><ImagePlus className="h-3.5 w-3.5" /> Assets visuels validés</span>
-              <span className="text-[10px] text-muted-foreground">safe + approved · {selectedAssetIds.length} sélectionné(s)</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium"><ImagePlus className="h-3.5 w-3.5" /> {t('studio.composer.assetsTitle', 'Approved visual assets')}</span>
+              <span className="text-[10px] text-muted-foreground">{t('studio.composer.assetsCount', {
+                n: selectedAssetIds.length,
+                defaultValue: 'safe + approved · {{n}} selected',
+              })}</span>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
               {creativeAssets.map((asset) => {
@@ -304,11 +337,11 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
               onChange={(event) => setDesignSystem(event.target.value)}
               disabled={busy}
               className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
-              aria-label="Style de design"
+              aria-label={t('studio.composer.designStyle', 'Design style')}
             >
-              <option value="">Style: none (neutral)</option>
+              <option value="">{t('studio.composer.styleNone', 'Style: none (neutral)')}</option>
               {designGroups.map((group) => (
-                <optgroup key={group.category} label={group.category}>
+                <optgroup key={group.category} label={categoryLabel(group.category, t)}>
                   {group.systems.map((system) => (
                     <option key={system.id} value={system.id}>
                       {system.name}
@@ -321,9 +354,9 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
               type="button"
               onClick={() => setShowGallery(true)}
               disabled={busy}
-              title="Browse the 150 styles with preview"
+              title={t('studio.composer.browseTitle', 'Browse the 150 styles with preview')}
               className="shrink-0 rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-              aria-label="Browse the styles"
+              aria-label={t('studio.composer.browseLabel', 'Browse the styles')}
             >
               <LayoutGrid className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -342,12 +375,15 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
                     ))}
                   </span>
                 ) : null}
-                <span className="min-w-0 truncate" title={`${selectedDesign.name} — ${selectedDesign.tagline}`}>
-                  {selectedDesign.name} — {selectedDesign.tagline}
+                <span className="min-w-0 truncate" title={`${selectedDesign.name} — ${taglineOf(selectedDesign, t)}`}>
+                  {selectedDesign.name} — {taglineOf(selectedDesign, t)}
                 </span>
               </>
             ) : (
-              'Pick a brand style: the generated app inherits its colors, typography, and geometry.'
+              t(
+                'studio.composer.pickBrand',
+                'Pick a brand style: the generated app inherits its colors, typography, and geometry.'
+              )
             )}
           </div>
         </div>
@@ -356,45 +392,54 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
             value={projectName}
             onChange={(event) => updateProjectName(event.target.value)}
             disabled={busy}
-            placeholder="projectName"
+            placeholder={t('studio.composer.var.projectName', VAR_LABELS.projectName)}
             className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            aria-label="Nom du projet"
+            aria-label={t('studio.composer.projectNameLabel', 'Project name')}
           />
           {template === 'node-cli' ? (
             <input
               value={binName}
               onChange={(event) => setBinName(slugify(event.target.value))}
               disabled={busy}
-              placeholder="binName"
+              placeholder={t('studio.composer.var.binName', VAR_LABELS.binName)}
               className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50"
-              aria-label="Nom du binaire"
+              aria-label={t('studio.composer.binNameLabel', 'Binary name')}
             />
           ) : null}
           <input
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             disabled={busy}
-            placeholder="description"
+            placeholder={t('studio.composer.var.description', VAR_LABELS.description)}
             className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground outline-none disabled:cursor-not-allowed disabled:opacity-50 md:col-span-1"
-            aria-label="Description"
+            aria-label={t('studio.composer.descriptionLabel', 'Description')}
           />
         </div>
         {missingVars.length > 0 ? (
-          <p className="text-xs text-destructive">Missing required variables: {missingVars.join(', ')}</p>
+          <p className="text-xs text-destructive">
+            {t('studio.composer.missingVars', {
+              vars: missingVars.map((key) => t(`studio.composer.var.${key}`, VAR_LABELS[key] ?? key)).join(', '),
+              defaultValue: 'Missing required variables: {{vars}}',
+            })}
+          </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
           {SUGGESTIONS.map((suggestion) => (
             <button
-              key={suggestion}
+              key={suggestion.key}
               type="button"
-              onClick={() => updatePrompt(suggestion)}
+              onClick={() => updatePrompt(t(suggestion.key, suggestion.text))}
               disabled={busy}
               className="rounded-full border border-border px-3 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {suggestion}
+              {t(suggestion.key, suggestion.text)}
             </button>
           ))}
-          {targetDir ? <span className="text-xs text-muted-foreground">Planned root: {dirname(targetDir)}</span> : null}
+          {targetDir ? (
+            <span className="text-xs text-muted-foreground">
+              {t('studio.composer.plannedRoot', { dir: dirname(targetDir), defaultValue: 'Planned root: {{dir}}' })}
+            </span>
+          ) : null}
         </div>
       </div>
       <DesignSystemGallery

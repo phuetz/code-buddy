@@ -12,7 +12,7 @@
       "displayName": "Code Buddy",
       "description": "Skill to operate the buddy CLI correctly (headless, provider pinning, permissions, verify loop) + read-only MCP server.",
       "source": "./",
-      "version": "2.0.0",
+      "version": "2.3.0",
       "author": {
         "name": "Patrice Huetz"
       },

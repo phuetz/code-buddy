@@ -23,6 +23,7 @@ import { maybeContinueGoalAfterTurn } from '../goals/goal-loop.js';
 import { getGoalManager, resolveGoalsConfig } from '../goals/goal-manager.js';
 import { GoalStatus } from '../goals/goal-state.js';
 import { resolveCommandProvider } from './llm-provider-resolution.js';
+import { restoreOperatorOnlyEnv } from '../security/operator-env-snapshot.js';
 
 /** The slice of CodeBuddyAgent the loop needs — injectable for tests. */
 export interface GoalLoopAgent {
@@ -266,6 +267,7 @@ export function applyGoalCliWorkingDirectory(command?: Command): string {
 async function loadGoalCliEnv(directory: string): Promise<void> {
   const dotenv = await import('dotenv');
   dotenv.config({ path: path.join(directory, '.env') });
+  restoreOperatorOnlyEnv(); // a .env never sets CODEBUDDY_TRUST_PROJECT
 }
 
 export async function prepareGoalCliWorkspace(command?: Command): Promise<string> {
@@ -281,11 +283,34 @@ export async function prepareGoalCliWorkspace(command?: Command): Promise<string
     allowOutside?: boolean;
     addDir?: string[];
   } | undefined;
+  const { resolveAdditionalWritableRoots, setNativeSandboxAdditionalPaths } = await import('../security/native-sandbox.js');
+  let validatedAddDirs: string[] | undefined;
+  if (opts?.addDir?.length) {
+    const resolvedDirs = resolveAdditionalWritableRoots(cwd, {}, opts.addDir);
+    if (!Array.isArray(resolvedDirs)) {
+      throw new Error(`Unsafe --add-dir root refused: ${resolvedDirs.error}`);
+    }
+    validatedAddDirs = resolvedDirs;
+    setNativeSandboxAdditionalPaths(validatedAddDirs);
+    const { getTrustFolderManager } = await import('../security/trust-folders.js');
+    for (const dir of validatedAddDirs) {
+      if (!getTrustFolderManager().trustSessionFolder(dir)) {
+        throw new Error(`Unsafe --add-dir root refused: ${dir}`);
+      }
+    }
+    const { getSandboxManager } = await import('../security/sandbox.js');
+    const sandboxManager = getSandboxManager();
+    for (const dir of validatedAddDirs) {
+      sandboxManager.allowPath(dir);
+    }
+  } else {
+    setNativeSandboxAdditionalPaths([]);
+  }
   const { initializeWorkspaceIsolation } = await import('../workspace/workspace-isolation.js');
   initializeWorkspaceIsolation({
     allowOutside: opts?.allowOutside,
     directory: cwd,
-    additionalPaths: opts?.addDir,
+    additionalPaths: validatedAddDirs ?? opts?.addDir,
   });
   return cwd;
 }

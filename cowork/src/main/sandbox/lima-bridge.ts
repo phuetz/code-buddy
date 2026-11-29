@@ -461,9 +461,9 @@ export class LimaBridge implements SandboxExecutor {
         120000
       );
 
-      // Install Node.js 20
+      // Install Node.js 22.23.4
       await execLimaShellWithRetry(
-        'bash -c "source ~/.nvm/nvm.sh && nvm install 20 && nvm alias default 20"',
+        'bash -c "source ~/.nvm/nvm.sh && nvm install 22.23.4 && nvm alias default 22.23.4"',
         180000
       );
 

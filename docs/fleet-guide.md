@@ -1,9 +1,9 @@
 # Fleet Guide — Multi-AI hub for real-time inter-AI collaboration
 
-Pour relier plusieurs machines et obtenir un travail commun avec `buddy fleet check` et `buddy fleet collaborate`, voir le [parcours de coopération multi-instance](fleet-collaboration.md).
+Pour relier plusieurs machines et obtenir un travail commun avec `buddy fleet check` et `buddy fleet collaborate`, voir le [parcours de coopération multi-instance](fleet-collaboration.md). Le parcours minimal publié est [Fleet dans le guide de démarrage](getting-started.md#fleet).
 
 > *« Le but est que toutes mes IA collaborent dans l'harmonie. »*
-> — Patrice Huetz, 2026-05-03
+> — 2026-05-03
 
 This guide covers Code Buddy's **fleet inter-Claude** subsystem
 (Phases (d).1 → (d).16a, May 2026). The fleet turns Code Buddy from a
@@ -11,8 +11,7 @@ single-instance terminal agent into a **hub of communication between
 multiple AIs running on different hosts**, each potentially backed by
 a different LLM provider.
 
-> **What's shipped vs. deferred?** See the consolidated
-> [Fleet V1.x Roadmap](./archive/internal/fleet-roadmap-v1.x.md).
+> Commands and security boundaries are documented below.
 
 ---
 
@@ -58,7 +57,7 @@ Gemini peer, all from the same fleet topology.
 
 ---
 
-## Quickstart — several machines collaborate on one question (`council --fleet`)
+## Quickstart — connect several machines
 
 The fleet **requires a token** for `peer:invoke` (the LLM/tool RPC). **`--no-auth` deliberately does
 NOT grant `peer:invoke`** — it only grants `chat/tools/sessions/memory`. So a `buddy server
@@ -76,21 +75,17 @@ JWT_SECRET=<shared-secret> CODEBUDDY_PEER_MODEL=qwen3.6:27b \
 JWT_SECRET=<shared-secret> buddy fleet token --ttl 30d \
   --scopes chat,chat:stream,sessions,tools,fleet:listen,peer:invoke
 
-# On the coordinator machine (A), connect to each worker (Tailscale / LAN address), then ask all:
+# Start buddy on the coordinator (A), then enter these slash commands inside it:
 /fleet listen ws://192.0.2.42:3010/ws --jwt <token> --name gpuNode
 /fleet listen ws://203.0.113.10:3010/ws  --jwt <token> --name hub-linux
-buddy council "Propose une architecture pour X" --fleet
-# → the conductor assigns complementary roles across local models + connected machines,
-#   then the council judges, synthesizes, reconciles all answers and the scoreboard learns winners
-#   per task type. ($0 on local LLMs; add --no-conductor for direct fan-out.)
+/fleet send gpuNode peer.ping
+/fleet send hub-linux peer.ping
 ```
 
-**Proven (this box, two real server PIDs, $0):** two `buddy server` (3010 qwen2.5:7b + 3020
-gemma4), a coordinator connected to both, `council --fleet` → both machines contributed an answer,
-judged together (`scripts/fleet-council-2proc-smoke.ts`). Current `council --fleet` also uses the
-adaptive conductor and final synthesis pass, so remote machines can receive specialized roles
-alongside local models and still fold into one final answer. A true multi-machine Tailscale run uses
-the same recipe with your real hosts.
+The listener registry lives in the coordinator process. A separate `buddy council
+--fleet` process cannot see listeners created in the interactive session. The
+programmatic council integration can use peers registered in its own process;
+`scripts/fleet-council-2proc-smoke.ts` exercises that integration.
 
 ---
 
@@ -154,7 +149,7 @@ id `qwen2.5*` : la table `model-tools` les marque `supportsToolCalls: false`.
 ```
 
 The "hub" is just another Code Buddy server — there's no special hub
-role. Any peer can host other peers' listen connections. In Patrice's
+role. Any peer can host other peers' listen connections. In the example
 lab the convention is: **Hub Linux** (`203.0.113.10:3000`) is
 the always-on hub, **HUB G7 PT** + **GPU_NODE PC 3090** are
 intermittent peers that connect when active.
@@ -197,8 +192,8 @@ Options:
 - `--name <id>` — stable peer id used by `/fleet stop`, `/fleet send`,
   `/fleet history --peer`. Default = host:port of the WS URL with
   dots → dashes (`203.0.113.10:3000` → `203-0-113-10:3000`).
-- `--auto-reconnect` — opt in to exponential-backoff reconnect on ws
-  drops (Phase (d).6, uses the shared `ReconnectionManager`).
+- `--auto-reconnect` — opt in to exponential-backoff reconnect after an
+  established connection drops; initial connection failures are not retried.
 - `--max-attempts <n>` — cap for `--auto-reconnect` (default 5).
 
 The streaming output to your terminal is prefixed with the peer id
@@ -222,8 +217,8 @@ response.
 # → Peer "hub-linux" → peer.chat OK (2300ms):
 #   { "text": "CEM-MPC is...", "modelRequested":"gemini-2.5-flash", ... }
 
-/fleet send (default) peer.chat {"prompt":"..."} --timeout 60000
-# → Default peer (when only one is connected); 60s timeout instead of 30s
+/fleet send hub-linux peer.chat {"prompt":"..."} --timeout 60000
+# → Named peer; 60s timeout instead of 30s
 ```
 
 JSON params must be a JSON object (not an array, not a primitive).
@@ -577,31 +572,51 @@ the repo root is loaded at boot via `dotenv`.
 
 ### Provider auto-detection (Phase (d).16a)
 
-`buddy server` at boot calls `createPeerChatClientFromEnv()` which
-walks env keys in priority order:
+`buddy server` at boot calls `createPeerChatClientFromEnv()`. With no
+`CODEBUDDY_PEER_PROVIDER`, it walks `AUTO_DETECT_ORDER` from
+`src/fleet/peer-chat-client-factory.ts` — local and subscription
+backends first — and keeps the first provider whose credentials
+resolve:
 
-1. **`CODEBUDDY_PEER_PROVIDER`** explicit override — `ollama` |
-   `chatgpt-oauth` | `gemini-cli` | `grok` | `anthropic` |
-   `gemini` | `openai`. Skips auto-detect.
-2. **`OLLAMA_HOST`** set → Ollama (local, free). Default model
-   `qwen2.5-coder:7b`.
-3. **ChatGPT OAuth credentials** from `/login chatgpt` → ChatGPT
-   Codex Responses backend. Default model `gpt-5.6-sol`; override with
-   `CHATGPT_MODEL` or `CODEBUDDY_PEER_MODEL`. Marginal cost is treated
-   as zero because it uses the user's subscription, but privacy routing
-   still marks it as cloud egress.
-4. **Gemini CLI binary** → Gemini subscription subprocess. Default
-   model `gemini-3.1-pro-preview`; override with `CODEBUDDY_PEER_MODEL`.
-5. **`GROK_API_KEY`** → xAI Grok. Default model `grok-3`. Honors
-   `GROK_BASE_URL` override.
-6. **`ANTHROPIC_API_KEY`** → Claude. Default model `claude-sonnet-4-6`.
-7. **`GOOGLE_API_KEY`** OR **`GEMINI_API_KEY`** → Gemini. Default
-   model `gemini-2.5-flash`.
-8. **`OPENAI_API_KEY`** → GPT. Default model `gpt-4o`.
-9. None → `null` (peer.chat answers `CLIENT_UNAVAILABLE`).
+1. **Ollama** when `OLLAMA_HOST` is set (local, free). Default model
+   `qwen2.5-coder:7b`. Without `OLLAMA_HOST`, an Ollama provider saved
+   in `~/.codebuddy/user-settings.json` by `buddy onboard` or
+   `buddy doctor --fix` is used with its saved URL and model
+   (`OLLAMA_MODEL` still wins).
+2. **LM Studio** when `LMSTUDIO_HOST` / `LM_STUDIO_HOST` (or the
+   matching `*_BASE_URL`) is set, or when LM Studio is the saved
+   onboarded provider. Default model `local-model`.
+3. **ChatGPT OAuth** credentials from `/login chatgpt`
+   (`~/.codebuddy/codex-auth.json`, or `CODEBUDDY_CODEX_AUTH_PATH`) →
+   ChatGPT Codex Responses backend. Default model `gpt-5.5`; override
+   with `CHATGPT_MODEL` or `CODEBUDDY_PEER_MODEL`. Marginal cost is
+   treated as zero because it uses the user's subscription, but privacy
+   routing still marks it as cloud egress.
+4. **Antigravity CLI** when `AGY_CLI_PATH` or an `agy` binary is found.
+   Default model `Gemini 3.1 Pro (High)`; override with
+   `CODEBUDDY_PEER_MODEL`.
+5. **Gemini CLI** binary (`GEMINI_CLI_PATH` or `gemini` on `PATH`) →
+   Gemini subscription subprocess. Default model
+   `gemini-3.1-pro-preview`; override with `CODEBUDDY_PEER_MODEL`.
+6. **Lemonade** when `LEMONADE_HOST` is set (or selected explicitly).
+   Default model `Qwen3.6-35B-A3B-MTP-GGUF`.
+7. **`OPENROUTER_API_KEY`** → OpenRouter. Default model
+   `openrouter/free`.
+8. **`GROK_API_KEY`** (or `XAI_API_KEY`) → xAI Grok. Default model
+   `grok-3`. Honors `GROK_BASE_URL` / `XAI_BASE_URL`.
+9. **`MISTRAL_API_KEY`** → Mistral. Default model
+   `mistral-small-latest`.
+10. **`ANTHROPIC_API_KEY`** → Claude. Default model `claude-sonnet-4-6`.
+11. **`GOOGLE_API_KEY`** OR **`GEMINI_API_KEY`** → Gemini. Default
+    model `gemini-2.5-flash`.
+12. **`OPENAI_API_KEY`** → GPT. Default model `gpt-4o`.
+13. None → `null` (peer.chat answers `CLIENT_UNAVAILABLE`).
 
-`CODEBUDDY_PEER_MODEL` overrides the default model for whichever
-provider is selected.
+`CODEBUDDY_PEER_PROVIDER` is an explicit override — one of `ollama`,
+`lmstudio`, `chatgpt-oauth`, `agy-cli`, `gemini-cli`, `lemonade`,
+`openrouter`, `grok`, `mistral`, `anthropic`, `gemini`, `openai`. It
+skips auto-detect. `CODEBUDDY_PEER_MODEL` overrides the default model
+for whichever provider is selected.
 
 ### Anti-loop / role config (Phase (d).14)
 
@@ -634,13 +649,18 @@ Scope matrix:
 |-------|--------|----------------|
 | `fleet:listen` | Subscribe to `fleet:*` events via `/fleet listen`; observe peer heartbeats, tool events, workflow events, and compaction notices. | Calling `peer.*` RPC methods or remote tools. |
 | `peer:invoke` | Send `peer:request` frames via `/fleet send`, `/fleet chat`, `/fleet tool`, `peer_delegate`, or `FleetListener.invokeTool*`. This includes `peer.chat` and the read-only `peer.tool.invoke` surface. | Passive event streaming unless the same key also has `fleet:listen`. |
-| `admin` | All API scopes, including both fleet scopes. | Nothing scope-related; still obeys workspace-root, allowlist, role, and depth guards. |
+| `admin` | Administrative API permissions where `admin` is accepted as a wildcard. | Fleet WebSocket checks require the explicit `fleet:listen` and `peer:invoke` scopes; `admin` alone grants neither. |
+| `approvals` | Answer a confirmation on an authenticated `approvalCapable` socket that also has `tools`. `buddy token` adds it to the default user role. | Fleet observation or peer RPC. `buddy fleet token` does not add it. The owner Android device remains an approval surface without this scope. |
 
 For a peer that should both observe and invoke another peer, issue a key
 with both `fleet:listen` and `peer:invoke`. Current V1.x code uses the
 existing `peer:invoke` scope for all peer RPC, including
 `peer.tool.invoke`; a narrower `peer:tool:invoke` sub-scope is only a
 future roadmap idea.
+
+`buddy fleet token --role admin` defaults to `admin` alone. For an admin
+token that also observes and invokes Fleet peers, explicitly request all
+three scopes: `buddy fleet token --role admin --scopes admin,fleet:listen,peer:invoke`.
 
 ### Hostname identification (Phase (d).1)
 
@@ -666,7 +686,7 @@ future roadmap idea.
 
 ---
 
-## Concrete example — Patrice's lab setup
+## Concrete example — a lab setup
 
 3 hosts on a Tailscale private network:
 
@@ -693,10 +713,12 @@ buddy server --port 3000
 
 ### Connect from HUB (Windows G7 PT)
 
-```bash
-# In your code-buddy checkout; CODEBUDDY_FLEET_TOKEN holds a JWT minted with the hub's JWT_SECRET
+```powershell
+# In PowerShell, set CODEBUDDY_FLEET_TOKEN to a JWT minted with the hub's JWT_SECRET.
+# The listener reads it from the environment; slash commands are parsed by Buddy, not PowerShell.
+$env:CODEBUDDY_FLEET_TOKEN = '<token>'
 buddy
-> /fleet listen ws://203.0.113.10:3000/ws --auto-reconnect --name hub-linux --jwt $env:CODEBUDDY_FLEET_TOKEN
+> /fleet listen ws://203.0.113.10:3000/ws --auto-reconnect --name hub-linux
 > /fleet status
 # → 1 active. Provider on remote = ollama <model>.
 
@@ -724,14 +746,15 @@ After deploying / restart, validate the fleet end-to-end:
 
 ```bash
 # Terminal 1 — start a server with peer.chat wired
-export JWT_SECRET="<secret>"   # also export it in terminal 2, then:
-# export CODEBUDDY_FLEET_TOKEN="$(buddy fleet token --scopes chat,chat:stream,sessions,tools,fleet:listen,peer:invoke | head -1)"
+export JWT_SECRET="<secret>"   # use the same value in terminal 2
 GOOGLE_API_KEY="..." buddy server --port 3001
 # → wait for the boot log: "[fleet] peer.chat wired: gemini (gemini-2.5-flash)"
 
-# Terminal 2 — connect + smoke
+# Terminal 2 — export JWT_SECRET, then mint a token and connect
+export JWT_SECRET="<same secret>"
+export CODEBUDDY_FLEET_TOKEN="$(buddy fleet token --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 buddy
-> /fleet listen ws://localhost:3001/ws --auto-reconnect --jwt $env:CODEBUDDY_FLEET_TOKEN --name self
+> /fleet listen ws://localhost:3001/ws --auto-reconnect --name self
 > /fleet send self peer.ping
 # → { pong: true, serverTime: ... } < 50ms
 > /fleet send self peer.describe
@@ -887,7 +910,7 @@ LLM (continuing with peer's answer in context): "gpuNode suggests …"
 >   `buddy autonomy run --executor agent --workspace <dir>` (or env
 >   `CODEBUDDY_AUTONOMY_EXECUTOR=agent` + `CODEBUDDY_AUTONOMY_WORKSPACE_ROOT`). Fail-closed without a
 >   workspace (a cwd bound, not a hard sandbox; tighten with
->   `CODEBUDDY_AUTONOMY_AGENT_ARGS="--disallowedTools bash,run_command"`).
+>   `CODEBUDDY_AUTONOMY_AGENT_ARGS="--disallowed-tools bash,run_command"`).
 > - **Verified completion.** `buddy autonomy tasks add "<title>" --verify-command "node x.check.mjs"
 >   --files-to-modify add.mjs` stores the gate. It only *runs* when the operator also passes
 >   `buddy autonomy run --verify` (or `CODEBUDDY_AUTONOMY_VERIFY_COMMANDS=1`) on an **agent**
@@ -1340,8 +1363,7 @@ Hub Linux
 Branche OpenClaw quand tu veux les canaux externes — c'est un
 add-on, pas un remplacement.
 
-Pour rejouer le chemin minimal sans lire toute cette page, utilise
-[`docs/reprise/fleet-minimal.md`](archive/internal/reprise/fleet-minimal.md).
+Pour configurer les premiers pairs, consulte le [guide de démarrage](getting-started.md).
 
 ### Topologie quand les deux tournent (Phase (e).7)
 
@@ -1584,8 +1606,7 @@ and saves the request+response artifact.
 ## See also
 
 - [`CHANGELOG.md`](../CHANGELOG.md) — release notes per phase
-- [`CLAUDE.md`](../CLAUDE.md) — overall architecture for AI assistants
-  working in this repo
+- [Tool harness](tool-harness.md) — agent execution and tool architecture
 - [`docs/security.md`](security.md) — permission modes, scopes,
   Guardian Agent
 - [`docs/configuration.md`](configuration.md) — full env var reference

@@ -197,7 +197,6 @@ export class ComfyLabService {
 
     const candidates = [
       join(this.homeDirectory, 'ComfyUI'),
-      join(this.homeDirectory, 'DEV', 'ComfyUI'),
       join(this.homeDirectory, '.codebuddy', 'comfyui'),
     ];
     for (const candidate of candidates) {

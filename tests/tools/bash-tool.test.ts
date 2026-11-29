@@ -27,6 +27,7 @@ import {
   clearSandboxEscalationBridge,
 } from '../helpers/sandbox-escalation-bridge.js';
 import { canonical, canonicalShellPath } from '../helpers/shell-path.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'child_process';
 import path from 'path';
@@ -98,6 +99,20 @@ jest.mock('../../src/utils/disposable', () => ({
 const isWindows = process.platform === 'win32';
 const shellConfiguration = getShellConfiguration();
 const pwdCommand = shellConfiguration.shell === 'powershell' ? '(Get-Location).Path' : 'pwd';
+const firstLineCommand = shellConfiguration.shell === 'powershell'
+  ? "@('line1', 'line2', 'line3') | Select-Object -First 1"
+  : 'printf "line1\\nline2\\nline3\\n" | head -1';
+const characterCountCommand = shellConfiguration.shell === 'powershell'
+  ? "'hello' | Measure-Object -Character | Select-Object -ExpandProperty Characters"
+  : 'echo "hello" | wc -c';
+const noOutputSuccessCommand = shellConfiguration.shell === 'powershell' ? '$null' : 'true';
+const multilineOutputCommand = shellConfiguration.shell === 'powershell'
+  ? "@('line1', 'line2', 'line3')"
+  : 'printf "line1\\nline2\\nline3\\n"';
+
+function environmentVariableCommand(name: string): string {
+  return shellConfiguration.shell === 'powershell' ? `$env:${name}` : `printenv ${name}`;
+}
 
 function expectResolvedShell(): void {
   const { executable, argsPrefix } = shellConfiguration;
@@ -120,9 +135,17 @@ function createMockChildProcess(): ChildProcess & EventEmitter {
 describe('BashTool', () => {
   let bashTool: BashTool;
   let confirmationService: ConfirmationService;
+  let hostCwd: string;
+  let windowsWorkspace: string | undefined;
 
   beforeEach(() => {
     delete process.env.CODEBUDDY_NATIVE_SANDBOX;
+    hostCwd = process.cwd();
+    if (isWindows) {
+      windowsWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-tool-workspace-'));
+      initializeGitFixture(windowsWorkspace);
+      process.chdir(windowsWorkspace);
+    }
     // Reset confirmation service singleton
     (ConfirmationService as unknown as { instance: ConfirmationService | undefined }).instance = undefined;
     confirmationService = ConfirmationService.getInstance();
@@ -144,6 +167,11 @@ describe('BashTool', () => {
       confirmationService.dispose();
     }
     (ConfirmationService as unknown as { instance: ConfirmationService | undefined }).instance = undefined;
+    if (windowsWorkspace) {
+      process.chdir(hostCwd);
+      fs.rmSync(windowsWorkspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      windowsWorkspace = undefined;
+    }
   });
 
   describe('Basic Command Execution', () => {
@@ -167,8 +195,22 @@ describe('BashTool', () => {
       expect(canonicalShellPath(result.output!)).toBe(canonical(process.cwd()));
     });
 
+    it('keeps sandbox notices out of both streamed and final command output', async () => {
+      const gen = bashTool.executeStreaming('node -e \'process.stdout.write("shell_result")\'', 30000, process.cwd());
+      let streamed = '';
+      let next = await gen.next();
+      while (!next.done) {
+        streamed += next.value;
+        next = await gen.next();
+      }
+      expect(next.value.success).toBe(true);
+      expect(streamed).toBe('shell_result');
+      expect(next.value.output).toBe('shell_result');
+    });
+
     it('streams in the cwd override too (the path Cowork actually uses)', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-stream-cwd-'));
+      initializeGitFixture(dir);
       const real = canonical(dir);
       const gen = bashTool.executeStreaming(pwdCommand, 30000, dir);
       let out = '';
@@ -186,6 +228,7 @@ describe('BashTool', () => {
 
     it('runs in the cwd override when provided (embedded session workingDirectory)', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-cwd-'));
+      initializeGitFixture(dir);
       const real = canonical(dir);
       const result = await bashTool.execute(pwdCommand, 30000, dir);
       expect(result.success).toBe(true);
@@ -200,6 +243,7 @@ describe('BashTool', () => {
     // cat is not available on Windows
     (isWindows ? it.skip : it)('should execute cat command', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-cat-'));
+      initializeGitFixture(tmpDir);
       const tmpFile = path.join(tmpDir, 'input.txt');
       fs.writeFileSync(tmpFile, 'test content');
       try {
@@ -214,32 +258,31 @@ describe('BashTool', () => {
     });
 
     it('should execute head command', async () => {
-      // Use printf with escaped newlines (not JS-interpreted newlines)
-      const result = await bashTool.execute('printf "line1\\nline2\\nline3\\n" | head -1');
+      const result = await bashTool.execute(firstLineCommand);
       expect(result.success).toBe(true);
       expect(result.output).toContain('line1');
     });
 
     it('should execute wc command', async () => {
-      const result = await bashTool.execute('echo "hello" | wc -c');
+      const result = await bashTool.execute(characterCountCommand);
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
     });
 
     it('should return success message for commands with no output', async () => {
-      const result = await bashTool.execute('true');
+      const result = await bashTool.execute(noOutputSuccessCommand);
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
     });
 
     it('should handle multiline output', async () => {
-      const result = await bashTool.execute('printf "line1\\nline2\\nline3\\n"');
+      const result = await bashTool.execute(multilineOutputCommand);
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
     });
 
     it('should handle command with exit code 0', async () => {
-      const result = await bashTool.execute('true');
+      const result = await bashTool.execute(noOutputSuccessCommand);
       expect(result.success).toBe(true);
     });
 
@@ -280,6 +323,7 @@ describe('BashTool', () => {
 
     it('should confine a workspace rm instead of blocking the binary', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-remove-'));
+      initializeGitFixture(dir);
       const target = path.join(dir, 'remove-me.txt');
       fs.writeFileSync(target, 'disposable fixture');
       try {
@@ -364,14 +408,14 @@ describe('BashTool', () => {
 
   describe('Environment Variable Filtering', () => {
     it('should expose PATH to child process', async () => {
-      const result = await bashTool.execute('printenv PATH');
+      const result = await bashTool.execute(environmentVariableCommand('PATH'));
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
       expect(result.output!.length).toBeGreaterThan(0);
     });
 
     it('should expose HOME to child process', async () => {
-      const result = await bashTool.execute('printenv HOME');
+      const result = await bashTool.execute(environmentVariableCommand('HOME'));
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
     });
@@ -381,7 +425,7 @@ describe('BashTool', () => {
       const original = process.env.GROK_API_KEY;
       process.env.GROK_API_KEY = 'xai-test-secret-key-12345';
       try {
-        const result = await bashTool.execute('printenv GROK_API_KEY');
+        const result = await bashTool.execute(environmentVariableCommand('GROK_API_KEY'));
         // Should either not have the var or command returns empty
         if (result.success) {
           expect(result.output).not.toContain('xai-test-secret-key-12345');
@@ -396,20 +440,20 @@ describe('BashTool', () => {
     });
 
     it('should set CI=true in child process', async () => {
-      const result = await bashTool.execute('printenv CI');
+      const result = await bashTool.execute(environmentVariableCommand('CI'));
       expect(result.success).toBe(true);
       expect(result.output).toContain('true');
     });
 
     it('should set NO_COLOR=1 in child process', async () => {
-      const result = await bashTool.execute('printenv NO_COLOR');
+      const result = await bashTool.execute(environmentVariableCommand('NO_COLOR'));
       if (!result.success) console.error('[macos-diag] printenv NO_COLOR:', result.error);
       expect(result.success).toBe(true);
       expect(result.output).toContain('1');
     });
 
     it('should set GIT_TERMINAL_PROMPT=0 in child process', async () => {
-      const result = await bashTool.execute('printenv GIT_TERMINAL_PROMPT');
+      const result = await bashTool.execute(environmentVariableCommand('GIT_TERMINAL_PROMPT'));
       if (!result.success) console.error('[macos-diag] printenv GIT_TERMINAL_PROMPT:', result.error);
       expect(result.success).toBe(true);
       expect(result.output).toContain('0');
@@ -519,10 +563,19 @@ describe('BashTool', () => {
 
   describe('Working Directory Management', () => {
     const originalDir = process.cwd();
-    const tmpDir = os.tmpdir();
+    let tmpDir: string;
+
+    beforeEach(() => {
+      // Bare `/tmp` is intentionally rejected as a sandbox workspace root;
+      // use a dedicated temp directory just like the other cwd tests above.
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-wd-'));
+      initializeGitFixture(tmpDir);
+      confirmationService.setInteractiveBridge(async (options) => ({ confirmed: options.operation === 'Change session directory outside workspace' }));
+    });
 
     afterEach(() => {
       process.chdir(originalDir);
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
 
     it('should start with current working directory', () => {
@@ -572,7 +625,7 @@ describe('BashTool', () => {
     });
 
     it('should handle empty output with success message', async () => {
-      const result = await bashTool.execute('true');
+      const result = await bashTool.execute(noOutputSuccessCommand);
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
       expect(result.output!.length).toBeGreaterThan(0);
@@ -793,8 +846,11 @@ describe('BashTool', () => {
     // even for *.ts). Skipping on Windows keeps the contract: the tool
     // is exercised through the streaming + Helper paths above.
     (isWindows ? it.skip : it)('should find files matching pattern', async () => {
-      const result = await bashTool.findFiles('*.ts', '.');
-      expect(result).toBeDefined();
+      const result = await bashTool.findFiles('*.ts', 'tests/scripts');
+      expect(result.success).toBe(true);
+      const files = (result.output ?? '').trim().split('\n').filter(Boolean);
+      expect(files).toContain('tests/scripts/install-relative-launcher.test.ts');
+      expect(files.every(file => file.endsWith('.ts'))).toBe(true);
     }, 30000);
 
     (process.platform === 'win32' ? it.skip : it)('should search with grep/ripgrep', async () => {

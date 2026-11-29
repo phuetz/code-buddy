@@ -4,9 +4,9 @@
 
 import { OfflineMode, getOfflineMode, resetOfflineMode } from '../src/offline/offline-mode';
 
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { vi } from 'vitest';
+import { makeTmpDir, removeTestDir } from './helpers/tmp.js';
 import * as atomicWrite from '../src/utils/atomic-write.js';
 
 // Mock dependencies
@@ -38,9 +38,7 @@ describe('OfflineMode', () => {
   let writes: Promise<void>[];
 
   beforeEach(() => {
-    const root = path.resolve('_qa/ci-portable/home');
-    mkdirSync(root, { recursive: true });
-    home = mkdtempSync(path.join(root, 'offline-'));
+    home = makeTmpDir('offline-');
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('CODEBUDDY_HOME', path.join(home, '.codebuddy'));
@@ -66,7 +64,7 @@ describe('OfflineMode', () => {
     for (let i = 0; i < writes.length; i++) await writes[i];
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   });
 
   describe('Constructor', () => {

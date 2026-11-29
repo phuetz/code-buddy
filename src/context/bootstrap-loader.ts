@@ -13,6 +13,7 @@ import * as path from 'path';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
+import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 // ============================================================================
 // Types
@@ -236,7 +237,10 @@ export class BootstrapLoader {
     cwd: string
   ): Promise<{ text: string; source: string } | null> {
     const projectPath = path.join(cwd, this.config.projectDir, fileName);
-    const projectContent = await this.readFileSafe(projectPath);
+    // A project file can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+    const projectContent = projectInstructionFileAllowed(projectPath, cwd)
+      ? await this.readFileSafe(projectPath)
+      : null;
     if (projectContent) {
       return { text: projectContent, source: projectPath };
     }

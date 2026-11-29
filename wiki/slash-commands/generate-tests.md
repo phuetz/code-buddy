@@ -24,7 +24,6 @@ validation de l'argument de fichier obligatoire.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/generate-tests/terminal.txt)
 
 ## Invocation prévue
 

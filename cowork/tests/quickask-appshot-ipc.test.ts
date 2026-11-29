@@ -44,10 +44,10 @@ class FakeBrowserWindow {
 }
 
 function stubRuntime(overrides: {
-  register?: ReturnType<typeof vi.fn>;
-  unregister?: ReturnType<typeof vi.fn>;
+  register?: ReturnType<typeof vi.fn<(accelerator: string, callback: () => void) => boolean>>;
+  unregister?: ReturnType<typeof vi.fn<(accelerator: string) => void>>;
   removeHandler?: ReturnType<typeof vi.fn>;
-  logWarn?: ReturnType<typeof vi.fn>;
+  logWarn?: ReturnType<typeof vi.fn<(message: string) => void>>;
   getActiveSessionId?: () => Promise<string | null>;
   desktopCapturerSources?: Array<{
     id: string;
@@ -66,8 +66,8 @@ function stubRuntime(overrides: {
     BrowserWindow: FakeBrowserWindow as never,
     screen: {
       getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 100, height: 100 } }),
-    },
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 100, height: 100 } } as import('electron').Display),
+    } as unknown as import('electron').Screen,
     ipcMain: {
       handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
         handlers.set(channel, fn);

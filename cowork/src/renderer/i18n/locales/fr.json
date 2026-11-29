@@ -365,7 +365,36 @@
     "gUIAutomationScreenshot": "• Automatisation de l'interface utilisateur",
     "httpLocalhost3000": "http://localhost:3000",
     "leaveEmptyForLocalServer": "Laissez vide pour le serveur local",
-    "usesServerDefaultEGGemi": "Utilise le modèle par défaut du serveur"
+    "usesServerDefaultEGGemi": "Utilise le modèle par défaut du serveur",
+    "tabGroup": {
+      "essentials": "Essentiel",
+      "models": "Modèles et coût",
+      "tools": "Outils et MCP",
+      "extend": "Compétences et extensions",
+      "automation": "Automatisation",
+      "security": "Sécurité et espace de travail",
+      "ops": "Serveur et diagnostics"
+    },
+    "tunnel": "Réseau / tunnel",
+    "tunnelDesc": "Configurer un accès public par tunnel Ngrok",
+    "audioTab": "Audio et synthèse vocale",
+    "audioTabDesc": "Configurer la voix locale, les modèles Piper TTS et le débit de parole",
+    "audio": {
+      "ttsTitle": "Synthèse vocale (Piper)",
+      "ttsDesc": "La synthèse vocale Piper fonctionne entièrement en local.",
+      "enableVoice": "Activer la voix de l’agent",
+      "voiceOn": "La voix est activée",
+      "voiceOff": "La voix est désactivée",
+      "voiceModel": "Modèle vocal",
+      "voiceModelDesc": "Choisissez le modèle acoustique Piper.",
+      "selectModel": "Nom du modèle",
+      "playbackSpeed": "Vitesse de lecture",
+      "playbackSpeedDesc": "Réglez le débit de parole de l’agent."
+    },
+    "assistantTab": "Assistant vocal",
+    "assistantTabDesc": "Mode vocal en temps réel, Pocket TTS, volume et interruptions",
+    "capabilitiesTab": "Capacités",
+    "capabilitiesTabDesc": "Compétences, outils et serveurs MCP dont dispose l’agent"
   },
   "general": {
     "appearance": "Apparence",
@@ -384,7 +413,21 @@
     "contextOptimizationCopy": "Copier la commande de restauration",
     "contextOptimizationCopyHint": "Copier la commande de restauration — la sortie brute n’est pas chargée automatiquement",
     "contextOptimizationCopied": "Copiée",
-    "contextOptimizationCopyShort": "Copier"
+    "contextOptimizationCopyShort": "Copier",
+    "activityDisplay": "Affichage de l’activité",
+    "compactWorklog": "Journal compact",
+    "transparentStream": "Flux détaillé",
+    "memoryStrategy": "Stratégie de mémoire",
+    "memoryStrategyDesc": "Détermine quand le rappel des sessions est ajouté aux nouvelles demandes.",
+    "memoryAuto": "Rappel automatique",
+    "memoryManual": "Manuel uniquement",
+    "memoryRolling": "Fenêtre glissante",
+    "memoryProvider": "Fournisseur de mémoire",
+    "memoryProviderDesc": "Choisissez la couche de mémoire active. SQLite local par défaut ; un fournisseur réseau ne s’active que sur votre demande explicite.",
+    "themeEmber": "Ember",
+    "themeGenspark": "Genspark",
+    "themeCodex": "Codex",
+    "themeAnthropic": "Anthropic"
   },
   "projects": {
     "title": "Projets",
@@ -1116,6 +1159,7 @@
     "queued": "En file d'attente",
     "cancelled": "Annulé",
     "emptyMessage": "Message vide",
+    "emptyResponse": "Le modèle a renvoyé une réponse vide. Réessayez ou vérifiez les paramètres du fournisseur.",
     "emptyText": "(texte vide)",
     "copyMessage": "Copier le message",
     "editMessage": "Modifier et renvoyer",
@@ -1832,7 +1876,34 @@
     "to": "À",
     "clearCompare": "Effacer",
     "compareEmpty": "Aucune modification de fichier entre les points de contrôle sélectionnés.",
-    "filesChanged": "{{count}} fichier(s) modifié(s)"
+    "filesChanged": "{{count}} fichier(s) modifié(s)",
+    "session": {
+      "undoTurn": "Annuler ce tour",
+      "redoTurn": "Rétablir",
+      "undoTurnTitle": "Annuler le tour {{turn}} de ce fil ({{count}} fichier(s)) : {{description}}",
+      "redoTurnTitle": "Rétablir le tour {{turn}} de ce fil ({{count}} fichier(s))",
+      "undone": "Tour {{turn}} annulé : {{count}} fichier(s) restauré(s).",
+      "redone": "Tour {{turn}} rétabli : {{count}} fichier(s) réappliqué(s).",
+      "working": "En cours…",
+      "reason": {
+        "invalid-session": "Ouvrez d’abord un fil : l’annulation porte sur un seul fil.",
+        "unknown-session": "Cowork ne connaît pas ce fil ; rien n’a été modifié.",
+        "no-workspace": "Ce fil n’a pas de dossier de travail ; rien à annuler.",
+        "engine-unavailable": "L’historique des tours est indisponible (moteur non chargé) ; rien n’a été modifié.",
+        "not-git": "L’annulation demande un dossier suivi par git ; rien n’a été modifié.",
+        "nothing-to-undo": "Aucun tour de ce fil à annuler.",
+        "nothing-to-redo": "Rien à rétablir dans ce fil.",
+        "turn-running": "Ce tour est encore en cours ; attendez qu’il se termine.",
+        "turn-incomplete": "La fin de ce tour n’a pas été capturée ; il ne peut pas être annulé sans risque.",
+        "workspace-busy": "Un autre fil travaille dans ce dossier ou dans le même projet ; réessayez quand il aura fini.",
+        "concurrent-turn": "Un autre fil a travaillé dans ce dossier ou dans le même projet au même moment ; ce tour ne peut pas être isolé sans risque.",
+        "conflict": "Rien n’a changé : {{files}} a été modifié après ce tour.",
+        "invalid-turn": "Tour inconnu ; rien n’a été modifié.",
+        "error": "L’action a échoué : {{message}}"
+      },
+      "restored": "Retour avant ce tour : {{count}} tour(s) annulé(s)."
+    },
+    "title": "Points de reprise"
   },
   "reasoning": {
     "title": "Trace de raisonnement",
@@ -2208,7 +2279,8 @@
       "json": "JSON",
       "report": "Rapport",
       "table": "Tableau"
-    }
+    },
+    "noneForSession": "Aucun artefact pour ce fil."
   },
   "voice": {
     "start": "Démarrer la saisie vocale",
@@ -2283,7 +2355,162 @@
     "switchToLightTheme": "Passer au thème clair",
     "switchToDarkTheme": "Passer au thème sombre",
     "shortcutsDesc": "Afficher tous les raccourcis",
-    "exportDesc": "Exporter en Markdown ou JSON"
+    "exportDesc": "Exporter en Markdown ou JSON",
+    "goTo": "Aller à : {{place}}",
+    "capability": {
+      "fleet": {
+        "label": "Flotte — Centre de commande",
+        "description": "Maillage multi-agents, postes, routage"
+      },
+      "fleetEvents": {
+        "label": "Flotte — événements des postes",
+        "description": "Flux en direct des événements des postes"
+      },
+      "team": {
+        "label": "Équipe d’agents",
+        "description": "Coordonner une équipe d’agents"
+      },
+      "orchestrator": {
+        "label": "Orchestrateur",
+        "description": "Lancer un flux de travail multi-agents"
+      },
+      "missions": {
+        "label": "Tableau des missions",
+        "description": "Tableau des tâches multi-agents"
+      },
+      "autonomy": {
+        "label": "Autonomie",
+        "description": "Boucle autonome, YOLO, objectif"
+      },
+      "creations": {
+        "label": "Créations",
+        "description": "Studios livrables : deck, feuille, doc, pod, image, vidéo, drive"
+      },
+      "library": {
+        "label": "Bibliothèque",
+        "description": "Toutes les images et vidéos générées, en vignettes, avec leur conversation"
+      },
+      "capabilities": {
+        "label": "Capacités",
+        "description": "Outils, compétences et serveurs MCP de l’agent"
+      },
+      "workflows": {
+        "label": "Flux de travail",
+        "description": "Éditeur visuel de flux de travail"
+      },
+      "evolution": {
+        "label": "Évolution",
+        "description": "Versions issues de l’auto-amélioration"
+      },
+      "knowledge": {
+        "label": "Connaissances (CKG)",
+        "description": "Mémoire collective et sujets de recherche"
+      },
+      "memory": {
+        "label": "Mémoire",
+        "description": "Ce dont Code Buddy se souvient"
+      },
+      "lessonsCandidates": {
+        "label": "Leçons candidates",
+        "description": "Relire les leçons apprises à valider"
+      },
+      "userModel": {
+        "label": "Modèle utilisateur",
+        "description": "Ce que Code Buddy a appris sur vous"
+      },
+      "research": {
+        "label": "Recherche / lanceur de flux",
+        "description": "Recherche large et flux de planification"
+      },
+      "deepResearch": {
+        "label": "Recherche approfondie",
+        "description": "Rapport multi-sources et cité (chaîne déterministe)"
+      },
+      "reasoningTrace": {
+        "label": "Trace de raisonnement",
+        "description": "Inspecter l’arbre de raisonnement"
+      },
+      "insights": {
+        "label": "Analyse de session",
+        "description": "Analyse de cette session"
+      },
+      "activity": {
+        "label": "Fil d’activité",
+        "description": "Activité de tous les projets"
+      },
+      "tests": {
+        "label": "Lanceur de tests",
+        "description": "Lancer la suite de tests"
+      },
+      "deploy": {
+        "label": "Déployer",
+        "description": "Publier le site (Cloudflare Pages / Netlify) — simulation par défaut"
+      },
+      "companion": {
+        "label": "Compagnon",
+        "description": "Voix, présence, personnalité"
+      },
+      "channels": {
+        "label": "Canaux de diffusion",
+        "description": "Telegram, Discord, Slack…"
+      },
+      "mobile": {
+        "label": "Supervision mobile",
+        "description": "Superviser depuis votre téléphone"
+      },
+      "devices": {
+        "label": "Appareils appairés",
+        "description": "Gérer les nœuds d’appareils"
+      },
+      "personas": {
+        "label": "Personnalités",
+        "description": "Changer la personnalité active"
+      },
+      "identity": {
+        "label": "Identité de l’agent",
+        "description": "SOUL.md / USER.md"
+      },
+      "folderInstructions": {
+        "label": "Consignes du dossier",
+        "description": "AGENTS.md appliqué au dossier courant"
+      },
+      "spec": {
+        "label": "Backlog de spécifications",
+        "description": "Chaîne de revue pilotée par les spécifications"
+      },
+      "snippets": {
+        "label": "Bibliothèque d’extraits",
+        "description": "Invites enregistrées"
+      },
+      "bookmarks": {
+        "label": "Signets",
+        "description": "Messages mis en signet"
+      },
+      "focus": {
+        "label": "Vue concentrée",
+        "description": "Se concentrer sans distraction"
+      },
+      "desktopSnapshot": {
+        "label": "Capture du bureau",
+        "description": "Capturer l’écran"
+      },
+      "globalSearch": {
+        "label": "Tout rechercher",
+        "description": "Sessions, messages, mémoire, fichiers"
+      },
+      "sessionPrune": {
+        "label": "Nettoyer les sessions",
+        "description": "Archiver en masse les vieilles sessions (aperçu + filtre)"
+      },
+      "history": {
+        "label": "Historique des conversations",
+        "description": "Toutes les conversations, groupées par date (recherche, épingler, renommer)"
+      },
+      "tour": {
+        "label": "Visite guidée",
+        "description": "Le tour des vues de Code Buddy Studio"
+      }
+    }
   },
   "fileTree": {
     "filterPlaceholder": "Filtrer les fichiers…",
@@ -2318,7 +2545,7 @@
     "pressKeys": "Pressez les touches…",
     "globalSearch": "Recherche globale",
     "configureShortcuts": "Configurer les raccourcis",
-    "toggleSplitPane": "Afficher ou masquer la vue divisée",
+    "toggleSplitPane": "Afficher ou masquer le panneau Résultat (vue divisée dans l’ancienne interface)",
     "snippets": "Bibliothèque d’extraits",
     "persona": "Changer de persona",
     "tests": "Tests et exécutions",
@@ -2331,7 +2558,7 @@
     "resume": "Reprendre une session",
     "focus": "Mode concentration",
     "skills": "Gestionnaire de compétences",
-    "fileActivity": "Activité des fichiers"
+    "fileActivity": "Activité des fichiers (Résultat › Fichiers)"
   },
   "sessionSearch": {
     "placeholder": "Rechercher dans les messages…",
@@ -3467,5 +3694,1742 @@
         "prerequisites": ""
       }
     }
+  },
+  "shell": {
+    "navLabel": "Navigation principale",
+    "railKicker": "Espace Cowork",
+    "navKicker": "Navigation",
+    "history": {
+      "label": "Historique",
+      "title": "Historique des conversations",
+      "help": "Retrouvez une session passée, ses messages et ses preuves sans quitter votre espace de travail."
+    },
+    "theme": {
+      "button": "Choisir le thème",
+      "buttonTitle": "Choisir le thème de l’application",
+      "heading": "Apparence",
+      "light": "Clair",
+      "dark": "Sombre",
+      "system": "Système"
+    },
+    "commandPalette": {
+      "label": "Palette de commandes",
+      "title": "Palette de commandes (⌘K) — atteindre n’importe quelle fonctionnalité"
+    },
+    "shortcuts": {
+      "label": "Raccourcis clavier",
+      "title": "Raccourcis clavier (⌘/)"
+    },
+    "loading": "Chargement…",
+    "rail": {
+      "home": {
+        "label": "Accueil",
+        "help": "Démarrez quelque chose, reprenez une session récente et voyez ce qui demande votre attention."
+      },
+      "threads": {
+        "label": "Fils",
+        "help": "Discutez avec Code Buddy, joignez des fichiers, suivez le plan et l’activité d’une session."
+      },
+      "studio": {
+        "label": "App Studio",
+        "help": "Construisez une application en boucle : générer, tester, améliorer."
+      },
+      "atelier": {
+        "label": "Atelier",
+        "help": "Retrouvez vos livrables et vos médias : documents, tableurs, présentations, vidéos et exports."
+      },
+      "fleet": {
+        "label": "Flotte",
+        "help": "Pilotez vos agents et vos machines : tâches, charge, constitution et preuves."
+      }
+    },
+    "topbar": {
+      "breadcrumb": "Fil d’Ariane",
+      "permission": "Permission",
+      "permissionFailed": "Le changement de permission a échoué.",
+      "modes": {
+        "default": "Demander",
+        "plan": "Lecture seule",
+        "acceptEdits": "Autoriser les éditions",
+        "dontAsk": "Sans demande",
+        "bypassPermissions": "Autonomie complète"
+      },
+      "modeHelp": {
+        "default": "Demande avant chaque modification et commande",
+        "acceptEdits": "Accepte d’office les modifications de fichiers",
+        "plan": "Recherche en lecture seule",
+        "dontAsk": "Accepte tout sans demander",
+        "bypassPermissions": "Aucune restriction"
+      },
+      "permissionTitle": "Permission : {{mode}}"
+    },
+    "status": {
+      "label": "État de la session",
+      "tasks_one": "{{count}} tâche en cours",
+      "tasks_other": "{{count}} tâches en cours",
+      "noFolder": "Aucun dossier",
+      "budget": "Budget de session",
+      "peers_one": "{{count}} pair",
+      "peers_other": "{{count}} pairs",
+      "unavailable": "Indisponible"
+    },
+    "settings": {
+      "presence": "Visages et présence",
+      "presenceHelp": "Enregistrez un visage pour reconnaître les personnes présentes.",
+      "utilities": "Outils avancés",
+      "engine": "Moteur actif",
+      "label": "Paramètres",
+      "title": "Paramètres"
+    },
+    "section": {
+      "chat": "Conversation",
+      "plan": "Plan",
+      "activity": "Activité",
+      "workspace": "Fichiers",
+      "creations": "Créations",
+      "library": "Médias",
+      "videostudio": "Studio vidéo",
+      "meeting": "Réunion",
+      "mission": "Pilotage",
+      "labs": "Labo",
+      "advanced": "Avancé"
+    }
+  },
+  "homeView": {
+    "title": "Que voulez-vous faire ?",
+    "subtitle": "Dites-le à Code Buddy : il code, cherche et crée dans votre dossier.",
+    "placeholder": "ex. corrige le bug de connexion, ou crée un tableau de bord…",
+    "inputLabel": "Votre demande",
+    "send": "Envoyer",
+    "sending": "Envoi…",
+    "keyHint": "Entrée pour envoyer · Maj+Entrée pour aller à la ligne",
+    "topicTravels": "Votre sujet suivra le studio que vous choisirez.",
+    "recentSessions": "Sessions récentes",
+    "untitled": "Sans titre",
+    "readyMissions": "Missions prêtes",
+    "tiles": {
+      "app": "App",
+      "deck": "Présentation",
+      "sheet": "Tableur",
+      "document": "Document",
+      "pod": "Podcast",
+      "image": "Image",
+      "video": "Vidéo",
+      "drive": "Drive",
+      "search": "Recherche",
+      "research": "Recherche large"
+    },
+    "quick": {
+      "code": {
+        "label": "Coder / corriger",
+        "hint": "Décrivez le bug ou la fonctionnalité"
+      },
+      "search": {
+        "label": "Rechercher",
+        "hint": "Recherche large et plan de travail"
+      },
+      "document": {
+        "label": "Créer un document",
+        "hint": "Excel, Word, PDF, graphiques"
+      }
+    },
+    "tileHints": {
+      "research": "Recherche large et plan de travail"
+    }
+  },
+  "recipes": {
+    "items": {
+      "build-app": {
+        "title": "Créer une application web",
+        "description": "Échafauder, lancer et tester dans le navigateur une petite application web, de bout en bout.",
+        "prompt": "Crée une petite application web : <décris ce qu’elle doit faire>. Échafaude-la, lance le serveur de développement, puis vérifie dans le navigateur que la page s’affiche et que le parcours principal fonctionne — corrige jusqu’à ce que ce soit le cas."
+      },
+      "fix-bug": {
+        "title": "Trouver et corriger un bug",
+        "description": "Trouver la cause, appliquer un correctif et le vérifier par un test.",
+        "prompt": "Enquête sur ce bug : <décris le symptôme>. Trouve la cause racine, propose le plus petit correctif juste, applique-le et vérifie-le avec un test qui échoue avant et passe après."
+      },
+      "review-diff": {
+        "title": "Relire mes changements",
+        "description": "Relire le diff git en cours pour y trouver bugs et simplifications.",
+        "prompt": "Relis le diff git en cours : bugs de justesse, réutilisations et simplifications possibles. Regroupe les constats par gravité et indique les lignes exactes."
+      },
+      "open-pr": {
+        "title": "Ouvrir une pull request",
+        "description": "Transformer les changements en cours en PR brouillon bien décrite.",
+        "prompt": "Transforme mes changements en cours en pull request : écris un titre clair au format Conventional Commits et une description (quoi, pourquoi, comment c’est testé), puis ouvre-la en brouillon."
+      },
+      "deep-research": {
+        "title": "Rapport de recherche approfondie",
+        "description": "Un rapport sourcé, à partir de plusieurs sources, sur un sujet.",
+        "prompt": "Mène une recherche approfondie sur : <sujet>. Explore plusieurs sources, vérifie les affirmations clés et produis un rapport en sections, avec des citations [n] dans le texte et une liste de références."
+      },
+      "sparkpage": {
+        "title": "Page de recherche vivante",
+        "description": "Synthétiser le web en une page à sections avec laquelle discuter.",
+        "prompt": "Recherche <sujet> sur le web et construis une page structurée — sections, tableaux comparatifs et citations — enregistrée comme artefact sur lequel je pourrai poser des questions."
+      }
+    }
+  },
+  "studio": {
+    "suggestions": {
+      "theme": "Changer le thème",
+      "darkMode": "Ajouter un mode sombre",
+      "responsive": "L’adapter aux petits écrans"
+    },
+    "sendCancelledSecrets": "Envoi annulé : impossible de masquer les secrets du projet.",
+    "generationCancelledSecrets": "Génération annulée : impossible de masquer les secrets du projet.",
+    "startFailed": "échec du démarrage",
+    "tabs": {
+      "editor": "Éditeur",
+      "preview": "Aperçu",
+      "versions": "Versions",
+      "secrets": "Secrets",
+      "code": "Code",
+      "label": "Vues de l’espace de travail"
+    },
+    "run": "Lancer",
+    "siteUnavailable": "Export du site indisponible.",
+    "siteExportedBuild": "Site construit exporté ({{files}} fichiers) :",
+    "siteExportedStatic": "Site statique exporté ({{files}} fichiers) :",
+    "pushFailed": "Échec de l’envoi",
+    "pushed": "Envoyé sur GitHub.",
+    "repoCreated": "Dépôt créé.",
+    "finishManually": "Terminez l’envoi à la main :",
+    "dismiss": "Masquer",
+    "close": "Fermer",
+    "noFile": "Aucun fichier sélectionné.",
+    "bottomPanel": "Panneau du bas",
+    "drawer": {
+      "show": "Afficher le panneau du bas",
+      "hide": "Masquer le panneau du bas"
+    },
+    "terminal": "Terminal",
+    "console": "Console",
+    "consoleErrors": "erreurs",
+    "newApp": "Nouvelle app",
+    "newAppTitle": "Commencer une nouvelle application",
+    "filesPlaceholder": "Les fichiers, le code et l’aperçu de votre application apparaîtront ici pendant la génération.",
+    "emptyTitle": "Que voulez-vous créer ?",
+    "emptyHint": "Choisissez un type ci-dessous (aperçu de ce qui sera créé) ou décrivez votre application plus haut : les fichiers, le code et l’aperçu apparaîtront ici.",
+    "composerPlaceholder": "Décrivez l’application à créer — ex. « une app de tâches React avec filtres, thème sombre et sauvegarde locale ».",
+    "publish": "Publier…",
+    "publishTitle": "Publier ce projet : archive, dossier du site, hébergeur ou GitHub",
+    "publishMenu": {
+      "label": "Publier",
+      "zip": "Archive zip",
+      "zipHint": "Tout le projet dans un fichier .zip",
+      "zipBusy": "Création de l’archive…",
+      "site": "Dossier du site",
+      "siteHint": "Le site construit, prêt pour un hébergement statique",
+      "siteBusy": "Construction du site…",
+      "host": "Hébergeur (essai puis envoi)",
+      "hostHint": "Une simulation d’abord : rien n’est envoyé sans votre accord",
+      "github": "GitHub",
+      "githubHint": "Créer un dépôt et y envoyer le projet",
+      "githubBusy": "Envoi vers GitHub…"
+    },
+    "runTitle": "Démarrer le serveur d’aperçu",
+    "zipExported": "Archive enregistrée :",
+    "zipFailed": "L’archive n’a pas pu être créée : {{error}}",
+    "zipUnavailable": "Export de l’archive indisponible.",
+    "siteFailed": "L’export du site a échoué : {{error}}",
+    "showInFolder": "Afficher dans le gestionnaire de fichiers",
+    "build": {
+      "region": "État de la construction",
+      "phase": {
+        "idle": "Prêt",
+        "scaffolding": "Création",
+        "installing": "Installation",
+        "starting": "Démarrage",
+        "running": "En ligne",
+        "error": "Erreur"
+      },
+      "message": {
+        "idle": "Aucune construction en cours.",
+        "scaffolding": "Création des fichiers du projet.",
+        "installing": "Installation des dépendances.",
+        "starting": "Démarrage du serveur local.",
+        "running": "Aperçu local disponible.",
+        "error": "Une erreur est survenue."
+      },
+      "durationSeconds": "{{seconds}} s",
+      "durationMinutes": "{{minutes}} min {{seconds}} s",
+      "onlineSince": "Serveur en ligne depuis {{duration}}",
+      "inProgressSince": "En cours depuis {{duration}}",
+      "problem": "Aperçu cassé : {{problem}}",
+      "fix": "Corriger",
+      "fixTitle": "Envoyer l’erreur détectée à l’agent pour une nouvelle tentative de correction",
+      "stopServer": "Arrêter le serveur",
+      "stopServerTitle": "Arrête le serveur d’aperçu local. L’agent n’est pas arrêté.",
+      "failure": {
+        "installFailed": "L’installation des dépendances a échoué.",
+        "scaffoldFailed": "Le projet n’a pas pu être créé.",
+        "startFailed": "Le serveur d’aperçu n’a pas pu démarrer.",
+        "listFailed": "Les fichiers du projet n’ont pas pu être lus.",
+        "stopFailed": "Le serveur d’aperçu n’a pas pu être arrêté.",
+        "commandFailed": "La commande n’a pas pu être lancée."
+      },
+      "problemKind": {
+        "build": "erreur de compilation",
+        "runtime": "erreur d’exécution",
+        "overlay": "écran d’erreur affiché",
+        "blank": "page vide",
+        "placeholder": "application pas encore écrite",
+        "navigation": "page injoignable",
+        "start": "serveur non démarré"
+      },
+      "problemKindSeparator": ", "
+    },
+    "deployDialog": {
+      "title": "Publier chez un hébergeur",
+      "close": "Fermer",
+      "simulation": "Simulation par défaut : rien n’est envoyé. Cible lue dans {{file}} (cloudflare-pages ou netlify).",
+      "step1": "Étape 1 sur 2 · Essai",
+      "step2": "Étape 2 sur 2 · Envoi réel",
+      "preparing": "Préparation du plan…",
+      "mode": "Mode :",
+      "modeSimulation": "simulation",
+      "modeSend": "envoi",
+      "url": "URL :",
+      "deployId": "Identifiant :",
+      "rollback": "Retour arrière",
+      "apply": "Envoyer vraiment",
+      "noProject": "Aucun projet ouvert. Configurez .codebuddy/deploy.json dans le dossier du site.",
+      "bridgeUnavailable": "Pont de déploiement indisponible.",
+      "failed": "Échec",
+      "stepNames": {
+        "config": "Configuration",
+        "tool": "Outil de publication",
+        "token": "Jeton d’accès",
+        "build": "Construction",
+        "output": "Dossier de sortie",
+        "upload": "Envoi"
+      },
+      "stepStatus": {
+        "ok": "fait",
+        "planned": "prévu",
+        "skipped": "ignoré",
+        "error": "échec"
+      },
+      "errors": {
+        "toolMissing": "L’outil de publication ({{tool}}) n’est pas installé dans le projet. Installez-le dans le projet, puis réessayez — Code Buddy ne le télécharge ni ne l’installe jamais à votre place.",
+        "tokenMissing": "Aucun jeton d’accès n’a été trouvé pour {{target}}. Renseignez-le dans l’environnement, puis réessayez.",
+        "uploadFailedCode": "L’envoi a échoué (code de sortie {{code}}). Voir les détails techniques.",
+        "uploadFailed": "L’envoi a échoué. Voir les détails techniques.",
+        "configInvalid": "La cible de publication est absente ou invalide. Créez ou corrigez .codebuddy/deploy.json dans le dossier du site, puis réessayez. Rien n’a été envoyé.",
+        "buildFailed": "La construction du site a échoué. Voir les détails techniques.",
+        "outputInvalid": "Le dossier de sortie est absent ou sort du projet. Voir les détails techniques.",
+        "generic": "La publication n’a pas abouti. Voir les détails techniques.",
+        "unexpected": "La publication n’a pas pu être lancée. Voir les détails techniques."
+      },
+      "rollbackAvailable": "Vous pouvez revenir à une version précédente du site avec les commandes ci-dessous.",
+      "rollbackUnavailable": "Aucun retour arrière n’est possible tant qu’une cible de publication n’est pas configurée.",
+      "technicalDetails": "Détails techniques",
+      "technicalHint": "Texte d’origine du moteur de publication, volontairement non traduit."
+    },
+    "fileTree": {
+      "navLabel": "Fichiers du projet",
+      "title": "Fichiers",
+      "empty": "Aucun fichier.",
+      "create": "Créer",
+      "createFile": "Créer un fichier",
+      "createIn": "Créer dans {{name}}",
+      "rename": "Renommer",
+      "renameItem": "Renommer {{name}}",
+      "delete": "Supprimer",
+      "deleteItem": "Supprimer {{name}}",
+      "locked": "Verrouillé",
+      "lock": "Verrouiller",
+      "lockTitle": "Verrouiller (l’IA ne pourra plus le modifier)",
+      "lockItem": "Verrouiller {{name}}",
+      "unlock": "Déverrouiller",
+      "unlockItem": "Déverrouiller {{name}}",
+      "technical": "Fichiers techniques",
+      "technicalTitle": "Le dossier .codebuddy et les fichiers de verrouillage des dépendances, repliés ici (ils restent sur le disque)"
+    },
+    "preview": {
+      "urlPlaceholder": "Aperçu local",
+      "urlLabel": "Adresse de l’aperçu",
+      "sizeGroup": "Taille de l’aperçu",
+      "desktop": "Ordinateur",
+      "tablet": "Tablette",
+      "mobile": "Mobile",
+      "reload": "Recharger",
+      "reloadLabel": "Recharger l’aperçu",
+      "selectTitle": "Cliquer un élément de l’aperçu : la prochaine demande portera sur lui (Échap pour annuler)",
+      "selectLabel": "Sélectionner un élément de l’aperçu",
+      "select": "Sélectionner",
+      "selecting": "Cliquez un élément…",
+      "openExternal": "Ouvrir dans le navigateur",
+      "verifyTitle": "Faire vérifier l’application par Code Buddy (web_test)",
+      "verifyLabel": "Vérifier l’application avec web_test",
+      "verify": "Vérifier",
+      "frameTitle": "Aperçu App Studio",
+      "blockedTitle": "Aperçu bloqué",
+      "blockedDetail": "Cowork n’affiche que des aperçus locaux servis par le serveur de développement.",
+      "startingTitle": "Démarrage du serveur",
+      "startingDetail": "L’aperçu apparaîtra dès que le serveur répondra en local.",
+      "deadTitle": "Serveur arrêté",
+      "deadDetail": "Relancez le serveur pour retrouver l’aperçu.",
+      "noneTitle": "Aucun aperçu",
+      "noneDetail": "Générez ou lancez une application pour afficher le résultat.",
+      "start": "Lancer l’aperçu",
+      "restart": "Redémarrer"
+    },
+    "plan": {
+      "label": "Plan de développement",
+      "heading": "Plan · {{title}}",
+      "defaultTitle": "Nouvelle application",
+      "steps": {
+        "scaffold-react": {
+          "title": "Initialiser le projet (Vite + React)",
+          "detail": "Structure, dépendances et point d’entrée."
+        },
+        "scaffold-next": {
+          "title": "Initialiser le projet Next.js",
+          "detail": "Structure, dépendances et point d’entrée."
+        },
+        "scaffold-vue": {
+          "title": "Initialiser le projet Vue (Vite)",
+          "detail": "Structure, dépendances et point d’entrée."
+        },
+        "scaffold-svelte": {
+          "title": "Initialiser le projet Svelte",
+          "detail": "Structure, dépendances et point d’entrée."
+        },
+        "feat-task-list": {
+          "title": "Construire : liste de tâches",
+          "detail": "Ajouter, terminer et supprimer des éléments."
+        },
+        "feat-authentication": {
+          "title": "Construire : authentification",
+          "detail": "Écran de connexion et état de l’utilisateur."
+        },
+        "feat-dashboard": {
+          "title": "Construire : tableau de bord",
+          "detail": "Vue d’ensemble avec des cartes de synthèse."
+        },
+        "feat-charts": {
+          "title": "Construire : graphiques",
+          "detail": "Graphiques pour les données clés."
+        },
+        "feat-data-table": {
+          "title": "Construire : tableau de données",
+          "detail": "Colonnes triables et filtrables."
+        },
+        "feat-form": {
+          "title": "Construire : formulaire",
+          "detail": "Champs validés et envoi."
+        },
+        "feat-calendar": {
+          "title": "Construire : calendrier",
+          "detail": "Vue mensuelle et événements."
+        },
+        "feat-messaging": {
+          "title": "Construire : messagerie",
+          "detail": "Fil de messages et zone de saisie."
+        },
+        "feat-map": {
+          "title": "Construire : carte",
+          "detail": "Affichage de la carte et repères."
+        },
+        "feat-cart-products": {
+          "title": "Construire : panier et produits",
+          "detail": "Catalogue et panier."
+        },
+        "feat-gallery": {
+          "title": "Construire : galerie",
+          "detail": "Grille de médias adaptative."
+        },
+        "feat-timer": {
+          "title": "Construire : minuteur",
+          "detail": "Compte à rebours et commandes."
+        },
+        "feat-articles": {
+          "title": "Construire : articles",
+          "detail": "Liste et page d’article."
+        },
+        "feat-landing-sections": {
+          "title": "Construire : sections de page d’accueil",
+          "detail": "Bandeau d’accroche, fonctionnalités et pied de page."
+        },
+        "feat-core": {
+          "title": "Construire l’interface principale",
+          "detail": "Composants et mise en page à partir de la description."
+        },
+        "theme-dark": {
+          "title": "Ajouter le thème sombre",
+          "detail": "Palette et bascule clair/sombre."
+        },
+        "theme": {
+          "title": "Appliquer le thème et l’identité visuelle",
+          "detail": "Couleurs, typographie et espacements."
+        },
+        "wire": {
+          "title": "Brancher l’état et la navigation",
+          "detail": "Relier les composants et les données."
+        },
+        "run": {
+          "title": "Lancer l’aperçu",
+          "detail": "Démarrer le serveur de développement et afficher le résultat."
+        },
+        "verify": {
+          "title": "Vérifier avec web_test",
+          "detail": "Vérification dans le navigateur par Code Buddy : erreurs de console et de page + assertions."
+        }
+      }
+    },
+    "checkpointDiff": {
+      "title": "Différences du point de contrôle",
+      "added": "Ajouté",
+      "modified": "Modifié",
+      "deleted": "Supprimé",
+      "emptyTitle": "Aucun changement",
+      "emptyHint": "Ce point de contrôle ne contient aucun fichier à comparer."
+    },
+    "checkpointTimeline": {
+      "today": "Aujourd’hui",
+      "yesterday": "Hier",
+      "fileOne": "{{n}} fichier",
+      "fileOther": "{{n}} fichiers",
+      "emptyTitle": "Aucun point de contrôle",
+      "emptyHint": "Les instantanés du projet apparaîtront ici dès leur création.",
+      "diff": "Différences",
+      "restore": "Restaurer"
+    },
+    "codeEditor": {
+      "noFile": "Aucun fichier",
+      "modified": "Modifié",
+      "saved": "enregistré",
+      "save": "Enregistrer"
+    },
+    "editorTabs": {
+      "openFiles": "Fichiers ouverts",
+      "modified": "Modifié",
+      "closeFile": "Fermer {{name}}"
+    },
+    "terminalInput": {
+      "running": "Commande en cours…",
+      "placeholder": "Saisissez une commande",
+      "label": "Commande du terminal"
+    },
+    "terminalPane": {
+      "clear": "Effacer",
+      "clearLabel": "Effacer le terminal"
+    },
+    "verifyReport": {
+      "label": "Rapport de vérification",
+      "passed": "web_test RÉUSSI · {{passed}}/{{total}}",
+      "failed": "web_test ÉCHOUÉ · {{passed}}/{{total}}",
+      "rerun": "Relancer",
+      "rerunTitle": "Relancer la vérification",
+      "consoleErrors": "{{n}} erreur(s) de console",
+      "networkFailures": "{{n}} échec(s) réseau",
+      "screenshotAlt": "Capture d’écran de la vérification"
+    },
+    "projectHistory": {
+      "recent": "Projets récents",
+      "untitled": "Sans titre"
+    },
+    "staticPreview": {
+      "static": "Site statique — l’aperçu sert {{entry}} directement (sans compilation).",
+      "build": "Projet à compiler — l’aperçu démarre le serveur de développement (npm run dev)."
+    },
+    "composer": {
+      "template": "Gabarit",
+      "templateTitle": "Générer à partir d’un gabarit (rapide, sans IA)",
+      "destinationFolder": "Dossier de destination",
+      "generateWithAI": "Générer avec l’IA",
+      "generateWithAITitle": "L’agent génère une application sur mesure, aux couleurs de la marque, en lisant le style de design choisi",
+      "stackLabel": "Type d’application (stack)",
+      "assetsTitle": "Assets visuels validés",
+      "assetsCount": "sûrs et validés · {{n}} sélectionné(s)",
+      "designStyle": "Style de design",
+      "styleNone": "Style : aucun (neutre)",
+      "browseTitle": "Parcourir les 150 styles avec aperçu",
+      "browseLabel": "Parcourir les styles",
+      "pickBrand": "Choisissez un style de marque : l’application générée en reprend les couleurs, la typographie et la géométrie.",
+      "projectNameLabel": "Nom du projet",
+      "binNameLabel": "Nom du binaire",
+      "descriptionLabel": "Description",
+      "var": {
+        "projectName": "nom du projet",
+        "binName": "nom du binaire",
+        "description": "description"
+      },
+      "missingVars": "Variables obligatoires manquantes : {{vars}}",
+      "plannedRoot": "Racine prévue : {{dir}}",
+      "suggestion": {
+        "todo": "une application de tâches React",
+        "api": "une API CRUD Express",
+        "landing": "une page d’accueil",
+        "mobile": "une application mobile Expo"
+      },
+      "templates": {
+        "react-tailwind": "Studio React + Tailwind",
+        "react-ts": "React + TypeScript (minimal)",
+        "express-api": "API Express",
+        "node-cli": "CLI Node",
+        "expo-rn": "Expo / React Native"
+      }
+    },
+    "designGallery": {
+      "title": "Galerie des styles de design",
+      "searchPlaceholder": "Rechercher un style — Spotify, brutaliste, minimal, fintech…",
+      "search": "Rechercher un style",
+      "none": "Aucun (neutre)",
+      "noneHint": "Génération sans identité de marque imposée.",
+      "categories": {
+        "ai-llm": "IA et LLM",
+        "automotive": "Automobile",
+        "backend-data": "Serveur et données",
+        "bold-expressive": "Audacieux et expressif",
+        "creative-artistic": "Créatif et artistique",
+        "design-creative": "Design et création",
+        "developer-tools": "Outils pour développeurs",
+        "e-commerce-retail": "Commerce en ligne et distribution",
+        "editorial-print": "Éditorial et imprimé",
+        "editorial-personal-publication": "Éditorial / Personnel / Publication",
+        "editorial-studio": "Éditorial · Studio",
+        "fintech-crypto": "Fintech et crypto",
+        "layout-structure": "Mise en page et structure",
+        "media-consumer": "Médias et grand public",
+        "modern-minimal": "Moderne et minimal",
+        "morphism-effects": "Morphismes et effets",
+        "productivity-saas": "Productivité et SaaS",
+        "professional-corporate": "Professionnel et entreprise",
+        "retro-nostalgic": "Rétro et nostalgique",
+        "social-messaging": "Réseaux sociaux et messagerie",
+        "starter": "Démarrage",
+        "themed-unique": "Thématiques et uniques"
+      },
+      "taglines": {
+        "agentic": "Interface conversationnelle pensée d’abord pour l’IA, avec commandes minimales, résultats clairs et tâches déléguées pour des flux de travail agentiques.",
+        "airbnb": "Place de marché de voyage. Accent corail chaleureux, photographie omniprésente, interface arrondie.",
+        "airtable": "Hybride tableur et base de données. Esthétique colorée, conviviale, aux données structurées.",
+        "ant": "Système de design structuré, orienté entreprise, misant sur la clarté, la cohérence et l’efficacité pour des applications web denses en données.",
+        "apple": "Électronique grand public. Espaces blancs haut de gamme, SF Pro, images cinématographiques.",
+        "application": "Tableau de bord d’application à l’esthétique violette, navigation en barre supérieure, mises en page en cartes et parcours pensés pour les développeurs.",
+        "arc": "« Le navigateur qui navigue pour vous. » Surfaces translucides, chaleur des dégradés, mise en page centrée sur la barre latérale.",
+        "artistic": "Style expressif à fort contraste, typographie créative et couleurs audacieuses pour des interfaces saisissantes.",
+        "atelier-zero": "Un système visuel de qualité magazine, fondé sur le collage : fond de papier chaleureux, surréaliste",
+        "bento": "Disposition modulaire en grille de blocs façon cartes, hiérarchie claire, espacements doux et contrastes discrets pour des interfaces organisées et faciles à parcourir.",
+        "binance": "Plateforme d’échange de cryptos. Accent jaune audacieux sur fond monochrome, urgence de salle de marché.",
+        "bmw": "Automobile de luxe. Surfaces sombres haut de gamme, esthétique d’ingénierie allemande précise.",
+        "bmw-m": "Sous-marque de sport automobile et de performance. Surfaces d’habitacle presque noires, accents tricolores BMW M, géométrie d’ingénierie tranchante.",
+        "bold": "Forte présence visuelle avec typographie très grasse, couleurs à fort contraste et mises en page imposantes.",
+        "brutalism": "Esthétique brute et anti-design inspirée de l’architecture en béton, aux éléments sans ornement, aux mises en page heurtées et au minimalisme fonctionnel.",
+        "bugatti": "Marque d’hypervoitures. Toile noir cinéma, austérité monochrome, typographie d’affichage monumentale.",
+        "cafe": "Interface chaleureuse inspirée du café, tons chauds, typographie douce et mises en page épurées pour une navigation détendue.",
+        "cal": "Planification à code source ouvert. Interface neutre et épurée, simplicité pensée pour les développeurs.",
+        "canva": "Plateforme de création visuelle. Dégradé violet-bleu éclatant, espacements généreux, géométrie conviviale.",
+        "cisco": "Marque d’infrastructure pour entreprises. Surfaces sombres inspirant confiance, signal Cisco Blue, clarté technique.",
+        "claude": "L’assistant IA d’Anthropic. Accent terre cuite chaleureux, mise en page éditoriale épurée.",
+        "clay": "Agence créative. Formes organiques, dégradés doux, mise en page dirigée artistiquement.",
+        "claymorphism": "Formes douces et arrondies d’aspect 3D imitant l’argile malléable, avec des éléments ludiques et gonflés et des surfaces colorées.",
+        "clean": "Design axé sur la simplicité, avec beaucoup d’espace blanc, une typographie lisible et une palette limitée pour réduire l’encombrement visuel.",
+        "clickhouse": "Base de données d’analyse rapide. Accents jaunes, style de documentation technique.",
+        "cohere": "Plateforme d’IA pour entreprises. Dégradés éclatants, esthétique de tableau de bord riche en données.",
+        "coinbase": "Plateforme d’échange de cryptos. Identité bleue épurée, axée sur la confiance, ambiance institutionnelle.",
+        "colorful": "Palettes et dégradés éclatants à fort contraste pour des expériences engageantes, mémorables et modernes.",
+        "composio": "Plateforme d’intégration d’outils. Style sombre moderne avec icônes d’intégration colorées.",
+        "contemporary": "Design minimaliste actuel avec grilles bento, prise en charge du mode sombre et mises en page performantes et accessibles.",
+        "corporate": "Design professionnel, fidèle à la marque, avec grilles structurées, mises en page minimalistes et motifs d’entreprise cohérents.",
+        "cosmic": "Esthétique de science-fiction futuriste, thèmes sombres, accents néon éclatants et éléments spatiaux immersifs.",
+        "creative": "Design ludique porté par des personnages, typographie expressive et graphismes audacieux pour pages d’atterrissage et projets créatifs.",
+        "cursor": "Éditeur de code pensé pour l’IA. Interface sombre élégante, accents en dégradé.",
+        "dashboard": "Esthétique de plateforme en nuage sombre, grilles modulaires, panneaux en verre dépoli et forte hiérarchie des données pour des tableaux de bord de productivité.",
+        "default": "Un style par défaut épuré, orienté produit. À utiliser quand le brief n’appelle pas de",
+        "discord": "Plateforme vocale et de discussion. Bleu-violet profond, surfaces d’abord sombres, touches d’accent ludiques.",
+        "dithered": "Technique de rendu en points qui simule des nuances avec une palette limitée pour des visuels nostalgiques, rétro et très contrastés.",
+        "doodle": "Style dessiné à la main, façon croquis, avec gribouillis, polices manuscrites et traits imparfaits pour une impression ludique et informelle.",
+        "dramatic": "Design théâtral à fort contraste, mises en page audacieuses, visuels immersifs et compositions peu conventionnelles qui captent l’attention.",
+        "duolingo": "Plateforme d’apprentissage des langues. Vert hibou éclatant, ombres épaisses, joie ludifiée.",
+        "editorial": "Mise en page éditoriale inspirée des magazines, typographie à empattements raffinée, grilles structurées et lecture élégante.",
+        "elegant": "Esthétique gracieuse et raffinée, typographie délicate, palettes minimales et mises en page soignées qui dégagent de la sophistication.",
+        "elevenlabs": "Plateforme vocale d’IA. Interface sombre et cinématographique, esthétique de forme d’onde audio.",
+        "energetic": "Style dynamique et éclatant, bordures épaisses, formes géométriques, couleurs à fort contraste et typographie expressive évoquant mouvement et vitalité.",
+        "enterprise": "Design d’entreprise épuré et très contrasté pour des flux de travail pilotés par les données, avec des motifs de glisser-déposer intuitifs et des mises en page structurées.",
+        "expo": "Plateforme React Native. Thème sombre, interlettrage serré, centré sur le code.",
+        "expressive": "Design éclatant, porteur de personnalité, couleurs audacieuses, graphismes ludiques et mises en page dynamiques qui allient créativité et structure.",
+        "fantasy": "Esthétique féerique inspirée du jeu vidéo, visuels audacieux et haut de gamme, palettes riches et éléments thématiques immersifs.",
+        "ferrari": "Automobile de luxe. Clair-obscur éditorial, accents Ferrari Red, noir cinématographique.",
+        "figma": "Outil de conception collaborative. Multicolore éclatant, ludique mais professionnel.",
+        "flat": "Style minimaliste bidimensionnel, couleurs éclatantes, typographie épurée et aucun effet 3D pour des interfaces rapides et conviviales.",
+        "framer": "Créateur de sites web. Noir et bleu audacieux, mouvement d’abord, design en avant.",
+        "friendly": "Design accessible et intuitif, éléments arrondis, espaces blancs généreux et palettes pastel douces.",
+        "futuristic": "Design tourné vers l’avenir, typographie d’inspiration technologique, mises en page modernes et esthétique élégante guidée par l’innovation.",
+        "github": "Plateforme centrée sur le code. Densité fonctionnelle, précision bleu sur blanc, fondations Primer.",
+        "glassmorphism": "Effet de verre dépoli, couches translucides, flou subtil et bordures lumineuses pour la profondeur et une élégance moderne.",
+        "gradient": "Transitions de couleurs fluides et surfaces riches en dégradés pour des interfaces modernes, ludiques et pleines de profondeur.",
+        "hashicorp": "Automatisation d’infrastructure. Épuré façon entreprise, noir et blanc.",
+        "hud": "Affichage tête haute d’avion de chasse ou d’hélicoptère. Vert phosphore sur fond presque noir, surcouches de données en majuscules, géométrie anguleuse. Zéro ambiguïté à haute vitesse et haute altitude.",
+        "huggingface": "Communauté du ML. Accent jaune ensoleillé, identité à chasse fixe, enjoué et dense.",
+        "ibm": "Technologie d’entreprise. Système de design Carbon, palette bleue structurée.",
+        "intercom": "Messagerie client. Palette bleue conviviale, motifs d’interface conversationnels.",
+        "kami": "Système éditorial de papier : toile de parchemin chaleureuse, accent bleu encre, hiérarchie portée par les empattements. Conçu pour CV, fiches d’une page, livres blancs, portfolios, présentations — tout ce qui doit évoquer de l’imprimé de qualité plutôt qu’une interface. Multilingue par conception (EN · zh-CN · ja).",
+        "kraken": "Négociation de cryptos. Interface sombre à accents violets, tableaux de bord denses en données.",
+        "lamborghini": "Marque de supervoitures. Surfaces d’un vrai noir, accents dorés, typographie spectaculaire en majuscules.",
+        "levels": "Design axé sur la conversion qui supprime les frictions et guide les utilisateurs vers l’action par la clarté, la confiance et la rapidité.",
+        "linear-app": "Gestion de projet. Ultra-minimaliste, précis, accent violet.",
+        "lingo": "Design ludique et minimal, couleurs vives, formes arrondies, bordures 3D tactiles et illustrations conviviales pour des interfaces accessibles.",
+        "loom": "Vidéo asynchrone Loom. Violet principal, surfaces conviviales, disposition centrée sur la vidéo. Épuré et professionnel sans lourdeur d’entreprise.",
+        "lovable": "Générateur d’applications complètes par IA. Dégradés ludiques, esthétique conviviale pour développeurs.",
+        "luxury": "Esthétique sombre haut de gamme, titres audacieux, palette monochromatique et ambiance prestigieuse pour des expériences de marques de luxe.",
+        "mastercard": "Réseau de paiement mondial. Toile crème chaleureuse, boutons en pilule orbitaux, chaleur éditoriale.",
+        "material": "Material Design de Google : surfaces en couches, thématisation dynamique, animations intégrées et motifs adaptatifs multiplateformes.",
+        "meta": "Boutique de technologie. Photographie d’abord, surfaces binaires clair/sombre, CTA Meta Blue.",
+        "minimal": "Design dépouillé misant sur l’espace blanc, une typographie épurée et des couleurs retenues pour une clarté et une concentration maximales.",
+        "minimax": "Fournisseur de modèles d’IA. Interface sombre audacieuse aux accents néon.",
+        "mintlify": "Plateforme de documentation. Épurée, accents verts, optimisée pour la lecture.",
+        "miro": "Collaboration visuelle. Accent jaune vif, esthétique de canevas infini.",
+        "mission-control": "Suivi de missions spatiales et aérospatiales. Centre de commande sombre, télémétrie ambrée, précision à chasse fixe. La clarté fonctionnelle avant tout.",
+        "mistral-ai": "Fournisseur de LLM à poids ouverts. Minimalisme conçu en France, tons violets.",
+        "modern": "Style éditorial contemporain, typographie à empattements, palettes minimales et mises en page épurées pour des produits numériques soignés.",
+        "mongodb": "Base de données documentaire. Identité à la feuille verte, accent sur la documentation pour développeurs.",
+        "mono": "Design à chasse fixe d’inspiration Matrix, éléments très contrastés, densité compacte et esthétique de pirate informatique chic.",
+        "neobrutalism": "Version moderne du brutalisme, bordures audacieuses, couleurs d’accent vives et mises en page brutes à fort contraste sur des surfaces chaudes.",
+        "neon": "Effets de halo néon électrique et associations de couleurs très contrastées pour des interfaces audacieuses qui captent l’attention.",
+        "neumorphism": "Éléments d’interface doux et extrudés, ombres internes et externes sur surfaces monochromatiques pour un rendu tactile, en creux.",
+        "nike": "Commerce sportif. Interface monochrome, typographie massive en majuscules, photographie pleine page.",
+        "notion": "Espace de travail tout-en-un. Minimalisme chaleureux, titres à empattements, surfaces douces.",
+        "nvidia": "Calcul sur GPU. Énergie vert et noir, esthétique de puissance technique.",
+        "ollama": "Exécuter des LLM en local. Terminal d’abord, simplicité monochrome.",
+        "openai": "Système calme, presque monochrome, ancré dans un noir sarcelle profond, avec beaucoup d’espace blanc et une typographie éditoriale.",
+        "opencode-ai": "Plateforme de codage par IA. Thème sombre centré sur les développeurs.",
+        "pacman": "Design rétro inspiré des salles d’arcade, polices pixélisées, bordures pointillées, couleurs ludiques très contrastées et esthétique de jeu 8 bits.",
+        "paper": "Design inspiré de l’imprimé, texture de papier, couleurs minimales, typographie épurée à empattements ou bâton, et qualités de surface tactiles.",
+        "perplexity": "Moteur de recherche conversationnel par IA. Toile très sombre, typographie nette, unique accent violet, hiérarchie d’information dense.",
+        "perspective": "Design de profondeur spatiale avec vues isométriques, points de fuite et éléments superposés qui guident l’attention grâce à un réalisme quasi 3D.",
+        "pinterest": "Découverte visuelle. Accent rouge, grille en cascade, images d’abord.",
+        "playstation": "Commerce de consoles de jeu. Disposition à trois surfaces par canal, typographie d’affichage à l’autorité discrète, agrandissement cyan au survol.",
+        "posthog": "Analyse de produit. Marque ludique au hérisson, interface sombre conviviale pour développeurs.",
+        "premium": "Esthétique haut de gamme inspirée d’Apple, espacements précis, typographie moderne et langage visuel raffiné et soigné.",
+        "professional": "Design soigné, prêt pour les affaires, typographie moderne, mises en page structurées et identité visuelle digne de confiance.",
+        "publication": "Langage visuel inspiré de l’imprimé pour livres, magazines et rapports, avec grilles éditoriales et typographie expressive.",
+        "raycast": "Lanceur de productivité. Habillage sombre élégant, accents en dégradé éclatants.",
+        "refined": "Style minimal moderne soigneusement composé, typographie à empattements élégante et palettes sobres et sophistiquées.",
+        "renault": "Automobile française. Dégradés d’aurore éclatants, typographie NouvelR, énergie audacieuse.",
+        "replicate": "Exécuter des modèles de ML via une API. Toile blanche épurée, centré sur le code.",
+        "resend": "API d’e-mail. Thème sombre minimal, accents à chasse fixe.",
+        "retro": "Design à l’esprit d’autrefois, typographie d’inspiration ancienne, palettes rétro très contrastées et éléments visuels nostalgiques.",
+        "revolut": "Banque numérique. Interface sombre élégante, cartes en dégradé, précision fintech.",
+        "runwayml": "Génération de vidéo par IA. Interface sombre cinématographique, mise en page riche en médias.",
+        "sanity": "CMS découplé. Accent rouge, mise en page éditoriale centrée sur le contenu.",
+        "sentry": "Surveillance des erreurs. Tableau de bord sombre, dense en données, accent rose-violet.",
+        "shadcn": "Design inspiré de Shadcn/ui, composants minimaux et épurés, palette monochrome et motifs utilitaires d’abord.",
+        "shopify": "Plateforme de commerce en ligne. Cinématographique sombre d’abord, accent vert néon, typographie ultra-fine.",
+        "simple": "Design direct, sans fioritures, typographie épurée, couleurs neutres et mises en page intuitives qui restent discrètes.",
+        "skeumorphism": "Imitation du monde réel avec surfaces texturées, effets 3D et métaphores physiques familières pour des interfaces numériques intuitives.",
+        "slack": "Plateforme de communication en entreprise. Aubergine en principal, logo multi-accents, surfaces claires avec barre latérale sombre, chaleureux et accessible.",
+        "sleek": "Esthétique minimaliste moderne, lignes épurées, palette réfléchie, interactions subtiles et espacements cohérents.",
+        "spacex": "Technologie spatiale. Noir et blanc tranchés, images pleine page, futuriste.",
+        "spacious": "Espace blanc généreux, marges intérieures cohérentes et mises en page en grille pour des interfaces claires, lisibles et aérées.",
+        "spotify": "Diffusion de musique en continu. Vert éclatant sur fond sombre, typographie audacieuse, guidé par les pochettes d’albums.",
+        "starbucks": "Marque mondiale de cafés. Système vert à quatre niveaux, toile crème chaleureuse, boutons en pilule pleine.",
+        "storytelling": "Design narratif qui utilise visuels, textes et interactions pour guider les utilisateurs dans des parcours captivants et chargés d’émotion.",
+        "stripe": "Infrastructure de paiement. Dégradés violets signature, élégance en graisse 300.",
+        "supabase": "Alternative à Firebase à code source ouvert. Thème émeraude sombre, code d’abord.",
+        "superhuman": "Client de messagerie rapide. Interface sombre haut de gamme, clavier d’abord, halo violet.",
+        "tesla": "Automobile électrique. Soustraction radicale, photographie plein écran, interface quasi inexistante.",
+        "tetris": "Design inspiré du jeu classique de blocs, couleurs ludiques, polices d’affichage audacieuses et mises en page compactes et pleines d’énergie.",
+        "theverge": "Média éditorial technologique. Accents menthe acide et ultraviolet, typographie d’affichage Manuka, tuiles d’articles façon affiches de fête techno.",
+        "together-ai": "Infrastructure d’IA à code source ouvert. Design technique, style plan d’architecte.",
+        "totality-festival": "Surface : web",
+        "trading-terminal": "Terminal de négociation financière façon Bloomberg. Sombre uniquement, dense en données, signaux d’achat et de vente cyan et corail. Tout est lisible d’un coup d’œil à deux mètres.",
+        "uber": "Plateforme de mobilité. Noir et blanc audacieux, typographie serrée, énergie urbaine.",
+        "urdu": "Paquet Open Design fourni pour Urdu Modern (Indus Script System), dérivé de DESIGN.md, tokens.css et compo",
+        "vercel": "Déploiement d’interfaces web. Précision noir et blanc, police Geist.",
+        "vibrant": "Design vivant et coloré, typographie ludique et audacieuse, accents chauds et énergie visuelle dynamique.",
+        "vintage": "Nostalgie des années 1950 à 1990 avec touches skeuomorphiques, textures granuleuses, palettes rétro et typographie pixélisée.",
+        "vodafone": "Marque mondiale de télécoms. Typographie d’affichage monumentale en majuscules, bandeaux de chapitre Vodafone Red.",
+        "voltagent": "Cadre de développement d’agents d’IA. Toile noir absolu, accent émeraude, natif du terminal.",
+        "warm-editorial": "Une esthétique de magazine portée par les empattements. Accent terre cuite sur papier blanc cassé chaleureux —",
+        "warp": "Terminal moderne. Interface sombre façon IDE, commandes en blocs.",
+        "webex": "Plateforme de collaboration. Typographie Momentum, système d’action bleu, spectre d’accents multi-utilisateurs.",
+        "webflow": "Créateur de sites web visuel. Accents bleus, esthétique de site vitrine soignée.",
+        "wechat": "Langage visuel de marque pour les mini-programmes WeChat, les comptes officiels et les extensions de l’écosystème ouvert.",
+        "wired": "Magazine technologique. Densité de grand format blanc papier, empattements d’affichage sur mesure, surtitres à chasse fixe, liens bleu encre.",
+        "wise": "Transfert d’argent. Accent vert vif, convivial et clair.",
+        "x-ai": "Le laboratoire d’IA d’Elon Musk. Monochrome austère, minimalisme futuriste.",
+        "xiaohongshu": "Plateforme sociale de contenu généré par les utilisateurs (UGC) sur l’art de vivre. Rouge de marque unique, grands rayons, contenu d’abord.",
+        "zapier": "Plateforme d’automatisation. Orange chaleureux, illustrations conviviales."
+      }
+    },
+    "promptEnhancer": {
+      "title": "Suggestions",
+      "enhance": "Améliorer la description",
+      "empty": {
+        "concrete": "Décrivez une application concrète (ex. « une application de tâches »)",
+        "style": "Précisez le style (ex. thème sombre, adaptatif)",
+        "features": "Nommez les fonctionnalités principales"
+      },
+      "suggestion": {
+        "stack": "Précisez la pile technique (React + Vite)",
+        "style": "Ajoutez un style (thème sombre soigné, adaptatif)",
+        "features": "Détaillez les fonctionnalités principales",
+        "precise": "La description est déjà précise — vous pouvez générer."
+      },
+      "addition": {
+        "stack": "avec React + Vite",
+        "style": "avec un thème sombre soigné et une mise en page adaptative",
+        "features": "avec les fonctionnalités principales clairement séparées en composants"
+      }
+    },
+    "stacks": {
+      "static": {
+        "label": "Web statique",
+        "description": "HTML/CSS/JS pur, avec un index.html ouvrable directement et sans étape de build."
+      },
+      "react-vite": {
+        "label": "React + Vite",
+        "description": "SPA React/TypeScript avec Vite, un package.json et la commande npm run dev."
+      },
+      "vue-vite": {
+        "label": "Vue + Vite",
+        "description": "SPA Vue 3/TypeScript avec Vite, un package.json et la commande npm run dev."
+      },
+      "pwa": {
+        "label": "PWA mobile",
+        "description": "Application web mobile installable, avec manifeste, service worker, icônes et prise en charge hors ligne."
+      },
+      "expo": {
+        "label": "Mobile (React Native / Expo)",
+        "description": "Application mobile native via Expo/React Native, avec App.tsx et un package.json Expo."
+      }
+    },
+    "consolePane": {
+      "browser": "Navigateur",
+      "browserProblems": "Navigateur ({{problems}} ⚠)",
+      "server": "Serveur de dev",
+      "serverProblems": "Serveur de dev ({{problems}} ⚠)",
+      "attach": "Joindre au chat",
+      "attachTitle": "Joindre ces journaux à la prochaine demande du chat",
+      "fix": "Corriger",
+      "fixTitle": "Demander tout de suite une correction avec ces journaux",
+      "clear": "Effacer",
+      "clearLabel": "Effacer les journaux",
+      "emptyBrowser": "Aucun message de la console de l’aperçu.",
+      "emptyServer": "Aucun journal du serveur de dev."
+    },
+    "contextPanel": {
+      "summary": "{{included}} inclus (~{{tokens}} jetons) · {{excluded}} exclu(s) · demande estimée (hors texte)",
+      "total": "~{{tokens}} jetons",
+      "refreshTitle": "Actualiser la liste",
+      "refreshLabel": "Actualiser",
+      "empty": "Aucun fichier texte dans le projet.",
+      "stateIncluded": "Inclus (clic : exclure)",
+      "stateExcluded": "Exclu (clic : neutre)",
+      "stateNeutral": "Neutre (clic : inclure)"
+    },
+    "secrets": {
+      "intro": "Clés d’API et jetons du projet. Rangés hors du dossier du projet : jamais envoyés au modèle (seul le nom lui est donné), jamais journalisés, absents des versions et de l’export. Le serveur de dev les reçoit comme variables d’environnement (préfixe <code>VITE_</code> pour le navigateur — une telle variable devient publique une fois le site construit, l’export du site est alors refusé).",
+      "keyLabel": "Nom du secret",
+      "valueLabel": "Valeur du secret",
+      "valuePlaceholder": "valeur",
+      "save": "Enregistrer",
+      "saved": "{{name}} enregistré — redémarrez l’aperçu pour qu’il le lise.",
+      "empty": "Aucun secret pour ce projet.",
+      "unavailable": "Secrets indisponibles.",
+      "remove": "Supprimer {{key}}",
+      "errors": {
+        "invalidName": "Nom de variable invalide : lettres, chiffres et _ uniquement.",
+        "emptyValue": "La valeur de {{name}} est vide.",
+        "valueRefused": "La valeur de {{name}} est refusée (trop longue, ou elle contient un saut de ligne).",
+        "valueTooShort": "La valeur de {{name}} est trop courte ({{min}} caractères au moins).",
+        "tooMany": "Trop de secrets pour ce projet.",
+        "generic": "Le secret n’a pas pu être enregistré. Voir les détails techniques."
+      },
+      "technicalDetails": "Détails techniques"
+    },
+    "versions": {
+      "listUnavailable": "Versions indisponibles.",
+      "restored": "Version {{id}} restaurée. L’état d’avant reste dans la liste : la restauration s’annule en le restaurant.",
+      "restoreFailed": "Restauration impossible.",
+      "unavailable": "Versions indisponibles dans cette version de Cowork.",
+      "loading": "Chargement…",
+      "auto": {
+        "manual": "Modifications manuelles",
+        "baseline": "État de départ",
+        "beforeRestore": "Avant restauration",
+        "restore": "Restauration de {{id}}",
+        "turn": "Tour : {{label}}",
+        "turnBare": "Tour"
+      },
+      "technicalDetails": "Détails techniques"
+    },
+    "iterate": {
+      "noChangesTitle": "Aucun fichier modifié",
+      "noChangesHint": "Le prochain tour d’itération listera ici les fichiers ajoutés, modifiés ou supprimés.",
+      "changesRegion": "Fichiers modifiés au dernier tour",
+      "latestChanges": "Dernières modifications",
+      "changesSummary": "{{added}} ajouté(s), {{modified}} modifié(s), {{deleted}} supprimé(s)",
+      "statusIdle": "Arrêté",
+      "statusStarting": "Démarrage",
+      "statusRunning": "Actif",
+      "statusDead": "Erreur",
+      "toolbarLabel": "Barre de test de l’aperçu",
+      "stop": "Arrêter",
+      "start": "Démarrer",
+      "stopLabel": "Arrêter l’aperçu",
+      "startLabel": "Démarrer l’aperçu",
+      "deviceTitle": "{{label}} · {{width}} px",
+      "open": "Ouvrir",
+      "openLabel": "Ouvrir l’aperçu dans le navigateur",
+      "urlNonLocal": "Adresse non locale masquée",
+      "urlInvalid": "Adresse invalide",
+      "devServerDidNotStart": "Le serveur de dev n’a pas démarré.",
+      "startingServer": "Démarrage du serveur de dev…",
+      "devServerFailed": "Le serveur de dev a échoué.",
+      "liveTitle": "Aperçu en direct",
+      "liveHint": "Démarrez l’aperçu pour tester l’application générée et voir vos changements en direct.",
+      "log": {
+        "noTarget": "Aucun dossier cible pour le squelette.",
+        "noProject": "Aucun dossier de projet pour démarrer le serveur.",
+        "assets": "Assets créatifs: {{error}}",
+        "assetsUnavailable": "matérialisation indisponible",
+        "projectCreated": "Projet créé : {{path}}",
+        "saved": "Enregistré : {{file}}",
+        "installExit": "npm install s’est terminé avec le code {{code}}",
+        "previousStopped": "Serveur précédent {{pid}} arrêté (reprise après rechargement).",
+        "serverReady": "Serveur prêt : {{url}}",
+        "serverStopped": "Serveur arrêté : {{pid}}"
+      }
+    },
+    "turnLabels": {
+      "consoleFix": "Correction des erreurs de la console",
+      "planContinue": "Suite du plan",
+      "autoFix": "Correction automatique {{attempt}}",
+      "fixRequested": "Correction demandée",
+      "generation": "Génération",
+      "verifyWebTest": "Vérification web_test",
+      "implementPlan": "Implémentation du plan"
+    },
+    "templateGallery": {
+      "eyebrow": "Gabarits",
+      "heading": "Choisissez ce que vous voulez créer",
+      "subtitle": "Des vignettes schématiques pour deviner la forme du livrable.",
+      "search": "Rechercher",
+      "searchPlaceholder": "Tableau de bord, API, document…",
+      "select": "Choisir {{name}}",
+      "noMatch": "Aucun gabarit ne correspond à cette recherche.",
+      "thumbnail": "Mini-maquette : {{kind}}",
+      "items": {
+        "web-app": {
+          "name": "Application web",
+          "tagline": "Une interface complète avec navigation, panneaux et espaces de travail."
+        },
+        "landing": {
+          "name": "Page d’accueil",
+          "tagline": "Une page marketing avec accroche, preuves et appels à l’action."
+        },
+        "dashboard": {
+          "name": "Tableau de bord",
+          "tagline": "Des indicateurs, graphiques et cartes pour piloter une activité."
+        },
+        "slide-deck": {
+          "name": "Présentation",
+          "tagline": "Un diaporama structuré avec titres, puces et progression narrative."
+        },
+        "sheet": {
+          "name": "Tableur",
+          "tagline": "Une grille prête à ordonner chiffres, listes et calculs."
+        },
+        "doc": {
+          "name": "Document",
+          "tagline": "Un texte clair avec titres, paragraphes et structure éditoriale."
+        },
+        "report": {
+          "name": "Rapport",
+          "tagline": "Une synthèse visuelle, façon magazine, lisible d’un coup d’œil."
+        },
+        "api": {
+          "name": "API",
+          "tagline": "Un contrat technique avec points d’accès, statuts et méthodes."
+        },
+        "mobile": {
+          "name": "Mobile",
+          "tagline": "Un écran compact pensé pour le tactile et les parcours rapides."
+        },
+        "image": {
+          "name": "Image",
+          "tagline": "Une composition visuelle avec cadrage, sujet et ambiance."
+        },
+        "extra-creative-portfolio": {
+          "name": "Portfolio créatif",
+          "tagline": "Une présence visuelle forte pour montrer ses travaux, sa démarche et ses coordonnées."
+        },
+        "extra-personal-blog": {
+          "name": "Blog personnel",
+          "tagline": "Un espace chaleureux pour publier textes, notes et récits au fil du temps."
+        },
+        "extra-saas-landing": {
+          "name": "Page de présentation SaaS",
+          "tagline": "Une page moderne pour expliquer, rassurer et déclencher l’essai."
+        },
+        "extra-analytics-dashboard": {
+          "name": "Tableau de bord analytique",
+          "tagline": "Un poste de pilotage clair pour suivre indicateurs, tendances et alertes."
+        },
+        "extra-interactive-quiz": {
+          "name": "Quiz interactif",
+          "tagline": "Une expérience ludique avec questions, progression et score final à partager."
+        },
+        "extra-ecommerce-showcase": {
+          "name": "Vitrine e-commerce",
+          "tagline": "Une boutique soignée pour mettre en avant produits, collections et panier."
+        },
+        "extra-documentation-site": {
+          "name": "Site de documentation",
+          "tagline": "Une documentation structurée avec navigation, recherche et exemples de code."
+        },
+        "extra-memory-game": {
+          "name": "Jeu de mémoire",
+          "tagline": "Un mini-jeu de cartes à retourner, parfait pour une partie rapide et visuelle."
+        }
+      },
+      "extraPrompts": {
+        "extra-creative-portfolio": "Crée un portfolio créatif haut de gamme pour un designer indépendant, avec une direction artistique éditoriale, beaucoup de blanc et des accents violet électrique. Inclus un héros typographique, une grille de projets filtrable, une section de méthode en trois étapes, de courts témoignages et un contact final bien visible.",
+        "extra-personal-blog": "Génère un blog personnel élégant pour un auteur curieux, avec une ambiance papier crème, une typographie à empattements expressive et des catégories lisibles. Inclus une page d’accueil avec un article à la une, une liste chronologique, une newsletter, une recherche simple et des pages d’article confortables à lire.",
+        "extra-saas-landing": "Conçois une page d’accueil SaaS B2B très nette pour un outil de productivité IA, dans un style glassmorphism discret sur fond bleu nuit. Structure la page avec un héros orienté bénéfices, des logos clients, trois fonctionnalités illustrées, une preuve sociale, une tarification simple et des appels à l’action répétés.",
+        "extra-analytics-dashboard": "Crée un tableau de bord analytique complet pour une équipe growth, avec un thème sombre, des cartes d’indicateurs contrastées et des graphiques lisibles. Inclus une navigation latérale, des filtres de période, une courbe d’acquisition, des barres de conversion, un tableau des campagnes et des alertes exploitables.",
+        "extra-interactive-quiz": "Génère une application de quiz interactive au style pop et accessible, idéale pour tester ses connaissances en quelques minutes. Ajoute une barre de progression, des cartes de question animées, quatre choix clairs, un retour immédiat, un écran de score final et la possibilité de recommencer.",
+        "extra-ecommerce-showcase": "Crée une vitrine e-commerce raffinée pour une marque d’objets de design, avec une palette sable, noir et accent vert sauge. Inclus un héros de collection, une grille de produits avec badges, une fiche produit rapide, un panier latéral, des garanties de livraison et une section éditoriale de la marque.",
+        "extra-documentation-site": "Génère un site de documentation technique pour une API destinée aux développeurs, sobre, rapide et très facile à parcourir. Inclus une barre latérale hiérarchique, une recherche en haut, une page de démarrage rapide, des blocs de code copiables, des encadrés de bonnes pratiques et une navigation précédent/suivant.",
+        "extra-memory-game": "Crée un jeu de mémoire adaptatif à l’ambiance joyeuse, avec des cartes arrondies et des micro-interactions fluides. Inclus une grille de cartes, un compteur de coups, un chronomètre, des animations de retournement, un état de victoire, un bouton de nouvelle partie et des niveaux de difficulté."
+      }
+    },
+    "requestContext": {
+      "selectionFailed": "Sélection impossible. Voir les détails techniques.",
+      "locating": "{{label}} — source en cours de localisation…",
+      "component": "Composant {{name}}",
+      "logsBrowser": "{{n}} ligne(s) — console du navigateur",
+      "logsServer": "{{n}} ligne(s) — serveur de dev",
+      "selectionFrameMissing": "Sélection impossible : l’aperçu n’est pas encore affiché. Rechargez l’aperçu, puis réessayez.",
+      "selectionNotLocal": "Sélection impossible : seuls les aperçus locaux peuvent être inspectés."
+    },
+    "buildNote": {
+      "autoFix": "Correction en cours… (tentative {{attempt}}/{{max}})",
+      "lockedReverted": "Fichier(s) verrouillé(s) remis en l’état : {{files}}.",
+      "discussionReverted": "Mode discussion : {{total}} modification(s) annulée(s) ({{files}})."
+    },
+    "export": {
+      "zipFailed": "L’archive n’a pas pu être créée.",
+      "siteFailed": "L’export du site a échoué.",
+      "zipSecretLeak": "Export annulé : un secret du projet figure en clair dans {{files}}.",
+      "siteSecretLeak": "Export annulé : un secret du projet se retrouve dans le site construit ({{files}}). Une variable VITE_ est publique une fois construite : n’y mettez pas de secret."
+    },
+    "github": {
+      "notPushed": "L’envoi automatique n’a pas abouti.",
+      "manualAlternative": "Ou, sans l’outil gh, créez le dépôt sur github.com, puis :"
+    }
+  },
+  "studioChat": {
+    "regionLabel": "Discussion d’itération d’App Studio",
+    "title": "Faire évoluer l’application",
+    "hintBuild": "Demandez une modification, puis vérifiez l’aperçu.",
+    "hintDiscuss": "Mode discussion : on planifie, aucun fichier ne sera modifié.",
+    "modeGroup": "Mode du chat",
+    "modeBuild": "Construire",
+    "modeDiscuss": "Discuter",
+    "empty": "Décrivez la prochaine étape : style, composant, données ou tests à ajouter.",
+    "implementPlan": "Implémenter ce plan",
+    "userMessage": "Message de l’utilisateur",
+    "assistantMessage": "Message de l’assistant",
+    "iterating": "En cours…",
+    "responseInProgress": "Réponse en cours",
+    "suggestionsLabel": "Suggestions d’itération",
+    "attachmentsLabel": "Pièces jointes à la prochaine demande",
+    "remove": "Retirer {{label}}",
+    "openInCode": "Ouvrir {{file}} dans Code",
+    "composerLabel": "Message d’itération",
+    "placeholder": "ex. Rends le bouton principal plus visible et ajoute un état vide",
+    "attachImageTitle": "Joindre une maquette ou une capture (ou glisser-déposer / coller une image)",
+    "image": "Image",
+    "contextTitle": "Choisir les fichiers joints ou exclus du contexte",
+    "context": "Contexte",
+    "tokensTitle": "Estimation des jetons d’entrée ajoutés par cette demande (hors historique)",
+    "tokensUnit": "jetons",
+    "keyHint": "Entrée pour envoyer · Maj+Entrée pour aller à la ligne",
+    "stop": "Arrêter l’agent",
+    "send": "Envoyer",
+    "stopTitle": "Arrête la réponse en cours. Le serveur d’aperçu continue de tourner.",
+    "error": {
+      "network": "Impossible de joindre le modèle. Vérifiez qu’il est lancé et que l’adresse du fournisseur est correcte, puis réessayez.",
+      "auth": "Le fournisseur a refusé la clé d’accès. Vérifiez la clé et le modèle choisi, puis réessayez.",
+      "rateLimit": "Le fournisseur limite les demandes pour le moment. Patientez un instant ou choisissez un autre modèle.",
+      "server": "Le fournisseur du modèle est en panne ou surchargé. Réessayez, ou choisissez un autre modèle.",
+      "checkModel": "Vérifier le modèle",
+      "details": "Détails techniques"
+    },
+    "action": {
+      "verifyWebTest": "Vérifier l’application avec web_test",
+      "planContinue": "Poursuivre la construction du plan",
+      "implementPlan": "Implémenter le plan proposé",
+      "autoFix": "Correction automatique, tentative {{attempt}}",
+      "autoFixLegacy": "Correction automatique",
+      "fixRequested": "Corriger l’aperçu cassé",
+      "consoleFixBrowser": "Corriger les erreurs de la console du navigateur",
+      "consoleFixServer": "Corriger les erreurs du serveur de développement",
+      "generation": "Générer l’application",
+      "sentInstructions": "Consignes envoyées à l’agent"
+    }
+  },
+  "automations": {
+    "title": "Automatisations",
+    "hint": "Gérer les rappels et les règles sensorielles déclenchables"
+  },
+  "composer": {
+    "modelLabel": "Modèle : {{model}}",
+    "chooseModel": "Choisir un modèle",
+    "modeLabel": "Mode de la demande",
+    "discuss": "Discuter",
+    "plan": "Planifier",
+    "act": "Agir",
+    "noVision": "Ce modèle ne lit pas les images.",
+    "visionUnknown": "La lecture des images par ce modèle n’est pas confirmée.",
+    "chooseVision": "Choisir un modèle qui voit",
+    "visionOnly": "Modèles qui lisent les images",
+    "loadingModels": "Chargement des modèles…",
+    "noModels": "Aucun modèle disponible pour ce filtre.",
+    "modelFailed": "Le modèle n’a pas pu être changé. Réessayez.",
+    "modeFailed": "Le mode n’a pas pu être changé. Réessayez.",
+    "imageFormat": "Image refusée : formats acceptés PNG, JPEG, WebP ou GIF.",
+    "imageSize": "Image refusée : 5 Mo au plus.",
+    "imageRead": "Lecture de l’image impossible.",
+    "discussPrompt": "Discutons de cette demande. Réponds sans modifier de fichier ni exécuter de commande.",
+    "planPrompt": "Prépare un plan détaillé pour cette demande, sans modifier de fichier ni exécuter de commande."
+  },
+  "clipboardSummary": {
+    "button": "Résumé du presse-papiers",
+    "title": "Résumé du presse-papiers",
+    "summarizeNow": "Résumer maintenant",
+    "autoOn": "Auto-surveillance activée",
+    "autoOff": "Auto-surveillance désactivée",
+    "empty": "Aucun résumé. Copiez un texte de plus de 100 caractères et activez la surveillance, ou cliquez sur « Résumer maintenant ».",
+    "summaryLabel": "Résumé",
+    "llmFailed": "Le modèle n’a pas pu produire un résumé.",
+    "sourceMeta": "Source",
+    "chars": "caractères",
+    "showSource": "Voir l’aperçu source",
+    "sendToChat": "Envoyer comme demande"
+  },
+  "runner": {
+    "engineActive": "Moteur Code Buddy actif",
+    "piFallback": "Moteur de secours pi actif",
+    "error": "Erreur du moteur : {{error}}",
+    "dialog": {
+      "titleEngine": "Moteur Code Buddy",
+      "titlePi": "Moteur de secours pi",
+      "bodyEngine": "Cowork utilise le moteur Code Buddy intégré, avec les protections de conversation, le suivi des coûts et la réparation des transcriptions. Les serveurs MCP configurés dans Réglages sont synchronisés.",
+      "bodyPi": "Cowork utilise le moteur de secours pi. Le moteur intégré est indisponible ou désactivé. Les protections du moteur Code Buddy ne sont pas disponibles.",
+      "envHint": "CODEBUDDY_EMBEDDED=0 force le moteur de secours pi."
+    }
+  },
+  "voiceOverlay": {
+    "button": "Conversation vocale"
+  },
+  "titlebar": {
+    "showDocumentation": "Afficher la documentation",
+    "showShortcuts": "Afficher les raccourcis clavier",
+    "voiceOverlay": "Fenêtre de conversation vocale",
+    "server": {
+      "start": "Démarrer le serveur Code Buddy",
+      "stop": "Arrêter le serveur Code Buddy",
+      "tooltipRunning": "Arrêter le serveur Code Buddy (actif sur {{host}}:{{port}}{{websocket}}) — clic droit pour le tableau d’activité",
+      "tooltipError": "Démarrer le serveur Code Buddy — dernière erreur : {{error}}",
+      "tooltipStopped": "Démarrer le serveur Code Buddy (port 3000 + passerelle WS 3001) — clic droit pour le tableau de bord"
+    }
+  },
+  "navigation": {
+    "discardDraft": "Une fenêtre ouverte contient une saisie non enregistrée ou une opération en cours. La quitter et la perdre ?"
+  },
+  "dock": {
+    "tabs": {
+      "chat": "Discussion",
+      "context": "Contexte",
+      "reasoning": "Trace de raisonnement",
+      "autonomy": "Autonomie"
+    }
+  },
+  "contextPanel": {
+    "tabs": {
+      "files": "Fichiers",
+      "git": "Git",
+      "memory": "Mémoire",
+      "knowledge": "Connaissances",
+      "agents": "Agents",
+      "mcp": "MCP"
+    }
+  },
+  "missionControl": {
+    "title": "Pilotage",
+    "panelLabel": "Agent OS · Mission vérifiable",
+    "tabsLabel": "Espaces du pilotage",
+    "empty": {
+      "title": "Aucune intention durable pour cette session",
+      "hintBefore": "Lance",
+      "goal": "objectif",
+      "hintAfter": "pour créer une mission dont l’achèvement exige des preuves."
+    },
+    "tabs": {
+      "mission": {
+        "label": "Mission",
+        "title": "Contrat & preuves",
+        "description": "Transforme un objectif en contrat vérifiable. Consulte les critères, les branches Forge et les preuves qui justifient chaque décision."
+      },
+      "exchange": {
+        "label": "Marché",
+        "title": "Marché des capacités",
+        "description": "Compare les offres des modèles locaux, du cloud et de tes pairs sur le même contrat. Une offre ne peut être attribuée que si elle respecte la Constitution."
+      },
+      "shadow": {
+        "label": "Répétition",
+        "title": "Répétition sans risque",
+        "description": "Mesure une offre avant de lui confier la mission. Compare la prédiction à l’observation et vérifie que le rollback est réellement possible."
+      },
+      "constitution": {
+        "label": "Constitution",
+        "title": "Garde-fous d’autonomie",
+        "description": "Définis les limites de confidentialité, coût, latence, risque et approbation. Cette enveloppe restreint l’agent ; elle ne remplace jamais les permissions de sécurité."
+      },
+      "capsules": {
+        "label": "Capsules",
+        "title": "Réussites portables",
+        "description": "Compile un outcome prouvé avec ses hashes, sa Constitution et ses répétitions multi-runtime pour en faire une capacité réutilisable."
+      }
+    }
+  },
+  "maison": {
+    "freshness": {
+      "unknown": "heure inconnue",
+      "now": "à l’instant",
+      "minutes": "il y a {{count}} min",
+      "hours": "il y a {{count}} h",
+      "days": "il y a {{count}} j"
+    },
+    "day": {
+      "holidayNamed": "Férié · {{name}}",
+      "workday": {
+        "label": "Journée de travail",
+        "detail": "Le rythme habituel reste disponible."
+      },
+      "weekend": {
+        "label": "Week-end",
+        "detail": "Un rythme plus léger, sans urgence ajoutée."
+      },
+      "holiday": {
+        "label": "Jour férié",
+        "detail": "La maison privilégie le calme et le temps libre."
+      },
+      "unknown": {
+        "label": "Jour à confirmer",
+        "detail": "Aucun rythme n’est supposé sans source fiable."
+      }
+    },
+    "presence": {
+      "isHere": "{{name}} est là",
+      "present": {
+        "label": "Présence confirmée",
+        "detail": "Les interactions locales peuvent être proposées."
+      },
+      "away": {
+        "label": "Maison inoccupée",
+        "detail": "Aucune prise de parole personnelle."
+      },
+      "unknown": {
+        "label": "Présence inconnue",
+        "detail": "Code Buddy reste discret par défaut."
+      },
+      "details": {
+        "confirmed-masked": "Présence locale confirmée · identité masquée",
+        "camera": "Caméra locale",
+        "camera-confidence": "Caméra locale · confiance {{confidence}} %",
+        "unidentified": "Une présence non identifiée est détectée · mode discret",
+        "none-recent": "Aucune présence récente confirmée"
+      }
+    },
+    "provenance": {
+      "clock": "Horloge locale · calendrier à confirmer",
+      "calendar": "Calendrier officiel · {{source}}",
+      "calendarPresence": "Calendrier officiel + présence locale · {{source}}"
+    },
+    "meal": {
+      "defaultWhen": "Prochain repas",
+      "defaultDetail": "Une proposition pratique, à confirmer au moment de cuisiner.",
+      "privateTitle": "Repas planifié",
+      "privateDetail": "Titre et horaire masqués pour protéger la vie privée.",
+      "gapForward": "Heure ajustée au premier instant valide après le changement d’heure.",
+      "localPlan": "Plan local · {{zone}}",
+      "slot": {
+        "breakfast": "Petit-déjeuner",
+        "lunch": "Déjeuner",
+        "dinner": "Dîner",
+        "snack": "En-cas"
+      }
+    },
+    "state": {
+      "refreshing": "Actualisation du contexte Maison…",
+      "preparing": "Préparation du contexte Maison…",
+      "offlineKept": "Maison est hors ligne : le dernier état connu reste visible, sans action possible.",
+      "offlineEmpty": "Maison est hors ligne et aucun état local n’est encore disponible.",
+      "unknownPartial": "Certains signaux restent à confirmer avant toute initiative.",
+      "unknownEmpty": "Aucun contexte Maison n’est encore disponible. Code Buddy reste silencieux par défaut."
+    },
+    "card": {
+      "status": {
+        "ready": "Prêt",
+        "loading": "Actualisation",
+        "offline": "Hors ligne",
+        "unknown": "À confirmer"
+      },
+      "contextKicker": "Contexte Maison",
+      "change": "Changer",
+      "changeTitle": "Changer le rythme de la maison",
+      "changeHelp": "Choisis un contexte explicite. Aucun mode n’est déduit ou activé silencieusement depuis cette carte.",
+      "changeKicker": "Contrôle",
+      "chooseMode": "Choisir le mode Maison",
+      "rhythm": "Rythme de la maison",
+      "rhythmHelp": "Le changement reste local et immédiatement réversible.",
+      "title": "Maison",
+      "provenanceTitle": "D’où vient ce contexte ?",
+      "provenanceHelp": "Cette indication distingue un réglage manuel, le calendrier ou un signal local, et montre quand il a été observé.",
+      "provenanceKicker": "Transparence",
+      "refresh": "Actualiser Maison",
+      "refreshHelp": "Relit les signaux déjà autorisés. Cette action ne change aucun mode et ne démarre aucune routine.",
+      "refreshKicker": "Contexte",
+      "dayEyebrow": "Type de journée",
+      "dayHelp": "Le calendrier et les jours fériés décrivent le rythme possible ; ils ne prouvent jamais à eux seuls que tu es disponible.",
+      "presenceEyebrow": "Présence",
+      "presenceHelp": "La présence est affichée séparément du mode. En cas de doute, Code Buddy choisit le silence et ne révèle rien de personnel.",
+      "modeEyebrow": "Mode Maison",
+      "modeHelp": "Le mode règle la proactivité et la confidentialité. Il reste toujours modifiable et immédiatement réversible.",
+      "mealNone": "Rien n’est encore prévu",
+      "mealNoneHelp": "Demande une idée avec ce qui est réellement disponible, sans objectif médical ni jugement.",
+      "mealPlanned": "Prévu",
+      "mealSuggested": "Suggestion",
+      "mealToChoose": "À choisir",
+      "actions": "Actions Maison",
+      "cookTitle": "Passer en cuisine mains libres",
+      "cookHelp": "Ouvre l’expérience dédiée aux étapes courtes, substitutions explicites et minuteurs nommés. Aucun repas n’est lancé automatiquement.",
+      "cookKicker": "Cuisine",
+      "cookActive": "Cuisine active",
+      "cook": "Cuisiner",
+      "guestsLeave": "Quitter le mode invités",
+      "guestsProtect": "Protéger la vie privée des invités",
+      "guestsHelp": "Le mode invités masque souvenirs, messages et projets personnels. Il ne mémorise personne sans consentement.",
+      "privacyKicker": "Confidentialité",
+      "guestsActive": "Invités actifs",
+      "guests": "Invités",
+      "silenceOffTitle": "Réactiver les propositions sonores",
+      "silenceOnTitle": "Demander le silence",
+      "silenceHelp": "Le silence suspend toute initiative vocale. Les informations peuvent rester visibles sans interrompre la maison.",
+      "silenceKicker": "Mode silencieux",
+      "silenceOff": "Réactiver",
+      "silenceOn": "Silence"
+    },
+    "home": {
+      "timers": "Minuteurs persistants",
+      "timerDone": "terminé",
+      "timerMinutes": "{{count}} min",
+      "timerAckTitle": "Acquitter ce minuteur",
+      "timerAckHelp": "Confirme que tu as vu ou entendu l’alerte. Le minuteur ne se répétera plus.",
+      "timerAck": "Acquitter le minuteur {{label}}",
+      "timerCancel": "Annuler le minuteur {{label}}",
+      "foodTitle": "Profil repas privé",
+      "foodHelp": "Seul un résumé est affiché ici. Les contraintes détaillées restent chiffrées localement et ne sont jamais ajoutées au profil général.",
+      "foodEncrypted": "Profil repas chiffré",
+      "foodConstraints": "Contraintes explicites : {{count}}",
+      "foodUnknown": "{{count}} à confirmer",
+      "foodAllConfirmed": "toutes confirmées",
+      "privateTimer": "Minuteur {{index}}"
+    },
+    "mode": {
+      "normal": {
+        "label": "Normal",
+        "detail": "Disponible, avec une proactivité mesurée."
+      },
+      "free-day": {
+        "label": "Journée libre",
+        "detail": "Des idées douces, sans transformer la journée en tâches."
+      },
+      "focus": {
+        "label": "Concentration",
+        "detail": "Les interruptions non essentielles sont retenues."
+      },
+      "rest": {
+        "label": "Repos",
+        "detail": "Aucune suggestion spontanée pendant ce moment."
+      },
+      "cooking": {
+        "label": "Cuisine",
+        "detail": "Étapes, minuteurs et réponses mains libres."
+      },
+      "guests": {
+        "label": "Invités",
+        "detail": "Les souvenirs et notifications privés restent masqués."
+      },
+      "away": {
+        "label": "Absent",
+        "detail": "La maison observe uniquement les routines autorisées."
+      },
+      "silent": {
+        "label": "Silence",
+        "detail": "Aucune initiative sonore jusqu’à réactivation."
+      },
+      "unknown": {
+        "label": "Mode inconnu",
+        "detail": "Le contexte n’a pas encore été confirmé."
+      }
+    },
+    "source": {
+      "manual": "Réglage manuel",
+      "calendar": "Calendrier local",
+      "presence": "Présence locale",
+      "companion": "Companion local",
+      "sensor": "Capteurs locaux",
+      "derived": "Contexte déduit",
+      "unknown": "Source inconnue"
+    },
+    "mealOrigin": {
+      "manual": "Choisi par toi",
+      "leftovers": "Avec les restes",
+      "recipe": "Idée recette",
+      "calendar": "Prévu au calendrier",
+      "unknown": "Origine à confirmer"
+    },
+    "headline": {
+      "silent": {
+        "title": "La maison reste silencieuse",
+        "summary": "Aucune initiative sonore. Les informations utiles peuvent attendre ici sans interrompre."
+      },
+      "cooking": {
+        "title": "La cuisine est prête à t’accompagner",
+        "summary": "Étapes courtes, minuteurs nommés et réponses mains libres restent au premier plan."
+      },
+      "guests": {
+        "title": "La maison accueille sans dévoiler le privé",
+        "summary": "Souvenirs, messages et projets personnels restent masqués tant que le mode invités est actif."
+      },
+      "rest": {
+        "title": "Un moment calme, sans sollicitation",
+        "summary": "Code Buddy reste disponible si tu l’appelles et retient toutes les suggestions spontanées."
+      },
+      "focus": {
+        "title": "La maison protège ton attention",
+        "summary": "Seules les demandes directes et les événements réellement importants passent au premier plan."
+      },
+      "away": {
+        "title": "La maison veille discrètement",
+        "summary": "Aucune prise de parole personnelle tant que ta présence n’est pas confirmée."
+      },
+      "free": {
+        "title": "Le temps peut rester vraiment libre",
+        "summary": "Une aide douce est disponible, sans transformer cette journée en liste de tâches."
+      },
+      "pending": {
+        "title": "Le contexte Maison se précise",
+        "summary": "Code Buddy ne suppose ni ton rythme ni ta présence tant que les signaux ne sont pas confirmés."
+      },
+      "calm": {
+        "title": "Tout est calme à la maison",
+        "summary": "Code Buddy reste disponible avec une proactivité mesurée et des actions toujours explicites."
+      }
+    },
+    "warnings": {
+      "foodUnavailable": "Le résumé du profil alimentaire chiffré est indisponible.",
+      "mealUnavailable": "Le prochain repas planifié est momentanément indisponible.",
+      "timersUnavailable": "Les minuteurs de cuisine sont momentanément indisponibles.",
+      "calendarUnavailable": "Le calendrier officiel est indisponible : jour ouvré non supposé.",
+      "unknownPresence": "Présence détectée mais identité non confirmée."
+    }
+  },
+  "result": {
+    "title": "Résultat",
+    "open": "Afficher le résultat",
+    "close": "Replier le résultat",
+    "tablist": "Sections du résultat",
+    "produced": "{{count}} produit(s)",
+    "tabs": {
+      "changes": "Changements",
+      "files": "Fichiers",
+      "preview": "Aperçu",
+      "journal": "Journal"
+    },
+    "changes": {
+      "empty": "Rien n’a encore changé dans ce fil.",
+      "turn": "Tour {{turn}}",
+      "fileCount": "{{count}} fichier(s)",
+      "toggleDiff": "Afficher ou masquer le diff de {{path}}",
+      "action": {
+        "create": "nouveau",
+        "modify": "modifié",
+        "delete": "supprimé",
+        "rename": "renommé"
+      },
+      "turns": "Tours de ce fil",
+      "undoneBadge": "annulé",
+      "diffs": "Diffs signalés pendant le travail",
+      "diffGroup": "Rapport du moteur n° {{turn}}"
+    },
+    "files": {
+      "showInFolder": "Afficher dans le dossier",
+      "openPreview": "Aperçu de {{path}}"
+    },
+    "preview": {
+      "empty": "Rien à prévisualiser pour l’instant : ouvrez un fichier depuis Fichiers ou depuis un message.",
+      "file": "Fichier",
+      "artifact": "Artefact",
+      "app": "App",
+      "showApp": "Afficher l’aperçu de l’app",
+      "close": "Fermer l’aperçu"
+    },
+    "journal": {
+      "thinking": "Réflexion",
+      "text": "Réponse",
+      "tool": "Outil : {{name}}",
+      "toolFallback": "action",
+      "result": "Résultat",
+      "resultOf": "Résultat : {{name}}",
+      "status": {
+        "busy": "En cours…",
+        "error": "Terminé (avec une erreur)",
+        "empty": "Rien pour l’instant",
+        "done": "Terminé"
+      },
+      "empty": "Rien à montrer pour l’instant : l’activité s’affiche ici pendant que Code Buddy travaille.",
+      "continuity": "Continuité et ressources",
+      "running": "Exécutions actives",
+      "noRunning": "Aucune exécution active.",
+      "continueInTerminal": "Continuer dans le terminal",
+      "apiUnavailable": "API indisponible",
+      "queued": "messages en attente",
+      "approvals": "approbations",
+      "resources": "Ressources déclarées (lecture seule)",
+      "observatory": "Observatoire des runtimes",
+      "defaultModel": "modèle par défaut",
+      "proofs": "Preuves de session",
+      "proofTurn": "Tour {{turn}} · {{count}} changement(s)",
+      "noProofs": "Aucune preuve de diff disponible.",
+      "openCapsules": "Ouvrir les Outcome Capsules",
+      "globalActivity": "Activité de tous les projets"
+    }
+  },
+  "threads": {
+    "title": "Fils",
+    "listLabel": "Liste des fils",
+    "search": "Rechercher un fil…",
+    "empty": "Aucun fil pour l’instant.",
+    "untitled": "Sans titre",
+    "rename": "Renommer",
+    "confirmRename": "Valider",
+    "pin": "Épingler",
+    "unpin": "Désépingler",
+    "exportMarkdown": "Exporter en Markdown",
+    "exportPdf": "Exporter en PDF",
+    "archive": "Archiver",
+    "newThread": "Nouveau fil",
+    "choose": "Choisissez un fil à poursuivre, ou commencez-en un depuis l’Accueil.",
+    "collapse": "Masquer la liste des fils",
+    "expand": "Afficher la liste des fils",
+    "historyTitle": "Historique",
+    "closeHistory": "Fermer l’historique",
+    "fromTerminal": "Depuis le terminal",
+    "importFailed": "Import impossible.",
+    "groups": {
+      "pinned": "Épinglés",
+      "today": "Aujourd’hui",
+      "yesterday": "Hier",
+      "week": "7 derniers jours",
+      "month": "30 derniers jours",
+      "older": "Plus ancien"
+    }
+  },
+  "chatHeader": {
+    "more": "Plus",
+    "moreTitle": "Autres commandes du fil",
+    "result": "Résultat"
+  },
+  "turnArtifacts": {
+    "summary": "Fichiers produits · {{count}}",
+    "showInResult": "Voir dans Résultat",
+    "hintFolder": "clic = afficher dans le dossier",
+    "kind": {
+      "added": "créé",
+      "deleted": "supprimé",
+      "modified": "modifié"
+    }
+  },
+  "sessionIntelligence": {
+    "runtimeTitle": "Runtime isolé de cette session",
+    "runtimeLabel": "Profil runtime de la session",
+    "thinkingLabel": "Effort de raisonnement de la session",
+    "fastMeasured": "Le routage rapide apprend de tes sessions",
+    "fastHeuristic": "Le routage rapide démarre par heuristique",
+    "recommendation": "{{model}} est recommandé {{basis}}. Le changement reste limité à cette conversation.",
+    "measuredBasis": "avec une latence p50 mesurée de {{latency}} sur {{count}} tours",
+    "heuristicBasis": "d’après sa taille et sa proximité locale",
+    "addRuntime": "Ajoute un runtime configuré pour activer le routage basse latence.",
+    "routing": "Routage adaptatif",
+    "fast": "Rapide",
+    "withinBudget": "Latence dans le budget",
+    "overBudget": "Budget de latence dépassé",
+    "latencyDescription": "Premier signal {{first}}, total {{total}}. Sur {{count}} mesures : p50 {{p50}}, p95 {{p95}}. {{advice}}",
+    "breachAdvice": "Plusieurs dépassements consécutifs : active le routage rapide pour cette session.",
+    "budget": "Le budget de cette session est de {{budget}} ms.",
+    "governor": "Gouverneur temps réel",
+    "execution": "Exécution : {{location}}",
+    "thinking": {
+      "off": "Désactivé",
+      "minimal": "Minimal",
+      "low": "Faible",
+      "medium": "Moyen",
+      "high": "Élevé",
+      "xhigh": "Très élevé"
+    },
+    "locations": {
+      "local": "Local",
+      "cloud": "Nuage",
+      "lan": "Réseau local"
+    },
+    "defaultProfile": "Par défaut"
+  },
+  "livingBriefing": {
+    "holiday": "Jour férié",
+    "weekend": "Week-end",
+    "workday": "Journée de travail",
+    "unknownDay": "Journée à confirmer",
+    "timerDue": "Un minuteur est terminé",
+    "confirmTimer": "Une confirmation explicite arrêtera la répétition.",
+    "timerSpoken": "Un minuteur de cuisine est terminé et attend ta confirmation.",
+    "silent": "Maison silencieuse",
+    "silentDetail": "Aucune initiative sonore tant que tu ne réactives pas la voix.",
+    "rest": "Repos protégé",
+    "restDetail": "Les suggestions spontanées restent en attente.",
+    "focus": "Concentration protégée",
+    "focusDetail": "Seules les demandes directes passent au premier plan.",
+    "guests": "Mode invités actif",
+    "guestsDetail": "Les détails personnels restent masqués.",
+    "guestsSpoken": "Le mode invités est actif et les détails personnels restent masqués.",
+    "away": "Maison en veille discrète",
+    "awayDetail": "La présence locale n’est pas supposée.",
+    "awaySpoken": "La maison reste en veille discrète sans supposer ta présence.",
+    "noMeal": "Aucun repas n’est encore planifié.",
+    "lightDay": "Journée légère",
+    "normalHome": "Maison au rythme normal",
+    "evening": "Bonsoir",
+    "morning": "Bonjour",
+    "afternoon": "Bon après-midi",
+    "sinceEvening": "Depuis hier soir",
+    "sinceMorning": "Depuis ce matin",
+    "lastHours": "Ces 18 dernières heures",
+    "outcomeBlocked": "Point laissé en revue",
+    "outcomeCompleted": "Mission terminée",
+    "outcomeError": "Passage interrompu",
+    "outcomeFailed": "Passage à vérifier",
+    "outcomeGoalComplete": "Objectif atteint",
+    "outcomeGoalContinued": "Objectif poursuivi",
+    "outcomeIdle": "Veille active",
+    "outcomeImproved": "Amélioration retenue",
+    "outcomeOther": "Passage autonome",
+    "queueActive": "Déjà en cours dans la boucle autonome.",
+    "planned": "planifiée",
+    "worklogFallback": "Passage autonome documenté",
+    "activityFallback": "Activité Cowork",
+    "activitySource": "activité",
+    "sessionFallback": "Session mise à jour",
+    "sessionError": "Session à reprendre",
+    "sessionUpdated": "Session Cowork mise à jour",
+    "progressAttention": "J’ai avancé, avec un point à regarder",
+    "progress": "J’ai avancé pendant ton absence",
+    "calm": "Tout est calme, je veille",
+    "ready": "Je suis prêt à reprendre avec toi",
+    "gathering": "Je rassemble le fil de notre travail",
+    "noEvents": "Aucun événement récent n’exige ton attention. Le contexte reste prêt pour la prochaine mission.",
+    "stateLoading": "État en cours",
+    "loopActive": "Boucle active",
+    "loopPaused": "Boucle en pause",
+    "statProgress": "Avancées",
+    "statSessions": "Sessions",
+    "statAgents": "Agents",
+    "statAttention": "À voir",
+    "worklogResult": "Résultat consigné dans le worklog",
+    "opportunity": "Opportunité à examiner",
+    "handoverAttention": "La relève est prête, avec un point à regarder",
+    "watchCalm": "J’ai veillé, tout est resté calme",
+    "handoverReady": "La relève est prête",
+    "handoverLoaded": "Relève chargée",
+    "statCompleted": "Terminées",
+    "statImproved": "Évolutions",
+    "statRunning": "En cours",
+    "statPaid": "Payant",
+    "namedHoliday": "Jour férié : {{name}}",
+    "foodUnknown": " {{count}} contrainte alimentaire reste à confirmer.",
+    "timersDue": "{{count}} minuteurs sont terminés",
+    "confirmTimerNote": "Une confirmation explicite arrêtera la répétition.{{note}}",
+    "timersSpoken": "{{count}} minuteurs de cuisine sont terminés et attendent ta confirmation.",
+    "timersActive": " {{count}} minuteur reste actif.",
+    "guestsNote": "Les détails personnels restent masqués.{{note}}",
+    "awayNote": "La présence locale n’est pas supposée.{{note}}",
+    "kitchenTimers": " {{count}} minuteur de cuisine actif.",
+    "mealSpoken": "{{label}}. Le prochain repas prévu est {{meal}}.",
+    "homeSpoken": "{{label}}. Rien d’urgent n’est prévu côté maison.",
+    "nextTask": "Prochaine mission {{priority}}.",
+    "byAgent": "Par {{agent}}",
+    "progressSummary": "{{progress}}, {{sessions}} et {{agents}} en veille.",
+    "activeSummary": "La boucle autonome est active avec {{agents}}. Aucun événement récent n’exige ton attention.",
+    "nextSpoken": " Prochaine intention : {{title}}.",
+    "nextSafeSpoken": " Prochaine intention sûre : {{title}}.",
+    "artifactSummary": "{{ticks}}, {{completed}} et {{improved}}.",
+    "sourceArtifact": "Relève probante · {{date}}",
+    "activeAgents": "Boucle active · {{count}} agents",
+    "label": "Réveil vivant de Code Buddy",
+    "refreshTitle": "Actualiser la relève",
+    "refreshHelp": "Relit le rapport autonome, les sessions et le journal d’activité sans lancer de nouvelle mission.",
+    "kicker": "Réveil vivant",
+    "refresh": "Actualiser le briefing",
+    "openArtifact": "Ouvrir la relève probante",
+    "openHelp": "Affiche le rapport Markdown produit par le daemon à partir de son ledger et de son worklog local.",
+    "evidence": "Preuves",
+    "listenTitle": "Écouter la relève",
+    "listenHelp": "Pocket TTS lit une synthèse courte ; le texte complet et les preuves restent visibles ici.",
+    "localVoice": "Voix locale",
+    "controlTitle": "Entrer dans Mission Control",
+    "controlHelp": "Ouvre le cockpit complet : intention, preuves, flotte, conseil de modèles et file autonome.",
+    "controlKicker": "Piloter",
+    "loading": "Je rassemble les preuves de la relève…",
+    "speaking": "Lecture…",
+    "listen": "Écouter",
+    "today": "Maison aujourd’hui",
+    "report": "Rapport",
+    "control": "Mission Control",
+    "details": "Détails",
+    "changes": "Ce qui a bougé",
+    "nothing": "Aucun événement notable : la boucle est disponible sans inventer de travail.",
+    "next": "Prochaine intention sûre",
+    "noUrgency": "Rien d’urgent. Tu peux choisir librement la prochaine mission.",
+    "foodUnknown_one": " {{count}} contrainte alimentaire reste à confirmer.",
+    "foodUnknown_other": " {{count}} contraintes alimentaires restent à confirmer.",
+    "timersActive_one": " {{count}} minuteur reste actif.",
+    "timersActive_other": " {{count}} minuteurs restent actifs.",
+    "kitchenTimers_one": " {{count}} minuteur de cuisine actif.",
+    "kitchenTimers_other": " {{count}} minuteurs de cuisine actifs.",
+    "resultCount_one": "{{count}} avancée concrète",
+    "resultCount_other": "{{count}} avancées concrètes",
+    "sessionCount_one": "{{count}} session mise à jour",
+    "sessionCount_other": "{{count}} sessions mises à jour",
+    "agentCount_one": "{{count}} agent",
+    "agentCount_other": "{{count}} agents",
+    "presentCount_one": "{{count}} agent présent",
+    "presentCount_other": "{{count}} agents présents",
+    "loopCount_one": "{{count}} passage de la boucle",
+    "loopCount_other": "{{count}} passages de la boucle",
+    "completedCount_one": "{{count}} tâche terminée",
+    "completedCount_other": "{{count}} tâches terminées",
+    "improvedCount_one": "{{count}} amélioration retenue",
+    "improvedCount_other": "{{count}} améliorations retenues",
+    "activeAgents_one": "Boucle active · {{count}} agent",
+    "activeAgents_other": "Boucle active · {{count}} agents"
   }
 }

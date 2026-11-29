@@ -169,8 +169,13 @@ export function createLessonsCommand(): Command {
         process.exit(1);
       }
       const tracker = getLessonsTracker(process.cwd());
-      const item = tracker.add(cat, content, 'manual', opts.context);
-      console.log(`Added [${item.id}] (${item.category}): ${item.content}`);
+      try {
+        const item = tracker.add(cat, content, 'manual', opts.context);
+        console.log(`Added [${item.id}] (${item.category}): ${item.content}`);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
     });
 
   // ---- search --------------------------------------------------------------

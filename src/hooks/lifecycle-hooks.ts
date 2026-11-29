@@ -15,12 +15,14 @@
  * - post-response: After LLM response is received
  */
 
+import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
 import { spawn, SpawnOptions } from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import { EventEmitter } from "events";
 import { logger } from "../utils/logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { loadHookConfig, canExecuteLoadedHook, buildHookEnv } from './project-hook-config.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 /**
  * Hook types
@@ -212,19 +214,9 @@ export class HooksManager extends EventEmitter {
 
     // Load from config file if exists
     const configPath = path.join(this.workingDirectory, this.config.configPath);
-    if (fs.existsSync(configPath)) {
-      try {
-        const fileConfig = readJsonAtomicSync<Record<string, unknown> | null>(configPath, null, { mode: 0o600 });
-        if (!fileConfig) return;
-        if (Array.isArray(fileConfig.hooks)) {
-          for (const hook of fileConfig.hooks) {
-            this.registerHook(hook);
-          }
-        }
-        logger.debug(`Loaded ${Array.isArray(fileConfig.hooks) ? fileConfig.hooks.length : 0} hooks from ${configPath}`);
-      } catch (error) {
-        logger.warn(`Failed to load hooks config: ${error}`);
-      }
+    const fileConfig = loadHookConfig<{ hooks?: HookDefinition[] }>(this.workingDirectory, configPath);
+    if (Array.isArray(fileConfig?.hooks)) {
+      for (const hook of fileConfig.hooks) this.registerHook(hook);
     }
 
     // Add built-in hooks
@@ -303,6 +295,9 @@ export class HooksManager extends EventEmitter {
   ): Promise<HookResult> {
     const startTime = Date.now();
 
+    const refusal = await trackedSecretShellRefusal(this.workingDirectory);
+    if (refusal) return { success: false, error: refusal, duration: Date.now() - startTime, abort: true };
+
     // Replace variables in command
     let expandedCommand = command;
     if (context.file) {
@@ -317,6 +312,7 @@ export class HooksManager extends EventEmitter {
         cwd: this.workingDirectory,
         timeout,
         shell: true,
+        env: buildHookEnv(),
       };
 
       let stdout = "";
@@ -390,7 +386,7 @@ export class HooksManager extends EventEmitter {
     }
 
     const hooks = this.hooks.get(type) || [];
-    const enabledHooks = hooks.filter(h => h.enabled);
+    const enabledHooks = hooks.filter(h => h.enabled && canExecuteLoadedHook(h));
 
     if (enabledHooks.length === 0) {
       return [];
@@ -493,7 +489,7 @@ export class HooksManager extends EventEmitter {
     let enabledHooks = 0;
 
     for (const [type, hooks] of this.hooks) {
-      const enabled = hooks.filter(h => h.enabled);
+      const enabled = hooks.filter(h => h.enabled && canExecuteLoadedHook(h));
       totalHooks += hooks.length;
       enabledHooks += enabled.length;
 

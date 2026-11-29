@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Docs Generator Configuration — per-project settings
  *
@@ -54,10 +55,10 @@ export function loadDocsConfig(cwd: string): DocsConfig {
   // Auto-detect repo URL and commit
   try {
     const { execFileSync } = require('child_process');
-    defaults.repoUrl = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd, encoding: 'utf-8', timeout: 3000 }).trim()
+    defaults.repoUrl = execFileSync('git', withGitSafety(['remote', 'get-url', 'origin'], cwd), { cwd, encoding: 'utf-8', timeout: 3000 }).trim()
       .replace(/\.git$/, '')
       .replace(/^git@([^:]+):(.+)$/, 'https://$1/$2');
-    defaults.commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd, encoding: 'utf-8', timeout: 3000 }).trim();
+    defaults.commit = execFileSync('git', withGitSafety(['rev-parse', '--short', 'HEAD'], cwd), { cwd, encoding: 'utf-8', timeout: 3000 }).trim();
   } catch { /* git not available */ }
 
   // Load project override

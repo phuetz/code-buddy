@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { CircleHelp, GitBranch } from 'lucide-react';
 import type {
   OsCapsuleCreateInput,
@@ -57,6 +58,7 @@ export function IntentProofPanel({
   onCapsuleActivate,
   onCapsuleRevoke,
 }: IntentProofPanelProps) {
+  const { t } = useTranslation();
   const [activeTab, setActiveTab] = useState<AgentOsTab>('mission');
   const [focusedBranchId, setFocusedBranchId] = useState<string | null>(null);
   const [selectedProofId, setSelectedProofId] = useState<string | null>(null);
@@ -74,16 +76,14 @@ export function IntentProofPanel({
     ?? null;
 
   return (
-    <section className="space-y-4" data-testid="intent-proof-panel" aria-label="Agent OS · Mission vérifiable">
-      <nav className="flex border-b border-border" role="tablist" aria-label="Espaces de Mission Control" data-testid="agent-os-tabs">
-        {([
-          ['mission', 'Mission', 'Contrat & preuves', 'Transforme un objectif en contrat vérifiable. Consulte les critères, les branches Forge et les preuves qui justifient chaque décision.'],
-          ['exchange', 'Exchange', 'Marché des capacités', 'Compare les offres des modèles locaux, du cloud et de tes pairs sur le même contrat. Une offre ne peut être attribuée que si elle respecte la Constitution.'],
-          ['shadow', 'Shadow', 'Répétition sans risque', 'Mesure une offre avant de lui confier la mission. Compare la prédiction à l’observation et vérifie que le rollback est réellement possible.'],
-          ['constitution', 'Constitution', 'Garde-fous d’autonomie', 'Définis les limites de confidentialité, coût, latence, risque et approbation. Cette enveloppe restreint l’agent ; elle ne remplace jamais les permissions de sécurité.'],
-          ['capsules', 'Capsules', 'Réussites portables', 'Compile un outcome prouvé avec ses hashes, sa Constitution et ses répétitions multi-runtime pour en faire une capacité réutilisable.'],
-        ] as const).map(([id, label, title, description]) => (
-          <GuidedTooltip key={id} title={title} description={description} kicker="Mission Control" side="bottom">
+    <section className="space-y-4" data-testid="intent-proof-panel" aria-label={t('missionControl.panelLabel')}>
+      <nav className="flex border-b border-border" role="tablist" aria-label={t('missionControl.tabsLabel')} data-testid="agent-os-tabs">
+        {(['mission', 'exchange', 'shadow', 'constitution', 'capsules'] as const).map((id) => {
+          const label = t(`missionControl.tabs.${id}.label`);
+          const title = t(`missionControl.tabs.${id}.title`);
+          const description = t(`missionControl.tabs.${id}.description`);
+          return (
+          <GuidedTooltip key={id} title={title} description={description} kicker={t('missionControl.title')} side="bottom">
             <button
               type="button"
               role="tab"
@@ -95,7 +95,8 @@ export function IntentProofPanel({
               <span className="inline-flex items-center gap-1.5">{label}<CircleHelp className="h-3.5 w-3.5 opacity-60" /></span>
             </button>
           </GuidedTooltip>
-        ))}
+          );
+        })}
       </nav>
       {loading && !state ? (
         <div className="grid gap-3 rounded-xl border border-border p-4 md:grid-cols-3" data-testid="intent-proof-loading">
@@ -104,9 +105,9 @@ export function IntentProofPanel({
       ) : !payload || !state || !graph ? (
         <div className="flex flex-col items-center rounded-xl border border-dashed border-border px-6 py-12 text-center" data-testid="intent-proof-empty">
           <GitBranch className="mb-3 h-8 w-8 text-muted-foreground/60" />
-          <p className="font-medium text-foreground">Aucune intention durable pour cette session</p>
+          <p className="font-medium text-foreground">{t('missionControl.empty.title')}</p>
           <p className="mt-1 max-w-lg text-sm text-muted-foreground">
-            Lance <code className="rounded bg-muted px-1 py-0.5 text-xs">/loop &lt;objectif&gt;</code> pour créer une mission dont l’achèvement exige des preuves.
+            {t('missionControl.empty.hintBefore')} <code className="rounded bg-muted px-1 py-0.5 text-xs">/loop &lt;{t('missionControl.empty.goal')}&gt;</code> {t('missionControl.empty.hintAfter')}
           </p>
         </div>
       ) : (

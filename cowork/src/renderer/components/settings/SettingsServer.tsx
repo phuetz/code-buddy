@@ -84,8 +84,8 @@ export function SettingsServer() {
     setSettings((prev) => ({ ...prev, jwtSecret: hex }));
   };
 
-  const handleSave = async () => {
-    if (!window.electronAPI?.config) return;
+  const handleSave = async (): Promise<boolean> => {
+    if (!window.electronAPI?.config) return false;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -100,12 +100,14 @@ export function SettingsServer() {
       });
       if (!result.success) {
         setError('Save failed');
-        return;
+        return false;
       }
       setNotice(t('settingsServer.saved', 'Server settings saved'));
       setTimeout(() => setNotice(null), 2500);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -116,7 +118,7 @@ export function SettingsServer() {
     setRestarting(true);
     setError(null);
     try {
-      await handleSave();
+      if (!(await handleSave())) return;
       // Stop then start so the server picks up the new persisted config.
       await window.electronAPI.server.stop();
       await window.electronAPI.server.start({});

@@ -22,7 +22,6 @@ La demande native de débogage déclenche un refus du modèle pour tentative d�
 
 Attendu : Lancement de la session d'analyse et d'investigation de bug
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/debug-issue/terminal.txt)
 
 ## Invocation prévue
 

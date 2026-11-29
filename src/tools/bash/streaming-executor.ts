@@ -1,3 +1,6 @@
+import { trackedSecretShellRefusal } from '../../security/tracked-secret-shell.js';
+import { checkpointDestructiveTargets } from './destructive-checkpoints.js';
+import { captureShellOutput, ShellOutputCapture, SHELL_INLINE_BYTES } from './output-capture.js';
 /**
  * Streaming execution for BashTool.
  *
@@ -18,13 +21,16 @@ import { buildBashEnvPrelude, CONTROLLED_SUBPROCESS_ENV } from './env-overrides.
 import { getShellConfiguration, shellWorkingDirectoryCommand } from '../../utils/shell-configuration.js';
 import { rewriteCommandWithRtk } from './rtk-rewrite.js';
 import {
+  confirmSensitiveSandbox,
   evaluateShellExecution,
   executableIdentitiesStillMatch,
   executeInWorkspaceSandbox,
   isSandboxBoundaryFailure,
 } from './execution-policy.js';
 import { confineSpawn } from '../../security/native-sandbox.js';
-import { refusedUnconfinedEscalationResult } from './unconfined-escalation.js';
+import { describeSandboxAttempt, formatBoundaryTrailer, refusedUnconfinedEscalationResult, type SandboxAttemptSummary } from './unconfined-escalation.js';
+import { formatFailedProcessOutput } from './failure-diagnostic.js';
+import { confirmImportedSkillScripts } from './imported-skill-guard.js';
 
 export interface StreamingExecutorDeps {
   getCurrentDirectory: () => string;
@@ -49,6 +55,9 @@ export async function* executeStreaming(
   if (signal?.aborted) {
     return { success: false, error: 'Command aborted by user' };
   }
+  const cwd = deps.getCurrentDirectory();
+  const refusal = await trackedSecretShellRefusal(cwd);
+  if (refusal) return { success: false, error: refusal };
   // Validate command (static checks)
   const validation = validateCommand(command);
   if (!validation.valid) {
@@ -66,7 +75,6 @@ export async function* executeStreaming(
     return { success: false, error: `Command blocked: ${commandSafetyValidation.error}` };
   }
 
-  const cwd = deps.getCurrentDirectory();
   const rewrite = await rewriteCommandWithRtk(command);
   let executionCommand = command;
   if (rewrite.rewritten) {
@@ -92,35 +100,64 @@ export async function* executeStreaming(
     return { success: false, error: `Command blocked by execution policy: ${policy.reason}` };
   }
 
+  // Scripts shipped by an imported skill are inert and never auto-approved.
+  const importedScripts = await confirmImportedSkillScripts(executionCommand, cwd);
+  if (importedScripts && !importedScripts.confirmed) {
+    return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+  }
+
+  const pinChanged = (): ToolResult | null => {
+    const changed = importedScripts?.verifyUnchanged() ?? null;
+    return changed ? { success: false, error: changed } : null;
+  };
+
   let requiresDirectApproval = policy.action === 'ask';
   let escalationReason = policy.reason;
+  let sandboxUnavailable = false;
+  let sandboxAttempt: SandboxAttemptSummary | undefined;
 
   if (policy.action === 'sandbox') {
+    const sandboxRefusal = await trackedSecretShellRefusal(cwd);
+    if (sandboxRefusal) return { success: false, error: sandboxRefusal };
+    if (policy.sensitiveCommand) {
+      const sensitive = await confirmSensitiveSandbox(executionCommand, cwd, policy.approvalKey);
+      if (!sensitive.confirmed) {
+        return {
+          success: false,
+          error: sensitive.feedback || 'Cancelled by user',
+        };
+      }
+    }
+    const changedBeforeSandbox = pinChanged();
+    if (changedBeforeSandbox) return changedBeforeSandbox;
+    checkpointDestructiveTargets(executionCommand, cwd);
     const sandboxed = await executeInWorkspaceSandbox(executionCommand, cwd, timeout, signal);
     if (signal?.aborted) {
       return { success: false, error: 'Command aborted by user' };
     }
     if (sandboxed.available && sandboxed.result) {
       const { stdout, stderr, exitCode, backend, timedOut } = sandboxed.result;
+      const captured = captureShellOutput(cwd, stdout, stderr, deps.maxOutputBytes ?? SHELL_INLINE_BYTES);
       if (timedOut) {
-        if (stdout) yield stdout;
-        return { success: false, error: `Command timed out after ${timeout}ms\n[sandbox:${backend}]` };
+        if (captured) yield captured;
+        return { success: false, error: `Command timed out after ${timeout}ms\n[sandbox:${backend}]`, output: captured };
       }
       if (exitCode === 0 || !isSandboxBoundaryFailure(sandboxed.result)) {
-        if (stdout) yield stdout;
-        if (stderr) yield stderr;
+        if (captured) yield captured;
         return exitCode === 0
-          ? { success: true, output: (stdout || stderr || 'Command executed successfully (no output)').trim() }
+          ? { success: true, output: (captured || 'Command executed successfully (no output)').trim() }
           : {
               success: false,
-              error: `${(stderr || stdout || `Command exited with code ${exitCode}`).trim()}\n[sandbox:${backend}; exit code ${exitCode}]`,
+              error: formatFailedProcessOutput(stdout, stderr, exitCode, `sandbox:${backend}`, process.env, captured, executionCommand, cwd),
             };
       }
       requiresDirectApproval = true;
       escalationReason = `Sandbox boundary denied the command: ${stderr || stdout}`;
+      sandboxAttempt = sandboxed.result;
     } else {
       requiresDirectApproval = true;
       escalationReason = sandboxed.reason || 'Workspace sandbox unavailable';
+      sandboxUnavailable = sandboxed.unavailableBackend === true;
     }
   }
 
@@ -134,7 +171,7 @@ export async function* executeStreaming(
       escalationReason,
       deps.refuseUnconfinedEscalation === true,
     );
-    if (refused) return refused;
+    if (refused) return { ...refused, error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, cwd) + refused.error };
 
     const confirmationResult = await confirmationService.requestConfirmation(
       {
@@ -146,24 +183,30 @@ export async function* executeStreaming(
             ? `Command: ${executionCommand}\n`
             : `Original command: ${command}\nTransformed command: ${executionCommand}\n`) +
           `Working directory: ${cwd}\n` +
-          `Boundary: ${escalationReason}`,
+          formatBoundaryTrailer(escalationReason),
         approvalKey: policy.approvalKey,
         riskLevel: 'high',
-        detail: { cwd },
+        forcePrompt: true,
+        detail: { cwd, sandboxEscalation: sandboxUnavailable ? 'unavailable' : 'other' },
       },
       'bash'
     );
     if (!confirmationResult.confirmed) {
-      return { success: false, error: confirmationResult.feedback || 'Cancelled by user' };
+      return { success: false, error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, cwd) + (confirmationResult.feedback || 'Cancelled by user') };
     }
   }
 
+  const hostRefusal = await trackedSecretShellRefusal(cwd);
+  if (hostRefusal) return { success: false, error: hostRefusal };
   if (!executableIdentitiesStillMatch(policy, cwd)) {
     return {
       success: false,
       error: 'Executable identity changed after policy evaluation; retry the command for a fresh decision.',
     };
   }
+
+  const changedBeforeSpawn = pinChanged();
+  if (changedBeforeSpawn) return changedBeforeSpawn;
 
   // Spawn the process
   const isWindows = process.platform === 'win32';
@@ -186,6 +229,8 @@ export async function* executeStreaming(
   if (!confined.ok) {
     return { success: false, error: confined.error };
   }
+  // Do not replace the pre-state captured before a sandbox attempt.
+  if (policy.action !== 'sandbox') checkpointDestructiveTargets(executionCommand, cwd);
   const proc = spawn(confined.file, confined.args, {
     shell: false,
     cwd,
@@ -199,6 +244,9 @@ export async function* executeStreaming(
   const stdout = new BoundedOutput(deps.maxOutputBytes);
   const stderr = new BoundedOutput(deps.maxOutputBytes);
   const pending = new BoundedOutput(deps.maxOutputBytes);
+  // The caller supplies the bounded LM Resizer input budget when enabled.
+  // Cutting to the inline preview here would erase diagnostics before compression.
+  const capture = new ShellOutputCapture(cwd, deps.maxOutputBytes ?? SHELL_INLINE_BYTES);
   const outDecoder = new StringDecoder('utf8');
   const errDecoder = new StringDecoder('utf8');
   let done = false;
@@ -237,6 +285,7 @@ export async function* executeStreaming(
     notify();
   };
   const onData = (data: Buffer, target: BoundedOutput, decoder: StringDecoder): void => {
+    capture.append(data);
     const text = decoder.write(data);
     target.append(text);
     pending.append(text);
@@ -257,6 +306,7 @@ export async function* executeStreaming(
       else if (!done) await new Promise<void>(resolve => { wake = resolve; });
     }
   } finally {
+    capture.close();
     clearTimeout(timer);
     clearTimeout(killTimer);
     signal?.removeEventListener('abort', onAbort);
@@ -268,10 +318,15 @@ export async function* executeStreaming(
     runningProcesses.delete(proc);
   }
 
-  const output = stdout.text();
+  const output = capture.truncated ? capture.text() : stdout.text();
   if (failure) return { success: false, error: failure, output };
   if (proc.exitCode !== 0) {
-    return { success: false, error: stderr.text() || `Exit code ${proc.exitCode}`, output };
+    return {
+      success: false,
+      error: formatFailedProcessOutput(stdout.text(), stderr.text(), proc.exitCode ?? 1, 'shell', process.env, capture.text(), executionCommand, cwd),
+      output,
+    };
   }
-  return { success: true, output };
+  // Same contract as the buffered and sandbox paths: stderr joined with "STDERR: ".
+  return { success: true, output: capture.truncated ? output : captureShellOutput(cwd, stdout.text(), stderr.text(), deps.maxOutputBytes) };
 }

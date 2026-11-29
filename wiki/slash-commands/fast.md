@@ -24,7 +24,6 @@ consultation du statut et des modèles disponibles du mode fast.
 
 Attendu : Affichage de l'etat actuel du mode fast
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/fast/terminal.txt)
 
 ## Invocation prévue
 

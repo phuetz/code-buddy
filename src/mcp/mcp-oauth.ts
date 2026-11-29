@@ -10,6 +10,7 @@ import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
 import { URL } from 'url';
+import { homedir } from 'node:os';
 import { logger } from '../utils/logger.js';
 import { readTextAtomicSync, writeFileAtomicSync } from '../utils/atomic-write.js';
 import { SDK_MANAGED_TOKEN_URL } from './mcp-oauth-constants.js';
@@ -103,13 +104,37 @@ export function generateCodeChallenge(verifier: string): string {
 const ALGORITHM = 'aes-256-gcm';
 const SALT_LENGTH = 32;
 
-function getEncryptionKey(): string {
-  // Prefer CODEBUDDY_VAULT_KEY or CODEBUDDY_MCP_KEY. The USER+platform fallback
-  // is derivable by anyone on the same account: AES-GCM still runs, but that is
-  // not a strong vault. Set an explicit key for real confidentiality.
-  return process.env.CODEBUDDY_VAULT_KEY
-    || process.env.CODEBUDDY_MCP_KEY
-    || `mcp-oauth-${process.env.USER || process.env.USERNAME || 'default'}-${process.platform}`;
+function legacyEncryptionKey(): string {
+  return `mcp-oauth-${process.env.USER || process.env.USERNAME || 'default'}-${process.platform}`;
+}
+
+function getEncryptionKey(): { key: string; created: boolean } {
+  const explicit = process.env.CODEBUDDY_VAULT_KEY || process.env.CODEBUDDY_MCP_KEY;
+  if (explicit) return { key: explicit, created: false };
+  const dir = process.env.CODEBUDDY_HOME || path.join(homedir(), '.codebuddy');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const keyPath = path.join(dir, 'mcp-oauth.key');
+  let created = false;
+  if (!fs.existsSync(keyPath)) {
+    // Publish a complete key without replacing a concurrent creator's key.
+    const temporary = path.join(dir, `.mcp-oauth-key-${crypto.randomUUID()}`);
+    try {
+      fs.writeFileSync(temporary, crypto.randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
+      try {
+        fs.linkSync(temporary, keyPath);
+        created = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    } finally {
+      if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+    }
+  }
+  const key = fs.readFileSync(keyPath, 'utf8');
+  if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid MCP OAuth encryption key');
+  fs.chmodSync(keyPath, 0o600);
+  return { key, created };
 }
 
 function deriveKey(passphrase: string, salt: Buffer): Buffer {
@@ -117,7 +142,7 @@ function deriveKey(passphrase: string, salt: Buffer): Buffer {
 }
 
 function encryptData(text: string): string {
-  const passphrase = getEncryptionKey();
+  const { key: passphrase } = getEncryptionKey();
   const salt = crypto.randomBytes(SALT_LENGTH);
   const key = deriveKey(passphrase, salt);
   const iv = crypto.randomBytes(16);
@@ -128,8 +153,7 @@ function encryptData(text: string): string {
   return `${salt.toString('hex')}:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted}`;
 }
 
-function decryptData(data: string): string {
-  const passphrase = getEncryptionKey();
+function decryptData(data: string, passphrase: string): string {
   const [saltHex, ivHex, tagHex, encrypted] = data.split(':');
   if (
     saltHex === undefined ||
@@ -160,22 +184,41 @@ function getTokenFilePath(): string {
 
 function loadTokenStore(): StoredTokens {
   const filePath = getTokenFilePath();
+  const raw = readTextAtomicSync(filePath, '');
+  if (!raw) return {};
+  const { key, created } = getEncryptionKey();
+  let store: StoredTokens;
+  let migrated = false;
   try {
-    const raw = readTextAtomicSync(filePath, '');
-    if (!raw) return {};
-    const decrypted = decryptData(raw);
-    return JSON.parse(decrypted);
+    store = JSON.parse(decryptData(raw, key));
   } catch {
-    return {};
+    // Only the successful key creator may migrate a historical vault. An
+    // existing key (including a concurrent creator's) closes the public fallback.
+    // Explicit operator keys never enable migration either.
+    if (!created) {
+      logger.warn('Unable to decrypt MCP OAuth token store; ignoring it.');
+      return {};
+    }
+    try {
+      store = JSON.parse(decryptData(raw, legacyEncryptionKey()));
+      migrated = true;
+    } catch {
+      logger.warn('Unable to decrypt MCP OAuth token store; ignoring it.');
+      return {};
+    }
   }
+  // Do not swallow a failed rewrite: otherwise a later save could lose tokens.
+  if (migrated) saveTokenStore(store);
+  return store;
 }
 
 function saveTokenStore(store: StoredTokens): void {
   const filePath = getTokenFilePath();
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  fs.chmodSync(dir, 0o700);
   const encrypted = encryptData(JSON.stringify(store));
   writeFileAtomicSync(filePath, encrypted, { mode: 0o600 });
 }

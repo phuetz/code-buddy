@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { sortDiff, summarizeDiff, type DiffFileEntry } from './checkpoint-diff-model.js';
 
@@ -9,10 +10,10 @@ export interface CheckpointDiffViewProps {
   onClose: () => void;
 }
 
-const STATUS_META: Record<DiffFileEntry['status'], { icon: string; label: string; className: string }> = {
-  added: { icon: '+', label: 'Added', className: 'text-success' },
-  modified: { icon: '~', label: 'Modified', className: 'text-warning' },
-  deleted: { icon: '−', label: 'Deleted', className: 'text-destructive' },
+const STATUS_META: Record<DiffFileEntry['status'], { icon: string; className: string }> = {
+  added: { icon: '+', className: 'text-success' },
+  modified: { icon: '~', className: 'text-warning' },
+  deleted: { icon: '−', className: 'text-destructive' },
 };
 
 function formatCount(value: number | undefined, sign: '+' | '-'): string | null {
@@ -21,6 +22,12 @@ function formatCount(value: number | undefined, sign: '+' | '-'): string | null 
 }
 
 export function CheckpointDiffView({ entries, onClose }: CheckpointDiffViewProps) {
+  const { t } = useTranslation();
+  const statusLabel: Record<DiffFileEntry['status'], string> = {
+    added: t('studio.checkpointDiff.added', 'Added'),
+    modified: t('studio.checkpointDiff.modified', 'Modified'),
+    deleted: t('studio.checkpointDiff.deleted', 'Deleted'),
+  };
   const sortedEntries = useMemo(() => sortDiff(entries), [entries]);
   const summary = useMemo(() => summarizeDiff(entries), [entries]);
 
@@ -28,7 +35,7 @@ export function CheckpointDiffView({ entries, onClose }: CheckpointDiffViewProps
     <section className="rounded-xl border border-border bg-surface p-4" data-testid="checkpoint-diff">
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
         <div>
-          <h3 className="text-sm font-semibold text-foreground">Checkpoint diff</h3>
+          <h3 className="text-sm font-semibold text-foreground">{t('studio.checkpointDiff.title', 'Checkpoint diff')}</h3>
           <p className="mt-1 text-xs text-muted-foreground">
             <span className="text-success">+{summary.added}</span>{' '}
             <span className="text-warning">~{summary.modified}</span>{' '}
@@ -46,14 +53,14 @@ export function CheckpointDiffView({ entries, onClose }: CheckpointDiffViewProps
           onClick={onClose}
           className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
         >
-          Close
+          {t('studio.close', 'Close')}
         </button>
       </header>
 
       {sortedEntries.length === 0 ? (
         <div className="py-8 text-center">
-          <p className="text-sm font-medium text-foreground">No changes</p>
-          <p className="mt-1 text-xs text-muted-foreground">This checkpoint contains no files to compare.</p>
+          <p className="text-sm font-medium text-foreground">{t('studio.checkpointDiff.emptyTitle', 'No changes')}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{t('studio.checkpointDiff.emptyHint', 'This checkpoint contains no files to compare.')}</p>
         </div>
       ) : (
         <ul className="mt-3 divide-y divide-border">
@@ -69,7 +76,7 @@ export function CheckpointDiffView({ entries, onClose }: CheckpointDiffViewProps
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-foreground">{entry.path}</p>
-                  <p className="text-[11px] text-muted-foreground">{meta.label}</p>
+                  <p className="text-[11px] text-muted-foreground">{statusLabel[entry.status]}</p>
                 </div>
                 {(additions || deletions) && (
                   <div className="shrink-0 text-xs tabular-nums">

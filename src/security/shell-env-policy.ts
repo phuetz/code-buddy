@@ -111,7 +111,7 @@ function globMatch(pattern: string, str: string): boolean {
 /** True when a URL-ish value embeds `user:password@` or `user@`. */
 export function hasUrlCredentials(value: string | undefined): boolean {
   if (!value) return false;
-  return /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i.test(value.trim());
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/@\s]+@/i.test(value.trim());
 }
 
 function matchesAny(patterns: string[], key: string): boolean {

@@ -18,6 +18,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import { disarmImplementationTestLock } from '../security/implementation-test-lock.js';
 import type { GoalPlan } from './goal-decomposer.js';
 import {
   formatGoalPlan,
@@ -383,6 +384,7 @@ export function applyJudgeOutcome(
 
   if (outcome.verdict === 'done') {
     state.status = 'done';
+    disarmImplementationTestLock();
     return {
       status: 'done',
       shouldContinue: false,

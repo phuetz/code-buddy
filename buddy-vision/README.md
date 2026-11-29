@@ -160,19 +160,19 @@ Enrôler une personne depuis un dossier contenant plusieurs vues nettes de son
 visage :
 
 ```bash
-.venv/bin/python enroll.py --name Patrice --images ./photos-enrollement
+.venv/bin/python enroll.py --name Auteur --images ./photos-enrollement
 ```
 
 Ou capturer localement 20 images depuis une caméra :
 
 ```bash
-.venv/bin/python enroll.py --name Patrice --camera 0 --frames 20
+.venv/bin/python enroll.py --name Auteur --camera 0 --frames 20
 ```
 
 Le CLI accepte uniquement les images où InsightFace trouve exactement un
 visage, affiche le nombre d’images acceptées/rejetées, puis fusionne les nouveaux
 vecteurs dans `~/.codebuddy/vision-identities/embeddings.json`, au format
-`{"Patrice": [[...512 valeurs...], [...]]}`. Plusieurs embeddings par personne
+`{"Auteur": [[...512 valeurs...], [...]]}`. Plusieurs embeddings par personne
 sont conservés pour couvrir angles et éclairages différents.
 
 Pour lancer la reconnaissance :

@@ -14,7 +14,7 @@ const mockPathResolver = {
   },
 };
 
-type PrivateToolExecutor = ToolExecutor & {
+type PrivateToolExecutor = {
   validateCommandSandbox: (sessionId: string, cmd: string, cwd: string) => void;
   formatSize: (bytes: number) => string;
 };
@@ -173,7 +173,7 @@ describe('ToolExecutor.execute — unknown tool', () => {
     const result = await executor.execute(
       'nonexistent_tool',
       {},
-      { sessionId: 's1', cwd: '/tmp/workspace' }
+      { sessionId: 's1', cwd: '/tmp/workspace', mountedPaths: [], allowedTools: [] }
     );
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/Unknown tool/i);

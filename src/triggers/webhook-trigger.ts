@@ -335,6 +335,13 @@ export class WebhookTriggerManager extends EventEmitter {
 // Webhook Signature Verification
 // ============================================================================
 
+function constantTimeSecretEqual(supplied: string | undefined, expected: string): boolean {
+  if (supplied === undefined) return false;
+  // Hash to fixed-size buffers so even length differences use timingSafeEqual.
+  const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
+  return crypto.timingSafeEqual(digest(supplied), digest(expected));
+}
+
 /**
  * Verify webhook signature based on source type.
  */
@@ -362,7 +369,7 @@ export function verifyWebhookSignature(
 
     case 'gitlab': {
       const token = headers['x-gitlab-token'] || headers['X-Gitlab-Token'];
-      return token === secret;
+      return constantTimeSecretEqual(token, secret);
     }
 
     case 'slack': {
@@ -420,10 +427,12 @@ export function verifyWebhookSignature(
       // Generic: check Authorization header or custom X-Webhook-Secret
       const authHeader = headers['authorization'] || headers['Authorization'];
       if (authHeader) {
-        return authHeader === `Bearer ${secret}` || authHeader === secret;
+        const bearerMatches = constantTimeSecretEqual(authHeader, `Bearer ${secret}`);
+        const rawMatches = constantTimeSecretEqual(authHeader, secret);
+        return bearerMatches || rawMatches;
       }
       const webhookSecret = headers['x-webhook-secret'] || headers['X-Webhook-Secret'];
-      return webhookSecret === secret;
+      return constantTimeSecretEqual(webhookSecret, secret);
     }
 
     default:

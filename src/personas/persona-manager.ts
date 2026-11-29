@@ -533,6 +533,13 @@ export class PersonaManager extends EventEmitter {
     };
     this.dataDir = this.config.customPersonasDir;
     this.initPromise = this.initialize();
+    // Some synchronous consumers never call ready(). Observe failures here so
+    // they cannot become unhandled rejections; ready() still rejects normally.
+    void this.initPromise.catch((error: unknown) => {
+      const code = typeof error === 'object' && error !== null && 'code' in error
+        && typeof error.code === 'string' ? error.code : 'UNKNOWN';
+      logger.warn('Persona initialization failed', { code });
+    });
   }
 
   ready(): Promise<void> {

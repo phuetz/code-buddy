@@ -3,6 +3,7 @@ import path from 'node:path';
 import { importFigma } from '../figma/import-figma.js';
 import { FigmaImportError } from '../figma/types.js';
 import type { ToolResult } from '../types/index.js';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 export interface FigmaImportToolArgs {
   jsonPath?: string;
@@ -22,6 +23,11 @@ export class FigmaImportTool {
     try {
       const args = parseArgs(input);
       const cwd = process.cwd();
+      const validateDestination = (destination: string): void => {
+        const checked = validateWorkspacePath(destination, this.name, 'write');
+        if (!checked.valid) throw new Error(`Figma output refused: ${checked.error ?? 'invalid output path'}`);
+      };
+      if (args.outDir && !args.dryRun) validateDestination(path.resolve(cwd, args.outDir));
       const result = await importFigma({
         jsonPath: args.jsonPath,
         fileKey: args.fileKey,
@@ -30,7 +36,7 @@ export class FigmaImportTool {
         designSystemId: args.designSystemId,
         dryRun: args.dryRun === true || !args.outDir,
         cwd,
-      });
+      }, { validateDestination });
 
       const written = result.written.length > 0
         ? result.written.map((file) => path.posix.join(result.outDir ? path.relative(cwd, result.outDir) : '', file).replace(/\\/g, '/'))

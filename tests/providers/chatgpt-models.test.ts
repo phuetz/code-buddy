@@ -1,7 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn(() => ({ status: 1, stdout: '' })) }));
 
 import {
   CHATGPT_OAUTH_DEFAULT_MODEL,
+  resolveCodexClientVersion,
   ChatGptModelCatalogClient,
   getChatGptOAuthFallbackModels,
   isChatGptModelCompatibilityError,
@@ -12,7 +15,14 @@ import {
   resolveChatGptReasoningEffort,
   selectChatGptOAuthModel,
 } from '../../src/providers/chatgpt-models.js';
+import { spawnSync } from 'node:child_process';
+import { SettingsHierarchy } from '../../src/config/settings-hierarchy.js';
+import { getConfigManager } from '../../src/config/toml-config.js';
+import { setConfigValue } from '../../src/config/config-mutator.js';
 import type { ChatGptAuth } from '../../src/providers/codex-oauth.js';
+
+beforeEach(() => { vi.stubEnv('CODEBUDDY_CHATGPT_LOW_OFFLINE_DEFAULTS', '0'); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 const rawCatalog = {
   models: [
@@ -101,6 +111,21 @@ describe('ChatGPT OAuth model policy', () => {
     expect(isChatGptSubscriptionModel('gpt-60')).toBe(false);
   });
 
+  it.each([
+    'gpt-5.6-local:latest',
+    'o3-mini:latest',
+    'openrouter/gpt-5.3-codex',
+    'chatgpt/gpt-5.6-luna',
+    'gpt-6-sol/local',
+  ])('rejects local tags and gateway prefixes (%s) for the subscription', (model) => {
+    expect(isChatGptSubscriptionModel(model)).toBe(false);
+  });
+
+  it.each([' gpt-5.6 ', 'GPT-5.6-LUNA', 'o3-mini', 'codex-mini-latest'])(
+    'preserves canonical subscription names and the public alias (%s)',
+    (model) => expect(isChatGptSubscriptionModel(model)).toBe(true),
+  );
+
   it('gives GPT-6 the catalogue defaults when the catalogue is unavailable', () => {
     for (const model of ['gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna']) {
       expect(resolveChatGptReasoningEffort(undefined, model, null)).toBe('medium');
@@ -110,6 +135,38 @@ describe('ChatGPT OAuth model policy', () => {
     expect(resolveChatGptReasoningEffort('ultra', 'gpt-6-astra', null)).toBe('ultra');
     expect(resolveChatGptReasoningEffort('ultra', 'gpt-6-luna', null)).toBe('max');
   });
+
+  it.each(['gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-astra'])('%s retains all offline capabilities', (model) => {
+    expect(isChatGptSubscriptionModel(model)).toBe(true);
+    expect(selectChatGptOAuthModel(model, null)).toBe(model);
+    expect(resolveChatGptReasoningEffort(undefined, model, null)).toBe('medium');
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+      expect(resolveChatGptReasoningEffort(effort, model, null)).toBe(effort);
+    }
+    expect(resolveChatGptReasoningEffort('minimal', model, null)).toBe('low');
+    expect(modelUsesResponsesLite(model, null)).toBe(true);
+  });
+
+  it.each(['gpt-6.2-sol', 'gpt-6.2-astra'])(
+    'retient le défaut hors ligne validé pour %s seulement sur activation explicite',
+    (model) => {
+      vi.stubEnv('CODEBUDDY_CHATGPT_LOW_OFFLINE_DEFAULTS', '0');
+      try {
+        expect(resolveChatGptReasoningEffort(undefined, model, null)).toBe('medium');
+        vi.stubEnv('CODEBUDDY_CHATGPT_LOW_OFFLINE_DEFAULTS', '1');
+        expect(resolveChatGptReasoningEffort(undefined, model, null)).toBe('low');
+        expect(resolveChatGptReasoningEffort('high', model, null)).toBe('high');
+        const catalog = parseChatGptModelCatalog({ models: [{
+          slug: model, visibility: 'list', supported_in_api: true,
+          default_reasoning_level: 'high',
+          supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }],
+        }] });
+        expect(resolveChatGptReasoningEffort(undefined, model, catalog)).toBe('high');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it('filters hidden/unsupported entries and sorts list-visible API models by priority', () => {
     const catalog = parseChatGptModelCatalog(rawCatalog, 'W/"etag"', 123);
@@ -155,6 +212,61 @@ describe('ChatGPT OAuth model policy', () => {
   });
 });
 
+describe('Codex client version resolution', () => {
+  it('reads the existing settings hierarchy before trying Codex', () => {
+    const load = vi.spyOn(SettingsHierarchy.prototype, 'loadAllLevels').mockImplementation(() => {});
+    const get = vi.spyOn(SettingsHierarchy.prototype, 'get').mockReturnValue('0.169.0');
+    const detect = vi.fn();
+    expect(resolveCodexClientVersion({ envVersion: '', detect })).toBe('0.169.0');
+    expect(get).toHaveBeenCalledWith('codexClientVersion');
+    expect(detect).not.toHaveBeenCalled();
+    load.mockRestore();
+    get.mockRestore();
+  });
+
+  it('detects Codex once with a bounded spawn and uses it in the catalogue URL', async () => {
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: 'codex-cli 0.170.0\n' } as never);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(rawCatalog), { status: 200 }));
+    const settings = vi.spyOn(SettingsHierarchy.prototype, 'get').mockReturnValue(undefined);
+    const client = new ChatGptModelCatalogClient({ fetchImpl: fetchMock });
+    await client.discover(auth());
+    new ChatGptModelCatalogClient({ fetchImpl: fetchMock });
+    expect(new URL(String(fetchMock.mock.calls[0]![0])).searchParams.get('client_version')).toBe('0.170.0');
+    expect(spawnSync).toHaveBeenCalledTimes(1);
+    expect(spawnSync).toHaveBeenCalledWith('codex', ['--version'], expect.objectContaining({ timeout: 500 }));
+    settings.mockRestore();
+  });
+
+  it('accepts the TOML config command and reads the configured version after JSON settings', async () => {
+    expect((await setConfigValue('codexClientVersion', '0.169.1', { dryRun: true })).success).toBe(true);
+    const config = vi.spyOn(getConfigManager(), 'getConfig').mockReturnValue({ codexClientVersion: '0.169.1' } as never);
+    const settings = vi.spyOn(SettingsHierarchy.prototype, 'get').mockReturnValue(undefined);
+    expect(resolveCodexClientVersion({ envVersion: '', detect: () => '0.170.0' })).toBe('0.169.1');
+    settings.mockReturnValue('0.168.0');
+    expect(resolveCodexClientVersion({ envVersion: '', detect: () => '0.170.0' })).toBe('0.168.0');
+    config.mockRestore();
+    settings.mockRestore();
+  });
+
+  it('floors only automatically detected versions, including numeric component ordering', () => {
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '', detect: () => 'codex-cli 0.155.1' })).toBe('0.164.0');
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '', detect: () => 'codex-cli 0.163.99' })).toBe('0.164.0');
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '', detect: () => 'codex-cli 1.0.0' })).toBe('1.0.0');
+    expect(resolveCodexClientVersion({ envVersion: '0.155.1', settingsVersion: '', detect: () => '0.170.0' })).toBe('0.155.1');
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '0.155.1', detect: () => '0.170.0' })).toBe('0.155.1');
+  });
+
+  it('uses environment, then settings, then a bounded installed version, then fallback', () => {
+    const spawn = vi.fn(() => 'codex-cli 0.170.0');
+    expect(resolveCodexClientVersion({ envVersion: '0.180.0', settingsVersion: '0.175.0', detect: spawn })).toBe('0.180.0');
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '0.175.0', detect: spawn })).toBe('0.175.0');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '', detect: spawn })).toBe('0.170.0');
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '', detect: () => { throw new Error('missing'); } })).toBe('0.164.0');
+    expect(resolveCodexClientVersion({ envVersion: '', settingsVersion: '', detect: () => 'invalid' })).toBe('0.164.0');
+  });
+});
+
 describe('ChatGptModelCatalogClient', () => {
   // The backend filters /models by client_version: on 2026-09-23 the same
   // account saw no GPT-6 model with 0.144.1, and all three with 0.155.1.
@@ -167,7 +279,7 @@ describe('ChatGptModelCatalogClient', () => {
       await new ChatGptModelCatalogClient({ fetchImpl: fetchMock, cacheTtlMs: 0 }).discover(auth());
       const version = new URL(String(fetchMock.mock.calls[0]![0])).searchParams.get('client_version')!;
       const [major, minor] = version.split('.').map(Number);
-      expect(major! > 0 || minor! >= 155).toBe(true);
+      expect(major! > 0 || minor! >= 163).toBe(true);
     },
   );
 

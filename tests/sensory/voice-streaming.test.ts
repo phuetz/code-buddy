@@ -630,8 +630,15 @@ describe('makeVoiceReply — streaming integration', () => {
         yield 'Première phrase. ';
         yield 'Deuxième phrase.';
       },
+      prefixReply: async () => '',
       agentReply: async () => 'agent',
       classify: () => false,
+      semanticReview: async ({ draft }) => ({
+        response: draft,
+        outcome: 'accepted',
+        reason: 'unit_test_acceptance',
+        revisionAttempts: 0,
+      }),
     });
     const onHeard = makeVoiceReply({
       replyFn: hybrid,
@@ -854,6 +861,7 @@ describe('makeVoiceReply — streaming integration', () => {
         yield 'Deuxième affirmation. ';
         yield 'Troisième affirmation.';
       },
+      prefixReply: async () => '',
       agentReply: async () => 'unused',
       semanticReview: async ({ draft }) => {
         reviewStarted();

@@ -3,16 +3,13 @@
  * runtime (Ollama / LM Studio / vLLM), or against any provider on request.
  * Opt-in: `CODEBUDDY_PROMPT_COMPACT=true`. Opt-out: `CODEBUDDY_PROMPT_COMPACT=false`.
  *
- * `HEADLESS_LOCAL_COMPACT_MAX_TOOLS` is the number of tool schemas sent, not a
- * hint the selector may exceed. The selector's anti-starvation slack
- * (`alwaysInclude.length + 5` when `maxTools` > 5, `src/tools/tool-selector.ts`)
- * turned a compact request into 10 schemas: the four names below, plus
- * `restore_context` (forced by the selection strategy — observation contract,
- * kept inside the ceiling), plus five RAG hits. The last two of those hits
- * (`peer_tool_invoke`, `web_test` on « Réponds uniquement : OK ») were the
- * overflow. They are not fleet-surface injections: that path only prepends
- * fleet tools when the registry is non-empty or the question is about the
- * fleet. `capCompactToolList` drops the overflow after selection.
+ * `HEADLESS_LOCAL_COMPACT_MAX_TOOLS` limits schemas actually sent. The
+ * selector's anti-starvation slack (`alwaysInclude.length + 5` when maxTools
+ * > 5) can exceed it; capCompactToolList removes that overflow. File editors
+ * belong to the core: a French coding query otherwise selected diagnostics
+ * instead, leaving the model to write source through shell heredocs. Recovery
+ * stays inside the ceiling too. An armed dev-loop lock uses the last slot for
+ * flag_inconsistent_test without dropping either editor.
  */
 
 import { logger } from '../utils/logger.js';
@@ -24,9 +21,19 @@ export const HEADLESS_LOCAL_COMPACT_ALWAYS_INCLUDE = [
   'bash',
   'search',
   'tool_search',
+  // Coding must not depend on English RAG keywords. Without these, a French
+  // task can expose diagnostics instead of editors and force shell heredocs.
+  'create_file',
+  'str_replace_editor',
 ] as const;
 
-/** Kept inside the ceiling: truncated observations name this recovery tool. */
+/**
+ * Order of the compact core inside the ceiling. Both editors come before the
+ * recovery tool: when a skill or memory request reserves two slots, the last
+ * one cut used to be str_replace_editor (banc Hermes 20/10, v18-12: the right
+ * answer was proposed, then refused because no editor was offered).
+ * restore_context stays in whenever a slot is left.
+ */
 const COMPACT_TOOL_PRIORITY = [
   ...HEADLESS_LOCAL_COMPACT_ALWAYS_INCLUDE,
   'restore_context',
@@ -64,13 +71,21 @@ export function applyHeadlessCompactRequest(
 /**
  * Enforce the compact ceiling on the schemas about to be sent.
  *
- * Names already within the ceiling keep their order. Above it, the compact
- * core and `restore_context` are kept first, then the selection order fills
- * the remaining slots (surface tools included, never past the ceiling).
+ * Names already within the ceiling keep their order. Above it, `required`
+ * comes first (empty unless a caller reserves a slot — an armed dev-loop test
+ * lock reserves `flag_inconsistent_test` and `str_replace_editor`, a pending
+ * artifact repair its tools, a native-memory or scheduler request its tools),
+ * then the compact core and `restore_context`, then the selection order fills
+ * the remaining slots, reserving room for explicit discoveries from this turn.
+ * Discoveries replace ordinary fill tools, rather than adding to a full budget.
+ * Required/core tools are retained: if these plus the discoveries exceed `max`,
+ * the result exceeds `max`. An empty `required` keeps the historical order.
  */
 export function capCompactToolList<T extends { function: { name: string } }>(
   tools: readonly T[],
   max: number = HEADLESS_LOCAL_COMPACT_MAX_TOOLS,
+  required: readonly string[] = [],
+  discovered: readonly string[] = [],
 ): T[] {
   if (!Number.isInteger(max) || max < 1 || tools.length <= max) return [...tools];
   const chosen: T[] = [];
@@ -79,7 +94,7 @@ export function capCompactToolList<T extends { function: { name: string } }>(
   for (const tool of tools) {
     if (!byName.has(tool.function.name)) byName.set(tool.function.name, tool);
   }
-  for (const name of COMPACT_TOOL_PRIORITY) {
+  for (const name of [...required, ...COMPACT_TOOL_PRIORITY]) {
     if (chosen.length >= max) break;
     const tool = byName.get(name);
     if (!tool || used.has(name)) continue;
@@ -87,15 +102,63 @@ export function capCompactToolList<T extends { function: { name: string } }>(
     used.add(name);
   }
   for (const tool of tools) {
-    if (chosen.length >= max) break;
+    if (chosen.length + discovered.filter(name => byName.has(name) && !used.has(name)).length >= max) break;
     if (used.has(tool.function.name)) continue;
     chosen.push(tool);
     used.add(tool.function.name);
+  }
+  // Discoveries come from an explicit tool_search/register_tool result in this
+  // turn. The fill loop reserved their slots; required/core tools already
+  // selected above are retained even when that union exceeds the target.
+  for (const name of discovered) {
+    const tool = byName.get(name);
+    if (!tool || used.has(name)) continue;
+    chosen.push(tool);
+    used.add(name);
   }
   return chosen;
 }
 
 
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+function hostnameOf(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`;
+    const host = new URL(withScheme).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when THIS request URL is a local runtime: a loopback host, or the same
+ * host as a configured Ollama / vLLM / LM Studio endpoint.
+ *
+ * Ambient `OLLAMA_HOST` alone does not make a paid URL (OpenRouter, xAI, …)
+ * local. A LAN runtime is local only when the request host matches it.
+ * `gemini-cli://` and ChatGPT hosts are not local — the subscription path
+ * covers those.
+ */
+export function isLocalRequestUrl(url: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const host = hostnameOf(url);
+  if (!host) return false;
+  if (LOOPBACK_HOSTS.has(host)) return true;
+  for (const raw of [
+    env.OLLAMA_HOST,
+    env.VLLM_BASE_URL,
+    env.LMSTUDIO_BASE_URL,
+    env.LM_STUDIO_BASE_URL,
+    env.CODEBUDDY_LMSTUDIO_BASE_URL,
+  ]) {
+    if (hostnameOf(raw) === host) return true;
+  }
+  return false;
+}
 
 export function isLocalLlmProvider(env: NodeJS.ProcessEnv = process.env): boolean {
   const provider = env.CODEBUDDY_PROVIDER?.trim().toLowerCase();

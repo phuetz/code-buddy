@@ -12,6 +12,8 @@ import { logger } from "../../utils/logger.js";
 
 import type { IntroConfig, IntroSource, IntroResult } from "./types.js";
 import { DEFAULT_MOLTBOT_CONFIG } from "./config.js";
+import { homedir } from 'os';
+import { instructionFileRefusal, projectInstructionFileAllowed } from '../../context/instruction-file-guard.js';
 
 /**
  * Manages intro/readme injection at session start
@@ -95,6 +97,14 @@ export class IntroHookManager extends EventEmitter {
         if (!fs.existsSync(filePath)) {
           return null;
         }
+
+        // The built-in operator intro is already loaded for every project. An
+        // arbitrary source named "global-intro" does not inherit that privilege.
+        const isOperatorIntro = path.resolve(filePath) === path.join(homedir(), '.codebuddy', 'intro_hook.txt');
+        const allowed = isOperatorIntro
+          ? instructionFileRefusal(filePath, this.workingDirectory, true) === null
+          : projectInstructionFileAllowed(filePath, this.workingDirectory);
+        if (!allowed) return null;
 
         return fs.readFileSync(filePath, "utf-8");
       }

@@ -106,6 +106,7 @@ export const COMPANION_FORBIDDEN_PATTERNS: readonly (string | RegExp)[] = Object
   'codebase_replace',
   'scaffold_app',
   'tool_search',
+  'terminate',
   'extension_forge',
   'scan_vulnerabilities',
   'env_doctor',

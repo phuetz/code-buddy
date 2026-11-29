@@ -12,7 +12,8 @@
 
 import { ToolResult } from '../types/index.js';
 import { execFile } from 'child_process';
-import { mkdir, writeFile } from 'fs/promises';
+import { mkdir, writeFile, readFile } from 'fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'path';
 import { promisify } from 'util';
 import {
@@ -28,7 +29,10 @@ import {
 import { getActiveRunStore } from '../observability/run-store.js';
 import { getPermissionModeManager } from '../security/permission-modes.js';
 import { logger } from '../utils/logger.js';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { resolveUserName } from '../companion/user-name.js';
+import { ObservedDesktop, isObservedDesktopOperation, type ObservedDesktopAction, type DesktopExpectation } from '../desktop-automation/observed-desktop.js';
+import { readWindowEvidence, sameWindow } from '../desktop-automation/window-evidence.js';
 import {
   getDesktopAutomation,
   getPermissionManager,
@@ -43,6 +47,19 @@ import {
   type WindowInfo,
 } from '../desktop-automation/index.js';
 import { OmniParserRunner } from "../desktop-automation/omniparser-runner.js";
+import {
+  isCoordinateGroundingEnabled,
+  isVisualRegionsEnabled,
+  type GroundingCandidate,
+} from '../desktop-automation/grounding-prompts.js';
+import {
+  isPointInsideCapture,
+  loadRawImage,
+  regionSignature,
+  signatureDistance,
+  REGION_SIGNATURE_MAX_DISTANCE,
+  type RegionBox,
+} from '../desktop-automation/visual-regions.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -54,12 +71,48 @@ export interface VisionGroundingRequest {
   imageBase64: string;
   intent: string;
   roleHint?: string;
-  candidates: { ref: number; role: string; name: string }[];
+  candidates: GroundingCandidate[];
+}
+
+/**
+ * Garde d'une région visuelle au moment d'agir : le point doit être DANS la
+ * capture qui a produit la région, et l'écran ne doit pas avoir changé à cet
+ * endroit depuis (signature de contours). Rend un message d'erreur, ou null.
+ */
+export function checkVisualRegionGuard(
+  element: Pick<UIElement, 'center' | 'bounds' | 'attributes'>,
+  current: { width: number; height: number; signature: number[] } | null,
+): string | null {
+  const attrs = element.attributes ?? {};
+  const capture = { width: Number(attrs.captureWidth), height: Number(attrs.captureHeight) };
+  if (!isPointInsideCapture(element.center, capture)) {
+    return `Visual region center (${element.center.x}, ${element.center.y}) is outside its ${capture.width}x${capture.height} capture; refusing to click.`;
+  }
+  if (!current) return 'Could not re-capture the screen to check the visual region; take a new snapshot.';
+  if (current.width !== capture.width || current.height !== capture.height) {
+    return `Screen size changed since the capture (${capture.width}x${capture.height} -> ${current.width}x${current.height}); take a new snapshot.`;
+  }
+  const before = Array.isArray(attrs.signature) ? (attrs.signature as number[]) : null;
+  if (before && signatureDistance(before, current.signature) > REGION_SIGNATURE_MAX_DISTANCE) {
+    return 'The screen changed at this visual region since the capture; take a new snapshot before clicking.';
+  }
+  return null;
 }
 
 export type VisionGroundingProvider = (req: VisionGroundingRequest) => Promise<number | { x: number; y: number } | null>;
 
 let visionGroundingProvider: VisionGroundingProvider | null = null;
+
+/** Sortie propre du repli d'ancrage (pas une erreur). */
+class SkipGrounding extends Error {}
+
+/**
+ * Intentions qui affirment l'EXISTENCE d'un texte ou d'un élément. Pour elles,
+ * un point rendu par l'ancrage visuel en coordonnées n'est pas une preuve.
+ */
+export function isExistenceAssertionIntent(intent: string | undefined): boolean {
+  return intent === 'assert_text_visible' || intent === 'assert_element_visible';
+}
 
 export function setVisionGroundingProvider(p: VisionGroundingProvider | null): void {
   visionGroundingProvider = p;
@@ -91,6 +144,8 @@ export function resolveGroundingCoordinatesToAbsolute(
 // ============================================================================
 
 export type ComputerAction =
+  | 'observe'
+  | 'act'
   // Snapshot actions
   | 'snapshot'
   | 'snapshot_with_screenshot'
@@ -199,6 +254,9 @@ export type ComputerAction =
 
 export interface ComputerControlInput {
   action: ComputerAction;
+  operation?: ObservedDesktopAction['operation'];
+  observationId?: string;
+  expect?: DesktopExpectation;
   pilotMode?: 'cautious' | 'normal' | 'fast';
   safetyProfile?: 'balanced' | 'strict';
   confirmDangerous?: boolean;
@@ -341,6 +399,7 @@ interface AppTextReadResult {
 // ============================================================================
 
 export class ComputerControlTool {
+  private observedDesktop?: ObservedDesktop;
   private automation = getDesktopAutomation();
   private automationInitialized = false;
   private lastWindowMatchError: string | null = null;
@@ -349,6 +408,14 @@ export class ComputerControlTool {
   private permissions = getPermissionManager();
   private systemControl = getSystemControl();
   private snapshotManager = getSmartSnapshotManager();
+  /**
+   * Cible virtuelle rendue par l'ancrage visuel en coordonnées (ref -999).
+   * Elle était seulement glissée dans l'elementMap du snapshot courant ; or
+   * l'appel au modèle de vision dure plus que le TTL du snapshot (5 s), et
+   * `click({ ref: -999 })` échouait ensuite sur « Position required » (mesuré
+   * le 28/09/2026 sous Xvfb). Conservée ici pour UN seul clic.
+   */
+  private groundedVirtualElement: UIElement | null = null;
   private screenRecorder = getScreenRecorder();
   private omniParser = new OmniParserRunner();
   private lastTargetFocusProof: TargetFocusProof | null = null;
@@ -368,6 +435,21 @@ export class ComputerControlTool {
     logger.debug('Computer control action', { action, input: enrichedInput });
 
     try {
+      const argumentError = action === 'act' ? this.observedPolicyArgumentError(enrichedInput) : null;
+      if (argumentError) {
+        return this.finalizeActionResult(action, enrichedInput, {
+          success: false, error: argumentError,
+        }, startedAt, false);
+      }
+      if (process.env.CODEBUDDY_COMPUTER_OBSERVED === 'true' && !input.simulateOnly) {
+        if (action === 'snapshot' || action === 'snapshot_with_screenshot') {
+          return this.execute({ ...input, action: 'observe' });
+        }
+        if (action !== 'act' && this.isMutatingAction(action, enrichedInput)) {
+          return this.finalizeActionResult(action, enrichedInput, { success: false,
+            error: 'Observed desktop mode requires observe then act with observationId and expect for every input.' }, startedAt, false);
+        }
+      }
       const safetyError = this.enforceSafetyPolicy(enrichedInput);
       if (safetyError) {
         return this.finalizeActionResult(action, enrichedInput, {
@@ -394,6 +476,10 @@ export class ComputerControlTool {
       };
 
       switch (action) {
+        case 'observe':
+          return run(() => this.getObservedDesktop().observe());
+        case 'act':
+          return run(() => this.getObservedDesktop().act(enrichedInput as ObservedDesktopAction));
         // Snapshot actions
         case 'snapshot':
           return run(() => this.takeSnapshot(enrichedInput));
@@ -635,6 +721,7 @@ export class ComputerControlTool {
    */
   private requiresAutomation(action: ComputerAction): boolean {
     return [
+      'observe', 'act',
       'snapshot',
       'snapshot_with_screenshot',
       'click_element_by_name',
@@ -715,6 +802,67 @@ export class ComputerControlTool {
   // Snapshot Actions
   // ============================================================================
 
+  private getObservedDesktop(): ObservedDesktop {
+    this.observedDesktop ??= new ObservedDesktop({
+      now: Date.now,
+      sleep: ms => this.delay(ms),
+      window: readWindowEvidence,
+      capture: async () => {
+        const window = await readWindowEvidence();
+        const snapshot = await this.snapshotManager.takeSnapshot({ interactiveOnly: false, evidence: true, processId: window.pid, evidenceWindow: { title: window.title, bounds: window.bounds }, maxDepth: 32 });
+        // AT-SPI is scoped to the unique matching window subtree, not just the
+        // process. The geometry filter below also confines visual fallback.
+        const b = window.bounds;
+        snapshot.elements = snapshot.elements.filter(e => e.center.x >= b.x && e.center.x < b.x + b.width && e.center.y >= b.y && e.center.y < b.y + b.height);
+        snapshot.accessibilityComplete = snapshot.accessibilityComplete === true && snapshot.elements.some(e => e.role === 'window' && e.name === window.title);
+        snapshot.elementMap = new Map(snapshot.elements.map(e => [e.ref, e]));
+        const { ScreenshotTool } = await import('./screenshot-tool.js');
+        const shot = await new ScreenshotTool().capture({ fullscreen: true, format: 'png' });
+        const imagePath = (shot.data as { path?: string } | undefined)?.path;
+        if (!shot.success || !imagePath) throw new Error('No screenshot evidence available.');
+        const pixels = await loadRawImage(imagePath);
+        if (!sameWindow(window, await readWindowEvidence())) throw new Error('Window changed during capture.');
+        const id = `observation-${randomUUID()}`;
+        const statePath = `${imagePath}.${id}.json`;
+        const capturedAt = Date.now();
+        await writeFile(statePath, JSON.stringify({ id, capturedAt, window, accessibilityComplete: snapshot.accessibilityComplete, elements: snapshot.elements }, null, 2), { mode: 0o600 });
+        return { id, capturedAt, window, snapshot, statePath, imagePath,
+          image: (await readFile(imagePath)).toString('base64'), imageType: 'image/png',
+          imageHash: createHash('sha256').update(pixels.data).digest('hex'),
+        };
+      },
+      execute: async (action, target) => {
+        const input: ComputerControlInput = { ...action, action: action.operation, ref: undefined, name: undefined, role: undefined,
+          ...(target ? { x: target.center.x, y: target.center.y } : {}) };
+        // Run the original policy on the actual primitive; act is not a bypass.
+        const policy = this.enforceSafetyPolicy(input);
+        if (policy) return { success: false, error: policy };
+        if (getPermissionModeManager().getMode() === 'plan') return { success: false, error: 'Observed input is forbidden in plan mode.' };
+        switch (action.operation) {
+          case 'click': return this.click(input);
+          case 'double_click': return this.doubleClick(input);
+          case 'right_click': return this.rightClick(input);
+          case 'fill_text_field': {
+            if (typeof action.text !== 'string') return { success: false, error: 'Fill requires text.' };
+            const clicked = await this.click(input);
+            if (!clicked.success) return clicked;
+            await this.automation.hotkey('ctrl', 'a');
+            if (action.text.length === 0) await this.automation.keyPress('backspace');
+            else await this.automation.type(action.text, { delay: 30 });
+            return { success: true };
+          }
+          case 'type': return this.typeText(input);
+          case 'key': return this.pressKey(input);
+          case 'hotkey': return this.hotkey(input);
+          case 'scroll':
+            if (input.x !== undefined && input.y !== undefined) await this.automation.moveMouse(input.x, input.y);
+            return this.scroll(input);
+        }
+      },
+    });
+    return this.observedDesktop;
+  }
+
   private async takeSnapshot(input: ComputerControlInput): Promise<ToolResult> {
     if (this.hasWindowMatcher(input)) {
       const focusResult = await this.focusWindow(input);
@@ -755,14 +903,17 @@ export class ComputerControlTool {
 
     // Capture and normalize screenshot for LLM
     let screenshotData: { base64?: string; contentType?: string; width?: number; height?: number } = {};
+    let screenshotError = 'No screenshot evidence available.';
     try {
       const { ScreenshotTool } = await import('./screenshot-tool.js');
       const screenshotTool = new ScreenshotTool();
       const captureResult = await screenshotTool.capture({ fullscreen: true, format: 'png' });
 
       const captureData = captureResult.data as Record<string, unknown> | undefined;
-      if (captureResult.success && captureData?.path) {
-        const filePath = captureData.path as string;
+      if (!captureResult.success || typeof captureData?.path !== 'string' || !captureData.path) {
+        screenshotError = captureResult.error || 'Screenshot capture returned no file path.';
+      } else {
+        const filePath = captureData.path;
         try {
           const normalized = await screenshotTool.normalizeForLLM(filePath);
           screenshotData = normalized;
@@ -770,15 +921,18 @@ export class ComputerControlTool {
           // Fall back to raw base64
           const result = await screenshotTool.toBase64(filePath);
           const resultData = result.data as Record<string, unknown> | undefined;
-          if (result.success && resultData) {
+          if (result.success && typeof resultData?.base64 === 'string' && resultData.base64) {
             screenshotData = {
               base64: resultData.base64 as string,
               contentType: resultData.mediaType as string,
             };
+          } else {
+            screenshotError = result.error || 'No screenshot evidence available: image is empty or unreadable.';
           }
         }
       }
     } catch (err) {
+      screenshotError = err instanceof Error ? err.message : String(err);
       logger.debug('Screenshot capture failed in snapshot_with_screenshot', { error: err });
     }
 
@@ -828,7 +982,8 @@ export class ComputerControlTool {
     }
 
     return {
-      success: true,
+      success: Boolean(screenshotData.base64),
+      ...(!screenshotData.base64 ? { error: screenshotError } : {}),
       output: textRepresentation,
       data: {
         snapshotId: snapshot.id,
@@ -945,9 +1100,14 @@ export class ComputerControlTool {
     const clicked = await this.click({ ...input, ref: match.element.ref });
     if (!clicked.success) return clicked;
 
+    // Région visuelle : la re-capture après le clic (textes apparus/disparus)
+    // est la seule vérification dont dispose le modèle ; ne pas la perdre.
+    const recapture = match.element.attributes?.source === 'visual-region' && clicked.output
+      ? `\n${clicked.output}`
+      : '';
     return {
       success: true,
-      output: `${successVerb} ${this.describeElement(match.element)}`,
+      output: `${successVerb} ${this.describeElement(match.element)}${recapture}`,
       data: { element: match.element, refreshedSnapshot: match.refreshed },
     };
   }
@@ -2293,12 +2453,28 @@ if ($clickButtonName) {
   // ============================================================================
 
   private async click(input: ComputerControlInput): Promise<ToolResult> {
+    const regionElement = input.ref !== undefined ? this.snapshotManager.getElement(input.ref) : undefined;
+    const isVisualRegion = regionElement?.attributes?.source === 'visual-region';
+    if (regionElement && isVisualRegion) {
+      const guardError = await this.guardVisualRegion(regionElement);
+      if (guardError) return { success: false, error: guardError };
+    }
+
     const point = await this.resolvePoint(input);
     if (!point) {
       return { success: false, error: 'Position required (x,y or element ref)' };
     }
     if (point.browserError) {
       return { success: false, error: point.browserError };
+    }
+
+    if (regionElement && isVisualRegion) {
+      await this.automation.click(point.x, point.y, { button: input.button || 'left' });
+      const after = await this.describeScreenAfterRegionClick(regionElement);
+      return {
+        success: true,
+        output: `Clicked visual region [${regionElement.ref}] "${regionElement.name}" at (${point.x}, ${point.y}).\n${after}`,
+      };
     }
 
     let bufferBefore: Buffer | null = null;
@@ -2992,6 +3168,10 @@ if ($clickButtonName) {
       ? path.resolve(input.exportAuditPath)
       : path.resolve('.codebuddy', 'audit', fileName);
 
+    const checked = validateWorkspacePath(outputPath, 'computer_control', 'write');
+    if (!checked.valid) {
+      return { success: false, error: `Audit output refused: ${checked.error ?? 'invalid output path'}` };
+    }
     await mkdir(path.dirname(outputPath), { recursive: true });
     await writeFile(
       outputPath,
@@ -3268,7 +3448,11 @@ if ($clickButtonName) {
 
     // If ref is provided, use element center
     if (input.ref !== undefined) {
-      const element = this.snapshotManager.getElement(input.ref);
+      let element = this.snapshotManager.getElement(input.ref);
+      if (!element && input.ref === -999 && this.groundedVirtualElement) {
+        element = this.groundedVirtualElement;
+      }
+      if (input.ref === -999) this.groundedVirtualElement = null;
       if (element) {
         // Check if this is a browser-sourced element with zero coordinates
         if (element.attributes?.source === 'browser-accessibility' &&
@@ -3345,6 +3529,50 @@ if ($clickButtonName) {
   /**
    * Capture screenshot buffer for visual verification loops
    */
+  /** Re-capture l'écran et vérifie qu'une région visuelle est toujours là. */
+  private async guardVisualRegion(element: UIElement): Promise<string | null> {
+    let current: { width: number; height: number; signature: number[] } | null = null;
+    try {
+      const { ScreenshotTool } = await import('./screenshot-tool.js');
+      const capture = await new ScreenshotTool().capture({ fullscreen: true, format: 'png' });
+      const capturePath = (capture.data as { path?: string } | undefined)?.path;
+      if (capture.success && capturePath) {
+        const raw = await loadRawImage(capturePath);
+        current = { width: raw.width, height: raw.height, signature: regionSignature(raw, element.bounds as RegionBox) };
+      }
+    } catch (err) {
+      logger.debug('Visual region guard: re-capture failed', { error: String(err) });
+    }
+    return checkVisualRegionGuard(element, current);
+  }
+
+  /**
+   * Après un clic sur une région visuelle : nouvelle capture, nouvelles régions,
+   * et les textes apparus/disparus — le modèle voit le résultat sans deviner.
+   */
+  private async describeScreenAfterRegionClick(clicked: UIElement): Promise<string> {
+    const beforeLabels = new Set(
+      (this.snapshotManager.getCurrentSnapshot()?.elements ?? [])
+        .filter((e) => e.attributes?.source === 'visual-region' && e.name)
+        .map((e) => e.name),
+    );
+    if (beforeLabels.size === 0 && clicked.name) beforeLabels.add(clicked.name);
+    await this.delay(500);
+    const regions = await this.snapshotManager.detectVisualRegionElements();
+    if (regions.length === 0) return 'Re-capture after click: no visual region detected (cannot verify).';
+    const afterLabels = new Set(regions.filter((e) => e.name).map((e) => e.name));
+    const appeared = [...afterLabels].filter((l) => !beforeLabels.has(l));
+    const disappeared = [...beforeLabels].filter((l) => !afterLabels.has(l));
+    const list = regions
+      .slice(0, 20)
+      .map((e) => `  [${e.ref}] ${e.role} "${e.name}" center=(${e.center.x},${e.center.y})`)
+      .join('\n');
+    const change = appeared.length || disappeared.length
+      ? `Text changed: appeared ${JSON.stringify(appeared)}, disappeared ${JSON.stringify(disappeared)}.`
+      : 'No text change detected in the regions.';
+    return `Re-capture after click (${regions.length} regions): ${change}\n${list}`;
+  }
+
   private async captureScreenBuffer(): Promise<Buffer | null> {
     try {
       const { ScreenshotTool } = await import('./screenshot-tool.js');
@@ -5034,6 +5262,16 @@ $value.SetValue($targetText)
       }
     }
 
+    // Rien trouvé par nom : si l'arbre ne donne rien d'utile, découper la capture
+    // en régions numérotées (OCR ×3 + contours) et réessayer par nom.
+    if (elements.length === 0 && !input.simulateOnly && isVisualRegionsEnabled()) {
+      const added = await this.snapshotManager.addVisualRegionsToSnapshot();
+      if (added.length > 0) {
+        refreshed = true;
+        elements = this.findElementsByIntent(query, options);
+      }
+    }
+
     if (elements.length === 0) {
       // Try Visual Grounding Fallback if enabled and registered
       const isGroundingEnabled = process.env.CODEBUDDY_VISION_GROUNDING === '1' || process.env.CODEBUDDY_REAL_COMPUTER_USE === '1';
@@ -5041,13 +5279,30 @@ $value.SetValue($targetText)
         try {
           logger.info('Attempting visual grounding fallback for query', { query });
           const currentSnap = this.snapshotManager.getCurrentSnapshot();
-          const candidates = (currentSnap?.elements ?? [])
-            .filter((e) => e.interactive)
+          const allInteractive = (currentSnap?.elements ?? []).filter((e) => e.interactive);
+          // Quand des régions visuelles existent, la liste fermée ne porte que sur
+          // elles : ce sont les seules cibles tirées de CETTE capture.
+          const regionElements = allInteractive.filter((e) => e.attributes?.source === 'visual-region');
+          const candidates: GroundingCandidate[] = (regionElements.length > 0 ? regionElements : allInteractive)
             .map((e) => ({
               ref: e.ref,
               role: e.role,
               name: e.name,
+              ...(e.attributes?.source === 'visual-region'
+                ? {
+                    center: { x: e.center.x, y: e.center.y },
+                    size: { width: e.bounds.width, height: e.bounds.height },
+                    source: 'visual-region',
+                  }
+                : {}),
             }));
+
+          if (candidates.length === 0 && !isCoordinateGroundingEnabled()) {
+            // Sans liste fermée, seul le repli en coordonnées resterait : il est
+            // derrière CODEBUDDY_VISION_GROUNDING_COORDS=1.
+            logger.info('Visual grounding skipped: no candidate and coordinate fallback disabled', { query });
+            throw new SkipGrounding();
+          }
 
           const ann = await this.snapshotManager.toAnnotatedScreenshot({
             interactiveOnly: candidates.length > 0,
@@ -5063,7 +5318,19 @@ $value.SetValue($targetText)
             });
 
             if (matchedRef !== null && matchedRef !== undefined) {
-              if (typeof matchedRef === 'object' && 'x' in matchedRef && 'y' in matchedRef) {
+              if (
+                typeof matchedRef === 'object' && 'x' in matchedRef && 'y' in matchedRef
+                && isExistenceAssertionIntent(options.intent)
+              ) {
+                // Un ancrage en coordonnées montre toujours un point : il ne peut pas
+                // prouver qu'un texte existe. Mesuré le 28/09/2026 sous Xvfb :
+                // assert_text_visible("Compteur : 7") réussissait sur un écran qui
+                // affichait « Compteur : 0 ». La vérification revient à l'OCR.
+                logger.info('Visual coordinate grounding ignored for an existence assertion', {
+                  intent: options.intent,
+                  query,
+                });
+              } else if (typeof matchedRef === 'object' && 'x' in matchedRef && 'y' in matchedRef) {
                 // The provider returned raw coordinates (e.g. from coordinates-based grounding).
                 // Convert the normalised 0-1000 space to absolute pixels, rejecting
                 // non-finite or out-of-range values so we never click off-screen.
@@ -5085,6 +5352,7 @@ $value.SetValue($targetText)
                   if (currentSnap) {
                     currentSnap.elementMap.set(-999, virtualEl);
                   }
+                  this.groundedVirtualElement = virtualEl;
 
                   logger.info('Visual grounding fallback successfully matched direct coordinates', { x: absolute.x, y: absolute.y });
                   return {
@@ -5100,7 +5368,12 @@ $value.SetValue($targetText)
                 const matchedEl = this.snapshotManager.getElement(matchedRef);
                 if (matchedEl) {
                   // Validate matched element role if options.roles is specified
-                  if (options.roles && !options.roles.includes(matchedEl.role)) {
+                  // Le rôle d'une région visuelle est une estimation (un bouton plat
+                  // sans fond est lu comme du texte) : le choix dans la liste fermée prime.
+                  if (
+                    options.roles && !options.roles.includes(matchedEl.role)
+                    && matchedEl.attributes?.source !== 'visual-region'
+                  ) {
                     logger.warn('Visual grounding matched element with invalid role', {
                       matchedRef,
                       matchedRole: matchedEl.role,
@@ -5118,7 +5391,9 @@ $value.SetValue($targetText)
             }
           }
         } catch (err) {
-          logger.error('Failed executing visual grounding fallback', { error: err });
+          if (!(err instanceof SkipGrounding)) {
+            logger.error('Failed executing visual grounding fallback', { error: err });
+          }
         }
       }
 
@@ -6357,7 +6632,28 @@ $proc = Get-Process -Id $pid -ErrorAction SilentlyContinue
     return out;
   }
 
+  private observedPolicyArgumentError(input: ComputerControlInput): string | null {
+    if (!isObservedDesktopOperation(input.operation)) {
+      return 'Unsupported observed operation. Use click, double_click, right_click, fill_text_field, type, key, hotkey or scroll.';
+    }
+    for (const field of ['confirmDangerous', 'simulateOnly'] as const) {
+      if (input[field] !== undefined && typeof input[field] !== 'boolean') return `${field} must be a boolean.`;
+    }
+    if (input.key !== undefined && typeof input.key !== 'string') return 'key must be a string.';
+    if (input.modifiers !== undefined && (!Array.isArray(input.modifiers) || input.modifiers.some(value => typeof value !== 'string'))) {
+      return 'modifiers must be an array of strings.';
+    }
+    return null;
+  }
+
   private isDangerousAction(action: ComputerAction, input: ComputerControlInput): boolean {
+    if (action === 'act') {
+      // Both the policy and the audit call this classifier. Never recurse on
+      // untrusted model arguments; malformed operations are rejected by execute.
+      if (this.observedPolicyArgumentError(input)) return true;
+      action = input.operation!;
+      input = { ...input, action };
+    }
     const dangerous = new Set<ComputerAction>([
       'close_window',
       'lock',
@@ -6467,6 +6763,7 @@ $proc = Get-Process -Id $pid -ErrorAction SilentlyContinue
   }
 
   private isMutatingAction(action: ComputerAction, input: ComputerControlInput): boolean {
+    if (action === 'act') return true;
     const mutating = new Set<ComputerAction>([
       'click_element_by_name', 'click_button', 'click_link',
       'fill_text_field', 'clear_and_type', 'select_dropdown_option',

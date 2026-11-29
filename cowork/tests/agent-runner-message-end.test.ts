@@ -35,7 +35,7 @@ describe('resolveMessageEndPayload', () => {
     expect(result.nextStreamedText).toBe('');
     expect(result.shouldEmitMessage).toBe(false);
     expect(result.effectiveContent).toEqual([]);
-    expect(result.errorText).toBe('模型响应超时：长时间未收到上游返回，请稍后重试或检查当前模型/网关负载。');
+    expect(result.errorText).toBe('[RESPONSE_TIMEOUT] No response received from the model. Retry or check the model/gateway load.');
   });
 
   it('surfaces empty_success_result when message_end has no content and no streamed fallback', () => {
@@ -51,35 +51,35 @@ describe('resolveMessageEndPayload', () => {
     expect(result.nextStreamedText).toBe('');
     expect(result.shouldEmitMessage).toBe(false);
     expect(result.effectiveContent).toEqual([]);
-    expect(result.errorText).toBe('模型返回了一个空的成功结果，当前模型或网关兼容性可能有问题，请重试或切换协议后再试。');
+    expect(result.errorText).toBe('[EMPTY_RESPONSE] The model returned an empty response. Retry or check model/protocol compatibility.');
   });
 });
 
 describe('toUserFacingErrorText', () => {
   it('maps 400 / bad request to configuration hint', () => {
     const result = toUserFacingErrorText('HTTP 400: bad request - ROLE_UNSPECIFIED');
-    expect(result).toContain('请求被上游拒绝（400）');
-    expect(result).toContain('原始错误:');
+    expect(result).toContain('[INVALID_REQUEST]');
+    expect(result).toContain('Original error:');
     expect(result).toContain('ROLE_UNSPECIFIED');
   });
 
   it('maps invalid request to configuration hint', () => {
     const result = toUserFacingErrorText('invalid request: unsupported parameter "store"');
-    expect(result).toContain('请求被上游拒绝（400）');
-    expect(result).toContain('原始错误:');
+    expect(result).toContain('[INVALID_REQUEST]');
+    expect(result).toContain('Original error:');
   });
 
   it('maps 401 to authentication hint', () => {
     const result = toUserFacingErrorText('Error 401: Unauthorized');
-    expect(result).toContain('认证失败');
+    expect(result).toContain('[AUTH_ERROR]');
     expect(result).toContain('API Key');
-    expect(result).toContain('原始错误:');
+    expect(result).toContain('Original error:');
   });
 
   it('maps 429 / rate limit to throttle hint', () => {
     const result = toUserFacingErrorText('429 Too Many Requests - rate limit exceeded');
-    expect(result).toContain('请求被限流（429）');
-    expect(result).toContain('原始错误:');
+    expect(result).toContain('[RATE_LIMIT]');
+    expect(result).toContain('Original error:');
   });
 
   it('passes through unknown errors unchanged', () => {
@@ -89,56 +89,56 @@ describe('toUserFacingErrorText', () => {
 
   it('still maps first_response_timeout correctly (regression)', () => {
     expect(toUserFacingErrorText('first_response_timeout')).toBe(
-      '模型响应超时：长时间未收到上游返回，请稍后重试或检查当前模型/网关负载。',
+      '[RESPONSE_TIMEOUT] No response received from the model. Retry or check the model/gateway load.',
     );
   });
 
   it('maps 5xx server errors to upstream service hint', () => {
     const result = toUserFacingErrorText('HTTP 502: Bad Gateway');
-    expect(result).toContain('上游服务异常');
-    expect(result).toContain('原始错误:');
+    expect(result).toContain('[UPSTREAM_ERROR]');
+    expect(result).toContain('Original error:');
     expect(result).toContain('502');
   });
 
   it('maps "server error" to upstream service hint', () => {
     const result = toUserFacingErrorText('internal server error');
-    expect(result).toContain('上游服务异常');
+    expect(result).toContain('[UPSTREAM_ERROR]');
   });
 
   it('maps "overloaded" to upstream service hint', () => {
     const result = toUserFacingErrorText('overloaded_error');
-    expect(result).toContain('上游服务异常');
+    expect(result).toContain('[UPSTREAM_ERROR]');
   });
 
   it('maps "terminated" to network connection hint', () => {
     const result = toUserFacingErrorText('terminated');
-    expect(result).toContain('网络连接中断');
+    expect(result).toContain('[NETWORK_ERROR]');
     expect(result).toContain('terminated');
   });
 
   it('maps "connection error" to network connection hint', () => {
     const result = toUserFacingErrorText('connection error: ECONNRESET');
-    expect(result).toContain('网络连接中断');
+    expect(result).toContain('[NETWORK_ERROR]');
   });
 
   it('maps "fetch failed" to network connection hint', () => {
     const result = toUserFacingErrorText('fetch failed');
-    expect(result).toContain('网络连接中断');
+    expect(result).toContain('[NETWORK_ERROR]');
   });
 
   it('maps "other side closed" to network connection hint', () => {
     const result = toUserFacingErrorText('other side closed');
-    expect(result).toContain('网络连接中断');
+    expect(result).toContain('[NETWORK_ERROR]');
   });
 
   it('maps "too many requests" without status code to throttle hint', () => {
     const result = toUserFacingErrorText('too many requests');
-    expect(result).toContain('请求被限流（429）');
-    expect(result).toContain('原始错误:');
+    expect(result).toContain('[RATE_LIMIT]');
+    expect(result).toContain('Original error:');
   });
 
   it('maps "retry delay exceeded" to network connection hint', () => {
     const result = toUserFacingErrorText('retry delay exceeded');
-    expect(result).toContain('网络连接中断');
+    expect(result).toContain('[NETWORK_ERROR]');
   });
 });

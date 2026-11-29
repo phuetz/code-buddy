@@ -94,3 +94,16 @@ describe('i18n System', () => {
     expect(isLocaleSupported('pt')).toBe(false);
   });
 });
+
+
+describe('CLI locale selection', () => {
+  it('uses English regardless of the operating system locale until explicitly selected', async () => {
+    const { initializeCliLocale, getLocale, t } = await import('../../src/i18n/index.js');
+    initializeCliLocale({ LANG: 'fr_FR.UTF-8', LC_ALL: 'fr_FR.UTF-8' });
+    expect(getLocale()).toBe('en');
+    expect(t('confirmation.feedback_option')).toContain('/deny <reason>');
+    initializeCliLocale({ CODEBUDDY_LOCALE: 'fr' });
+    expect(t('confirmation.feedback_option')).toContain('/deny <motif>');
+    initializeCliLocale({});
+  });
+});

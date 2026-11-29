@@ -1,5 +1,6 @@
 import { ChatEntry } from "../agent/codebuddy-agent.js";
 import { handleGrillMe } from './handlers/grill-me-handler.js';
+import { GrillHandler } from './handlers/grill-handler.js';
 import { handleDeepthink } from './handlers/deepthink-handler.js';
 import { CodeBuddyClient } from "../codebuddy/client.js";
 import { withFactsMemorySessionClient } from "../memory/facts-memory.js";
@@ -131,6 +132,7 @@ import {
 import { handleLessonsCommand } from "./handlers/index.js";
 import { handleContextStats } from "./handlers/extra-handlers.js";
 import { handleResources } from "./handlers/resources-handler.js";
+import { handleMCP } from './handlers/mcp-handler.js';
 import { handleLogin, handleLogout, handleWhoami } from "./handlers/auth-handlers.js";
 import { handlePromptCommand as handlePromptCommandRaw } from "./slash/prompt-commands.js";
 import {
@@ -265,12 +267,19 @@ export interface AgentContextProxy {
 }
 
 export class EnhancedCommandHandler {
+  private readonly grillHandler = new GrillHandler();
+
+  hasActiveGrill(client: CodeBuddyClient): boolean {
+    return this.grillHandler.hasActive(client);
+  }
   private conversationHistory: ChatEntry[] = [];
   private codebuddyClient: CodeBuddyClient | null = null;
   private agentProxy: AgentContextProxy | null = null;
 
   private readonly handlerMap: Map<string, CommandHandlerFn> = new Map<string, CommandHandlerFn>([
-    ['__HELP__', () => handleHelp()],
+    ['__TERMINAL_BUSY__', () => ({ handled: true, entry: { type: 'assistant' as const, content: 'Utilisez /busy queue|steer|interrupt dans la saisie du terminal interactif.', timestamp: new Date() } })],
+    ['__TERMINAL_PASTE_IMAGE__', () => ({ handled: true, entry: { type: 'assistant' as const, content: 'Utilisez Ctrl+V ou /paste-image dans la saisie du terminal interactif.', timestamp: new Date() } })],
+    ['__HELP__', (args) => handleHelp(args)],
     ['__YOLO_MODE__', (args) => handleYoloMode(args)],
     ['__AUTONOMY__', (args) => handleAutonomy(args)],
     ['__PIPELINE__', (args) => handlePipeline(args)],
@@ -360,6 +369,28 @@ export class EnhancedCommandHandler {
     ['__PLAN_MODE__', () => handleChangeMode(['plan'])],
     ['__STATUS__', () => handleStatus(this.agentProxy?.getCurrentModel())],
     ['__RESOURCES__', () => handleResources()],
+    ['__MCP__', () => handleMCP()],
+    ['__DOCTOR__', async () => {
+      const { runSessionDoctor } = await import('../doctor/session-doctor.js');
+      const model = this.agentProxy?.getCurrentModel();
+      const provider = this.codebuddyClient?.getCurrentProvider?.();
+      const baseUrl = this.codebuddyClient?.getCurrentBaseUrl?.();
+      const columns = process.stdout.isTTY ? process.stdout.columns : undefined;
+      const { text } = await runSessionDoctor({
+        ...(model ? { currentModel: model } : {}),
+        ...(provider ? { currentProvider: provider } : {}),
+        ...(baseUrl ? { currentBaseUrl: baseUrl } : {}),
+        ...(columns ? { columns } : {}),
+      });
+      return { handled: true, entry: { type: 'assistant' as const, content: text, timestamp: new Date() } };
+    }],
+    ['__RESUME_SESSION__', async (args) => {
+      const [{ handleResumeText }, { getSessionStore }] = await Promise.all([
+        import('./handlers/resume-handler.js'),
+        import('../persistence/session-store.js'),
+      ]);
+      return handleResumeText(args, getSessionStore());
+    }],
     ['__NEW__', (args) => handleNew(args)],
     ['__ULTRAPLAN__', (args) => handleUltraplan(args)],
     ['__LIST_CHECKPOINTS__', (args) => handleListCheckpoints(args)],
@@ -382,6 +413,7 @@ export class EnhancedCommandHandler {
     ['__FAST_MODE__', (args) => handleFastMode(args)],
     ['__BTW__', (args) => handleBtw(args)],
     ['__GRILL_ME__', (args) => handleGrillMe(args)],
+    ['__GRILL__', (args) => this.grillHandler.handle(args, this.codebuddyClient ?? undefined)],
     ['__DEEPTHINK__', (args) => handleDeepthink(args)],
     ['__HEARTBEAT__', (args) => handleHeartbeat(args)],
     ['__COMPANION_LOOPS__', (args) => handleCompanionLoops(args)],

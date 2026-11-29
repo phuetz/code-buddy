@@ -56,4 +56,17 @@ describe('CKG remember input redaction', () => {
     expect(JSON.stringify(redacted)).not.toContain(secret);
     expect(input.name).toBe(secret);
   });
+
+  it('redacts secrets in source and agentId', () => {
+    const secret = `ghp_${'E'.repeat(36)}`;
+    const redacted = redactRememberInput({
+      name: 'note',
+      text: 'plain',
+      source: `from ${secret}`,
+      agentId: `agent-${secret}`,
+    });
+    expect(JSON.stringify(redacted)).not.toContain(secret);
+    expect(String(redacted.source)).toContain('[REDACTED:');
+    expect(String(redacted.agentId)).toContain('[REDACTED:');
+  });
 });

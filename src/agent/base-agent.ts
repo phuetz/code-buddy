@@ -164,10 +164,22 @@ export abstract class BaseAgent extends EventEmitter implements Agent {
   protected sessionCost: number = 0;
 
   /** Whether to use model routing optimization */
-  protected useModelRouting: boolean = false;
+  protected get useModelRouting(): boolean {
+    return this.routingFacade?.isModelRoutingEnabled() ?? false;
+  }
+
+  protected set useModelRouting(enabled: boolean) {
+    this.routingFacade.setModelRouting(enabled);
+  }
 
   /** Result of the last model routing decision */
-  protected lastRoutingDecision: RoutingDecision | null = null;
+  protected get lastRoutingDecision(): RoutingDecision | null {
+    return this.routingFacade?.getLastRoutingDecision() ?? null;
+  }
+
+  protected set lastRoutingDecision(decision: RoutingDecision | null) {
+    this.routingFacade.setLastRoutingDecision(decision);
+  }
 
   /** Whether memory system is enabled */
   protected memoryEnabled: boolean = true;

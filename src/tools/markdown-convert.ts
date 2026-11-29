@@ -21,6 +21,7 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 import { logger } from '../utils/logger.js';
 import type { ToolResult } from '../types/index.js';
@@ -108,6 +109,10 @@ export class MarkdownConvertTool {
       const destination = path.resolve(opts.outputPath);
       const verdict = checkSecretFileAccess(destination, 'write');
       if (verdict.secret) return { success: false, error: formatSecretRefusal(destination, verdict) };
+      const checked = validateWorkspacePath(destination, 'markdown_convert', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Markdown output refused: ${checked.error ?? 'invalid output path'}` };
+      }
     }
 
     const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;

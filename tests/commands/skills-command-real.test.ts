@@ -494,7 +494,7 @@ describe('buddy skills command with real SkillsHub state', () => {
     await fs.rm(missing.path, { force: true });
     await fs.writeFile(tampered.path, 'manual edit', 'utf-8');
     hub.setEnabled('missing-helper', false, {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Paused while stale.',
     });
 
@@ -578,7 +578,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       'doctor',
       '--repair-missing',
       '--approved-by',
-      'Patrice',
+      'Auteur',
       '--json',
     ], 1) as {
       issueCount: number;
@@ -599,7 +599,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       issueCount: 1,
       ok: false,
       repair: {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         missingRemovedCount: 1,
         mode: 'missing',
         remainingIssueNames: ['tampered-helper'],
@@ -664,7 +664,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       'doctor',
       '--repair-stale-temp',
       '--approved-by',
-      'Patrice',
+      'Auteur',
       '--json',
     ], 1) as {
       issueCount: number;
@@ -686,7 +686,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       issueCount: 1,
       ok: false,
       repair: {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         missingRemovedCount: 1,
         mode: 'stale-temp',
         remainingIssueNames: ['non-temp-helper'],
@@ -738,7 +738,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       '--path',
       'internal/skills',
       '--approved-by',
-      'Patrice',
+      'Auteur',
       '--json',
     ]);
 
@@ -746,7 +746,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       tap: { addedBy?: string; path: string; repo: string; trust: string };
     };
     expect(result.tap).toMatchObject({
-      addedBy: 'Patrice',
+      addedBy: 'Auteur',
       path: 'internal/skills/',
       repo: 'my-org/platform-skills',
       trust: 'community',
@@ -763,7 +763,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       'my-org/platform-skills',
       'trusted',
       '--approved-by',
-      'Patrice',
+      'Auteur',
       '--json',
     ]);
     result = JSON.parse(getLogOutput()) as {
@@ -968,7 +968,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       'reset',
       'reset-helper',
       '--approved-by',
-      'Patrice',
+      'Auteur',
       '--reason',
       'Restore canonical cache content.',
       '--json',
@@ -983,7 +983,7 @@ describe('buddy skills command with real SkillsHub state', () => {
       recreated: false,
       toVersion: '0.1.0',
       snapshot: {
-        createdBy: 'Patrice',
+        createdBy: 'Auteur',
         reason: 'Restore canonical cache content.',
       },
     });
@@ -1003,7 +1003,7 @@ describe('buddy skills command with real SkillsHub state', () => {
         tapsPath: path.join(tempHome, 'taps.json'),
       });
       hub.addTap('my-org/platform-skills', {
-        actor: 'Patrice',
+        actor: 'Auteur',
         path: 'internal/skills',
       });
       const program = createProgram();

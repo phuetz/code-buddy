@@ -50,7 +50,9 @@ describe('ToolLoopGuard', () => {
   });
 
   it('includes failures in the no-progress signature', () => {
-    const guard = new ToolLoopGuard({ isRepeatSafe: () => false, threshold: 3 });
+    const guard = new ToolLoopGuard({ isRepeatSafe: () => false, threshold: 3,
+      guardrails: { warnAfter: { exact_failure: 0 }, hardStopAfter: { exact_failure: 0 } },
+    });
     const failing = { success: false, error: 'ENOENT' };
     guard.observe({ name: 'view_file', argumentsJson: '{"path":"x"}', result: failing });
     guard.observe({ name: 'view_file', argumentsJson: '{"path":"x"}', result: failing });

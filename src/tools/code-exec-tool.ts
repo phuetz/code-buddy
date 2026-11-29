@@ -20,39 +20,26 @@ import type { IToolExecutionContext, IValidationResult } from './registry/types.
 import type { ToolResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { ToolCallScheduler } from './tool-call-scheduler.js';
+import { confirmImportedSkillCode } from './bash/imported-skill-guard.js';
+import {
+  buildToolBindings,
+  CODE_EXEC_LIMITS,
+  sanitizeToolName,
+  type CodeExecRuntime,
+  type ToolBinding,
+  type ToolCatalogEntry,
+  type ToolExecutor,
+} from './code-exec-catalog.js';
 
-// ============================================================================
-// Public runtime contract
-// ============================================================================
-
-export type ToolExecutor = (
-  toolName: string,
-  args: Record<string, unknown>,
-  signal?: AbortSignal,
-) => Promise<ToolResult>;
-
-export interface ToolCatalogEntry {
-  name: string;
-  description?: string;
-  parameters?: unknown;
-}
-
-/** Per-agent/per-session bridge injected by ToolHandler for one invocation. */
-export interface CodeExecRuntime {
-  /** Stable isolation key. Include both the owning agent and current session. */
-  scopeId: string;
-  sessionId?: string;
-  agentId?: string;
-  cwd?: string;
-  availableTools: readonly string[];
-  toolMetadata?: readonly { name: string; description: string }[];
-  toolCatalog?: readonly ToolCatalogEntry[];
-  parallelTools?: readonly string[];
-  onOutput?: (delta: string) => void;
-  resultFormat?: 'structured' | 'legacy';
-  executor: ToolExecutor;
-  abortSignal?: AbortSignal;
-}
+export {
+  buildToolBindings,
+  CODE_EXEC_LIMITS,
+  sanitizeToolName,
+  type CodeExecRuntime,
+  type ToolBinding,
+  type ToolCatalogEntry,
+  type ToolExecutor,
+} from './code-exec-catalog.js';
 
 export const CODE_EXEC_RUNTIME_CONTEXT_KEY = 'codeExecRuntime';
 
@@ -87,22 +74,6 @@ function runtimeFromContext(context?: IToolExecutionContext): CodeExecRuntime | 
 // ============================================================================
 // Limits and scoped state
 // ============================================================================
-
-export const CODE_EXEC_LIMITS = Object.freeze({
-  defaultTimeoutMs: 30_000,
-  minTimeoutMs: 100,
-  maxTimeoutMs: 60_000,
-  maxCodeChars: 256 * 1024,
-  maxOutputChars: 50_000,
-  maxErrorChars: 10_000,
-  maxToolResultChars: 100_000,
-  maxToolCalls: 64,
-  maxAvailableTools: 512,
-  maxStoreEntries: 128,
-  maxStoreBytes: 256 * 1024,
-  maxScopes: 128,
-  scopeTtlMs: 2 * 60 * 60 * 1000,
-});
 
 interface ScopedState {
   scopeId: string;
@@ -286,46 +257,6 @@ function serializeToolResult(result: ToolResult, format: CodeExecRuntime['result
     ? (result.output ?? result.data ?? '')
     : { error: truncate(result.error ?? 'Tool execution failed', CODE_EXEC_LIMITS.maxErrorChars) };
   return JSON.stringify(jsonSafe(payload));
-}
-
-export function sanitizeToolName(name: string): string {
-  const replaced = name.replace(/[^a-zA-Z0-9_$]/g, '_');
-  if (!replaced) return '_tool';
-  return /^[a-zA-Z_$]/.test(replaced) ? replaced : `_${replaced}`;
-}
-
-export interface ToolBinding {
-  exposedName: string;
-  toolName: string;
-}
-
-export function buildToolBindings(toolNames: readonly string[]): ToolBinding[] {
-  const bindings: ToolBinding[] = [];
-  const seenTools = new Set<string>();
-  const seenBindings = new Set<string>(['call']);
-
-  // Keep discovery reachable even when direct bindings hit their budget.
-  const ordered = toolNames.includes('tool_search') ? ['tool_search', ...toolNames] : toolNames;
-  for (const toolName of ordered) {
-    if (bindings.length >= CODE_EXEC_LIMITS.maxAvailableTools) break;
-    if (
-      typeof toolName !== 'string' ||
-      !toolName ||
-      toolName === 'code_exec' ||
-      toolName === 'exec' ||
-      seenTools.has(toolName)
-    ) {
-      continue;
-    }
-    seenTools.add(toolName);
-    const baseName = sanitizeToolName(toolName);
-    let exposedName = baseName;
-    let suffix = 2;
-    while (seenBindings.has(exposedName)) exposedName = `${baseName}_${suffix++}`;
-    seenBindings.add(exposedName);
-    bindings.push({ exposedName, toolName });
-  }
-  return bindings;
 }
 
 // ============================================================================
@@ -848,6 +779,13 @@ export class CodeExecTool extends BaseTool {
     };
 
     runtime.abortSignal ??= context?.abortSignal;
+
+    const importedGuard = await confirmImportedSkillCode(code, runtime.cwd ?? process.cwd(), 'javascript');
+    if (importedGuard && !importedGuard.confirmed) {
+      return this.error(importedGuard.error ?? 'Imported skill script not approved');
+    }
+    const importedChanged = importedGuard?.verifyUnchanged() ?? null;
+    if (importedChanged) return this.error(importedChanged);
 
     let codeToRun = code;
     if (typecheck) {

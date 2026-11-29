@@ -1,4 +1,4 @@
-# LinkedIn — Code Buddy 2.0.0 (brouillons, à publier par Patrice / page Agile Up)
+# LinkedIn — Code Buddy 2.0.0 (brouillons, à publier sur la page Agile Up)
 
 Faits vérifiés le 09/09/2026 : `npm view @phuetz/code-buddy version` = 2.0.0, provenance signée depuis GitHub Actions ; README `main` ; installation réelle testée sur un poste vierge (116 s, `buddy --version` = 2.0.0, tour headless « OK » contre Ollama local). Ne pas ajouter de chiffre absent d'ici. Tests : 38 088 mesurés le 10/09 (`npm test`, 2 115 fichiers).
 

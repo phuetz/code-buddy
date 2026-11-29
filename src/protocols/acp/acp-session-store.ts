@@ -12,6 +12,12 @@ export interface AcpPersistedSession {
   history: unknown[];
   mcpServers?: unknown;
   updatedAt: string;
+  /** ACP session mode id (`session/set_mode`), when the agent advertises modes. */
+  modeId?: string;
+  /** Selected configured provider model (`session/set_model`). */
+  modelId?: string;
+  /** Opaque prompt-runner state (the engine's conversation) restored on `session/load`. */
+  engineState?: unknown;
 }
 
 export interface AcpSessionStoreConfig {

@@ -71,10 +71,38 @@ describe('GitTool - Existing Operations', () => {
 
   it('should return false for non-git directory', async () => {
     const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'non-git-'));
-    const nonGitTool = new GitTool(nonGitDir);
-    const isRepo = await nonGitTool.isGitRepo();
-    expect(isRepo).toBe(false);
-    fs.rmSync(nonGitDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // TEMP may live inside the checkout; stop Git before it discovers that ancestor.
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', os.tmpdir());
+    try {
+      const nonGitTool = new GitTool(nonGitDir);
+      const isRepo = await nonGitTool.isGitRepo();
+      expect(isRepo).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(nonGitDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it('does not delete parent tracked files when used from a subdirectory', async () => {
+    createAndCommit('a.txt', 'precieux', 'ajoute a');
+    createAndCommit('sous/b.txt', 'b', 'ajoute b');
+    const tool = new GitTool(path.join(tmpDir, 'sous'));
+    const status = await tool.getStatus();
+    expect(status.staged, 'staged').toEqual([]);
+    expect(status.unstaged, 'unstaged parent deletions').toEqual([]);
+    expect(status.untracked, 'untracked').toEqual([]);
+
+    const confirmation = ConfirmationService.getInstance();
+    const original = confirmation.requestConfirmation.bind(confirmation);
+    confirmation.requestConfirmation = async () => ({ confirmed: true });
+    try {
+      const committed = await tool.autoCommit();
+      expect(committed.success, JSON.stringify(committed)).toBe(false);
+      expect(committed.error).toContain('No changes to commit');
+    } finally {
+      confirmation.requestConfirmation = original;
+    }
+    expect(runGit('ls-files').split('\n').sort()).toEqual(['a.txt', 'sous/b.txt']);
   });
 
   it('should get status of clean repo after initial commit', async () => {

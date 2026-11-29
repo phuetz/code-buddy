@@ -11,6 +11,11 @@
 
 import { Router, Request, Response } from 'express';
 import { logger } from '../../utils/logger.js';
+import { createRequire } from 'module';
+import { dirname, join } from 'path';
+import { createHash } from 'crypto';
+
+const require = createRequire(import.meta.url);
 
 // ============================================================================
 // Dashboard HTML (self-contained React SPA with inline CSS)
@@ -432,8 +437,8 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
 <body>
 <div id="root"></div>
 
-<script crossorigin src="https://esm.sh/react@19.1.0/umd/react.production.min.js"></script>
-<script crossorigin src="https://esm.sh/react-dom@19.1.0/umd/react-dom.production.min.js"></script>
+<script crossorigin src="/__codebuddy__/dashboard/react.js"></script>
+<script crossorigin src="/__codebuddy__/dashboard/react-dom.js"></script>
 
 <script>
 // ============================================================================
@@ -446,10 +451,12 @@ const BASE = location.origin;
 
 async function apiFetch(path, options) {
   try {
-    const res = await fetch(BASE + path, {
-      headers: { 'Content-Type': 'application/json' },
-      ...options,
-    });
+    var headers = { 'Content-Type': 'application/json', ...((options && options.headers) || {}) };
+    if (options && options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) {
+      var csrf = await fetch(BASE + '/api/csrf-token');
+      if (csrf.ok) headers['X-CSRF-Token'] = (await csrf.json()).token;
+    }
+    const res = await fetch(BASE + path, { ...options, headers });
     if (!res.ok) {
       const body = await res.text();
       throw new Error(res.status + ' ' + (body || res.statusText));
@@ -625,6 +632,9 @@ function OverviewView() {
 }
 
 // ---- Chat View ----
+// One server-side conversation per page load: /api/chat keeps history per sessionId.
+var CHAT_SESSION_ID = 'dashboard-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+
 function ChatView() {
   var messagesRef = useRef(null);
   var inputRef = useRef(null);
@@ -651,10 +661,10 @@ function ChatView() {
 
     apiFetch('/api/chat', {
       method: 'POST',
-      body: JSON.stringify({ message: text }),
+      body: JSON.stringify({ messages: [{ role: 'user', content: text }], sessionId: CHAT_SESSION_ID }),
     })
     .then(function(data) {
-      var content = data.response || data.message || data.content || JSON.stringify(data);
+      var content = data.content || JSON.stringify(data);
       setMessages(function(prev) {
         return prev.concat([{ role: 'assistant', content: content }]);
       });
@@ -846,21 +856,19 @@ function ConfigView() {
         h('span', { className: 'config-key' }, 'Base URL'),
         h('span', { className: 'config-val' }, cfg.data.baseUrl || '-')
       ),
-      cfg.data.features ? h(Fragment, null,
-        h('div', { className: 'config-item' },
-          h('span', { className: 'config-key' }, 'YOLO Mode'),
-          h(Badge, { status: cfg.data.features.yoloMode ? 'warn' : 'ok' }),
-          h('span', { className: 'config-val' }, cfg.data.features.yoloMode ? 'ON' : 'OFF')
-        ),
-        h('div', { className: 'config-item' },
-          h('span', { className: 'config-key' }, 'Max Cost'),
-          h('span', { className: 'config-val' }, '$' + (cfg.data.features.maxCost || 10))
-        ),
-        h('div', { className: 'config-item' },
-          h('span', { className: 'config-key' }, 'Morph API'),
-          h(Badge, { status: cfg.data.features.morphEnabled ? 'ok' : 'warn' }),
-          h('span', { className: 'config-val' }, cfg.data.features.morphEnabled ? 'Enabled' : 'Disabled')
-        )
+      cfg.data.features && cfg.data.features.yoloMode !== undefined ? h('div', { className: 'config-item' },
+        h('span', { className: 'config-key' }, 'YOLO Mode'),
+        h(Badge, { status: cfg.data.features.yoloMode ? 'warn' : 'ok' }),
+        h('span', { className: 'config-val' }, cfg.data.features.yoloMode ? 'ON' : 'OFF')
+      ) : null,
+      cfg.data.features && cfg.data.features.maxCost !== undefined ? h('div', { className: 'config-item' },
+        h('span', { className: 'config-key' }, 'Max Cost'),
+        h('span', { className: 'config-val' }, '$' + cfg.data.features.maxCost)
+      ) : null,
+      cfg.data.features && cfg.data.features.morphEnabled !== undefined ? h('div', { className: 'config-item' },
+        h('span', { className: 'config-key' }, 'Morph API'),
+        h(Badge, { status: cfg.data.features.morphEnabled ? 'ok' : 'warn' }),
+        h('span', { className: 'config-val' }, cfg.data.features.morphEnabled ? 'Enabled' : 'Disabled')
       ) : null
     ) : null,
 
@@ -1050,6 +1058,19 @@ root.render(h(App));
 
 export function createDashboardRouter(): Router {
   const router = Router();
+
+  for (const [route, pkg, filename] of [
+    ['/react.js', 'react', 'react.production.min.js'],
+    ['/react-dom.js', 'react-dom', 'react-dom.production.min.js'],
+  ] as const) {
+    router.get(route, (_req, res) => res.sendFile(join(dirname(require.resolve(`${pkg}/package.json`)), 'umd', filename)));
+  }
+  const inlineScript = DASHBOARD_HTML.match(/<script>\n([\s\S]*?)<\/script>/)?.[1] ?? '';
+  const scriptHash = createHash('sha256').update(`\n${inlineScript}`).digest('base64');
+  router.use((_req, res, next) => {
+    res.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self' 'sha256-${scriptHash}'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+    next();
+  });
 
   // Serve dashboard SPA
   router.get('/', (_req: Request, res: Response) => {

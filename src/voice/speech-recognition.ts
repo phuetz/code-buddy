@@ -112,6 +112,16 @@ export class SpeechRecognizer extends EventEmitter implements ISpeechRecognizer 
     const startTime = Date.now();
 
     try {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        const { getSpeechService } = await import('./speech-service.js');
+        const dir = await mkdtemp(join(tmpdir(), 'cb-recognition-'));
+        try {
+          const file = join(dir, 'input.wav'); await writeFile(file, audio);
+          const result = await getSpeechService().transcribe(file);
+          this.emit('speech-selection', { engine: result.engine, attempts: result.attempts });
+          return { text: result.text, isFinal: true, confidence: 0, processingTime: result.elapsedMs };
+        } finally { await rm(dir, { recursive: true, force: true }); }
+      }
       switch (this.config.provider) {
         case 'whisper':
           return await this.transcribeWithWhisper(audio);

@@ -78,7 +78,7 @@ function sessionRow(id: string, title: string): SessionRow {
     claude_session_id: null,
     openai_thread_id: null,
     status: 'idle',
-    cwd: 'D:/CascadeProjects/grok-cli-weekend',
+    cwd: 'D:/ExampleProjects/grok-cli-weekend',
     mounted_paths: '[]',
     allowed_tools: '[]',
     memory_enabled: 1,

@@ -171,7 +171,7 @@ const learningStatus: HermesLearningLoopStatus = {
     skillUsageCount: 1,
     staleRunningRunCount: 1,
   },
-  workDir: 'D:/CascadeProjects/grok-cli',
+  workDir: 'D:/ExampleProjects/grok-cli',
 };
 
 describe('HermesLearningLoopStrip', () => {
@@ -344,14 +344,14 @@ describe('HermesLearningLoopStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(HermesLearningLoopStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli',
+        cwd: 'D:/ExampleProjects/grok-cli',
         onOpenLessonReview,
       }));
       await Promise.resolve();
     });
 
     expect(get).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli',
+      cwd: 'D:/ExampleProjects/grok-cli',
       limit: 6,
     });
     expect(target.textContent).toContain('learned-search-view-file-bash');
@@ -365,7 +365,7 @@ describe('HermesLearningLoopStrip', () => {
       await Promise.resolve();
     });
     expect(runDoctor).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli',
+      cwd: 'D:/ExampleProjects/grok-cli',
       limit: 6,
     });
     expect(target.querySelector('[data-testid="hermes-learning-run-doctor-result"]')?.textContent)
@@ -384,7 +384,7 @@ describe('HermesLearningLoopStrip', () => {
     });
 
     expect(runRetrospective).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli',
+      cwd: 'D:/ExampleProjects/grok-cli',
       force: true,
       runId: 'run-needs-retro',
     });

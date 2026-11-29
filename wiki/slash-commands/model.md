@@ -24,7 +24,6 @@ affichage du sélecteur interactif de modèle sans basculement effectif.
 
 Attendu : Confirmation du basculement du modele sur auto
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/model/terminal.txt)
 
 ## Invocation prévue
 

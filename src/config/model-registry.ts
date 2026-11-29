@@ -13,8 +13,9 @@
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { inferProvider } from './resolve-model.js';
+import { inferProvider } from './model-provider-key.js';
 import { MODEL_PRICE_DATA, MODEL_ALIASES, UNKNOWN_MODEL_PRICE } from './model-price-data.js';
+import type { LongContextPricing } from './model-price-data.js';
 
 // ============================================================================
 // Types
@@ -23,6 +24,9 @@ import { MODEL_PRICE_DATA, MODEL_ALIASES, UNKNOWN_MODEL_PRICE } from './model-pr
 export interface ModelPricing {
   inputPerMillion: number;
   outputPerMillion: number;
+  /** Explicit cache-read rate; omitted when unavailable. Zero is a valid rate. */
+  cachedInputPerMillion?: number;
+  longContext?: LongContextPricing;
 }
 
 const cataloguePrices = new Map<string, ModelPricing>();
@@ -64,6 +68,8 @@ interface SnapshotEntry {
 export class ModelRegistry {
   private snapshot: Record<string, SnapshotEntry>;
   private aliases = new Map<string, string>();
+  /** Overrides from `setAlias`, which win over the table and `CODEBUDDY_ALIAS_*`. */
+  private explicitAliases = new Map<string, string>();
 
   constructor(snapshot?: Record<string, SnapshotEntry>) {
     this.snapshot = snapshot ?? loadSnapshot();
@@ -91,7 +97,10 @@ export class ModelRegistry {
     const key = this.findPriceKey(resolved);
     const price = key ? MODEL_PRICE_DATA[key] : undefined;
     return price
-      ? { inputPerMillion: price.inputPerMillion, outputPerMillion: price.outputPerMillion }
+      ? { inputPerMillion: price.inputPerMillion, outputPerMillion: price.outputPerMillion,
+        ...(price.cachedInputPerMillion !== undefined ? { cachedInputPerMillion: price.cachedInputPerMillion } : {}),
+        ...(price.longContext !== undefined ? { longContext: { ...price.longContext } } : {}),
+      }
       : { ...UNKNOWN_MODEL_PRICE };
   }
 
@@ -126,21 +135,34 @@ export class ModelRegistry {
    * Returns the input unchanged if no alias matches.
    */
   resolveAlias(alias: string): string {
-    return this.aliases.get(alias.toLowerCase()) || alias;
+    const key = alias.toLowerCase();
+    const explicit = this.explicitAliases.get(key);
+    if (explicit) return explicit;
+    const fromEnv = process.env[`CODEBUDDY_ALIAS_${key.toUpperCase()}`]?.trim();
+    if (fromEnv) return fromEnv;
+    return MODEL_ALIASES[key] || alias;
   }
 
   /**
    * Register a custom alias.
    */
   setAlias(alias: string, model: string): void {
-    this.aliases.set(alias.toLowerCase(), model);
+    const key = alias.toLowerCase();
+    this.explicitAliases.set(key, model);
+    this.aliases.set(key, model);
   }
 
   /**
    * Get all registered aliases.
    */
   getAliases(): Map<string, string> {
-    return new Map(this.aliases);
+    const merged = new Map<string, string>();
+    for (const [alias, model] of Object.entries(MODEL_ALIASES)) {
+      const fromEnv = process.env[`CODEBUDDY_ALIAS_${alias.toUpperCase()}`]?.trim();
+      merged.set(alias, fromEnv || model);
+    }
+    for (const [alias, model] of this.explicitAliases) merged.set(alias, model);
+    return merged;
   }
 
   // --------------------------------------------------------------------------

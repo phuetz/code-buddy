@@ -4,7 +4,7 @@
  * Generates professional documents (PPTX, DOCX, XLSX, PDF)
  * using native JS libraries — no Python dependency.
  *
- * - PPTX: pptxgenjs
+ * - PPTX: pptxgenjs (optional peer: npm install pptxgenjs)
  * - DOCX: docx (npm)
  * - XLSX: xlsx (SheetJS) — already a project dependency
  * - PDF:  pdfkit
@@ -13,7 +13,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { logger } from '../utils/logger.js';
+import { importOptionalPeer, PPTXGENJS_PEER } from '../utils/optional-peer.js';
 import type { ToolResult } from '../types/index.js';
 
 // ============================================================================
@@ -408,11 +410,11 @@ async function validateDocxPackage(outputPath: string): Promise<DocxValidationEv
 }
 
 // ============================================================================
-// PPTX Generator (pptxgenjs)
+// PPTX Generator (pptxgenjs, optional peer dependency)
 // ============================================================================
 
 async function generatePptx(title: string, sections: MarkdownSection[], outputPath: string, theme?: string): Promise<void> {
-  const PptxGenJS = (await import('pptxgenjs')).default;
+  const PptxGenJS = (await importOptionalPeer(PPTXGENJS_PEER, () => import('pptxgenjs'))).default;
   const pptx = new PptxGenJS();
 
   const colors = theme === 'dark'
@@ -735,6 +737,12 @@ export async function generateDocument(input: DocumentGeneratorInput): Promise<D
     }
     const outputVerdict = checkSecretFileAccess(outputPath, 'write');
     if (outputVerdict.secret) return { success: false, error: formatSecretRefusal(outputPath, outputVerdict) };
+    // The path comes from the model: same write gate as the file tools
+    // (workspace, protected project paths, symlinks).
+    const checkedOutput = validateWorkspacePath(outputPath, 'generate_document', 'write');
+    if (!checkedOutput.valid) {
+      return { success: false, error: `Document output refused: ${checkedOutput.error ?? 'invalid output path'}` };
+    }
 
     // Ensure output directory exists
     const outDir = path.dirname(path.resolve(outputPath));

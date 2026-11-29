@@ -1,3 +1,8 @@
+import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
+import { gitNullDevice, withGitSafety } from '../utils/git-safety.js';
+import { getPermissionModeManager } from '../security/permission-modes.js';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { classifySecretPath } from '../security/secret-files.js';
 import { spawn } from "child_process";
 import * as path from "path";
 import { ToolResult, getErrorMessage } from "../types/index.js";
@@ -9,46 +14,69 @@ import { getIdentityManager } from "../identity/identity-manager.js";
  * Execute a command safely using spawn with array arguments
  * This prevents command injection attacks
  */
-function execGitSafe(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+function canonicalDir(dir: string): string {
+  try { return realpathSync(dir); } catch { return path.resolve(dir); }
+}
+
+/** Repository root that owns `.git`, ignoring `core.worktree`. Never the bare cwd. */
+function discoveredWorkTree(start: string): string | undefined {
+  const stop = new Set((process.env.GIT_CEILING_DIRECTORIES ?? '').split(path.delimiter).filter(Boolean).map(canonicalDir));
+  let dir = canonicalDir(start);
+  while (!stop.has(dir)) {
+    if (existsSync(path.join(dir, '.git'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = canonicalDir(parent);
+  }
+  return undefined;
+}
+
+function nativeGitEnv(cwd: string): NodeJS.ProcessEnv {
+  const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  if (ceiling !== undefined) env.GIT_CEILING_DIRECTORIES = ceiling;
+  const workTree = discoveredWorkTree(cwd);
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitNullDevice(),
+    ...(workTree ? { GIT_WORK_TREE: workTree } : {}),
+    GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'false', GIT_ASKPASS: 'false' };
+}
+
+function spawnGit(args: string[], cwd: string, filters: string[] = []): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, { cwd });
+    const proc = spawn('git', withGitSafety(args, filters), { cwd, env: nativeGitEnv(cwd), stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
-
-    proc.stdout.on('data', (data) => { stdout += data.toString(); });
-    proc.stderr.on('data', (data) => { stderr += data.toString(); });
-
-    proc.on('close', (code) => {
-      if (code === 0) {
-        resolve({ stdout, stderr });
-      } else {
-        reject(new Error(stderr || `git ${args[0]} failed with code ${code}`));
-      }
-    });
-
-    proc.on('error', (err) => reject(err));
+    proc.stdout.on('data', data => { stdout += data.toString(); });
+    proc.stderr.on('data', data => { stderr += data.toString(); });
+    proc.on('error', reject);
+    proc.on('close', code => resolve({ stdout, stderr, exitCode: code ?? 1 }));
   });
 }
 
-/**
- * Execute a git command that may exit non-zero without throwing.
- * Returns the exit code along with stdout/stderr.
- */
-function execGitRaw(args: string[], cwd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, { cwd });
-    let stdout = '';
-    let stderr = '';
+async function execGitRaw(args: string[], cwd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const refusal = await trackedSecretShellRefusal(cwd);
+  if (refusal) throw new Error(refusal);
+  const verb = args[0] === '--literal-pathspecs' ? args[1] : args[0];
+  if (getPermissionModeManager().getMode() === 'dontAsk' &&
+    !['status', 'diff', 'log', 'rev-parse', 'blame', 'add', 'commit'].includes(verb ?? '')) {
+    throw new Error('Git operation requires explicit approval outside dontAsk mode.');
+  }
+  let filters: string[] = [];
+  if (['status', 'diff', 'add', 'commit', 'checkout', 'stash', 'pull', 'cherry-pick'].includes(verb ?? '')) {
+    const config = await spawnGit(['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'], cwd);
+    if (config.exitCode !== 0 && config.exitCode !== 1) throw new Error('Cannot inspect Git filters safely.');
+    filters = [...new Set(config.stdout.split('\0').flatMap(key => {
+      const match = key.match(/^filter\.(.+)\.(?:clean|smudge|process|required)$/i);
+      return match?.[1] ? [match[1]] : [];
+    }))];
+  }
+  return spawnGit(args, cwd, filters);
+}
 
-    proc.stdout.on('data', (data) => { stdout += data.toString(); });
-    proc.stderr.on('data', (data) => { stderr += data.toString(); });
-
-    proc.on('close', (code) => {
-      resolve({ stdout, stderr, exitCode: code ?? 1 });
-    });
-
-    proc.on('error', (err) => reject(err));
-  });
+async function execGitSafe(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+  const result = await execGitRaw(args, cwd);
+  if (result.exitCode !== 0) throw new Error(result.stderr || `git ${args[0]} failed with code ${result.exitCode}`);
+  return result;
 }
 
 export interface GitStatus {
@@ -99,7 +127,7 @@ export class GitTool {
 
   /**
    * Resolve the Co-Authored-By name from the identity system.
-   * Falls back to "Code Buddy <noreply@codebuddy.dev>".
+   * Falls back to "Code Buddy <noreply@example.com>".
    */
   private resolveAttributionName(): string {
     try {
@@ -110,7 +138,7 @@ export class GitTool {
         const nameMatch = soul.content.match(/^#\s+(.+)/m);
         if (nameMatch?.[1]) {
           const name = nameMatch[1].trim();
-          return `Co-Authored-By: ${name} <noreply@codebuddy.dev>`;
+          return `Co-Authored-By: ${name} <noreply@example.com>`;
         }
       }
       const identityFile = identity.get('IDENTITY.md');
@@ -118,7 +146,7 @@ export class GitTool {
         const nameMatch = identityFile.content.match(/^#\s+(.+)/m);
         if (nameMatch?.[1]) {
           const name = nameMatch[1].trim();
-          return `Co-Authored-By: ${name} <noreply@codebuddy.dev>`;
+          return `Co-Authored-By: ${name} <noreply@example.com>`;
         }
       }
     } catch {
@@ -237,14 +265,44 @@ export class GitTool {
   }
 
   async add(files: string[] | "all"): Promise<ToolResult> {
-    // Use array args to prevent command injection
-    const args = files === "all" ? ['add', '.'] : ['add', ...files];
+    // Literal, named files only. Never expand Git pathspecs or stage a directory.
+    if (files === 'all' && getPermissionModeManager().getMode() !== 'dontAsk') {
+      const review = await this.confirmationService.requestConfirmation({
+        operation: 'Git add all', filename: this.cwd, forcePrompt: true,
+        content: 'Stage every change in this workspace',
+      }, 'bash');
+      if (!review.confirmed) return { success: false, error: review.feedback || 'Global staging refused.' };
+      try {
+        await this.execGit(['add', '.']);
+        return { success: true, output: 'Staged: all changes' };
+      } catch (error: unknown) { return { success: false, error: getErrorMessage(error) }; }
+    }
+    if (files === 'all' || !Array.isArray(files) || files.length === 0) {
+      return { success: false, error: 'Git add requires named files under the workspace; global staging is refused.' };
+    }
+    const root = realpathSync(this.cwd);
+    for (const file of files) {
+      if (typeof file !== 'string' || !file || path.isAbsolute(file) || file.startsWith('-') ||
+        /[*?[\]{}:]/.test(file) || file.split(/[\\/]/).some(p => p === '..' || p === '.git' || p === '.codebuddy') ||
+        classifySecretPath(path.resolve(root, file)).secret) {
+        return { success: false, error: 'Git add requires safe named workspace files.' };
+      }
+      try {
+        const target = realpathSync(path.resolve(root, file));
+        if (!target.startsWith(root + path.sep) || !statSync(target).isFile()) {
+          return { success: false, error: 'Git add path is not a file under the workspace.' };
+        }
+      } catch {
+        return { success: false, error: 'Git add path must be an existing named file.' };
+      }
+    }
+    const args = ['--literal-pathspecs', 'add', '--', ...files];
 
     try {
       await this.execGit(args);
       return {
         success: true,
-        output: `Staged: ${files === "all" ? "all changes" : files.join(", ")}`,
+        output: `Staged: ${files.join(", ")}`,
       };
     } catch (error: unknown) {
       return {
@@ -257,7 +315,7 @@ export class GitTool {
   async commit(message: string): Promise<ToolResult> {
     // Check for user confirmation
     const sessionFlags = this.confirmationService.getSessionFlags();
-    if (!sessionFlags.bashCommands && !sessionFlags.allOperations) {
+    if (getPermissionModeManager().getMode() !== 'dontAsk' && !sessionFlags.bashCommands && !sessionFlags.allOperations) {
       const confirmationResult = await this.confirmationService.requestConfirmation(
         {
           operation: "Git commit",

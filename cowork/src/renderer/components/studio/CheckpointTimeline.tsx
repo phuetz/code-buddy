@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { groupByDay, summarize, type CheckpointEntry } from './checkpoint-timeline-model.js';
 
@@ -10,12 +11,14 @@ export interface CheckpointTimelineProps {
   onDiff?: (id: string) => void;
 }
 
-function formatTime(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function formatTime(timestamp: number, locale: string): string {
+  return new Date(timestamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 }
 
 export function CheckpointTimeline({ checkpoints, onRestore, onDiff }: CheckpointTimelineProps) {
-  const sections = useMemo(() => groupByDay(checkpoints, Date.now()), [checkpoints]);
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
+  const sections = useMemo(() => groupByDay(checkpoints, Date.now(), t, locale), [checkpoints, t, locale]);
 
   if (checkpoints.length === 0) {
     return (
@@ -23,9 +26,9 @@ export function CheckpointTimeline({ checkpoints, onRestore, onDiff }: Checkpoin
         className="rounded-xl border border-border bg-surface p-6 text-center"
         data-testid="checkpoint-timeline"
       >
-        <h3 className="text-sm font-semibold text-foreground">No checkpoints</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t('studio.checkpointTimeline.emptyTitle', 'No checkpoints')}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Project snapshots will appear here as soon as they are created.
+          {t('studio.checkpointTimeline.emptyHint', 'Project snapshots will appear here as soon as they are created.')}
         </p>
       </section>
     );
@@ -44,10 +47,10 @@ export function CheckpointTimeline({ checkpoints, onRestore, onDiff }: Checkpoin
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <time className="text-[11px] font-medium text-muted-foreground">
-                        {formatTime(checkpoint.createdAt)}
+                        {formatTime(checkpoint.createdAt, locale)}
                       </time>
                       <h4 className="mt-1 truncate text-sm font-semibold text-foreground">{checkpoint.label}</h4>
-                      <p className="mt-1 text-xs text-muted-foreground">{summarize(checkpoint)}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{summarize(checkpoint, t)}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       {onDiff && (
@@ -56,7 +59,7 @@ export function CheckpointTimeline({ checkpoints, onRestore, onDiff }: Checkpoin
                           onClick={() => onDiff(checkpoint.id)}
                           className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                         >
-                          Diff
+                          {t('studio.checkpointTimeline.diff', 'Diff')}
                         </button>
                       )}
                       <button
@@ -64,7 +67,7 @@ export function CheckpointTimeline({ checkpoints, onRestore, onDiff }: Checkpoin
                         onClick={() => onRestore(checkpoint.id)}
                         className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-accent-foreground transition-colors hover:bg-accent/90"
                       >
-                        Restore
+                        {t('studio.checkpointTimeline.restore', 'Restore')}
                       </button>
                     </div>
                   </div>

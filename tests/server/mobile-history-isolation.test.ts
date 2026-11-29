@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import express from 'express';
 import http from 'node:http';
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -7,8 +7,13 @@ import { createUserToken } from '../../src/server/auth/jwt.js';
 import { appendConversationLog } from '../../src/companion/mobile-conversation-log.js';
 import { mobilePwaRouter } from '../../src/server/mobile/index.js';
 
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 const SECRET = 'mobile-history-isolation-test-secret-32b';
-const FIX_TMP = path.join(process.cwd(), '_qa/fix/tmp');
+const FIX_TMP = makeTmpDir('mobile-hist-');
+
+afterAll(() => {
+  removeTestDir(FIX_TMP);
+});
 
 describe('mobile history isolation', () => {
   const previousDir = process.env.CODEBUDDY_MOBILE_CONVERSATIONS_DIR;

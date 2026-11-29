@@ -24,7 +24,6 @@ Consulter les coûts suivis.
 
 Attendu : Tableau de bord de suivi des couts
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/cost/terminal.txt)
 
 ## Invocation prévue
 

@@ -67,7 +67,18 @@ export function handleLessonsCommand(args: string): CommandHandlerResult {
 
   if (sub === 'add' && parts.length > 1) {
     const content = parts.slice(1).join(' ');
-    const item = tracker.add('INSIGHT', content, 'manual');
+    let item: ReturnType<typeof tracker.add>;
+    try {
+      item = tracker.add('INSIGHT', content, 'manual');
+    } catch (error) {
+      // The interactive dispatcher has no catch: report the rejection instead of throwing.
+      const output = `❌ Lesson rejected: ${error instanceof Error ? error.message : String(error)}`;
+      return {
+        handled: true,
+        ...failureFlag(output),
+        entry: { type: 'assistant', content: output, timestamp: new Date() },
+      };
+    }
     return {
       handled: true,
 ...failureFlag(`Lesson added [${item.id}]`),
@@ -258,43 +269,51 @@ export async function handleTelemetry(args: string[]): Promise<CommandHandlerRes
     setTelemetryEnabled,
     setTelemetryLevel,
     isTelemetryEnabled,
+    isDoNotTrack,
   } = await import('../../utils/telemetry-config.js');
 
   switch (action) {
     case 'on': {
       setTelemetryEnabled(true);
-      return telemetryResult('Telemetry enabled. Error reports and tracing data will be collected.\nRestart may be needed for changes to take full effect.');
+      if (isDoNotTrack()) {
+        return telemetryResult('Telemetry preference saved as on, but DO_NOT_TRACK=1 disables all collection until that variable is unset.\nRestart may be needed for changes to take full effect.');
+      }
+      // The first line must not contain "error": headless slash commands
+      // treat that word as a failure and exit 1 (slash-failure.ts).
+      return telemetryResult('Telemetry enabled.\nError reports and tracing data will be collected.\nRestart may be needed for changes to take full effect.');
     }
 
     case 'off': {
       setTelemetryEnabled(false);
-      return telemetryResult('Telemetry disabled. No error reports or tracing data will be collected.\nRestart may be needed for changes to take full effect.');
+      return telemetryResult('Telemetry disabled.\nNo error reports or tracing data will be collected.\nRestart may be needed for changes to take full effect.');
     }
 
     case 'errors-only': {
       setTelemetryLevel('errors-only');
-      return telemetryResult('Telemetry set to errors-only mode. Only error reports will be sent (no tracing).');
+      return telemetryResult('Telemetry set to errors-only mode.\nOnly error reports will be sent (no tracing).');
     }
 
     case 'full': {
       setTelemetryLevel('full');
-      return telemetryResult('Telemetry set to full mode. Error reports and tracing data will be collected.');
+      return telemetryResult('Telemetry set to full mode.\nError reports and tracing data will be collected.');
     }
 
     case 'status':
     default: {
       const config = getTelemetryConfig();
       const enabled = isTelemetryEnabled();
+      const doNotTrack = isDoNotTrack();
       const sentryDsn = process.env.SENTRY_DSN ? 'configured' : 'not set';
       const otelEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT ? 'configured' : 'not set';
 
       return telemetryResult(
         `Telemetry status:\n` +
-        `  Enabled: ${enabled ? 'yes' : 'no'}\n` +
+        `  Enabled: ${enabled ? 'yes' : 'no'}${doNotTrack ? ' (DO_NOT_TRACK=1)' : ''}\n` +
         `  Level:   ${config.level}\n` +
         `  Sentry:  ${sentryDsn}\n` +
         `  OTEL:    ${otelEndpoint}\n\n` +
-        `Use /telemetry on|off|errors-only|full to change settings.`
+        `Use /telemetry on|off|errors-only|full to change settings.` +
+        (doNotTrack ? '\nDO_NOT_TRACK=1 disables collection even when the saved setting is on.' : '')
       );
     }
   }

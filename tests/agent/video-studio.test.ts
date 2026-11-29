@@ -141,6 +141,14 @@ describe('produceVideoFromPrompt', () => {
     expect(scene1.duration).toBeCloseTo(5.1, 1); // 3.5 default + lead + trail
   });
 
+  it('continues without music when spawning ffmpeg throws synchronously', async () => {
+    const spawn = vi.fn(() => { throw new Error('spawn unavailable'); });
+    const res = await produceVideoFromPrompt('x', { count: 2 }, deps({ spawn }));
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(res.success).toBe(true);
+    expect(res.warnings).toContain('nappe musicale indisponible');
+  });
+
   it('fails closed when no scene could be rendered', async () => {
     const d = deps({
       noMusic: true,

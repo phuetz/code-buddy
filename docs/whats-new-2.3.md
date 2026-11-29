@@ -1,18 +1,18 @@
 # Code Buddy 2.3 — What landed, and what it does not do
 
-These release notes document the features and fixes integrated for the upcoming **2.3.0** release on top of published **2.2.0**.
-The repository is prepared with `package.json` at 2.3.0; publication remains pending.
+These notes document the features and their limits in **2.3.0**, on top of **2.2.0**.
+The full list of changes is in the [changelog](../CHANGELOG.md) and the [release notes](RELEASE-NOTES-2.3.0.md) (French).
 
 | Feature / Topic | Area | Documentation |
 |:----------------|:-----|:--------------|
 | One-click web publish | CLI & Engine | [one-click-deploy.md](one-click-deploy.md) |
 | Database & Auth overlay | CLI & Templates | [provision-db-auth.md](provision-db-auth.md) |
 | Unified recents (CLI / Cowork / mobile) | CLI & Persistence | [unified-history.md](unified-history.md) |
-| Figma import to React screens | CLI & Tool | [figma.md](figma.md) |
+| Figma import to React screens | CLI & Tool | [Figma import](#4-figma-rest-export-import-buddy-figma-import) |
 | Expo / React Native starter | App Studio & Scaffolding | [expo-mobile-template.md](expo-mobile-template.md) |
-| Cowork folder instructions | Cowork UI & Context | [cowork.md](cowork.md#folder-instructions) |
-| Authored skills discovery | Self-improvement engine | [self-improvement-engine.md](self-improvement-engine.md#authored-skill-discovery) |
-| Kernel watcher limit resilience | Skills registry & inotify | [skills.md](skills.md#watcher-health) |
+| Cowork folder instructions | Cowork UI & Context | [cowork.md](cowork.md) |
+| Authored skills discovery | Self-improvement engine | [self-improvement-engine.md](self-improvement-engine.md) |
+| Kernel watcher limit resilience | Skills registry & inotify | [Skills registry](self-improvement-engine.md) |
 | Thin CLI bootstrap | CLI boot | [getting-started.md](getting-started.md#installation) |
 
 ---

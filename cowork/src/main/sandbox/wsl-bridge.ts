@@ -385,7 +385,7 @@ export class WSLBridge implements SandboxExecutor {
       // Update package list and install Node.js via NodeSource
       const commands = [
         'sudo DEBIAN_FRONTEND=noninteractive apt-get update -y',
-        'curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -',
+        'curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -',
         'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs',
       ];
 
@@ -434,7 +434,7 @@ export class WSLBridge implements SandboxExecutor {
       );
 
       // Step 2: Install node using nvm
-      log('[WSL] Step 2: Installing Node.js 20 via nvm...');
+      log('[WSL] Step 2: Installing Node.js 22.23.4 via nvm...');
       await execFileAsync(
         'wsl',
         [
@@ -443,7 +443,7 @@ export class WSLBridge implements SandboxExecutor {
           '-e',
           'bash',
           '-c',
-          'source ~/.nvm/nvm.sh && nvm install 20 && nvm alias default 20',
+          'source ~/.nvm/nvm.sh && nvm install 22.23.4 && nvm alias default 22.23.4',
         ],
         { timeout: 180000, encoding: 'utf-8' }
       );

@@ -90,11 +90,15 @@ const KNOWLEDGE_DEFANG_RULES: ReadonlyArray<{ pattern: RegExp; replacement: stri
  * @param text - Raw `name` / `text` field of an entry received from a peer.
  * @returns The defanged text (empty string for a non-string / empty input).
  */
+export function breakCollectiveKnowledgeCloser(text: string): string {
+  return text.replace(/<(\/collective_knowledge)>/gi, '< $1>');
+}
+
 export function defangPeerKnowledgeText(text: unknown): string {
   if (typeof text !== 'string' || text.length === 0) return '';
   let defanged = stripInvisibleChars(text);
   for (const rule of KNOWLEDGE_DEFANG_RULES) {
     defanged = defanged.replace(rule.pattern, rule.replacement);
   }
-  return defanged;
+  return breakCollectiveKnowledgeCloser(defanged);
 }

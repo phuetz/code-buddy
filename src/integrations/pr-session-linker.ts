@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * PR Session Linker
  *
@@ -144,7 +145,7 @@ export class PRSessionLinker {
     }
 
     try {
-      const { stdout } = await execFileAsync('git', ['config', '--get', 'remote.origin.url'], {
+      const { stdout } = await execFileAsync('git', withGitSafety(['config', '--get', 'remote.origin.url']), {
         timeout: 2000,
       });
       return this.parseGitHubRepoFromRemote(stdout.trim());

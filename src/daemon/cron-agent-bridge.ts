@@ -5,6 +5,9 @@
  * Creates an agent instance per job execution, delivers results to channels/webhooks.
  */
 
+import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled, rememberRuntimeSecret } from '../security/runtime-secrets.js';
+import { assertSafeUrl } from '../security/ssrf-guard.js';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
 import type { CronJob } from '../scheduler/cron-scheduler.js';
@@ -18,6 +21,7 @@ import {
   defaultNotepadDir,
   isContinuityEnabled,
 } from '../scheduler/job-notepad.js';
+import { createCronTurnAgent } from './cron-agent-factory.js';
 
 // ============================================================================
 // Types
@@ -46,6 +50,42 @@ export interface BridgeConfig {
    * (or `~/.codebuddy/cron/notepads`). Isolated from jobs.json.
    */
   notepadDir?: string;
+  /**
+   * Optional lazy provider resolution, called once per LLM job. When set, it
+   * replaces `apiKey`/`baseURL`/`model`; returning null makes the job fail with
+   * an explicit error instead of calling a provider with an empty key.
+   * Left undefined, the static `apiKey`/`baseURL`/`model` are used as before.
+   */
+  resolveProvider?: () => CronProviderCredentials | null;
+  /**
+   * When true, `jobTimeoutMs` is enforced: a job running longer fails with an
+   * explicit timeout error and its agent is aborted. Left undefined/false, the
+   * bridge behaves exactly as before (no timeout).
+   */
+  enforceJobTimeout?: boolean;
+  /**
+   * When true, an LLM job whose agent turn failed (the executor reports the
+   * failure as an assistant entry starting with "Sorry, I encountered an
+   * error:") fails the run instead of recording that text as a success.
+   * Left undefined/false, the bridge behaves exactly as before.
+   */
+  strictAgentOutcome?: boolean;
+  /**
+   * When true, each LLM job's agent releases what it holds in process-wide
+   * objects once the job ends (`releaseInstanceResources()`), so a long-running
+   * daemon does not retain one agent per run. Left undefined/false, unchanged.
+   */
+  releaseAgentResources?: boolean;
+}
+
+/** Prefix the agent executor gives a failed turn (see agent-executor.ts). */
+const AGENT_TURN_FAILURE = /^Sorry, I encountered an error:/i;
+
+/** Provider credentials used by an LLM cron job. */
+export interface CronProviderCredentials {
+  apiKey: string;
+  baseURL?: string;
+  model?: string;
 }
 
 export interface JobExecutionResult {
@@ -56,6 +96,11 @@ export interface JobExecutionResult {
   duration: number;
   delivered?: boolean;
   deliveryChannel?: string;
+  /** Durable delivery acceptance is independent of task execution success. */
+  deliveryAccepted?: boolean;
+  deliveryIds?: string[];
+  deliveryOutcomes?: Array<{ id: string; state: string; reason: string | null; nextAttempt: number }>;
+  deliveryError?: string;
   /** True when a pre-check decided the expensive task should be skipped. */
   skipped?: boolean;
   /** Pre-check evidence explaining a skip. */
@@ -84,9 +129,14 @@ export class CronAgentBridge extends EventEmitter {
   private activeJobs: Map<string, AbortController> = new Map();
   private notepad: JobNotepadStore;
 
+  override emit(event: string | symbol, ...args: unknown[]): boolean {
+    return super.emit(event, ...secretBoundary(args));
+  }
+
   constructor(config: BridgeConfig) {
     super();
     this.config = { ...DEFAULT_BRIDGE_CONFIG, ...config } as BridgeConfig;
+    rememberRuntimeSecret(config.apiKey);
     this.notepad = new JobNotepadStore(config.notepadDir ?? defaultNotepadDir());
   }
 
@@ -107,10 +157,18 @@ export class CronAgentBridge extends EventEmitter {
     const abortController = new AbortController();
     this.activeJobs.set(job.id, abortController);
 
-    this.emit('job:start', { jobId: job.id, jobName: job.name });
-    const recordedRunId = this.startRecordedRun(job);
-
+    let recordedRunId: string | undefined;
+    if (!isSecretBoundaryEnabled()) {
+      this.emit('job:start', { jobId: job.id, jobName: job.name });
+      recordedRunId = this.startRecordedRun(job);
+    }
     try {
+      if (isSecretBoundaryEnabled()) {
+        this.emit('job:start', { jobId: job.id, jobName: job.name });
+        recordedRunId = this.startRecordedRun(job);
+      }
+      const durableRunId = process.env.CODEBUDDY_DURABLE_DELIVERY === 'true'
+        ? recordedRunId ?? (await import('node:crypto')).randomUUID() : undefined;
       // Pre-check gate: skip expensive LLM work when nothing changed.
       // Watchdog jobs are non-LLM monitors, so they bypass the pre-check.
       // Fingerprint is applied only after a skip or a successful task — a
@@ -149,61 +207,65 @@ export class CronAgentBridge extends EventEmitter {
           };
           this.emit('job:skipped', result);
           this.emit('job:complete', result);
-          return result;
+          return secretBoundary(result);
         }
       }
 
-      let output: string;
-      let watchdogOk: boolean | undefined;
-      let scriptStdout: string | undefined;
+      const runTask = async (): Promise<{ output: string; watchdogOk?: boolean; scriptStdout?: string }> => {
+        switch (job.task.type) {
+          case 'message':
+            return { output: await this.executeMessageTask(job, inputData) };
+          case 'tool':
+            return { output: await this.executeToolTask(job) };
+          case 'agent':
+            return { output: await this.executeAgentTask(job) };
+          case 'watchdog': {
+            const watchdogResult = await this.executeWatchdogTask(job);
+            return { output: watchdogResult.output, watchdogOk: watchdogResult.ok };
+          }
+          case 'script': {
+            const scriptResult = await this.executeScriptTaskFull(job);
+            return { output: scriptResult.output, scriptStdout: scriptResult.stdout };
+          }
+          case 'skill':
+            return { output: await this.executeSkillTask(job) };
+          default:
+            throw new Error(`Unknown task type: ${job.task.type}`);
+        }
+      };
 
-      switch (job.task.type) {
-        case 'message': {
-          output = await this.executeMessageTask(job, inputData);
-          break;
-        }
-        case 'tool': {
-          output = await this.executeToolTask(job);
-          break;
-        }
-        case 'agent': {
-          output = await this.executeAgentTask(job);
-          break;
-        }
-        case 'watchdog': {
-          const watchdogResult = await this.executeWatchdogTask(job);
-          output = watchdogResult.output;
-          watchdogOk = watchdogResult.ok;
-          break;
-        }
-        case 'script': {
-          const scriptResult = await this.executeScriptTaskFull(job);
-          output = scriptResult.output;
-          scriptStdout = scriptResult.stdout;
-          break;
-        }
-        case 'skill': {
-          output = await this.executeSkillTask(job);
-          break;
-        }
-        default:
-          throw new Error(`Unknown task type: ${job.task.type}`);
-      }
+      const taskOutcome = this.config.enforceJobTimeout
+        ? await this.withJobTimeout(job, abortController, runTask())
+        : await runTask();
+      const output = secretBoundary(taskOutcome.output);
+      const watchdogOk = taskOutcome.watchdogOk;
+      const scriptStdout = secretBoundary(taskOutcome.scriptStdout);
 
       const duration = Date.now() - startTime;
 
       // Deliver results
       let delivered = false;
       let deliveryChannel: string | undefined;
+      let deliveryAccepted: boolean | undefined;
+      let deliveryIds: string[] | undefined;
+      let deliveryOutcomes: JobExecutionResult['deliveryOutcomes'];
+      let deliveryError: string | undefined;
 
       if (job.delivery) {
         try {
           const deliveryStatus = watchdogOk === undefined ? 'completed' : watchdogOk ? 'ok' : 'alert';
-          const deliveryResult = await this.deliverResult(job, output, deliveryStatus);
+          const deliveryResult = await this.deliverResult(job, output, deliveryStatus, durableRunId);
           delivered = deliveryResult.delivered;
           deliveryChannel = deliveryResult.channel;
+          deliveryAccepted = deliveryResult.accepted;
+          deliveryIds = deliveryResult.deliveryIds;
+          deliveryOutcomes = deliveryResult.deliveryOutcomes;
         } catch (error) {
           logger.warn(`Failed to deliver job result for ${job.id}`, { error: String(error) });
+          if (durableRunId) {
+            deliveryAccepted = false;
+            deliveryError = error instanceof Error ? error.message : String(error);
+          }
         }
       }
 
@@ -234,22 +296,26 @@ export class CronAgentBridge extends EventEmitter {
 
       const result: JobExecutionResult = {
         jobId: job.id,
-        runId: recordedRunId ?? `run-${Date.now()}`,
+        runId: recordedRunId ?? durableRunId ?? `run-${Date.now()}`,
         success: true,
         output,
         duration,
         delivered,
         deliveryChannel,
+        ...(deliveryAccepted !== undefined ? { deliveryAccepted } : {}),
+        ...(deliveryIds !== undefined ? { deliveryIds } : {}),
+        ...(deliveryOutcomes !== undefined ? { deliveryOutcomes } : {}),
+        ...(deliveryError !== undefined ? { deliveryError } : {}),
         outputData,
         ...(watchdogOk !== undefined ? { watchdogOk } : {}),
       };
 
       this.emit('job:complete', result);
-      return result;
+      return secretBoundary(result);
 
     } catch (error) {
       const duration = Date.now() - startTime;
-      const errorOutput = error instanceof Error ? error.message : String(error);
+      const errorOutput = boundaryDiagnostic(error);
       this.recordRunEvent(recordedRunId, 'error', { message: errorOutput });
       this.finishRecordedRun(recordedRunId, 'failed', errorOutput);
       const result: JobExecutionResult = {
@@ -261,11 +327,57 @@ export class CronAgentBridge extends EventEmitter {
       };
 
       this.emit('job:error', result);
+      if (isSecretBoundaryEnabled()) throw new Error(errorOutput);
       throw error;
 
     } finally {
       this.activeJobs.delete(job.id);
     }
+  }
+
+  /**
+   * Race a task against `jobTimeoutMs` (only when `enforceJobTimeout` is set).
+   * On timeout the job's AbortController is aborted (which aborts the agent of
+   * an LLM task) and the job fails with an explicit error.
+   */
+  private async withJobTimeout<T>(job: CronJob, controller: AbortController, task: Promise<T>): Promise<T> {
+    const timeoutMs = this.config.jobTimeoutMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`Cron job "${job.name}" (${job.id}) timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([task, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      // A task that loses the race must not surface as an unhandled rejection.
+      task.catch(() => undefined);
+    }
+  }
+
+  /**
+   * Resolve provider credentials for an LLM job: the lazy resolver when
+   * configured (reliable mode), otherwise the static bridge configuration.
+   */
+  private resolveCredentials(job: CronJob): CronProviderCredentials {
+    if (!this.config.resolveProvider) {
+      rememberRuntimeSecret(this.config.apiKey);
+      return { apiKey: this.config.apiKey, baseURL: this.config.baseURL, model: this.config.model };
+    }
+    const resolved = this.config.resolveProvider();
+    if (!resolved || !resolved.apiKey) {
+      throw new Error(
+        `No LLM provider configured for cron job "${job.name}" (${job.id}): ` +
+          'configure a provider (e.g. GROK_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY) ' +
+          'or use a script/watchdog/skill task'
+      );
+    }
+    rememberRuntimeSecret(resolved.apiKey);
+    return resolved;
   }
 
   /**
@@ -282,11 +394,11 @@ export class CronAgentBridge extends EventEmitter {
         tags: ['cron', job.task.type],
         ...(job.resolvedSessionId ? { sessionId: job.resolvedSessionId } : {}),
       };
-      const runId = store.startRun(`Cron: ${job.name}`, metadata);
-      store.emit(runId, {
+      const runId = store.startRun(secretBoundary(`Cron: ${job.name}`), secretBoundary(metadata));
+      store.emit(runId, secretBoundary({
         type: 'decision',
         data: { kind: 'cron_job_start', jobId: job.id, taskType: job.task.type },
-      });
+      }));
       return runId;
     } catch (err) {
       logger.debug('CronAgentBridge: failed to start recorded run', { error: String(err) });
@@ -302,7 +414,7 @@ export class CronAgentBridge extends EventEmitter {
     const store = this.config.runStore;
     if (!runId || !store) return;
     try {
-      store.emit(runId, { type, data });
+      store.emit(runId, { type, data: secretBoundary(data) });
     } catch {
       // Observability must never break job execution.
     }
@@ -320,9 +432,9 @@ export class CronAgentBridge extends EventEmitter {
     const store = this.config.runStore;
     if (!runId || !store) return;
     try {
-      store.saveArtifact(runId, 'output.md', String(output).slice(0, 100_000));
+      store.saveArtifact(runId, 'output.md', secretBoundary(String(output)).slice(0, 100_000));
       if (artifactMeta && Object.keys(artifactMeta).length > 0) {
-        store.saveArtifact(runId, 'delivery.json', JSON.stringify(artifactMeta, null, 2));
+        store.saveArtifact(runId, 'delivery.json', JSON.stringify(secretBoundary(artifactMeta), null, 2));
       }
       store.endRun(runId, status);
     } catch (err) {
@@ -338,15 +450,26 @@ export class CronAgentBridge extends EventEmitter {
       throw new Error('Message task requires a message');
     }
 
-    // Lazy load agent to avoid circular deps
-    const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
-    const agent = new CodeBuddyAgent(
-      this.config.apiKey,
-      this.config.baseURL,
-      job.task.model || this.config.model,
+    const credentials = this.resolveCredentials(job);
+
+    const agent = createCronTurnAgent(
+      credentials.apiKey,
+      credentials.baseURL,
+      job.task.model || credentials.model,
       this.config.maxToolRounds,
-      false // no RAG for cron jobs
+      false, // no RAG for cron jobs
     );
+
+    if (this.config.enforceJobTimeout) {
+      // Timeout (or cancelJob) aborts the job controller → abort the agent turn.
+      this.activeJobs.get(job.id)?.signal.addEventListener('abort', () => {
+        try {
+          agent.abortCurrentOperation();
+        } catch {
+          // Best effort: the job already failed with an explicit error.
+        }
+      }, { once: true });
+    }
 
     // Session binding: load existing session if resolvedSessionId is set
     if (job.resolvedSessionId && job.sessionTarget !== 'new') {
@@ -375,8 +498,33 @@ export class CronAgentBridge extends EventEmitter {
       message = `${prefixes.join('\n\n')}\n\n[Task]:\n${message}`;
     }
 
+    if (!this.config.releaseAgentResources) {
+      return this.runAgentTurn(job, agent, message);
+    }
+    try {
+      return await this.runAgentTurn(job, agent, message);
+    } finally {
+      try {
+        agent.releaseInstanceResources();
+      } catch (err) {
+        logger.debug('CronAgentBridge: agent resource release failed', { error: String(err) });
+      }
+    }
+  }
+
+  private async runAgentTurn(
+    job: CronJob,
+    agent: { processUserMessage(message: string): Promise<Array<{ type: string; content: string }>> },
+    message: string,
+  ): Promise<string> {
     const entries = await agent.processUserMessage(message);
     const assistantEntries = entries.filter(e => e.type === 'assistant');
+    if (this.config.strictAgentOutcome) {
+      const failure = assistantEntries.find(e => AGENT_TURN_FAILURE.test(String(e.content ?? '')));
+      if (failure) {
+        throw new Error(`Cron job "${job.name}" (${job.id}) agent turn failed: ${failure.content}`);
+      }
+    }
     return assistantEntries.map(e => e.content).join('\n') || 'No response';
   }
 
@@ -510,11 +658,26 @@ export class CronAgentBridge extends EventEmitter {
     job: CronJob,
     output: string,
     status: string = 'completed',
-  ): Promise<{ delivered: boolean; channel?: string; channels?: string[] }> {
+    durableRunId?: string,
+  ): Promise<{ delivered: boolean; channel?: string; channels?: string[]; accepted?: boolean; deliveryIds?: string[]; deliveryOutcomes?: JobExecutionResult['deliveryOutcomes'] }> {
     if (!job.delivery) {
       return { delivered: false };
     }
 
+    // Scrub the whole envelope once before hooks, webhook, or fan-out.
+    // Routing fields that would change are refused rather than misrouted.
+    if (isSecretBoundaryEnabled()) {
+      const safeDelivery = secretBoundary(job.delivery);
+      if (JSON.stringify(safeDelivery) !== JSON.stringify(job.delivery)) {
+        throw new Error('Secret boundary refused sensitive delivery routing');
+      }
+      if (typeof output === 'string') {
+        output = secretBoundary(output);
+      }
+      status = secretBoundary(status);
+      job = { ...job, id: secretBoundary(job.id), name: secretBoundary(job.name) };
+    }
+    const delivery = job.delivery!;
     const hookResult = await executeHermesLifecycleHook(process.cwd(), 'before_scheduled_delivery', {
       jobId: job.id,
       jobName: job.name,
@@ -525,25 +688,59 @@ export class CronAgentBridge extends EventEmitter {
       logger.warn(`Scheduled delivery blocked by BeforeScheduledDelivery hook for job ${job.id}`, {
         feedback: hookResult.feedback,
       });
-      return { delivered: false, channel: 'blocked-by-hook' };
+      return process.env.CODEBUDDY_DURABLE_DELIVERY === 'true'
+        ? { delivered: false, channel: 'blocked-by-hook', accepted: false, deliveryIds: [] }
+        : { delivered: false, channel: 'blocked-by-hook' };
+    }
+
+    if (process.env.CODEBUDDY_DURABLE_DELIVERY === 'true') {
+      const { enqueueDurableCron } = await import('./durable-cron-delivery.js');
+      return enqueueDurableCron(job, output, status, durableRunId);
     }
 
     // Webhook delivery
-    if (job.delivery.webhookUrl) {
-      try {
-        await fetch(job.delivery.webhookUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            jobId: job.id,
-            jobName: job.name,
-            output,
-            timestamp: new Date().toISOString(),
-          }),
-        });
-        return { delivered: true, channel: 'webhook' };
-      } catch (error) {
-        logger.warn(`Webhook delivery failed for job ${job.id}`, { error: String(error) });
+    if (delivery.webhookUrl !== undefined) {
+      if (
+        typeof delivery.webhookUrl !== 'string' ||
+        delivery.webhookUrl.trim().length === 0 ||
+        typeof job.id !== 'string' ||
+        job.id.trim().length === 0 ||
+        typeof job.name !== 'string' ||
+        typeof output !== 'string'
+      ) {
+        logger.warn(`Webhook delivery refused malformed payload for job ${typeof job?.id === 'string' ? job.id : 'unknown'}`);
+      } else {
+        const ssrfCheck = await assertSafeUrl(delivery.webhookUrl);
+        if (!ssrfCheck.safe) {
+          logger.warn(`Webhook delivery blocked by SSRF guard for job ${job.id}`, {
+            reason: ssrfCheck.reason ?? 'Blocked URL',
+          });
+        } else {
+          try {
+            const response = await fetch(delivery.webhookUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                jobId: job.id,
+                jobName: job.name,
+                output,
+                timestamp: new Date().toISOString(),
+              }),
+              redirect: 'manual',
+            });
+            if (response?.ok !== true) {
+              logger.warn(`Webhook delivery failed for job ${job.id}`, {
+                status: response?.status,
+              });
+            } else {
+              return { delivered: true, channel: 'webhook' };
+            }
+          } catch (error) {
+            logger.warn(`Webhook delivery failed for job ${job.id}`, {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       }
     }
 
@@ -554,17 +751,26 @@ export class CronAgentBridge extends EventEmitter {
         jobName: job.name,
         output,
         status,
-        format: job.delivery.format,
+        format: delivery.format,
       });
       const { getChannelManager } = await import('../channels/index.js');
       const channelManager = getChannelManager();
       const delivered: string[] = [];
       for (const target of targets) {
         try {
-          await channelManager.send(target.channelType as import('../channels/index.js').ChannelType, {
-            channelId: target.channelId,
-            content,
-          });
+          const sendResult = await channelManager.send(
+            target.channelType as import('../channels/index.js').ChannelType,
+            {
+              channelId: target.channelId,
+              content,
+            }
+          );
+          if (sendResult?.success !== true) {
+            logger.warn(`Channel delivery failed for job ${job.id} target ${target.spec}`, {
+              error: sendResult?.error ?? 'send did not confirm success',
+            });
+            continue;
+          }
           delivered.push(target.spec);
         } catch (error) {
           logger.warn(`Channel delivery failed for job ${job.id} target ${target.spec}`, {

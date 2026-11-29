@@ -32,6 +32,10 @@ kubectl wait --namespace ingress-nginx --for=condition=ready pod --selector=app.
 # Apply manifests
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 kubectl apply -f "$SCRIPT_DIR/configmap.yaml"
+if [[ ! -f "$SCRIPT_DIR/secret.yaml" ]]; then
+  echo "Copy $SCRIPT_DIR/secret.yaml.example to secret.yaml and replace the placeholders before apply." >&2
+  exit 1
+fi
 kubectl apply -f "$SCRIPT_DIR/secret.yaml"
 kubectl apply -f "$SCRIPT_DIR/rbac.yaml"
 kubectl apply -f "$SCRIPT_DIR/deployment.yaml"

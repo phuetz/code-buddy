@@ -116,10 +116,15 @@ vi.mock('../src/main/claude/pi-model-resolution', () => ({
   },
 }));
 
-import { probeWithClaudeSdk } from '../src/main/claude/claude-sdk-one-shot';
+import { generateTitleWithClaudeSdk, probeWithClaudeSdk } from '../src/main/claude/claude-sdk-one-shot';
 
 function createConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
+    onboardingCompleted: true,
+    theme: 'light',
+    thinkingLevel: 'off',
+    contextOptimizationMode: 'auto',
+    memoryStrategy: 'auto',
     provider: 'openai',
     apiKey: 'sk-saved',
     baseUrl: 'https://api.openai.com/v1',
@@ -449,5 +454,43 @@ describe('probeWithClaudeSdk', () => {
       'https://openrouter.ai/api/v1',
       'openai-completions',
     );
+  });
+});
+
+// Essai réel du 21/11, point 8 : SessionTitle s'arrêtait à 20 s avec gemma4:12b. Mesuré sur
+// un Ollama distant (0.32.15) : 534 jetons dont ~500 de raisonnement, 10-13 s sur une 3090 ;
+// avec `reasoning_effort: "none"`, 6 jetons en 1,3 s. Un titre n'a pas besoin de raisonnement.
+describe('generateTitleWithClaudeSdk', () => {
+  beforeEach(() => {
+    mocks.completeSimple.mockReset();
+    mocks.resolvePiRegistryModel.mockReset();
+    mocks.resolvePiRegistryModel.mockReturnValue({
+      id: 'gemma4:12b',
+      provider: 'ollama',
+      api: 'openai-completions',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+    });
+    mocks.completeSimple.mockResolvedValue({ content: [{ type: 'text', text: 'Mot de code' }] });
+  });
+
+  it('turns reasoning off for an Ollama title request', async () => {
+    const title = await generateTitleWithClaudeSdk(
+      'title prompt',
+      createConfig({ provider: 'ollama', apiKey: '', baseUrl: 'http://127.0.0.1:11434/v1', model: 'gemma4:12b', customProtocol: undefined }),
+    );
+    expect(title).toBe('Mot de code');
+    const options = mocks.completeSimple.mock.calls[0]?.[2] as { onPayload?: (p: unknown, m: unknown) => unknown } | undefined;
+    const payload = await options?.onPayload?.({ model: 'gemma4:12b', messages: [] }, {});
+    expect(payload).toMatchObject({ reasoning_effort: 'none' });
+  });
+
+  it('leaves the request untouched for a cloud provider', async () => {
+    mocks.resolvePiRegistryModel.mockReturnValue({
+      id: 'gpt-5.4', provider: 'openai', api: 'openai-completions', baseUrl: 'https://api.openai.com/v1',
+    });
+    await generateTitleWithClaudeSdk('title prompt', createConfig());
+    const options = mocks.completeSimple.mock.calls[0]?.[2] as { onPayload?: (p: unknown, m: unknown) => unknown } | undefined;
+    const payload = await options?.onPayload?.({ model: 'gpt-5.4', messages: [] }, {});
+    expect(payload === undefined || !(payload as Record<string, unknown>).reasoning_effort).toBe(true);
   });
 });

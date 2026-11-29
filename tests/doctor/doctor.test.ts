@@ -1,4 +1,9 @@
-import { runDoctorChecks, DoctorCheck } from '../../src/doctor/index';
+import {
+  runDoctorChecks,
+  checkNodeVersion,
+  NODE_SECURITY_RELEASE_TABLE,
+  DoctorCheck,
+} from '../../src/doctor/index';
 
 describe('Doctor', () => {
   let checks: DoctorCheck[];
@@ -23,14 +28,67 @@ describe('Doctor', () => {
   it('should pass Node.js version check', () => {
     const nodeCheck = checks.find(c => c.name === 'Node.js version');
     expect(nodeCheck).toBeDefined();
-    // checkNodeVersion() legitimately returns 'warn' on Node 20/21 (Cowork needs
-    // >= 22) and 'ok' on >= 22 — both are a passing outcome for the CLI (>= 20). The
-    // CI matrix runs 20.x/22.x, so accept ok OR warn like the sibling checks; only a
-    // hard 'error' (Node < 20) should fail this. The floor is 20, not 18: the tool
-    // registry statically imports playwright-core, which calls process.exit(1) on
-    // Node < 20 — so the CLI cannot start at all there.
+    // Both CLI and Cowork require Node.js >= 22.23.4. Maintained series (22, 24, 26)
+    // below their October 2026 security patch return 'warn' (not 'error'); >= patch
+    // returns 'ok'. Only unsupported series (< 22) return 'error'.
     expect(['ok', 'warn']).toContain(nodeCheck!.status);
     expect(nodeCheck!.message).not.toContain('>= 18');
+    expect(nodeCheck!.message).not.toContain('>= 20');
+    expect(nodeCheck!.message).toContain('>= 22.23.4');
+  });
+
+  describe('checkNodeVersion (>=22.23.4 minimum + October 2026 security advisory)', () => {
+    it('exports a dated and sourced security release table without network usage', () => {
+      expect(NODE_SECURITY_RELEASE_TABLE).toBeDefined();
+      expect(NODE_SECURITY_RELEASE_TABLE.publishedAt).toBe('2026-10-21');
+      expect(NODE_SECURITY_RELEASE_TABLE.advisoryUrl).toBe(
+        'https://nodejs.org/en/blog/vulnerability/october-2026-security-releases'
+      );
+      expect(NODE_SECURITY_RELEASE_TABLE.minimumSupportedVersion).toBe('22.23.4');
+      expect(NODE_SECURITY_RELEASE_TABLE.maintainedSeries[22].minimumSafeVersion).toBe('22.23.4');
+      expect(NODE_SECURITY_RELEASE_TABLE.maintainedSeries[24].minimumSafeVersion).toBe('24.22.1');
+      expect(NODE_SECURITY_RELEASE_TABLE.maintainedSeries[26].minimumSafeVersion).toBe('26.12.1');
+    });
+
+    it.each(['v18.19.1', 'v19.9.0', 'v20.0.0', 'v20.20.2', 'v21.7.3'])(
+      'fails with status=error on unsupported Node %s (< 22)',
+      version => {
+        const result = checkNodeVersion(version);
+        expect(result.status).toBe('error');
+        expect(result.message).toContain('>= 22.23.4');
+      }
+    );
+
+    it.each([
+      ['v22.0.0', '22.23.4'],
+      ['v22.12.0', '22.23.4'],
+      ['v22.23.3', '22.23.4'],
+      ['v24.0.0', '24.22.1'],
+      ['v24.14.1', '24.22.1'],
+      ['v24.22.0', '24.22.1'],
+      ['v26.0.0', '26.12.1'],
+      ['v26.12.0', '26.12.1'],
+    ])(
+      'warns (status=warn, not error) when maintained Node %s is below security patch %s',
+      (version, expectedPatch) => {
+        const result = checkNodeVersion(version);
+        expect(result.status).toBe('warn');
+        expect(result.message).toContain(expectedPatch);
+        expect(result.message).toContain('2026-10-21');
+        expect(result.message).toContain(
+          'https://nodejs.org/en/blog/vulnerability/october-2026-security-releases'
+        );
+      }
+    );
+
+    it.each(['v22.23.4', 'v22.24.0', 'v23.0.0', 'v24.22.1', 'v24.23.0', 'v26.12.1', 'v26.13.0'])(
+      'passes with status=ok on patched or newer Node %s',
+      version => {
+        const result = checkNodeVersion(version);
+        expect(result.status).toBe('ok');
+        expect(result.message).toContain('>= 22.23.4');
+      }
+    );
   });
 
   it('should detect git in a git repo', () => {

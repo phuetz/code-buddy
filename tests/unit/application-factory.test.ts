@@ -12,6 +12,7 @@ import {
   type ApplicationConfig,
   type CommandLineOptions,
 } from '../../src/app/index.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 // Mock dependencies
 jest.mock('../../src/utils/settings-manager.js', () => ({
@@ -53,17 +54,16 @@ jest.mock('../../src/utils/logger.js', () => ({
 }));
 
 describe('Application Factory', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env = { ...originalEnv };
-    delete process.env.CODEBUDDY_MODEL;
-    delete process.env.GROK_MODEL;
+    stubAllProviderApiKeys();
+    vi.stubEnv('CODEBUDDY_MODEL', undefined);
+    vi.stubEnv('GROK_MODEL', undefined);
+    vi.stubEnv('GROK_BASE_URL', undefined);
   });
 
   afterEach(() => {
-    process.env = originalEnv;
+    vi.unstubAllEnvs();
   });
 
   describe('loadApiKey', () => {

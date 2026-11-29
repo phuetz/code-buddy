@@ -36,7 +36,6 @@ export const TOOL_ALIASES: Record<string, string> = {
   search_symbol:      'find_symbols',
   search_refs:        'find_references',
   search_definition:  'find_definition',
-  search_multi:       'search_multi',  // already has prefix
 
   // agent_* — agent capabilities
   agent_reason:       'reason',
@@ -50,7 +49,20 @@ export const TOOL_ALIASES: Record<string, string> = {
   context_restore:    'restore_context',
 };
 
-/** Reverse map: legacy_name → canonical_name */
-export const CANONICAL_NAME: Record<string, string> = Object.fromEntries(
-  Object.entries(TOOL_ALIASES).map(([canonical, legacy]) => [legacy, canonical])
-);
+/** Reverse multi-map: legacy_name → all canonical/compat alias names in declaration order */
+export const CANONICAL_NAME: Readonly<Record<string, readonly string[]>> = (() => {
+  const grouped: Record<string, string[]> = {};
+  for (const [alias, primary] of Object.entries(TOOL_ALIASES)) {
+    const existing = grouped[primary];
+    if (existing) {
+      existing.push(alias);
+    } else {
+      grouped[primary] = [alias];
+    }
+  }
+  const frozen: Record<string, readonly string[]> = {};
+  for (const [primary, aliases] of Object.entries(grouped)) {
+    frozen[primary] = Object.freeze([...aliases]);
+  }
+  return Object.freeze(frozen);
+})();

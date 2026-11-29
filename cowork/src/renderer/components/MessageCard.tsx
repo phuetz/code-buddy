@@ -10,6 +10,7 @@ import { ActivityGroupBlock } from './message/ActivityGroupBlock';
 import { detectArtifacts, type RenderableArtifact } from '../utils/artifact-detector';
 import { useAppStore } from '../store';
 import { ForkFromMessageButton } from './ForkFromMessageButton';
+import { assistantDisplayText } from '../utils/assistant-text';
 
 type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -55,12 +56,20 @@ export const MessageCard = memo(function MessageCard({
   const isTransparentStream = activityDisplayMode === 'transparent_stream';
   const rawContent = message.content as unknown;
   const contentBlocks = useMemo(
-    () => Array.isArray(rawContent)
+    () => (Array.isArray(rawContent)
       ? (rawContent as ContentBlock[])
-      : [{ type: 'text', text: String(rawContent ?? '') } as ContentBlock],
-    [rawContent]
+      : [{ type: 'text', text: String(rawContent ?? '') } as ContentBlock])
+      .map((block) => !isUser && block.type === 'text'
+        ? { ...block, text: assistantDisplayText(block.text) }
+        : block),
+    [rawContent, isUser]
   );
   const [copied, setCopied] = useState(false);
+  const showEmptyResponse = !isUser && !isStreaming && !contentBlocks.some((block) => {
+    if (block.type === 'text') return Boolean(block.text.trim());
+    if (block.type === 'thinking') return Boolean(block.thinking.trim());
+    return true;
+  });
 
   // Build a set of tool_result IDs that have a matching tool_use (for merging)
   const mergedResultIds = useMemo(() => {
@@ -268,7 +277,7 @@ export const MessageCard = memo(function MessageCard({
           ) : (
             <div className="flex items-start gap-4 group/assistant relative">
               <div className="w-8 h-8 flex-shrink-0 rounded-full flex items-center justify-center bg-accent/10 border border-accent/20 mt-1">
-                <img src="icon.png" alt="AI" className="w-4 h-4 object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                <img src="./logo.png" alt="AI" className="w-4 h-4 object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 <Code2 className="w-4 h-4 text-accent absolute" />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
@@ -319,7 +328,12 @@ export const MessageCard = memo(function MessageCard({
                     />
                   ) : null}
                 </div>
-                {visibleBlocks.map((block, index) => (
+                {showEmptyResponse && (
+                  <p role="alert" className="text-text-secondary">
+                    {t('messageCard.emptyResponse', 'The model returned an empty response. Retry or check the provider settings.')}
+                  </p>
+                )}
+                {!showEmptyResponse && visibleBlocks.map((block, index) => (
                   <ContentBlockView
                     key={'id' in block ? (block as { id: string }).id : `block-${block.type}-${index}`}
                     block={block}

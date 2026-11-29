@@ -1,6 +1,6 @@
 # Étude — Auto-récolte de mémoire depuis les sources connectées (« workflow-aware memory »)
 
-> **Statut : PROPOSITION DE CONCEPTION — à valider avec Patrice avant toute implémentation. Aucun code écrit.**
+> **Statut : PROPOSITION DE CONCEPTION — à valider avec le pilote avant toute implémentation. Aucun code écrit.**
 > Inspiré d'OpenHuman (tinyhumansai), mais taillé pour l'existant de Code Buddy et sa posture vie-privée.
 > Date : 2026-07-03.
 
@@ -216,7 +216,7 @@ Chaque tranche est **livrable, testable no-mocks, et sans régression** (opt-in 
 
 ### Tranche 1 — Calendar via MCP
 - **Portée** : source `calendar` (patron `ICMBridge` + `McpManager.callTool` sur `google-calendar`), curseur `syncToken`, redaction participants, `ckg.ingest` + option `mm.remember` pour les échéances (se marie aux reminders). Flag `_CALENDAR` + consentement.
-- **Test no-mocks** : contre un calendrier de test réel (ou l'agenda de Patrice en opt-in) ; vérifier incrémental (syncToken), pas de re-fetch, remontée agenda.
+- **Test no-mocks** : contre un calendrier de test réel (ou l'agenda de l’opérateur en opt-in) ; vérifier incrémental (syncToken), pas de re-fetch, remontée agenda.
 - **Valeur** : haute (agenda + reminders). **Risque** : moyen (données perso, mais métadonnées d'événements).
 
 ### Tranche 2 — Mail (métadonnées) via MCP
@@ -269,7 +269,7 @@ Chaque tranche est **livrable, testable no-mocks, et sans régression** (opt-in 
 
 ---
 
-## 9. Décision demandée à Patrice
+## 9. Décision demandée au pilote
 
 - **Valider la thèse du gap** (mémoire agent-written, jamais auto-moissonnée) et le principe « producteur greffé sur le CKG, pas de système parallèle ».
 - **Valider l'ordre des tranches** (git MVP d'abord, mail en dernier).

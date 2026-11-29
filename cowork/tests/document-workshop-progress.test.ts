@@ -47,6 +47,23 @@ function toolStep(
 }
 
 describe('document workshop progress', () => {
+  it('does not open Word workshop for a code artifact or generic analysis', () => {
+    const progress = getDocumentWorkshopProgress([
+      userMessage([{ type: 'text', text: 'Crée une petite application HTML.' }]),
+      assistantMessage('Question 1 : quel titre ? Voici le contexte fonctionnel du code.'),
+    ], [toolStep('write', 'create_file', undefined, 'completed', {
+      toolInput: { path: 'index.html' }, toolOutput: 'Created index.html',
+    })], 1);
+    expect(progress.visible).toBe(false);
+  });
+
+  it('does not open Word workshop merely because a reloaded conversation has an artifact', () => {
+    expect(getDocumentWorkshopProgress([
+      userMessage([{ type: 'text', text: 'Bonjour Lisa.' }]),
+      assistantMessage('Bonjour toi.'),
+    ], [], 1).visible).toBe(false);
+  });
+
   it('stays hidden before a workshop-like document flow starts', () => {
     const progress = getDocumentWorkshopProgress([], [], 0);
 
@@ -176,7 +193,8 @@ describe('document workshop progress', () => {
 
   it('tracks answer drafting separately before the DOCX deliverable exists', () => {
     const progress = getDocumentWorkshopProgress(
-      [assistantMessage('Reponses preparees pour les questions extraites, avec justification detaillee.')],
+      [userMessage([{ type: 'text', text: 'Atelier Word' }]),
+        assistantMessage('Reponses preparees pour les questions extraites, avec justification detaillee.')],
       [],
       0
     );
@@ -188,7 +206,7 @@ describe('document workshop progress', () => {
 
   it('marks answers active from running trace evidence', () => {
     const progress = getDocumentWorkshopProgress(
-      [],
+      [userMessage([{ type: 'text', text: 'Atelier Word' }])],
       [
         toolStep('answers-1', 'reasoning', undefined, 'running', {
           content: 'Reponses preparees en brouillon',
@@ -203,7 +221,8 @@ describe('document workshop progress', () => {
 
   it('tracks functional-analysis context separately from question extraction', () => {
     const progress = getDocumentWorkshopProgress(
-      [assistantMessage('Contexte fonctionnel capture : les captures et tableaux du document sont conserves.')],
+      [userMessage([{ type: 'text', text: 'Atelier Word' }]),
+        assistantMessage('Contexte fonctionnel capture : les captures et tableaux du document sont conserves.')],
       [],
       0
     );

@@ -1,4 +1,4 @@
-import { getModelPricing } from '../config/model-pricing.js';
+import { getModelPricing, hasModelPricing } from '../config/model-pricing.js';
 import { UNKNOWN_MODEL_PRICE } from '../config/model-price-data.js';
 
 /**
@@ -27,6 +27,7 @@ import {
   type RuntimeFallbackProvider,
 } from './provider-fallback.js';
 import { hasCodexCredentials } from './codex-oauth.js';
+import { xaiOauthDefaultModel } from '../config/xai-oauth-model.js';
 import { logger } from '../utils/logger.js';
 
 export type FailoverOrderPolicy = 'resilience' | 'free-first' | 'manual';
@@ -41,6 +42,7 @@ export interface ActiveLlm extends RuntimeFallbackProvider {
   priority: number;
   /** Rough $/Mtok input cost for free-first ordering + the `/llm list` display. */
   costInputUsdPerMtok: number;
+  costOutputUsdPerMtok: number;
 }
 
 export interface ActiveLlmRegistry {
@@ -110,7 +112,7 @@ async function resolveXaiOAuthProvider(
   env: Record<string, string | undefined>,
 ): Promise<ResolvedRuntimeProvider | null> {
   try {
-    const { hasXaiCredentials, getValidXaiAccessToken } = await import('./xai-oauth.js');
+    const { hasXaiCredentials, getValidXaiAccessToken, XAI_OAUTH_BASE_URL } = await import('./xai-oauth.js');
     if (!hasXaiCredentials()) return null;
     const token = await getValidXaiAccessToken();
     if (!token) return null;
@@ -120,8 +122,8 @@ async function resolveXaiOAuthProvider(
       apiMode: entry.apiMode,
       authMode: entry.authMode,
       apiKey: token,
-      baseURL: 'https://api.x.ai/v1',
-      defaultModel: env.GROK_MODEL || 'grok-4-latest',
+      baseURL: XAI_OAUTH_BASE_URL,
+      defaultModel: xaiOauthDefaultModel(env),
       source: 'override',
     };
   } catch (err) {
@@ -143,6 +145,10 @@ function toActiveLlm(
   const isFreeOpenRouterModel =
     resolved.provider === 'openrouter' &&
     (resolvedModel === 'openrouter/free' || resolvedModel.endsWith(':free'));
+  const includedUsage = LOCAL_GATEWAY_PROVIDERS.has(resolved.provider) || resolved.authMode === 'oauth' ||
+    (isFreeOpenRouterModel && !hasModelPricing(resolvedModel));
+  const priceKey = isLocal ? resolved.provider : includedUsage ? 'included-usage' : resolvedModel;
+  const pricing = getModelPricing(isLocal && !hasModelPricing(priceKey) ? 'local' : priceKey);
   return {
     ...resolved,
     model: resolvedModel,
@@ -151,9 +157,8 @@ function toActiveLlm(
     isLocal,
     reachable: true,
     priority: entry?.priority ?? 500,
-    costInputUsdPerMtok: isFreeOpenRouterModel
-      ? 0
-      : isLocal || LOCAL_GATEWAY_PROVIDERS.has(resolved.provider) || resolved.authMode === 'oauth' ? 0 : getModelPricing(resolvedModel).inputPerMillion,
+    costInputUsdPerMtok: pricing.inputPerMillion,
+    costOutputUsdPerMtok: pricing.outputPerMillion,
   };
 }
 
@@ -189,7 +194,9 @@ export async function buildActiveLlmRegistry(
   const env = opts.env ?? process.env;
   const policy = opts.policy ?? 'resilience';
   const hasOAuth = hasCodexCredentials();
-  const primaryProvider = canonicalProviderId(opts.primary?.provider) ?? null;
+  const primaryProvider = canonicalProviderId(opts.primary?.provider) ??
+    (opts.primary?.apiKey === 'claude-cli' || opts.primary?.baseURL?.startsWith('claude-cli://')
+      ? 'claude-cli' : null);
 
   const catalog = getDirectRuntimeProviderCatalog();
   const reachableRuntimeModels = await getReachableRuntimeModels(opts.force);
@@ -197,6 +204,14 @@ export async function buildActiveLlmRegistry(
   const seen = new Set<string>();
 
   for (const entry of catalog) {
+    // A subscription CLI placeholder is a transport selector, not proof of a
+    // login. Merely enumerating the catalog must not enrol this opt-in bridge
+    // into failover, councils, buddy llm or voice routing.
+    if (entry.id === 'claude-cli' &&
+        canonicalProviderId(env.CODEBUDDY_PROVIDER) !== 'claude-cli' &&
+        primaryProvider !== 'claude-cli' &&
+        opts.primary?.apiKey !== 'claude-cli' &&
+        !opts.primary?.baseURL?.startsWith('claude-cli://')) continue;
     let resolved = resolveProviderFromCatalog({
       providerOverride: entry.id,
       env,
@@ -258,12 +273,14 @@ export async function buildActiveLlmRegistry(
     const key = `${canonicalProviderId(f.provider)}:${f.baseURL.replace(/\/+$/, '')}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const pricing = f.model ? getModelPricing(f.model) : UNKNOWN_MODEL_PRICE;
     fallbacks.push({
       ...f,
       isLocal: false,
       reachable: true,
       priority: 900,
-      costInputUsdPerMtok: f.model ? getModelPricing(f.model).inputPerMillion : UNKNOWN_MODEL_PRICE.inputPerMillion,
+      costInputUsdPerMtok: pricing.inputPerMillion,
+      costOutputUsdPerMtok: pricing.outputPerMillion,
     });
   }
 

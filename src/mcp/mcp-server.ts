@@ -35,6 +35,7 @@ import type { ToolResult } from '../types/index.js';
 import { getToolRegistry } from '../tools/registry.js';
 import { createInteractiveToolAdapters } from '../tools/registry/interactive-adapters.js';
 import { getFormalToolRegistry } from '../tools/registry/tool-registry.js';
+import { TOOL_ALIASES } from '../tools/registry/tool-alias-map.js';
 import type {
   ITool,
   IToolExecutionContext,
@@ -42,6 +43,7 @@ import type {
 } from '../tools/registry/types.js';
 import { matchAnyGlob } from '../utils/glob-matcher.js';
 import { logger } from '../utils/logger.js';
+import { getWorkspaceIsolation } from '../workspace/workspace-isolation.js';
 import { ConfirmationService } from '../utils/confirmation-service.js';
 import { createMcpApprovalBridge } from '../server/mcp/approval-elicitation.js';
 import { registerAgentTools } from './mcp-agent-tools.js';
@@ -55,6 +57,7 @@ import { registerPrompts } from './mcp-prompts.js';
 import { registerResources } from './mcp-resources.js';
 import { registerSessionTools } from './mcp-session-tools.js';
 import { runWithRefusedUnconfinedEscalation } from '../tools/bash/unconfined-escalation.js';
+import { CompactMCPTools } from './mcp-compact-tools.js';
 
 const PACKAGE_VERSION_FALLBACK = '0.1.0';
 const WRITE_ENV = 'CODEBUDDY_MCP_ALLOW_WRITE';
@@ -245,7 +248,10 @@ function buildRegistryCatalog(
     try {
       const schema = adapter.getSchema();
       const adapterMetadata = safeAdapterMetadata(adapter);
+      // Aliases now inherit their target's fleetSafe; they still join only the
+      // write-enabled surface, so the default read-only list keeps canonical names.
       const readOnly =
+        !Object.prototype.hasOwnProperty.call(TOOL_ALIASES, name) &&
         adapterMetadata?.fleetSafe === true && adapterMetadata.modifiesFiles !== true;
       candidates.push({
         definition: {
@@ -428,6 +434,8 @@ function shouldMatchPatterns(name: string, patterns: string[]): boolean {
 /** MCP server exposing the live Code Buddy registry. */
 export class CodeBuddyMCPServer {
   private readonly mcpServer: McpServer;
+  private readonly toolRegistrar: McpServer;
+  private readonly compact = process.env.CODEBUDDY_MCP_COMPACT === 'true' ? new CompactMCPTools() : undefined;
   private transport: StdioServerTransport | null = null;
   private running = false;
   private readonly allowWrite: boolean;
@@ -454,9 +462,11 @@ export class CodeBuddyMCPServer {
       { name: 'code-buddy', version: readPackageVersion() },
       { capabilities: { tools: {}, resources: {}, prompts: {} } },
     );
+    this.toolRegistrar = this.compact?.registrar(this.mcpServer) ?? this.mcpServer;
 
     this.registerTools();
     this.registerAgentLayer();
+    this.compact?.install(this.mcpServer, this.allowWrite);
   }
 
   /** Definitions selected from the real registry for this exposure policy. */
@@ -477,6 +487,12 @@ export class CodeBuddyMCPServer {
   }
 
   getExposedToolDefinitions(): MCPToolDefinition[] {
+    if (this.compact) return this.compact.getDefinitions().map(tool => ({
+      name: tool.name,
+      description: tool.description ?? '',
+      inputSchema: tool.inputSchema,
+      readOnly: tool.annotations?.readOnlyHint === true,
+    }));
     return this.registryCatalog.tools.map(({ definition }) => ({
       ...definition,
       inputSchema: { ...definition.inputSchema },
@@ -484,6 +500,7 @@ export class CodeBuddyMCPServer {
   }
 
   getExposedToolNames(): string[] {
+    if (this.compact) return this.compact.getNames();
     return [
       ...this.registryCatalog.tools.map(({ definition }) => definition.name),
       ...this.supplementalToolNames,
@@ -491,12 +508,16 @@ export class CodeBuddyMCPServer {
   }
 
   getExposureSummary(): MCPExposureSummary {
+    const registryExposed = this.compact
+      ? this.compact.getNames().filter(name => this.registryCatalog.tools.some(entry => entry.definition.name === name) && !this.compact!.isReserved(name)).length
+      : this.registryCatalog.tools.length;
+    const exposed = this.compact ? this.compact.getNames().length : registryExposed + this.supplementalToolNames.length;
     return {
       ...this.registryCatalog.stats,
       mode: this.allowWrite ? 'read-write' : 'read-only',
-      exposed: this.registryCatalog.tools.length + this.supplementalToolNames.length,
-      registryExposed: this.registryCatalog.tools.length,
-      supplementalExposed: this.supplementalToolNames.length,
+      exposed,
+      registryExposed,
+      supplementalExposed: exposed - registryExposed,
       patterns: [...this.patterns],
     };
   }
@@ -560,14 +581,14 @@ export class CodeBuddyMCPServer {
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
     const handler = await this.ensureGuardedHandler();
-    return runWithRefusedUnconfinedEscalation(() => handler.executeTool({
+    return getWorkspaceIsolation().withWorkspaceRootAsync(this.workingDirectory, () => runWithRefusedUnconfinedEscalation(() => handler.executeTool({
       id: `mcp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       type: 'function',
       function: {
         name,
         arguments: JSON.stringify(args),
       },
-    }, { refuseUnconfinedShellEscalation: true }));
+    }, { refuseUnconfinedShellEscalation: true })));
   }
 
   private async ensureAgent(): Promise<import('../agent/codebuddy-agent.js').CodeBuddyAgent> {
@@ -626,13 +647,13 @@ export class CodeBuddyMCPServer {
       !dynamicNames.has(name) && shouldMatchPatterns(name, this.patterns);
     const getAgent = () => this.ensureAgent();
 
-    registerAgentTools(this.mcpServer, getAgent, shouldRegister, {
+    registerAgentTools(this.toolRegistrar, getAgent, shouldRegister, {
       workspaceRoot: this.workingDirectory,
     });
-    registerMemoryTools(this.mcpServer, shouldRegister);
-    registerCkgTools(this.mcpServer, shouldRegister);
-    registerSessionTools(this.mcpServer, getAgent, shouldRegister);
-    registerDesktopTools(this.mcpServer, shouldRegister, this.workingDirectory);
+    registerMemoryTools(this.toolRegistrar, shouldRegister);
+    registerCkgTools(this.toolRegistrar, shouldRegister);
+    registerSessionTools(this.toolRegistrar, getAgent, shouldRegister);
+    registerDesktopTools(this.toolRegistrar, shouldRegister, this.workingDirectory);
 
     const candidates = [
       'agent_chat',
@@ -669,7 +690,8 @@ export class CodeBuddyMCPServer {
   private registerTools(): void {
     for (const entry of this.registryCatalog.tools) {
       const { definition, adapter, metadata } = entry;
-      this.mcpServer.registerTool(
+      if (this.compact?.isReserved(definition.name)) continue;
+      this.toolRegistrar.registerTool(
         definition.name,
         {
           description: definition.description,

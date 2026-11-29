@@ -60,6 +60,14 @@ export class MiddlewarePipeline {
   }
 
   /**
+   * Run all before_finish middlewares in priority order, when the model
+   * answers without tool calls. Short-circuits on 'stop' or 'compact'.
+   */
+  async runBeforeFinish(context: MiddlewareContext): Promise<MiddlewareResult> {
+    return this.runPhase('beforeFinish', context);
+  }
+
+  /**
    * Get list of registered middleware names.
    */
   getMiddlewareNames(): string[] {
@@ -85,7 +93,7 @@ export class MiddlewarePipeline {
   }
 
   private async runPhase(
-    phase: 'beforeTurn' | 'afterTurn',
+    phase: 'beforeTurn' | 'afterTurn' | 'beforeFinish',
     context: MiddlewareContext
   ): Promise<MiddlewareResult> {
     const warnings: string[] = [];

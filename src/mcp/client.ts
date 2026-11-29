@@ -1,11 +1,20 @@
 import { mcpToolAllowed, validateMCPToolFilter } from './import-normalize.js';
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResult, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { EventEmitter } from "events";
 import { createTransport, MCPTransport, TransportType } from "./transports.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { logger } from "../utils/logger.js";
 import type { MCPServerConfig, MCPTool, ServerStatus } from "./types.js";
+
+// Accept MCP 2026-07-28 protocol revision alongside SDK 1.29.0 built-in versions
+const MCP_REVISION_2026_07_28 = "2026-07-28";
+if (
+  Array.isArray(SUPPORTED_PROTOCOL_VERSIONS) &&
+  !SUPPORTED_PROTOCOL_VERSIONS.includes(MCP_REVISION_2026_07_28)
+) {
+  SUPPORTED_PROTOCOL_VERSIONS.unshift(MCP_REVISION_2026_07_28);
+}
 
 // Re-export types for backwards compatibility
 export type { MCPServerConfig, MCPTool, ServerStatus } from "./types.js";

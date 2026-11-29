@@ -9,6 +9,7 @@
 
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigationBlocker } from '../hooks/useNavigationBlocker';
 import {
   X,
   Download,
@@ -43,6 +44,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // E7, reprise 4 : un export en cours (copie, enregistrement) n'est pas abandonné sans confirmation.
+  useNavigationBlocker(copying || saving);
 
   const handleCopy = useCallback(async () => {
     setCopying(true);

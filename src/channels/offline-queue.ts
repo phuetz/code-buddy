@@ -105,6 +105,10 @@ export class OfflineQueue {
   /**
    * Get the current queue size.
    */
+  shift(): QueuedMessage | undefined {
+    return this.queue.shift();
+  }
+
   size(): number {
     return this.queue.length;
   }

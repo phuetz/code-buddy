@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Smart Context Preloader
  *
@@ -742,7 +743,7 @@ export class SmartContextPreloader extends EventEmitter {
    */
   private execGit(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      const proc = spawn('git', args, { cwd: this.projectRoot });
+      const proc = spawn('git', withGitSafety(args, this.projectRoot), { cwd: this.projectRoot });
       let stdout = '';
       let stderr = '';
 

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { PolicyEngine, type Capability } from '../../src/security/policy-engine.js';
+import { PolicyEngine, SECRET_OR_DEPLOYMENT_APPROVAL_REASON, type Capability } from '../../src/security/policy-engine.js';
+import { safeGitCommand } from '../../src/utils/git-safety.js';
 
 describe('PolicyEngine', () => {
   let policyEngine: PolicyEngine;
@@ -30,6 +31,22 @@ describe('PolicyEngine', () => {
         detail: { command: 'pwd', path: '/home/u/private-keys' },
       }).decision,
     ).toBe('needs_approval');
+  });
+
+  it.each(['src/security/secret-files.ts', 'src/daemon/private-home-bootstrap.ts', 'src/keys.ts'])(
+    'allows a checked peer code path %s only after every gate', (path) => {
+      const detail = { path, fleetSafe: true, readOnly: true, scopeAuthorized: true, workspaceRestricted: true, secretFileChecked: true };
+      expect(policyEngine.evaluate({ capability: 'peer:invoke', risk: 'low', detail }).decision).toBe('allow');
+      for (const flag of ['fleetSafe', 'readOnly', 'scopeAuthorized', 'workspaceRestricted', 'secretFileChecked']) {
+        expect(policyEngine.evaluate({ capability: 'peer:invoke', risk: 'low', detail: { ...detail, [flag]: false } }).decision).toBe('needs_approval');
+      }
+    },
+  );
+
+  it.each(['.env', 'secrets.json', 'id_ed25519'])('does not exempt the credential %s even with peer flags', (path) => {
+    expect(policyEngine.evaluate({ capability: 'peer:invoke', risk: 'low', detail: {
+      path, fleetSafe: true, readOnly: true, scopeAuthorized: true, workspaceRestricted: true, secretFileChecked: true,
+    } }).decision).toBe('needs_approval');
   });
 
   it('should default to singleton instance', () => {
@@ -169,5 +186,70 @@ describe('PolicyEngine', () => {
       },
     });
     expect(resultProd.decision).toBe('allow');
+  });
+
+  it('does not treat a workspace directory passed as cwd as a secret path', () => {
+    const result = policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: 'node -v', cwd: '/tmp/my-token-app' },
+    });
+    expect(result.decision).toBe('allow');
+  });
+
+  it('does not flag ordinary words that merely contain a secret or deploy keyword', () => {
+    const commands = [
+      'node -e "console.log(Object.keys({a:1}).length)"',
+      'python3 -c "print(\'reproduce\')"',
+      'cargo build --release',
+      './node_modules/.bin/vitest run tests/security/token-counter.test.ts',
+    ];
+    for (const command of commands) {
+      const result = policyEngine.evaluate({
+        capability: 'shell:safe',
+        risk: 'low',
+        detail: { command, cwd: '/tmp/my-token-app' },
+      });
+      expect(result.decision, command).toBe('allow');
+    }
+  });
+
+  it('does not mistake the guarded Git prefix (empty credential helper) for a secret access', () => {
+    // safeGitCommand prefixes every internal Git call with `-c credential.helper=`.
+    const guarded = safeGitCommand('git status --porcelain');
+    const result = policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: guarded, cwd: '/tmp/ws' },
+    });
+    expect(result.decision, guarded).toBe('allow');
+
+    // A helper that is actually set, or read, still asks.
+    for (const command of ['git -c credential.helper=store fetch', 'git config credential.helper']) {
+      const flagged = policyEngine.evaluate({
+        capability: 'shell:safe',
+        risk: 'low',
+        detail: { command, cwd: '/tmp/ws' },
+      });
+      expect(flagged.decision, command).toBe('needs_approval');
+    }
+  });
+
+  it('still flags a real secret word, a credential file and a deploy command', () => {
+    expect(policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: 'echo secret' },
+    }).reason).toBe(SECRET_OR_DEPLOYMENT_APPROVAL_REASON);
+    expect(policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: 'npm run deploy' },
+    }).reason).toBe(SECRET_OR_DEPLOYMENT_APPROVAL_REASON);
+    expect(policyEngine.evaluate({
+      capability: 'fs:read',
+      risk: 'low',
+      detail: { path: '/workspace/secrets.json' },
+    }).decision).toBe('needs_approval');
   });
 });

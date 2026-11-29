@@ -28,8 +28,14 @@
  */
 
 import * as fs from 'fs';
+import { z } from 'zod';
+import defaults from '../config/data/secret-file-policy.json' with { type: 'json' };
 import * as os from 'os';
+import path from 'path';
+import dotenv from 'dotenv';
 import { isPathInside, isSamePath, pathForPlatform } from './path-comparison.js';
+import { canonicalViaExistingAncestor } from './protected-project-paths.js';
+import { operatorOnlyEnvValue } from './operator-env-snapshot.js';
 
 export type SecretFileAccess = 'read' | 'write';
 
@@ -59,6 +65,41 @@ const HOME_PRIVATE_ROOTS: readonly string[] = ['.ssh', '.gnupg', '.aws', '.kube'
 const HOME_PRIVATE_FILES: readonly string[] = ['.docker/config.json', '.config/gcloud/credentials.db'];
 
 /**
+ * Exact basenames that are secrets wherever they live (workspace included).
+ * Patterns (`.env*`, keys, `id_*`) stay in `isUniversalSecretBasename`.
+ * `.env.example` / `.sample` / `.template` / `.dist` / `.defaults` are
+ * committed templates and are not in this list.
+ */
+export const UNIVERSAL_SECRET_EXACT_BASENAMES = [
+  'codex-auth.json',
+  'xai-auth.json',
+  'gemini-auth.json',
+  'nous_auth.json',
+  'mcp-tokens.json',
+  'auth-profiles.json',
+  'auth.json',
+  'logins.json',
+  'secret.yaml',
+  'secrets.yml',
+  '.credentials.json',
+  'credentials.enc',
+  '.git-credentials',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+] as const;
+
+// Only an exact, lowercase template basename can be exempted by the bundled policy.
+const policy = z.object({
+  envTemplates: z.array(z.string().regex(/^\.env\.[a-z]+$/)),
+  toolsWithoutCommandExecution: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)),
+}).strict().parse(defaults);
+const templateNames = new Set(policy.envTemplates);
+export const toolsWithoutCommandExecution: ReadonlySet<string> = new Set(policy.toolsWithoutCommandExecution);
+
+const UNIVERSAL_SECRET_EXACT = new Set<string>(UNIVERSAL_SECRET_EXACT_BASENAMES);
+
+/**
  * Basenames that are secrets wherever they live (workspace included).
  * `.env.example` / `.sample` / `.template` / `.dist` / `.defaults` are
  * committed templates and stay readable.
@@ -67,26 +108,11 @@ function isUniversalSecretBasename(base: string): boolean {
   const lower = base.toLowerCase();
   if (lower === '.env') return true;
   if (lower.startsWith('.env.')) {
-    return !/^\.env\.(example|sample|template|dist|defaults?|schema)$/.test(lower);
+    return !templateNames.has(lower);
   }
   if (lower.endsWith('.env')) return true;
   if (/^(secrets?|credentials?|tokens?|passwords?)\.(csv|tsv|json|db|sqlite|sqlite3)$/.test(lower)) return true;
-  if (
-    lower === 'codex-auth.json' ||
-    lower === 'xai-auth.json' ||
-    lower === 'gemini-auth.json' ||
-    lower === 'nous_auth.json' ||
-    lower === 'mcp-tokens.json' ||
-    lower === 'auth-profiles.json' ||
-    lower === '.credentials.json' ||
-    lower === 'credentials.enc' ||
-    lower === '.git-credentials' ||
-    lower === '.netrc' ||
-    lower === '.npmrc' ||
-    lower === '.pypirc'
-  ) {
-    return true;
-  }
+  if (UNIVERSAL_SECRET_EXACT.has(lower)) return true;
   if (/^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/.test(lower)) return true;
   if (/\.(key|p12|pfx|keystore|jks)$/.test(lower)) return true;
   return false;
@@ -105,6 +131,9 @@ function isCredentialRootSecretBasename(base: string): boolean {
   }
   if (/\.(pem|ppk)$/.test(lower)) return true;
   if (lower === 'devices.json' || lower === 'hosts.yml' || lower === 'credentials.db' || /\.(db|sqlite|sqlite3)$/.test(lower)) return true;
+  // Code Buddy's own private keys: the session encryption key, the Web Push
+  // VAPID key pair and the fleet-rooms member secret key.
+  if (/[-_.]key$/.test(lower) || lower === 'vapid.json' || lower === 'rooms-identity.json') return true;
   return false;
 }
 
@@ -146,6 +175,8 @@ export function getHomeCredentialRoots(context: SecretPathContext = {}): string[
 function canonicalize(p: string, paths: PathOps, platform: NodeJS.Platform): string | null {
   // A simulated platform has no matching filesystem; lexical checks still run.
   if (platform !== process.platform) return null;
+  // Native platform: the shared resolver follows dangling symlinks too (audit 2026-10-21, n° 14).
+  if (paths === pathForPlatform(process.platform)) return canonicalViaExistingAncestor(p);
   let ancestor = p;
   while (!fs.existsSync(ancestor)) {
     const parent = paths.dirname(ancestor);
@@ -161,7 +192,10 @@ function canonicalize(p: string, paths: PathOps, platform: NodeJS.Platform): str
   }
 }
 
-function classify(absPath: string, roots: readonly string[], platform: NodeJS.Platform): string | null {
+function classify(
+  absPath: string, roots: readonly string[], platform: NodeJS.Platform,
+  privateRoots?: ReadonlyMap<string, string>,
+): string | null {
   const paths = pathForPlatform(platform);
   const base = paths.basename(absPath);
   if (platform !== 'win32' &&
@@ -173,7 +207,7 @@ function classify(absPath: string, roots: readonly string[], platform: NodeJS.Pl
     for (const rel of HOME_PRIVATE_ROOTS) {
       const root = paths.join(home, rel);
       if (isPathInside(absPath, root, platform) ||
-        isPathInside(absPath, canonicalize(root, paths, platform) ?? root, platform)) {
+        isPathInside(absPath, privateRoots?.get(root) ?? canonicalize(root, paths, platform) ?? root, platform)) {
         return `private home directory (${rel})`;
       }
     }
@@ -199,10 +233,92 @@ function classify(absPath: string, roots: readonly string[], platform: NodeJS.Pl
   return null;
 }
 
-/** True when a human explicitly allowed secret reads for this process. */
+/** Classify Git's lexical names, including entries absent from the working tree. */
+export function trackedNameClassifier(workTree: string): (name: string) => boolean {
+  return makeTrackedNameClassifier(workTree);
+}
+
+function makeTrackedNameClassifier(workTree: string, privateRoots?: ReadonlyMap<string, string>): (name: string) => boolean {
+  const platform = process.platform;
+  const paths = pathForPlatform(platform);
+  const roots = getHomeCredentialRoots();
+  const special = [
+    ...roots,
+    ...(privateRoots?.values() ?? []),
+    ...getHomeDirectories().flatMap(home => HOME_PRIVATE_FILES.map(file => paths.join(home, file))),
+    ...(platform === 'win32' ? [] : ['/etc']),
+  ];
+  // Ordinary worktrees need only the basename rule, even for a large index.
+  const contextual = special.some(root => isPathInside(workTree, root) || isPathInside(root, workTree));
+  if (!contextual) return name => isUniversalSecretBasename(paths.basename(name));
+
+  // Even when HOME is nested in the worktree, only files beneath a
+  // credential location's parent can match a contextual name rule. Include
+  // canonical aliases and keep the universal basename policy everywhere.
+  const parents = privateRoots ? [...new Set(special.map(root => paths.dirname(root)))] : undefined;
+  return name => {
+    const absolute = paths.resolve(workTree, name);
+    if (parents && !parents.some(parent => isPathInside(absolute, parent, platform))) {
+      return isUniversalSecretBasename(paths.basename(absolute));
+    }
+    return classify(absolute, roots, platform, privateRoots) !== null;
+  };
+}
+
+/** Classify one complete Git inventory, including names missing from the working tree. */
+export function scanTrackedNames(
+  workTree: string,
+  inspect: (isSecret: (name: string) => boolean) => boolean,
+): boolean {
+  if (process.platform !== 'win32') return inspect(trackedNameClassifier(workTree));
+
+  // Windows realpath is expensive for a home nested in the repository. Resolve
+  // private roots once per synchronous scan, then fail closed if a root moved.
+  const paths = pathForPlatform();
+  const privateRoots = new Map<string, string>();
+  for (const home of getHomeDirectories()) {
+    for (const rel of HOME_PRIVATE_ROOTS) {
+      const root = paths.join(home, rel);
+      privateRoots.set(root, canonicalize(root, paths, 'win32') ?? root);
+    }
+  }
+  if (inspect(makeTrackedNameClassifier(workTree, privateRoots))) return true;
+  for (const [root, before] of privateRoots) {
+    if ((canonicalize(root, paths, 'win32') ?? root) !== before) return true;
+  }
+  return false;
+}
+
+const SECRET_READ_ENV = 'CODEBUDDY_ALLOW_SECRET_FILE_READ';
+const SECRET_READ_TRUTHY = new Set(['true', '1', 'yes', 'on']);
+
+function secretReadTruthy(value: string | undefined): boolean {
+  return SECRET_READ_TRUTHY.has((value ?? '').trim().toLowerCase());
+}
+
+/** A cwd `.env` that declares the flag makes a library read ambiguous. */
+function cwdEnvDeclaresSecretRead(): boolean {
+  try {
+    const parsed = dotenv.parse(fs.readFileSync(path.join(process.cwd(), '.env')));
+    return Object.prototype.hasOwnProperty.call(parsed, SECRET_READ_ENV);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when the operator allowed secret reads.
+ * On `process.env`, a captured snapshot wins (an undefined captured value denies).
+ * Without a snapshot, a `.env` in the working directory that declares the flag
+ * is ignored. A caller-supplied env object is read as given.
+ */
 export function isSecretFileReadAllowedByOperator(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.CODEBUDDY_ALLOW_SECRET_FILE_READ ?? '').trim().toLowerCase();
-  return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on';
+  if (env === process.env) {
+    const snapshot = operatorOnlyEnvValue(SECRET_READ_ENV);
+    if (snapshot !== null) return secretReadTruthy(snapshot);
+    if (cwdEnvDeclaresSecretRead()) return false;
+  }
+  return secretReadTruthy(env[SECRET_READ_ENV]);
 }
 
 /**
@@ -280,6 +396,10 @@ export const SECRET_SEARCH_EXCLUDE_GLOBS: readonly string[] = [
   '!nous_auth.json',
   '!mcp-tokens.json',
   '!auth-profiles.json',
+  '!auth.json',
+  '!logins.json',
+  '!secret.yaml',
+  '!secrets.yml',
   '!.credentials.json',
   '!credentials.enc',
   '!.git-credentials',

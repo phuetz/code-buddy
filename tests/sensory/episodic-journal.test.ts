@@ -11,8 +11,11 @@ import {
   summarizeConversationEpisode,
   summarizeEpisode,
   runEpisodeConsolidation,
+  promoteEpisode,
   type EpisodeSummary,
 } from '../../src/sensory/episodic-journal.js';
+import { listLessonProposals } from '../../src/sensory/dreaming.js';
+import { getMemoryManager, resetMemoryManagerForTests } from '../../src/memory/persistent-memory.js';
 import { recordCompanionPercept } from '../../src/companion/percepts.js';
 import { logger } from '../../src/utils/logger.js';
 
@@ -251,6 +254,117 @@ describe('runEpisodeConsolidation', () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('[episode] could not persist episode:'));
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it('convertit les dates relatives en dates absolues dans summarizeEpisode et summarizeConversationEpisode quand CODEBUDDY_DREAM_CURATION=true', () => {
+    vi.stubEnv('CODEBUDDY_DREAM_CURATION', 'true');
+    try {
+      const now = Date.parse('2026-11-02T09:00:00Z');
+      const ep = summarizeEpisode(["J'ai un train demain matin", 'We deploy next week'].map(text => ({ text, at: now })), now);
+      expect(ep.line).toContain('2026-11-03');
+      expect(ep.line).toContain('2026-11-09');
+
+      const convEp = summarizeConversationEpisode(
+        [
+          {
+            role: 'user',
+            content: 'Le serveur a planté hier soir.',
+            timestamp: '2026-10-15T10:00:00.000Z',
+          } as { role: 'user'; content: string; timestamp: string },
+          { role: 'assistant', content: 'Je vais corriger le module demain.' },
+        ],
+        now,
+      );
+      expect(convEp.line).toContain('2026-10-14'); // ancré sur le timestamp ISO du tour (15 oct -> hier = 14 oct)
+      expect(convEp.line).toContain('2026-11-03'); // repli sur now (2 nov -> demain = 3 nov)
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('ne laisse plus promoteEpisode écraser episode:recent sans garder l ancien quand CODEBUDDY_DREAM_CURATION=true, et reste identique quand OFF', async () => {
+    resetMemoryManagerForTests();
+    const manager = getMemoryManager({
+      projectMemoryPath: join(tmp, '.codebuddy', 'CODEBUDDY_MEMORY.md'),
+      userMemoryPath: join(tmp, 'user-memory.md'),
+    });
+    await manager.initialize();
+
+    // 1) Quand OFF (par défaut) : comportement historique (remplacement direct)
+    delete process.env.CODEBUDDY_DREAM_CURATION;
+    await promoteEpisode({ at: 100, count: 1, topics: ['sujet A'], line: 'Récemment, on a parlé de : sujet A.' });
+    await promoteEpisode({ at: 200, count: 1, topics: ['sujet B'], line: 'Récemment, on a parlé de : sujet B.' });
+    expect(manager.recall('episode:recent', 'project')).toBe('Récemment, on a parlé de : sujet B.');
+
+    // 2) Quand ON (CODEBUDDY_DREAM_CURATION=true) : garde l'ancien épisode avec le nouveau
+    vi.stubEnv('CODEBUDDY_DREAM_CURATION', 'true');
+    try {
+      await promoteEpisode({ at: 300, count: 1, topics: ['sujet C'], line: 'Récemment, on a parlé de : sujet C.' });
+      const recalled = manager.recall('episode:recent', 'project') ?? '';
+      expect(recalled).toContain('Récemment, on a parlé de : sujet B.');
+      expect(recalled).toContain('Récemment, on a parlé de : sujet C.');
+    } finally {
+      vi.unstubAllEnvs();
+      resetMemoryManagerForTests();
+    }
+  });
+
+  it('dépose une proposition de leçon en attente quand une correction de dialogue revient 3 fois sur 2 sessions distinctes', async () => {
+    vi.stubEnv('CODEBUDDY_DREAM_CURATION', 'true');
+    try {
+      const episodes = [
+        { sessionId: 'ep-sess-1', at: 1_000, context: 'le module audio' },
+        { sessionId: 'ep-sess-1', at: 2_000, context: 'le serveur websocket' },
+        { sessionId: 'ep-sess-2', at: 3_000, context: 'le pont bluetooth' },
+      ];
+      for (const item of episodes) {
+        await runEpisodeConsolidation({
+          cwd: tmp,
+          now: item.at,
+          sessionId: item.sessionId,
+          readConversation: async () => [
+            { role: 'user', content: `On avance sur ${item.context}` },
+            { role: 'assistant', content: `Je lance la commande globale pour ${item.context}.` },
+            { role: 'user', content: "Non, n'utilise jamais pkill global sur cette machine." },
+          ],
+          promote: async () => {},
+        });
+      }
+
+      const proposals = await listLessonProposals({ cwd: tmp, status: 'pending' });
+      expect(proposals).toHaveLength(1);
+      expect(proposals[0]!.occurrences).toBe(3);
+      expect(proposals[0]!.sessionIds).toEqual(['ep-sess-1', 'ep-sess-2']);
+      expect(proposals[0]!.lesson).toContain('pkill global');
+
+      // Forme serveur (src/server/index.ts:2082) : SANS sessionId injecté
+      const tmpServer = mkdtempSync(join(tmpdir(), 'episode-server-'));
+      try {
+        const contexts = ['le module audio', 'le serveur websocket', 'le pont bluetooth'];
+        for (let i = 0; i < contexts.length; i++) {
+          const ep = await runEpisodeConsolidation({
+            cwd: tmpServer,
+            now: 40_000 + i * 1_000,
+            readConversation: async () => [
+              { role: 'user', content: `On avance sur ${contexts[i]}` },
+              { role: 'assistant', content: `Je lance la commande globale pour ${contexts[i]}.` },
+              { role: 'user', content: "Non, n'utilise jamais pkill global sur cette machine." },
+            ],
+            promote: async () => {},
+          });
+          expect(ep?.sessionId).toBeTruthy();
+        }
+        const serverProposals = await listLessonProposals({ cwd: tmpServer, status: 'pending' });
+        expect(serverProposals).toHaveLength(1);
+        expect(serverProposals[0]!.occurrences).toBe(3);
+        expect(serverProposals[0]!.sessionIds).toHaveLength(3);
+        expect(serverProposals[0]!.lesson).toContain('pkill global');
+      } finally {
+        rmSync(tmpServer, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

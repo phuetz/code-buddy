@@ -6,6 +6,7 @@
  */
 
 import type { ValidationResult } from './types.js';
+import { hasUnsafeOctalEscape } from '../../security/octal-command-escapes.js';
 
 // ============================================================================
 // Dangerous Command Patterns
@@ -46,7 +47,6 @@ const DANGEROUS_PATTERNS: RegExp[] = [
 
   // Hex/octal encoded commands (potential obfuscation)
   /\\x[0-9a-f]{2}/i,                           // Hex escape sequences
-  /\\[0-7]{3}/,                                // Octal escape sequences
   /\$'\\x/i,                                   // ANSI-C quoting with hex
 
   // Network exfiltration and reverse shells
@@ -79,6 +79,9 @@ export function validateCommand(command: string): ValidationResult<string> {
     }
   }
 
+  if (hasUnsafeOctalEscape(command)) {
+    return { valid: false, error: 'Dangerous command pattern detected' };
+  }
   return { valid: true, value: command };
 }
 

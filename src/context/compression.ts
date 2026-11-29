@@ -5,7 +5,7 @@
  * while maintaining its coherence and essential instructions.
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import { estimateImageUrlTokens, TokenCounter } from './token-counter.js';
 import { CompressionResult } from './types.js';
 import { repairToolCallPairs } from './transcript-repair.js';

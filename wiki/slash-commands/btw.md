@@ -24,7 +24,6 @@ Le modèle local répond réellement « 4 » à la question 2 + 2. Le premier ru
 
 Attendu : Réponse réelle du modèle : 4.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays-async/cases/btw/terminal.txt)
 
 ## Invocation prévue
 

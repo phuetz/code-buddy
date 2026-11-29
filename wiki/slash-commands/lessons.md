@@ -24,7 +24,6 @@ affichage de la liste des leçons apprises vide.
 
 Attendu : Affichage de la liste des lecons apprises enregistrees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/lessons/terminal.txt)
 
 ## Invocation prévue
 

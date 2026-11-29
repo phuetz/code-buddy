@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ function defaultOptions(): CatalogOptions {
   const root = fileURLToPath(new URL('../../../', import.meta.url));
   let revision: string | null = null;
   try {
-    revision = execFileSync('git', ['rev-parse', 'HEAD'], {
+    revision = execFileSync('git', withGitSafety(['rev-parse', 'HEAD'], root), {
       cwd: root, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch { /* npm packages normally have no Git metadata. */ }

@@ -22,7 +22,7 @@ set -e
 BOOK_DIR="$(dirname "$0")/../docs/livre"
 OUTPUT_DIR="${BOOK_DIR}/output"
 TITLE="LLM Agents: Du Concept à la Production"
-AUTHOR="Patrice"
+AUTHOR="Auteur"
 
 # Couleurs pour les logs
 RED='\033[0;31m'

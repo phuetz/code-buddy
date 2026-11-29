@@ -232,4 +232,4 @@ Une exécution échouée ne remplace pas cette sortie et ne consomme pas l’emp
 
 `buddy mcp tools <serveur> --query <texte>` découvre uniquement les contrats utiles. `buddy mcp call <serveur> <outil> --args-file <json>` appelle un outil du serveur configuré, imprime son résultat MCP JSON et ferme la connexion. Le fichier doit contenir un objet JSON de 1 MiB maximum ; `--args` est l’alternative pour les petits objets. Lire aussi le statut métier contenu dans le résultat.
 
-[Installation WorkflowBuilder, sources ETL et compétences](reports/2026-09/WORKFLOW-BUILDER-MCP-SKILLS-2026-09-13.md).
+Internal validation record (not included in the public tree).

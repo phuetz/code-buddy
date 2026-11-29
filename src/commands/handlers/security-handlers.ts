@@ -1,5 +1,5 @@
 import { ChatEntry } from "../../agent/codebuddy-agent.js";
-import { getSecurityManager, ApprovalMode } from "../../security/index.js";
+import { getSecurityManager } from "../../security/index.js";
 import { getCodeGuardianAgent, CodeGuardianMode } from "../../agent/specialized/code-guardian-agent.js";
 import { ConfirmationService } from "../../utils/confirmation-service.js";
 import { getSecurityReviewAgent } from "../../agent/specialized/security-review-agent.js";
@@ -9,6 +9,8 @@ import { getElevatedMode } from "../../elevated-mode/index.js";
 import type { ChannelType } from "../../channels/index.js";
 import { PolicyEngine } from "../../security/policy-engine.js";
 import { failureFlag } from '../slash-failure.js';
+import { getPermissionModeManager, type PermissionMode } from "../../security/permission-modes.js";
+import { SECURITY_MODE_ALIASES } from "../../cli/permission-mode-option.js";
 
 export interface CommandHandlerResult {
   handled: boolean;
@@ -29,19 +31,7 @@ export function handleSecurity(args: string[]): CommandHandlerResult {
 
   switch (action) {
     case "mode":
-      const mode = args[1]?.toLowerCase() as ApprovalMode;
-      if (mode && ['read-only', 'auto', 'full-access'].includes(mode)) {
-        securityManager.updateConfig({ approvalMode: mode });
-        content = `🛡️ Security mode set to: ${mode.toUpperCase()}`;
-      } else {
-        content = `Usage: /security mode <read-only|auto|full-access>
-
-Modes:
-  read-only   - Only read operations, no writes or commands
-  auto        - Auto-approve safe operations, confirm dangerous ones
-  full-access - All operations auto-approved (trusted environments)`;
-      }
-      break;
+      return handleSecurityMode(args[1]?.toLowerCase());
 
     case "reset":
       securityManager.resetStats();
@@ -63,7 +53,8 @@ Modes:
 
     case "status":
     default:
-      content = securityManager.formatDashboard();
+      content = `${securityManager.formatDashboard()}\n\nWarning: this dashboard is not connected to live approval decisions. ` +
+        `Approvals are decided by the permission mode (now: ${getPermissionModeManager().getMode()}); change it with /security mode.`;
       break;
   }
 
@@ -76,6 +67,53 @@ Modes:
       timestamp: new Date(),
     },
   };
+}
+
+/**
+ * `/security mode [name]` — the security-mode names are aliases of the
+ * permission mode that the approval gates consult, so setting one changes
+ * what is really asked. `read-only` maps to `plan` (stricter). No alias
+ * removes the confirmations for shell commands outside the sandbox.
+ */
+const SLASH_SECURITY_MODES: Record<string, PermissionMode> = {
+  ...SECURITY_MODE_ALIASES,
+  'read-only': 'plan',
+};
+
+function securityModeResult(content: string, failed = false): CommandHandlerResult {
+  return {
+    handled: true,
+    ...(failed ? { failed: true } : {}),
+    entry: { type: "assistant", content, timestamp: new Date() },
+  };
+}
+
+function handleSecurityMode(requested: string | undefined): CommandHandlerResult {
+  const manager = getPermissionModeManager();
+  const mapping = Object.entries(SLASH_SECURITY_MODES).map(([alias, mode]) => `${alias}=${mode}`).join(', ');
+  if (!requested) {
+    return securityModeResult(
+      `Permission mode (decides approvals): ${manager.getMode()}\n` +
+      `Security modes: ${mapping}. Shell commands outside the sandbox still ask.`,
+    );
+  }
+  if (requested === 'full-access') {
+    return securityModeResult(
+      'Security mode full-access is refused: it would remove every confirmation. ' +
+      'Start the session with an explicit --permission-mode if that is really wanted.',
+      true,
+    );
+  }
+  const target = SLASH_SECURITY_MODES[requested];
+  if (!target) {
+    return securityModeResult(`Unknown security mode "${requested}". Expected one of: ${mapping}.`, true);
+  }
+  manager.setMode(target);
+  const applied = manager.getMode();
+  if (applied !== target) {
+    return securityModeResult(`Security mode ${requested} was not applied: the permission mode stayed ${applied}.`, true);
+  }
+  return securityModeResult(`Security mode ${requested} → permission mode ${applied}. Shell commands outside the sandbox still ask.`);
 }
 
 /**
@@ -812,15 +850,15 @@ export function handleElevated(args: string[]): CommandHandlerResult {
 
   switch (action) {
     case 'on': {
-      const durationMin = parseInt(args[1] || '30', 10);
-      const durationMs = durationMin * 60 * 1000;
-      const success = elevated.elevate('elevated', durationMs);
-      if (success) {
-        content = `Elevated mode ON\n\nLevel: elevated\nDuration: ${durationMin} minutes\nExpires: ${new Date(Date.now() + durationMs).toLocaleTimeString()}\n\nPrivileged operations (process:spawn, file:write, network:connect, etc.) are now allowed without confirmation.\n\nUse /elevated off to drop elevation early.`;
-      } else {
-        content = `Already elevated (level: ${elevated.getLevel()}).\n\nTime remaining: ${Math.ceil(elevated.getElevationTimeRemaining() / 60000)} min`;
-      }
-      break;
+      return {
+        handled: true,
+        failed: true,
+        entry: {
+          type: 'assistant',
+          content: 'Elevated mode is unavailable: it does not control execution permissions. Existing security checks remain active.',
+          timestamp: new Date(),
+        },
+      };
     }
 
     case 'off': {
@@ -864,7 +902,7 @@ export function handleElevated(args: string[]): CommandHandlerResult {
       const remaining = elevated.getElevationTimeRemaining();
       const remainingStr = remaining > 0 ? `${Math.ceil(remaining / 60000)} min` : 'N/A';
 
-      content = `Elevated Mode Status
+      content = `Elevated Mode Status (not connected to execution permissions)
 
 Level: ${session.level}${elevated.isElevated() ? ' (ELEVATED)' : ''}
 Elevated since: ${session.elevatedAt ? session.elevatedAt.toLocaleTimeString() : 'N/A'}
@@ -875,7 +913,7 @@ Permission requests: ${session.requestCount}
 Pending approvals: ${session.pendingCount}
 
 Commands:
-  /elevated on [minutes]   - Elevate to privileged mode (default: 30 min)
+  /elevated on             - Unavailable until connected to execution permissions
   /elevated off            - Drop back to user level
   /elevated grants         - List active permission grants
   /elevated revoke <id>    - Revoke a specific grant

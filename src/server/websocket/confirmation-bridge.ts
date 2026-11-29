@@ -11,10 +11,13 @@
 
 import { randomUUID } from 'node:crypto';
 import type { ConfirmationOptions, ConfirmationResult } from '../../utils/confirmation-service.js';
+import { hasApprovalAuthority } from '../auth/approval-scope.js';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
 import { logger } from '../../utils/logger.js';
 import type { WebSocketResponse } from '../types.js';
 import type { WebSocketExtensionRegistration, WsBroadcastTarget } from './handler.js';
+import { wireSharedQuestionBridge } from './shared-question-bridge.js';
+import { sharedQuestionsEnabled } from '../questions/runtime.js';
 
 export const DEFAULT_MOBILE_CONFIRM_TIMEOUT_MS = 30_000;
 
@@ -67,6 +70,16 @@ export function wireMobileConfirmationBridge(deps: {
   registerExtension: (registration: WebSocketExtensionRegistration) => () => void;
 }): () => void {
   if (wired && unwireFn) return unwireFn;
+  if (sharedQuestionsEnabled()) {
+    const dispose = wireSharedQuestionBridge(deps);
+    wired = true;
+    unwireFn = () => {
+      dispose();
+      wired = false;
+      unwireFn = null;
+    };
+    return unwireFn;
+  }
 
   const handleResponse: WebSocketExtensionRegistration['handle'] = (ctx, payload) => {
     if (ctx.principal.anonymousRemote) {
@@ -89,6 +102,14 @@ export function wireMobileConfirmationBridge(deps: {
       ctx.send({
         type: 'error',
         error: { code: 'FORBIDDEN', message: 'tools scope required' },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+    if (!hasApprovalAuthority(ctx.principal)) {
+      ctx.send({
+        type: 'error',
+        error: { code: 'FORBIDDEN', message: 'approvals scope required' },
         timestamp: new Date().toISOString(),
       });
       return;
@@ -152,7 +173,7 @@ export function wireMobileConfirmationBridge(deps: {
     handle: handleResponse,
   });
 
-  ConfirmationService.getInstance().setWsApprovalBridge(async (options) => {
+  const bridge = async (options: ConfirmationOptions): Promise<ConfirmationResult | null> => {
     const recipientIds = deps.collectApprovalSurfaceIds();
     if (recipientIds.length === 0) return null;
     const recipientSet = new Set(recipientIds);
@@ -193,12 +214,17 @@ export function wireMobileConfirmationBridge(deps: {
       timer.unref();
       pending.set(id, { resolve, timer, answered: false, recipientIds: new Set(servedIds) });
     });
+  };
+  ConfirmationService.getInstance().setWsApprovalBridge(bridge);
+  ConfirmationService.getInstance().setWsBridgeRestorer(() => {
+    ConfirmationService.getInstance().setWsApprovalBridge(bridge);
   });
 
   wired = true;
   unwireFn = () => {
     unregister();
     ConfirmationService.getInstance().setWsApprovalBridge(null);
+    ConfirmationService.getInstance().setWsBridgeRestorer(null);
     clearPendingMobileConfirmations();
     wired = false;
     unwireFn = null;

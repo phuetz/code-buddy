@@ -194,7 +194,7 @@ describe('pi model resolution helpers', () => {
     );
 
     expect(model.baseUrl).toBe('https://api.moonshot.cn/v1');
-    expect(model.compat?.supportsDeveloperRole).toBe(false);
+    expect(model.compat).toHaveProperty('supportsDeveloperRole', false);
   });
 
   it('keeps developer role enabled for first-party openai endpoints', () => {
@@ -218,7 +218,7 @@ describe('pi model resolution helpers', () => {
       }
     );
 
-    expect(model.compat?.supportsDeveloperRole).toBeUndefined();
+    expect(model.compat ?? {}).not.toHaveProperty('supportsDeveloperRole');
   });
 
   it('auto-detects reasoning models by model id pattern', () => {
@@ -292,7 +292,7 @@ describe('pi model resolution helpers', () => {
     );
 
     expect(model.baseUrl).toBe('http://localhost:11434/v1');
-    expect(model.compat?.supportsDeveloperRole).toBe(false);
+    expect(model.compat).toHaveProperty('supportsDeveloperRole', false);
   });
 
   it('maps ollama thinking off to reasoning_effort none for reasoning models', () => {
@@ -316,8 +316,8 @@ describe('pi model resolution helpers', () => {
       },
     );
 
-    expect(model.compat?.supportsReasoningEffort).toBe(true);
-    expect((model.compat?.reasoningEffortMap as Record<string, string> | undefined)?.off).toBe('none');
+    expect(model.compat).toHaveProperty('supportsReasoningEffort', true);
+    expect(model.compat).toHaveProperty('reasoningEffortMap.off', 'none');
   });
 
   it('disables developer role for openrouter with custom endpoint', () => {
@@ -341,7 +341,7 @@ describe('pi model resolution helpers', () => {
       },
     );
 
-    expect(model.compat?.supportsDeveloperRole).toBe(false);
+    expect(model.compat).toHaveProperty('supportsDeveloperRole', false);
   });
 
   it('disables supportsStore alongside developer role for non-standard endpoints', () => {
@@ -365,8 +365,8 @@ describe('pi model resolution helpers', () => {
       },
     );
 
-    expect(model.compat?.supportsDeveloperRole).toBe(false);
-    expect(model.compat?.supportsStore).toBe(false);
+    expect(model.compat).toHaveProperty('supportsDeveloperRole', false);
+    expect(model.compat).toHaveProperty('supportsStore', false);
   });
 
   it('preserves existing compat fields when disabling developer role', () => {
@@ -382,8 +382,8 @@ describe('pi model resolution helpers', () => {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128000,
         maxTokens: 16384,
-        compat: { supportsStreaming: true } as unknown as import('../src/renderer/types').ModelDefinition['compat'],
-      } as unknown as import('../src/renderer/types').ModelDefinition,
+        compat: { supportsStreaming: true } as unknown as import('@mariozechner/pi-ai').Model<import('@mariozechner/pi-ai').Api>['compat'],
+      } as unknown as import('@mariozechner/pi-ai').Model<import('@mariozechner/pi-ai').Api>,
       {
         configProvider: 'custom',
         rawProvider: 'custom',
@@ -391,8 +391,8 @@ describe('pi model resolution helpers', () => {
       },
     );
 
-    expect(model.compat?.supportsDeveloperRole).toBe(false);
-    expect(model.compat?.supportsStore).toBe(false);
-    expect(model.compat?.supportsStreaming).toBe(true);
+    expect(model.compat).toHaveProperty('supportsDeveloperRole', false);
+    expect(model.compat).toHaveProperty('supportsStore', false);
+    expect(model.compat).toHaveProperty('supportsStreaming', true);
   });
 });

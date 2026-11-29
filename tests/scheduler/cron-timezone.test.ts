@@ -84,8 +84,9 @@ describe('CronScheduler IANA timezone scheduling', () => {
     expect(job.nextRunAt?.toISOString()).toBe('2026-10-25T00:30:00.000Z');
 
     vi.setSystemTime(new Date('2026-10-25T00:30:00.000Z'));
-    await custom.runJobNow(job.id);
+    await (custom as unknown as { tick(): Promise<void> }).tick();
 
+    expect(job.runCount).toBe(1);
     expect(job.nextRunAt?.toISOString()).toBe('2026-10-26T01:30:00.000Z');
   });
 

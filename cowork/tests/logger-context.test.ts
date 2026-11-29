@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { finished } from 'node:stream/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -17,49 +18,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 let testUserDataDir: string = '';
 
-/**
- * Holds a reference to the most recent WriteStream opened by the logger's
- * initLogFile() so getLogContent can wait for the 'finish' event instead of
- * relying on a fixed-length timeout.
- *
- * Populated by a vi.spyOn wrapper installed in each beforeEach and reset in
- * afterEach, giving every test a fresh, isolated reference.
- */
+// Capture the stream through the same module specifier used by the logger.
+// Spying on node:fs does not intercept the logger's separate fs namespace.
 let capturedWriteStream: fs.WriteStream | null = null;
 
-/**
- * Helper: write a log, then read back the file content.
- *
- * The log file is lazily initialized on first write, so we retrieve the path
- * AFTER writing.  Instead of a fixed setTimeout we wait for the WriteStream
- * 'finish' event (captured via the createWriteStream spy) to guarantee all
- * buffered bytes have been flushed before the file is read back.  This makes
- * the assertion reliable even under heavy CPU load during a full test-suite run.
- */
 async function getLogContent(logger: typeof import('../src/main/utils/logger')): Promise<string> {
   const logFilePath = logger.getLogFilePath();
   expect(logFilePath).toBeTruthy();
-
-  // Capture the stream reference before closeLogFile() clears the internal pointer.
   const stream = capturedWriteStream;
-
+  if (!stream) throw new Error('The log flush must wait for the actual write stream');
+  const flushed = finished(stream);
   logger.closeLogFile();
-
-  if (stream) {
-    // Wait until the stream has fully flushed and closed.
-    await new Promise<void>((resolve) => {
-      if (stream.writableFinished || stream.destroyed) {
-        resolve();
-        return;
-      }
-      stream.once('finish', resolve);
-      stream.once('close', resolve);
-    });
-  } else {
-    // No stream was captured (e.g. test that never triggered a write).
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-
+  await flushed;
   return fs.readFileSync(logFilePath!, 'utf8');
 }
 
@@ -82,41 +52,30 @@ describe('logger context (AsyncLocalStorage)', () => {
       },
     }));
 
-    // Spy on fs.createWriteStream to capture the stream instance created by
-    // initLogFile().  We use the real implementation and only intercept to
-    // record the returned stream, so the logger behaves normally.
-    //
-    // The spy is set up AFTER vi.resetModules() so the freshly loaded logger
-    // module uses the same fs object reference we are wrapping here.
     capturedWriteStream = null;
-    const realCreateWriteStream = fs.createWriteStream.bind(fs);
-    vi.spyOn(fs, 'createWriteStream').mockImplementation(
-      (...args: Parameters<typeof fs.createWriteStream>) => {
-        const stream = realCreateWriteStream(...args);
-        capturedWriteStream = stream;
-        return stream;
-      }
-    );
+    vi.doMock('fs', async () => {
+      const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      return {
+        ...actualFs,
+        createWriteStream: (...args: Parameters<typeof fs.createWriteStream>) => {
+          const stream = actualFs.createWriteStream(...args);
+          capturedWriteStream = stream;
+          return stream;
+        },
+      };
+    });
   });
 
   afterEach(async () => {
-    // Restore all mocks before closing the log file so the spy is removed.
-    vi.restoreAllMocks();
+    const logger = await import('../src/main/utils/logger');
+    const stream = capturedWriteStream;
+    const flushed = stream ? finished(stream) : Promise.resolve();
+    logger.closeLogFile();
+    await flushed;
     capturedWriteStream = null;
-
-    try {
-      const logger = await import('../src/main/utils/logger');
-      logger.closeLogFile();
-    } catch {
-      // Module may not be importable if test failed early
-    }
-
-    // Remove the isolated temp directory created for this test.
-    try {
-      fs.rmSync(testUserDataDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup failures — they do not affect correctness.
-    }
+    vi.doUnmock('fs');
+    vi.restoreAllMocks();
+    fs.rmSync(testUserDataDir, { recursive: true, force: true });
   });
 
   it('runWithLogContext propagates sessionId and traceId to logCtx output', async () => {

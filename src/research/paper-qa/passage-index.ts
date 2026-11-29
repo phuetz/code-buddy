@@ -451,7 +451,7 @@ export class PassageIndex {
 
   /**
    * Lazily build the default multilingual embedder if none was injected.
-   * `EmbeddingProvider` itself dynamically imports `@xenova/transformers` only on
+   * `EmbeddingProvider` itself dynamically imports `@huggingface/transformers` only on
    * first use, so constructing it here is cheap and keeps the model off the hot
    * path when a fake embedder was injected (tests / degraded runs).
    */

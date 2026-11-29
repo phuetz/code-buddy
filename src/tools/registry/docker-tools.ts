@@ -6,8 +6,9 @@
  * to the formal ITool interface for use with the FormalToolRegistry.
  */
 
+import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { DockerTool } from '../docker-tool.js';
 
 // ============================================================================
@@ -43,7 +44,9 @@ export class DockerOperationTool implements ITool {
   readonly name = 'docker';
   readonly description = 'Execute Docker container and image management operations';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const refusal = await refuseTrackedSecretExecution(context?.cwd);
+    if (refusal) return refusal;
     const operation = input.operation as string;
     const args = (input.args as Record<string, unknown>) || {};
 

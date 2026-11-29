@@ -25,7 +25,7 @@ buddy server --port 3000 --no-auth             # ONLY behind a trusted network
 | `--port <port>` | `3000` | Also settable via `PORT` |
 | `--host <host>` | `HOST`, else `127.0.0.1` | **Loopback by default since 2.3.0.** Exposing the server on the network is explicit: `--host 0.0.0.0` (or `HOST=0.0.0.0`), and then set `JWT_SECRET`. A fleet peer, the mobile PWA over Tailscale or a Docker container needs this flag |
 | `CODEBUDDY_TRUSTED_PROXIES` | unset | csv of reverse-proxy addresses/subnets (or `loopback`). Only then is `X-Forwarded-For` honoured for `req.ip` and the rate limit; unset ⇒ the socket address is used |
-| `--no-auth` | auth on | Disables JWT. Never expose a `--no-auth` server to an untrusted network — reserve it for loopback or a private overlay (Tailscale/WireGuard) |
+| `--no-auth` | auth on | Disables JWT. Loopback only: on a non-loopback host (`0.0.0.0`, LAN, tailnet) the server **refuses to start** (`SERVER_UNAUTHENTICATED_NETWORK_BIND`) unless the service environment sets `CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` — anonymous network callers would hold the `admin` scope on `/api/a2a` |
 
 `buddy daemon start` launches its internal HTTP server without JWT on
 `127.0.0.1` only. Remote clients must use an authenticated `buddy server`
@@ -155,9 +155,12 @@ Environment=PATH=/home/youruser/.nvm/versions/node/v24.14.1/bin:/usr/local/bin:/
 ExecStart=/home/youruser/.nvm/versions/node/v24.14.1/bin/npx tsx src/index.ts server --port 3001 --host 0.0.0.0
 ```
 
-> The `--no-auth` flag is acceptable **only** when the listener is bound
-> to a private overlay network (e.g. a Tailscale tailnet) whose ACL you
-> control. Switch to JWT before adding any out-of-ACL client.
+> `--no-auth` on a non-loopback host is refused at startup. If the listener
+> is bound to a private overlay network (e.g. a Tailscale tailnet address,
+> not `0.0.0.0`) whose ACL you control and you accept that every member of
+> it holds the `admin` scope on `/api/a2a`, add
+> `Environment=CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` to the unit.
+> Switch to JWT before adding any out-of-ACL client.
 
 ---
 
@@ -211,7 +214,7 @@ Ready-to-adapt manifests live in
 | `service.yaml` | ClusterIP service |
 | `ingress.yaml` | Ingress (adapt host + TLS) |
 | `configmap.yaml` | Non-secret configuration |
-| `secret.yaml` | `JWT_SECRET`, provider API keys |
+| `secret.yaml.example` | Placeholder Secret (`JWT_SECRET`, provider API keys). Copy to `secret.yaml` before apply. |
 | `rbac.yaml` | ServiceAccount |
 | `kind-setup.sh` | Local kind cluster bootstrap for testing |
 
@@ -222,8 +225,9 @@ kubectl rollout status deployment/codebuddy
 
 Notes:
 
-- Fill real values into `secret.yaml` (or replace with
-  ExternalSecrets/SealedSecrets) before applying.
+- Copy `secret.yaml.example` to `secret.yaml` and replace the placeholders
+  (or use ExternalSecrets/SealedSecrets) before applying. `secret.yaml` stays
+  out of Git.
 - Keep `replicas: 1` unless you externalize state: the SQLite database
   and peer-session files are per-instance. Use a PVC mounted on
   `/home/codebuddy/.codebuddy`.
@@ -273,9 +277,10 @@ IPs and origins are evaluated correctly.
 | `GET /api/heartbeat/status` | Heartbeat detail (`?format=report` for Cowork-ready JSON) |
 | `GET /api/daemon/status` | Autonomy daemon status (`?format=report`) |
 
-Observability backends: set `SENTRY_DSN` (errors) and/or
-`OTEL_EXPORTER_OTLP_ENDPOINT` (traces). `buddy doctor` diagnoses a
-misbehaving install (`--fix` applies auto-migrations).
+Observability backends: collection is off until `/telemetry on`. Then set
+`SENTRY_DSN` (errors) and/or `OTEL_EXPORTER_OTLP_ENDPOINT` (traces).
+`DO_NOT_TRACK=1` disables collection even when the saved setting is on.
+`buddy doctor` diagnoses a misbehaving install (`--fix` applies auto-migrations).
 
 ---
 

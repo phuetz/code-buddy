@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../../utils/git-safety.js';
 /**
  * Worktree scorer (Phase B): materialize a git BRANCH in an isolated worktree, score it with the
  * variant-fitness harness, then tear the worktree down. This is how a candidate variant is
@@ -138,9 +139,9 @@ function linkNodeModules(basePath: string, worktreePath: string): void {
 /** Score exactly a pinned commit, including when that commit is already checked out elsewhere. */
 export async function scoreReferenceInWorktree(ref: string, opts: ScoreBranchOptions = {}): Promise<ScoreBranchResult> {
   const cwd = opts.basePath ?? process.cwd();
-  const sha = execFileSync('git', ['rev-parse', '--verify', `${ref}^{commit}`], { cwd, encoding: 'utf8' }).trim();
+  const sha = execFileSync('git', withGitSafety(['rev-parse', '--verify', `${ref}^{commit}`], cwd), { cwd, encoding: 'utf8' }).trim();
   const branch = `codebuddy/evaluate/${randomUUID()}`;
-  execFileSync('git', ['branch', branch, sha], { cwd });
+  execFileSync('git', withGitSafety(['branch', branch, sha], cwd), { cwd });
   try { return await scoreBranchInWorktree(branch, { ...opts, baselineRef: sha }); }
-  finally { execFileSync('git', ['branch', '-D', branch], { cwd, stdio: 'ignore' }); }
+  finally { execFileSync('git', withGitSafety(['branch', '-D', branch], cwd), { cwd, stdio: 'ignore' }); }
 }

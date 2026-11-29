@@ -14,6 +14,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
+import { stripVTControlCharacters } from 'node:util';
 import { logger } from '../utils/logger.js';
 
 // ============================================================================
@@ -330,9 +331,9 @@ function buildLintCommand(
 
     case 'ruff': {
       if (fix) {
-        return { command: 'ruff', args: ['check', '--fix', '--output-format', 'text', ...fileArgs] };
+        return { command: 'ruff', args: ['check', '--fix', '--output-format', 'concise', '--color', 'never', ...fileArgs] };
       }
-      return { command: 'ruff', args: ['check', '--output-format', 'text', ...fileArgs] };
+      return { command: 'ruff', args: ['check', '--output-format', 'concise', '--color', 'never', ...fileArgs] };
     }
 
     case 'clippy': {
@@ -379,7 +380,7 @@ function parseIssues(linterName: string, output: string): LintIssue[] {
   const issues: LintIssue[] = [];
   if (!output) return issues;
 
-  const lines = output.split('\n');
+  const lines = stripVTControlCharacters(output).split('\n');
 
   for (const line of lines) {
     const issue = parseSingleLine(linterName, line);
@@ -424,7 +425,16 @@ function parseSingleLine(linterName: string, line: string): LintIssue | null {
     };
   }
 
-  // Generic file:line:col: message format (ruff, clippy, golangci-lint, rubocop)
+  // Preserve Ruff's full diagnostic code, including F401 and I001.
+  const ruffMatch = line.match(/^(.+?):(\d+):(\d+):\s*([A-Z]+\d+)\s+(.+)$/);
+  if (ruffMatch) {
+    const [, file, lineNo, columnNo, rule, message] = ruffMatch;
+    if (file && lineNo && columnNo && rule && message) {
+      return { file, line: Number(lineNo), column: Number(columnNo), severity: 'error', rule, message };
+    }
+  }
+
+  // Generic file:line:col: message format (clippy, golangci-lint, rubocop)
   const genericMatch = line.match(/^(.+?):(\d+):(\d+):\s*(?:(error|warning|info|note|E|W|C|R|F)\w*[\s:]*)?(.+)$/i);
   if (genericMatch) {
     const [, fileStr, lineNo, colNo, severityGroup, messageStr] = genericMatch;

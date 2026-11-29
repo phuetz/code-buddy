@@ -1,0 +1,109 @@
+--- a/recepteur.py
++++ b/recepteur.py
+@@ -21,6 +21,8 @@
+ import re
+ import sys
+ import time
++import urllib.error
++import urllib.request
+ from collections import deque
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+@@ -67,8 +69,17 @@
+     if not isinstance(msg, dict):
+         return 400, "objet attendu", None
+     if "lecture" in msg:
+-        if set(msg) != {"lecture"} or msg["lecture"] not in ("etat", "reponse"):
++        lectures = ("etat", "reponse", "questions") if os.environ.get("CODEBUDDY_ALEXA_QUESTIONS") == "true" else ("etat", "reponse")
++        if set(msg) != {"lecture"} or msg["lecture"] not in lectures:
+             return 400, "lecture refusée", None
++        return 200, "ok", msg
++    if "question" in msg:
++        if (os.environ.get("CODEBUDDY_ALEXA_QUESTIONS") != "true" or
++                set(msg) != {"question", "choix", "mode"} or
++                not isinstance(msg["question"], str) or not re.fullmatch(r"[a-f0-9-]{36}", msg["question"]) or
++                not isinstance(msg["choix"], str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", msg["choix"]) or
++                msg["mode"] not in ("toucher", "voix")):
++            return 400, "réponse refusée", None
+         return 200, "ok", msg
+     if set(msg) - {"texte", "requete", "locale", "destination"}:
+         return 400, "champ refusé", None
+@@ -150,6 +161,65 @@
+         return {}
+
+
++def lire_question() -> dict:
++    """Projection d'un instantané atomique écrit uniquement par Lisa."""
++    if os.environ.get("CODEBUDDY_ALEXA_QUESTIONS") != "true":
++        return {}
++    try:
++        with (DOSSIER / "questions.json").open("rb") as stream:
++            raw = stream.read(256 * 1024 + 1)
++        if len(raw) > 256 * 1024:
++            return {}
++        data = json.loads(raw)
++        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("questions"), list):
++            return {}
++        for q in data["questions"][:128]:
++            if (not isinstance(q, dict) or q.get("status") != "pending" or
++                    not isinstance(q.get("expiresAt"), int) or q["expiresAt"] <= time.time() * 1000):
++                continue
++            if (not isinstance(q.get("id"), str) or not re.fullmatch(r"[a-f0-9-]{36}", q["id"]) or
++                    q.get("classe") not in ("info", "confirmation", "irreversible", "argent") or
++                    not isinstance(q.get("texte"), str) or not 0 < len(q["texte"]) <= 300 or
++                    re.search(r"[<>\x00-\x1f]", q["texte"]) or not isinstance(q.get("choix"), list) or
++                    not 2 <= len(q["choix"]) <= 4):
++                continue
++            choices = q["choix"]
++            if not all(isinstance(c, dict) and isinstance(c.get("id"), str) and
++                       re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", c["id"]) and
++                       isinstance(c.get("texte"), str) and 0 < len(c["texte"]) <= 80 and
++                       not re.search(r"[<>\x00-\x1f]", c["texte"]) for c in choices):
++                continue
++            return {"id": q["id"], "texte": q["texte"], "classe": q["classe"],
++                    "expiresAt": q["expiresAt"], "choix": choices if q["classe"] != "argent" else []}
++    except (OSError, ValueError, UnicodeError, TypeError):
++        pass
++    return {}
++
++
++def transmettre_reponse(corps: bytes, entetes) -> tuple[int, dict]:
++    """Même corps/HMAC vers Lisa, loopback seulement ; aucune écriture ici."""
++    port = os.environ.get("CODEBUDDY_ALEXA_QUESTIONS_SERVER_PORT", "3000")
++    if not port.isdigit() or not 1 <= int(port) <= 65535:
++        return 503, {"ok": False, "status": "unavailable"}
++    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/alexa/questions/reponse", corps,
++        {"Content-Type": "application/json", "X-Lisa-Horodatage": entetes.get("X-Lisa-Horodatage", ""),
++         "X-Lisa-Signature": entetes.get("X-Lisa-Signature", "")}, method="POST")
++    try:
++        try:
++            response = urllib.request.urlopen(req, timeout=0.4)
++        except urllib.error.HTTPError as error:
++            response = error
++        with response:
++            payload = json.loads(response.read(4097))
++            status = payload.get("status")
++            if status not in ("accepted", "already_answered", "expired", "cancelled", "unknown",
++                              "invalid_choice", "voice_forbidden", "money_forbidden"):
++                return 503, {"ok": False, "status": "unavailable"}
++            return response.code, {"ok": status == "accepted", "status": status}
++    except (OSError, ValueError, TypeError):
++        return 503, {"ok": False, "status": "unavailable"}
++
++
+ class Gestionnaire(BaseHTTPRequestHandler):
+     server_version = "lisa-entree"
+     sys_version = ""
+@@ -197,7 +267,11 @@
+                 return self._repondre(429, "trop de messages")
+             _recents.append(maintenant)
+             if "lecture" in msg:
+-                return self._json(200, {"ok": True, "donnees": lire_prepare(msg["lecture"])})
++                donnees = lire_question() if msg["lecture"] == "questions" else lire_prepare(msg["lecture"])
++                return self._json(200, {"ok": True, "donnees": donnees})
++            if "question" in msg:
++                code, payload = transmettre_reponse(corps, self.headers)
++                return self._json(code, payload)
+             if msg["requete"] in _vus:
+                 journal("REFUS 409 rejeu")
+                 return self._repondre(409, "déjà reçu")

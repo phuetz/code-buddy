@@ -60,6 +60,7 @@ export interface EngineStreamEvent {
   askUser?: {
     question: string;
     options: string[];
+    interactiveShell?: { initialCommand?: string };
   };
   /** Plan progress */
   planProgress?: {

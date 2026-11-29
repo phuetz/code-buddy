@@ -194,7 +194,7 @@ export function UniversalPreviewRail({ appPreview, appAvailable }: UniversalPrev
             </div>
             <div className="space-y-1.5">
               {running.map((item) => (
-                <button key={item.id} type="button" onClick={() => useAppStore.getState().setActiveSession(item.id)} className="flex w-full items-center gap-2 rounded-lg border border-border-muted bg-background/60 px-3 py-2 text-left">
+                <button key={item.id} type="button" onClick={() => useAppStore.getState().openSession(item.id)} className="flex w-full items-center gap-2 rounded-lg border border-border-muted bg-background/60 px-3 py-2 text-left">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-success" />
                   <span className="min-w-0 flex-1 truncate text-xs text-text-primary">{item.title}</span>
                   <span className="text-[10px] text-text-muted">{item.intelligence?.profileId ?? 'default'}</span>
@@ -232,14 +232,14 @@ export function UniversalPreviewRail({ appPreview, appAvailable }: UniversalPrev
                       type="button"
                       onClick={async () => {
                         if (item.kind === 'local') {
-                          useAppStore.getState().setActiveSession(item.id);
+                          useAppStore.getState().openSession(item.id);
                           return;
                         }
                         const imported = await window.electronAPI?.session?.externalImport?.(item.id);
                         if (!imported) return;
                         const store = useAppStore.getState();
                         if (!store.sessions.some((candidate) => candidate.id === imported.id)) store.addSession(imported);
-                        store.setActiveSession(imported.id);
+                        store.openSession(imported.id);
                       }}
                       className="min-w-0 flex-1 text-left"
                     >
@@ -260,7 +260,7 @@ export function UniversalPreviewRail({ appPreview, appAvailable }: UniversalPrev
                   const p95 = summary?.p95Ms;
                   const overBudget = p95 !== undefined && p95 > (item.intelligence?.latencyBudgetMs ?? 900);
                   return (
-                    <button key={item.id} type="button" onClick={() => useAppStore.getState().setActiveSession(item.id)} className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg border border-border-muted bg-background/60 px-3 py-2 text-left hover:bg-surface-hover">
+                    <button key={item.id} type="button" onClick={() => useAppStore.getState().openSession(item.id)} className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 rounded-lg border border-border-muted bg-background/60 px-3 py-2 text-left hover:bg-surface-hover">
                       <span className="min-w-0"><span className="block truncate text-xs text-text-primary">{item.title}</span><span className="block truncate text-[10px] text-text-muted">{item.model ?? 'modèle par défaut'} · {item.intelligence?.executionLocation ?? 'local'}</span></span>
                       <span className={`text-[10px] font-medium ${overBudget ? 'text-warning' : 'text-success'}`}>p95 {formatRailLatency(p95)}</span>
                       <span className={`h-2 w-2 rounded-full ${item.status === 'running' ? 'animate-pulse bg-success' : item.status === 'error' ? 'bg-danger' : 'bg-text-muted/30'}`} title={item.status} />
@@ -298,7 +298,7 @@ export function UniversalPreviewRail({ appPreview, appAvailable }: UniversalPrev
             <div><h3 className="text-xs font-semibold text-text-primary">Preuves de session</h3><p className="mt-1 text-[10px] text-text-muted">Les modifications validées peuvent être compilées dans Mission Control.</p></div>
             {diffPreviews.map((preview) => <div key={preview.turnId} className="rounded-lg border border-border-muted bg-background/60 p-3 text-xs text-text-secondary">Tour {preview.turnId} · {preview.diffs.length} changement(s)</div>)}
             {diffPreviews.length === 0 ? <div className="rounded-lg border border-dashed border-border-muted p-5 text-center text-xs text-text-muted">Aucune preuve de diff disponible.</div> : null}
-            <button type="button" onClick={() => setPrimaryView('os')} className="w-full rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-500">Ouvrir les Outcome Capsules</button>
+            <button type="button" onClick={() => setPrimaryView('fleet')} className="w-full rounded-lg bg-violet-600 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-500">Ouvrir les Outcome Capsules</button>
           </div>
         ) : null}
       </div>

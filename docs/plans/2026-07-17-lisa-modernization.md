@@ -245,7 +245,7 @@ Sans `FAL_KEY`, la session est réussie si :
 - [ ] Smoke selfie base (si Comfy dispo) ou skip documenté
 - [ ] B1 doc config résidente
 - [ ] Tests verts sur les chemins touchés
-- [ ] Note réveil claire pour Patrice
+- [ ] Note réveil claire
 
 Train LoRA + selfie LoRA = **suite opérateur** dès `FAL_KEY`.
 

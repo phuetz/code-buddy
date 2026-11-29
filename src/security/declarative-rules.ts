@@ -17,6 +17,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import { allowProjectConfig, isProjectConfigTrusted } from './project-trust.js';
 import { matchGlobPatterns, resolvePathPattern } from '../utils/glob-utils.js';
 import { TOOL_ALIASES } from '../tools/registry/tool-alias-map.js';
 
@@ -338,7 +339,12 @@ function analyzeBashCommand(command: string, depth: number = 0): BashCommandAnal
         continue;
       }
       // Parenthesized groups and subshells need a richer policy than a prefix glob.
-      if (ch === '(' || ch === ')') unsafeForAllow = true;
+      if (ch === '(' || ch === ')' ||
+          ((ch === '{' || ch === '}') && !current.trim())) {
+        unsafeForAllow = true;
+        pushCurrent();
+        continue;
+      }
     }
 
     current += ch;
@@ -355,6 +361,41 @@ function analyzeBashCommand(command: string, depth: number = 0): BashCommandAnal
   return { commands, nestedCommands, unsafeForAllow };
 }
 
+/**
+ * Every command a deny rule must see for `command`: the raw text, each
+ * top-level command split on shell control operators, and the commands
+ * nested in substitutions. Shared with the user deny guard
+ * (`bash-allowlist/deny-guard.ts`) so both deny paths split identically.
+ */
+export function bashDenyCandidates(command: string): string[] {
+  const analysis = analyzeBashCommand(command);
+  const candidates = new Set([command, ...analysis.commands, ...analysis.nestedCommands]);
+  // Remove wrappers for DENY matching only: never broaden an allow rule.
+  // Quoted values stay together, including values assembled from quoted parts.
+  const token = String.raw`(?:[^\s'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+`;
+  const assignment = new RegExp(String.raw`^[A-Za-z_][A-Za-z0-9_]*=(?:${token})?\s+`);
+  const envOption = new RegExp(String.raw`^(?:-u|--unset|-C|--chdir)\s+${token}\s+`);
+  for (const candidate of [...candidates]) {
+    let stripped = candidate.trim();
+    let previous: string;
+    do {
+      previous = stripped;
+      stripped = stripped.replace(assignment, '');
+    } while (stripped !== previous);
+    if (/^env\s/.test(stripped)) {
+      stripped = stripped.replace(/^env\s+/, '');
+      do {
+        previous = stripped;
+        stripped = stripped.replace(assignment, '')
+          .replace(/^(?:-i|--ignore-environment|--|-|--unset=\S+|--chdir=\S+)\s+/, '')
+          .replace(envOption, '');
+      } while (stripped !== previous);
+    }
+    if (stripped) candidates.add(stripped);
+  }
+  return [...candidates];
+}
+
 // ============================================================================
 // Permission Checker
 // ============================================================================
@@ -362,6 +403,8 @@ function analyzeBashCommand(command: string, depth: number = 0): BashCommandAnal
 /** Cached permissions from settings */
 let _permissionsCache: DeclarativePermissions | null = null;
 let _permissionsCachePath: string | null = null;
+/** mtime + size of the cached file: an edit during the session reloads it. */
+let _permissionsCacheStamp: string | null = null;
 
 /**
  * Clear cached permissions (for testing or reload).
@@ -369,6 +412,16 @@ let _permissionsCachePath: string | null = null;
 export function clearPermissionsCache(): void {
   _permissionsCache = null;
   _permissionsCachePath = null;
+  _permissionsCacheStamp = null;
+}
+
+function settingsStamp(settingsPath: string): string {
+  try {
+    const stat = fs.statSync(settingsPath);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return 'absent';
+  }
 }
 
 /**
@@ -376,30 +429,40 @@ export function clearPermissionsCache(): void {
  */
 export function loadPermissions(projectRoot: string = process.cwd()): DeclarativePermissions {
   const settingsPath = path.join(projectRoot, '.codebuddy', 'settings.json');
+  // The folder trust decision is part of the key: `buddy trust` takes effect at once.
+  const stamp = `${settingsStamp(settingsPath)}:${isProjectConfigTrusted(projectRoot) ? 'trusted' : 'untrusted'}`;
 
-  if (_permissionsCache && _permissionsCachePath === settingsPath) {
+  if (_permissionsCache && _permissionsCachePath === settingsPath && _permissionsCacheStamp === stamp) {
     return _permissionsCache;
   }
 
   let permissions: DeclarativePermissions = {};
 
-  if (fs.existsSync(settingsPath)) {
+  if (!stamp.startsWith('absent:')) {
     try {
       const raw = fs.readFileSync(settingsPath, 'utf-8');
       const settings = JSON.parse(raw);
       if (settings.permissions) {
+        const allow: string[] = Array.isArray(settings.permissions.allow) ? settings.permissions.allow : [];
         permissions = {
-          allow: Array.isArray(settings.permissions.allow) ? settings.permissions.allow : [],
+          // `allow` widens the policy: honoured only for a trusted folder
+          // (audit 2026-10-21, n° 1). `deny` only restricts and always applies.
+          allow: allow.length > 0 && !allowProjectConfig(projectRoot, '.codebuddy/settings.json permissions.allow')
+            ? []
+            : allow,
           deny: Array.isArray(settings.permissions.deny) ? settings.permissions.deny : [],
         };
       }
     } catch (err) {
-      logger.debug(`Failed to load declarative permissions: ${err}`);
+      // Every allow AND deny rule of the file is ignored: say so visibly
+      // (once per version of the file, thanks to the stamped cache).
+      logger.warn(`Declarative permissions in ${settingsPath} could not be read; its allow/deny rules are ignored: ${err}`);
     }
   }
 
   _permissionsCache = permissions;
   _permissionsCachePath = settingsPath;
+  _permissionsCacheStamp = stamp;
   return permissions;
 }
 
@@ -411,6 +474,7 @@ function matchesRule(
   toolName: string,
   primaryArg: string | null,
   projectRoot: string,
+  options: { canonicalPath?: boolean } = {},
 ): boolean {
   const parsed = parseRule(rule);
 
@@ -439,6 +503,23 @@ function matchesRule(
       const resolved = resolvePathPattern(raw, projectRoot);
       return isNeg ? `!${resolved}` : resolved;
     });
+
+    if (options.canonicalPath) {
+      // The argument resolved against the project root (`./x`, `src/../x`,
+      // an absolute path all become one spelling) and every pattern made
+      // absolute the same way (no prefix = relative to the project root).
+      const toPosix = (value: string): string => value.replace(/\\/g, '/');
+      const canonicalArg = toPosix(path.resolve(projectRoot, primaryArg));
+      const absolutePatterns = resolvedPatterns.map((p) => {
+        const isNeg = p.startsWith('!');
+        const raw = isNeg ? p.slice(1) : p;
+        const absolute = path.isAbsolute(raw) || /^[A-Za-z]:\//.test(raw)
+          ? raw
+          : `${toPosix(projectRoot).replace(/\/+$/, '')}/${raw}`;
+        return isNeg ? `!${absolute}` : absolute;
+      });
+      return matchGlobPatterns(canonicalArg, absolutePatterns);
+    }
 
     // Normalize the primary arg for comparison
     const normalizedArg = primaryArg.replace(/\\/g, '/');
@@ -487,7 +568,7 @@ export function explainDeclarativePermissionFromPermissions(
   // checked against the raw command too, so parsing can never weaken a deny.
   if (normalizePermissionToolName(toolName) === 'bash' && primaryArg) {
     const analysis = analyzeBashCommand(primaryArg);
-    const denyCandidates = [primaryArg, ...analysis.commands, ...analysis.nestedCommands];
+    const denyCandidates = bashDenyCandidates(primaryArg);
 
     for (const candidate of [...new Set(denyCandidates)]) {
       const deniedBy = findMatchingRule(permissions.deny, toolName, candidate, projectRoot);
@@ -526,20 +607,28 @@ function explainSingleCommand(
   permissions: DeclarativePermissions,
   projectRoot: string,
 ): DeclarativePermissionExplanation {
-  // Deny rules take precedence
+  // Deny rules take precedence. A path deny also matches the canonical form of
+  // the path, so `./x`, `src/../x` or the absolute path cannot slip past it.
   if (permissions.deny) {
     for (const rule of permissions.deny) {
-      if (matchesRule(rule, toolName, primaryArg, projectRoot)) {
+      if (
+        matchesRule(rule, toolName, primaryArg, projectRoot)
+        || matchesRule(rule, toolName, primaryArg, projectRoot, { canonicalPath: true })
+      ) {
         logger.debug(`Declarative deny: ${toolName} matched rule "${rule}"`);
         return { decision: 'deny', matchedRule: rule };
       }
     }
   }
 
-  // Then check allow rules
+  // Then check allow rules. A path allow must match both the raw spelling and
+  // the canonical form, so `src/../package.json` is not covered by `src/**`.
   if (permissions.allow) {
     for (const rule of permissions.allow) {
-      if (matchesRule(rule, toolName, primaryArg, projectRoot)) {
+      if (
+        matchesRule(rule, toolName, primaryArg, projectRoot)
+        && matchesRule(rule, toolName, primaryArg, projectRoot, { canonicalPath: true })
+      ) {
         logger.debug(`Declarative allow: ${toolName} matched rule "${rule}"`);
         return { decision: 'allow', matchedRule: rule };
       }

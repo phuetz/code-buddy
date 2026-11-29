@@ -31,10 +31,13 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { z } from 'zod';
+import { ALL_TOOL_GROUPS } from '../security/tool-policy/types.js';
+import { FLEET_DISPATCH_PROFILES } from './dispatch-profile.js';
 import { withSessionLock } from '../persistence/session-lock.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
-import type { GoalState } from '../goals/goal-state.js';
+import { normalizeGoalState, type GoalState } from '../goals/goal-state.js';
 import type {
   FleetDispatchProfile,
   FleetHermesToolsetDescriptor,
@@ -49,6 +52,10 @@ export interface PersistedChatMessage {
 
 export interface PersistedChatSession {
   sessionId: string;
+  /** Authenticated owner. Absent on records written before ownership existed. */
+  ownerKey?: string;
+  /** Public correlation id. Not accepted as a resume key. */
+  activityId?: string;
   systemPrompt: string;
   /** Exact backend pinned for this session. Absent in legacy records. */
   provider?: string;
@@ -63,6 +70,41 @@ export interface PersistedChatSession {
   goal?: GoalState;
   createdAt: number;
   lastUsedAt: number;
+}
+
+const profile = z.enum(FLEET_DISPATCH_PROFILES);
+const toolGroups = new Set<string>(ALL_TOOL_GROUPS);
+const group = z.string().refine(value => toolGroups.has(value));
+const action = z.enum(['allow', 'deny', 'confirm']);
+const policy = z.object({
+  profile, policyProfile: z.enum(['minimal', 'coding', 'messaging', 'full']),
+  defaultAction: action, allowGroups: group.array(), confirmGroups: group.array(),
+  denyGroups: group.array(), summary: z.string(),
+});
+const decision = z.object({
+  tool: z.string(), groups: group.array(), action, reason: z.string(),
+  source: z.enum(['profile', 'global', 'agent', 'provider', 'session', 'override', 'default']),
+  matchedGroup: group.optional(),
+});
+const sessionSchema = z.object({
+  sessionId: z.string().min(1), systemPrompt: z.string(),
+  createdAt: z.number().finite(), lastUsedAt: z.number().finite(),
+  messages: z.array(z.object({ role: z.enum(['system', 'user', 'assistant']), content: z.string() })),
+  ownerKey: z.string().optional(), activityId: z.string().optional(),
+  model: z.string().optional(), provider: z.string().optional(),
+  dispatchProfile: profile.optional(), toolPolicy: policy.optional(),
+  toolDecisions: decision.array().optional(),
+  toolset: policy.extend({
+    toolsetId: z.string(), label: z.string(), intent: z.string(), systemPrompt: z.string(),
+    allowedTools: z.string().array(), confirmTools: z.string().array(), deniedTools: z.string().array(),
+    decisions: decision.array(),
+  }).optional(),
+  // Older goal records are upgraded by the same normalizer during hydration.
+  goal: z.unknown().refine(value => normalizeGoalState(value) !== null).optional(),
+});
+
+function sessionIdForEntry(name: string): string | undefined {
+  return /^(.+)\.json(?:\.bak|\.tmp(?:\..*)?)?$/.exec(name)?.[1];
 }
 
 export interface PeerSessionStoreConfig {
@@ -84,23 +126,24 @@ export class PeerSessionStore {
   }
 
   /** Persist a session record atomically. Replaces any existing file. */
-  async save(session: PersistedChatSession): Promise<void> {
+  async save(session: PersistedChatSession, isLive: () => boolean = () => true): Promise<void> {
     const file = this.fileFor(session.sessionId);
     await withSessionLock(file, async () => {
-      await this.writeUnlocked(session);
+      if (isLive()) await this.writeUnlocked(session);
     });
   }
 
   /** Read a session by id. Returns null if absent or unreadable. */
   async load(sessionId: string): Promise<PersistedChatSession | null> {
     const file = this.fileFor(sessionId);
-    if (!fs.existsSync(file)) return null;
     try {
       return await readJsonAtomic<PersistedChatSession | null>(file, null, {
+        withRecoveryLock: recover => withSessionLock(file, recover),
         mode: 0o600,
-        isValid: (value): value is PersistedChatSession => Boolean(
-          value && typeof value === 'object' && !Array.isArray(value),
-        ),
+        isValid: (value): value is PersistedChatSession => {
+          const result = sessionSchema.safeParse(value);
+          return result.success && result.data.sessionId === sessionId;
+        },
       });
     } catch (err) {
       logger.warn?.('[peer-session-store] failed to read session', {
@@ -128,9 +171,8 @@ export class PeerSessionStore {
       return [];
     }
     const records: PersistedChatSession[] = [];
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      const id = f.slice(0, -5);
+    for (const id of new Set(files.map(sessionIdForEntry))) {
+      if (!id) continue;
       const r = await this.load(id);
       if (r) records.push(r);
     }
@@ -139,13 +181,25 @@ export class PeerSessionStore {
 
   /**
    * Remove a session file (and its lockfile). Returns false when the
-   * file did not exist — callers can use this to make `end` idempotent.
+   * primary and all recovery files were absent.
    */
   async delete(sessionId: string): Promise<boolean> {
     const file = this.fileFor(sessionId);
-    if (!fs.existsSync(file)) return false;
     try {
-      await fs.promises.unlink(file);
+      return await withSessionLock(file, async () => {
+        // Remove recovery sources first. A completed end or TTL purge must
+        // never resurrect an older snapshot on the next boot.
+        let removed = false;
+        for (const name of await fs.promises.readdir(this.dir)) {
+          if (name !== path.basename(file) && sessionIdForEntry(name) === sessionId) {
+            await fs.promises.unlink(path.join(this.dir, name));
+            removed = true;
+          }
+        }
+        if (!fs.existsSync(file)) return removed;
+        await fs.promises.unlink(file);
+        return true;
+      });
     } catch (err) {
       logger.warn?.('[peer-session-store] failed to unlink session', {
         sessionId,
@@ -153,21 +207,12 @@ export class PeerSessionStore {
       });
       return false;
     }
-    const lock = file + '.lock';
-    if (fs.existsSync(lock)) {
-      try {
-        await fs.promises.unlink(lock);
-      } catch {
-        /* lock might be held by another process */
-      }
-    }
-    return true;
   }
 
   /**
    * Drop sessions whose `lastUsedAt` is older than `now - idleMs`.
-   * Returns the ids that were removed. Used at boot to GC zombies and
-   * by `peer-session-bridge.purgeExpired()` for the running peer.
+   * Returns the ids that were removed. Boot handles expiry during its single
+   * hydration pass.
    */
   async purgeExpired(now: number, idleMs: number): Promise<string[]> {
     const all = await this.loadAll();

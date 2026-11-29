@@ -181,7 +181,7 @@ function setupBridgeLikeFixture(): BridgeFixture {
 
     try {
       const instance = await orchestrator.startWorkflow(
-        coreDef as unknown as Record<string, unknown>,
+        coreDef,
         initialContext
       );
       events.push({
@@ -205,7 +205,7 @@ function setupBridgeLikeFixture(): BridgeFixture {
 const node = (
   id: string,
   type: string,
-  config?: Record<string, unknown>
+  config?: WorkflowVisualDefinition['nodes'][number]['config']
 ): WorkflowVisualDefinition['nodes'][number] => ({
   id,
   type: type as WorkflowVisualDefinition['nodes'][number]['type'],
@@ -214,7 +214,7 @@ const node = (
   config,
 });
 
-const edge = (source: string, target: string, label?: 'true' | 'false') => ({
+const edge = (source: string, target: string, label?: WorkflowVisualDefinition['edges'][number]['label']) => ({
   id: `${source}-${target}`,
   source,
   target,

@@ -24,7 +24,6 @@ consultation du statut du mode simulation dry-run (désactivé).
 
 Attendu : Affichage du statut d'activation du mode simulation dry-run
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/dry-run/terminal.txt)
 
 ## Invocation prévue
 

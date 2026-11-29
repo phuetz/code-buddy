@@ -1,3 +1,4 @@
+import { outgoingPeerContext } from './peer-call-context.js';
 /**
  * Fleet listener client (Phase (d).5 + (d).6 V0.4.1).
  *
@@ -712,6 +713,7 @@ export class FleetListener extends EventEmitter {
    * the receiver can detect loops / enforce a depth cap. A handler
    * fanning out to another peer should pass them from its received
    * ctx: `request(m, p, { traceId: ctx.traceId, depth: ctx.depth + 1 })`.
+   * Within a handler, the server automatically sets parent depth + 1.
    * Defaults: a fresh top-level call (no traceId, depth=0) lets the
    * server generate the traceId.
    *
@@ -743,6 +745,7 @@ export class FleetListener extends EventEmitter {
       (err as Error & { code?: string }).code = 'NOT_OPEN';
       throw err;
     }
+    const chain = outgoingPeerContext(options);
     const id = this.nextRequestId();
     const timeoutMs = options.timeoutMs ?? 30_000;
     return new Promise<unknown>((resolve, reject) => {
@@ -759,8 +762,8 @@ export class FleetListener extends EventEmitter {
       // the caller provided them; otherwise omit and let the receiver
       // generate fresh ones (fresh top-level call).
       const frame: Record<string, unknown> = { id, method, params };
-      if (options.traceId !== undefined) frame.traceId = options.traceId;
-      if (options.depth !== undefined) frame.depth = options.depth;
+      if (chain.traceId !== undefined) frame.traceId = chain.traceId;
+      if (chain.depth !== undefined) frame.depth = chain.depth;
       this.send('peer:request', frame);
     });
   }
@@ -803,6 +806,7 @@ export class FleetListener extends EventEmitter {
       (err as Error & { code?: string }).code = 'NOT_OPEN';
       throw err;
     }
+    const chain = outgoingPeerContext(options);
     const id = this.nextRequestId();
     const timeoutMs = options.timeoutMs ?? 30_000;
     return new Promise<unknown>((resolve, reject) => {
@@ -817,8 +821,8 @@ export class FleetListener extends EventEmitter {
       timer.unref?.();
       this.pendingRequests.set(id, { resolve, reject, timer, onChunk });
       const frame: Record<string, unknown> = { id, method, params };
-      if (options.traceId !== undefined) frame.traceId = options.traceId;
-      if (options.depth !== undefined) frame.depth = options.depth;
+      if (chain.traceId !== undefined) frame.traceId = chain.traceId;
+      if (chain.depth !== undefined) frame.depth = chain.depth;
       this.send('peer:request', frame);
     });
   }

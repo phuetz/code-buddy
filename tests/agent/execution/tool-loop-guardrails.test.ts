@@ -17,7 +17,7 @@ const fail = (error: string) => ({ success: false as const, error });
 describe('tool loop guardrails', () => {
   it('keeps the historical 5-then-3 sequence when nothing is configured', () => {
     expect(DEFAULT_TOOL_LOOP_GUARDRAILS.warnAfter).toEqual({
-      exact_failure: 0,
+      exact_failure: 2,
       same_tool_failure: 0,
       idempotent_no_progress: 5,
     });
@@ -30,8 +30,10 @@ describe('tool loop guardrails', () => {
     expect(actions).toEqual(['none', 'none', 'none', 'none', 'warn', 'none', 'none', 'stop']);
   });
 
-  it('does not treat a different error text as a loop until exact_failure is enabled', () => {
-    const historical = new ToolLoopGuard({ isRepeatSafe: () => false });
+  it('allows an explicit exact_failure opt-out and custom thresholds', () => {
+    const historical = new ToolLoopGuard({ isRepeatSafe: () => false, guardrails: {
+      warnAfter: { exact_failure: 0 }, hardStopAfter: { exact_failure: 0 },
+    } });
     for (let i = 0; i < 6; i++) {
       expect(historical.observe({
         name: 'view_file',
@@ -159,7 +161,7 @@ describe('tool loop guardrails', () => {
       hard_stop_after: { exact_failure: '4', idempotent_no_progress: 2 },
     });
     expect(resolved.warnAfter).toEqual(DEFAULT_TOOL_LOOP_GUARDRAILS.warnAfter);
-    expect(resolved.hardStopAfter.exact_failure).toBe(0);
+    expect(resolved.hardStopAfter.exact_failure).toBe(3);
     expect(resolved.hardStopAfter.idempotent_no_progress).toBeGreaterThan(resolved.warnAfter.idempotent_no_progress);
   });
 

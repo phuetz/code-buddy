@@ -14,6 +14,7 @@
 import { vi } from 'vitest';
 import { useTheme } from '../../src/ui/context/theme-context.js';
 import { MiniStatusBar, StatusBar } from '../../src/ui/components/StatusBar.js';
+import { formatCost } from '../../src/utils/token-display.js';
 
 vi.mock('ink', () => ({
   Box: 'Box',
@@ -117,15 +118,8 @@ describe('StatusBar Module', () => {
 
   describe('formatCost', () => {
     it('should format costs correctly', () => {
-      // Replicate internal formatCost logic for testing
-      const formatCost = (cost: number): string => {
-        if (cost < 0.01) return `$${(cost * 1000).toFixed(2)}m`;
-        if (cost < 1) return `$${cost.toFixed(3)}`;
-        return `$${cost.toFixed(2)}`;
-      };
-
-      expect(formatCost(0.001)).toBe('$1.00m');
-      expect(formatCost(0.005)).toBe('$5.00m');
+      expect(formatCost(0.001)).toBe('$0.001');
+      expect(formatCost(0.005)).toBe('$0.005');
       expect(formatCost(0.05)).toBe('$0.050');
       expect(formatCost(0.5)).toBe('$0.500');
       expect(formatCost(1.0)).toBe('$1.00');
@@ -134,12 +128,6 @@ describe('StatusBar Module', () => {
     });
 
     it('should handle edge case of exactly 0.01', () => {
-      const formatCost = (cost: number): string => {
-        if (cost < 0.01) return `$${(cost * 1000).toFixed(2)}m`;
-        if (cost < 1) return `$${cost.toFixed(3)}`;
-        return `$${cost.toFixed(2)}`;
-      };
-
       expect(formatCost(0.01)).toBe('$0.010');
     });
   });
@@ -455,13 +443,7 @@ describe('StatusBar Module', () => {
     });
 
     it('should handle very small costs', () => {
-      const formatCost = (cost: number): string => {
-        if (cost < 0.01) return `$${(cost * 1000).toFixed(2)}m`;
-        if (cost < 1) return `$${cost.toFixed(3)}`;
-        return `$${cost.toFixed(2)}`;
-      };
-
-      expect(formatCost(0.00001)).toBe('$0.01m');
+      expect(formatCost(0.00001)).toBe('$0.00001');
     });
 
     it('should handle zero processing time', () => {

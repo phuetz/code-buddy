@@ -33,11 +33,14 @@ export interface MentionAutocompleteItem {
 }
 
 type CoreMentionsModule = {
-  processMentions: (message: string) => Promise<{
+  processMentions: (message: string, options?: { projectRoot: string }) => Promise<{
     cleanedMessage: string;
     contextBlocks: Array<{ type: string; content: string; source: string }>;
   }>;
 };
+
+type CoreFileMentionsModule = Pick<typeof import('../../../../src/context/file-mentions.js'),
+  'resolveFileMentions' | 'formatFileMentionContext'>;
 
 let cachedModule: CoreMentionsModule | null = null;
 
@@ -60,9 +63,7 @@ export class MentionProcessor {
   /** Detect and process all @mentions in a user message */
   async process(text: string, cwd?: string): Promise<MentionProcessResult> {
     const mod = await loadModule();
-    if (!mod) {
-      return { cleanedText: text, contextBlocks: [] };
-    }
+    if (!mod) throw new Error('Mention processing unavailable');
 
     // Serialize chdir-bound work — core context-mentions uses process.cwd()
     // internally, so concurrent callers would otherwise race.
@@ -87,14 +88,27 @@ export class MentionProcessor {
       }
 
       try {
-        const result = await mod.processMentions(text);
+        const projectRoot = cwd ?? originalCwd;
+        // An explicit root avoids the core singleton retaining the first session's cwd.
+        const result = await mod.processMentions(text, { projectRoot });
+        // Resolve bare @path here as well: its content must cross the main-process
+        // secret mask before the runner, rather than being read later by the engine.
+        const fileMentions = await loadCoreModule<CoreFileMentionsModule>('context/file-mentions.js');
+        if (!fileMentions) throw new Error('File mention processing unavailable');
+        const resolved = await fileMentions.resolveFileMentions(result.cleanedMessage, { projectRoot });
+        let cleanedText = result.cleanedMessage;
+        const contextBlocks = [...result.contextBlocks];
+        for (const file of resolved.files) {
+          cleanedText = cleanedText.replaceAll(file.mention, `[FILE: ${file.path}]`);
+          contextBlocks.push({ type: 'file', source: file.path, content: fileMentions.formatFileMentionContext(file) });
+        }
         return {
-          cleanedText: result.cleanedMessage,
-          contextBlocks: result.contextBlocks,
+          cleanedText,
+          contextBlocks,
         };
       } catch (err) {
         logWarn('[MentionProcessor] Processing failed:', err);
-        return { cleanedText: text, contextBlocks: [] };
+        throw new Error('Mention processing failed; prompt was not submitted');
       } finally {
         if (changed) {
           try {

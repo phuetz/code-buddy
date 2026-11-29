@@ -15,7 +15,7 @@
  * real-model test, not a unit test.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +47,7 @@ describe('in-loop recovery (real Ollama, no mocks)', () => {
     workdir = mkdtempSync(path.join(tmpdir(), 'inloop-real-'));
   });
   afterAll(() => {
-    // best-effort; temp dir, fine to leave on failure
+    rmSync(workdir, { recursive: true, force: true });
   });
 
   it(
@@ -59,9 +59,9 @@ describe('in-loop recovery (real Ollama, no mocks)', () => {
       }
 
       const prompt =
-        "/no_think Write this exact sentence 25 times, once per line, numbered 1 to 25, " +
+        "Write this exact sentence 25 times, once per line, numbered 1 to 25, " +
         "like '1. The fox runs.' Write every line out literally with no code and no " +
-        'abbreviation: The fox runs.';
+        'abbreviation: The fox runs. /no_think';
 
       const result = spawnSync(
         path.join(REPO_ROOT, 'node_modules/.bin/tsx'),
@@ -92,10 +92,12 @@ describe('in-loop recovery (real Ollama, no mocks)', () => {
       );
 
       const out = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+      expect(result.error, out).toBeUndefined();
+      expect(result.status, out).toBe(0);
 
       // (1) The recovery mechanism actually engaged, more than once.
       const continuationCount = (out.match(/length-truncation continuation/g) ?? []).length;
-      expect(continuationCount).toBeGreaterThanOrEqual(2);
+      expect(continuationCount, out).toBeGreaterThanOrEqual(2);
 
       // (2) The output progressed past what one 40-token generation can produce.
       // A single capped generation yields ~2-3 numbered lines; recovery pushes

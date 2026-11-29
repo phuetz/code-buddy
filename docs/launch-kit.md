@@ -15,13 +15,13 @@
 > **Body:**
 > I wanted a coding agent I actually *own* — no per-token bill, no cloud lock-in, runs on my own models. So I built **Code Buddy**: a terminal agent **and** an Electron desktop app (Cowork) on one engine.
 >
-> - **100% local & free** on Ollama (`$0`), or bring any of 15 providers with auto-failover.
+> - **100% local & free** on Ollama (`$0`), or bring a provider from the runtime catalogue with auto-failover.
 > - **Reasoning you can watch** — the local model thinks step-by-step on screen, then uses tools (e.g. *"create robot-haiku.md"* → it reasons, writes the file, confirms — ~$0.0001 local). Short clips in the README.
 > - **Multi-AI fleet** — peers on your network observe each other and call each other's models/tools.
 > - **24/7 autonomous service** that claims & runs tasks free-first on local models.
-> - ~110 tools, skills, MCP, voice + opt-in vision companion.
+> - tools, skills, MCP, voice + opt-in vision companion.
 >
-> MIT, TypeScript, 27K+ tests. Repo + demos: https://github.com/phuetz/code-buddy
+> MIT, TypeScript, tests under `tests/`. Repo + demos: https://github.com/phuetz/code-buddy
 >
 > Genuinely after feedback — what would make this your daily driver locally?
 
@@ -34,8 +34,8 @@
 > **Title:** Show HN: Code Buddy – an open-source AI coding agent that runs free on local Ollama
 >
 > **First comment (post it yourself, right after submitting):**
-> Author here. It's a terminal agent + an Electron desktop app on the same engine. The bit I'm proud of: it runs **fully local on Ollama for `$0`** (or any of 15 providers), shows the model's reasoning on screen, and can run **autonomously 24/7** claiming tasks free-first on local models. There's also a multi-AI "fleet" where peers call each other's models/tools over your network.
-> MIT, TS, 27K+ tests, builds clean from source. Demos in the README. Happy to answer anything — especially keen on what breaks for you on a fresh clone.
+> Author here. It's a terminal agent + an Electron desktop app on the same engine. The bit I'm proud of: it runs **fully local on Ollama for `$0`** (or a provider from the runtime catalogue), shows the model's reasoning on screen, and can run **autonomously 24/7** claiming tasks free-first on local models. There's also a multi-AI "fleet" where peers call each other's models/tools over your network.
+> MIT, TS, tests under `tests/`, builds clean from source. Demos in the README. Happy to answer anything — especially keen on what breaks for you on a fresh clone.
 
 *Tips: submit Tue–Thu ~8–10am ET. The title must be plain — no hype words. The first comment is where you sell it.*
 
@@ -51,7 +51,7 @@
 >
 > **3/** And it scales: a **multi-AI fleet** where peers observe each other and call each other's models/tools across your network. Plus a 24/7 autonomous service that runs tasks free-first on local models.
 >
-> **4/** 15 providers, ~110 tools, skills + MCP, voice + opt-in vision. MIT, TypeScript, 27K+ tests.
+> **4/** providers from the runtime catalogue, tools, skills + MCP, voice + opt-in vision. MIT, TypeScript, tests under `tests/`.
 > ⭐ https://github.com/phuetz/code-buddy
 
 ---
@@ -94,7 +94,7 @@ Entry template:
 >
 > **Autonomous.** `buddy autonomy install` registers a background service that claims tasks off a shared queue (with TTL leases so a crashed agent's task auto-reclaims, DAG deps, and a workers→verifier→synthesizer swarm) and runs them free-first on local models.
 >
-> It's MIT, TypeScript, 27K+ tests, and builds clean from source. Repo + demos: https://github.com/phuetz/code-buddy — feedback very welcome.
+> It's MIT, TypeScript, tests under `tests/`, and builds clean from source. Repo + demos: https://github.com/phuetz/code-buddy — feedback very welcome.
 
 *Tips: cross-post to dev.to, Hashnode, and your blog. Add tags: `ai`, `opensource`, `ollama`, `typescript`, `localllm`. Link it from the HN/Reddit threads as "more detail here."*
 
@@ -109,3 +109,6 @@ Entry template:
 - [ ] **Upload the social preview** — `docs/qa/code-buddy-studio/social-preview.png` (1280×640) in **repo Settings → Social preview**. This is the card shown whenever your link is shared on Reddit/X/Discord/Slack — it materially raises click-through. (GitHub only lets the owner set this; the agent built the image, you upload it.)
 - [ ] Skim open issues; pin a friendly "good first issue" or two.
 - [ ] Have the repo description + topics set (done) so search/awesome-bots find it.
+
+
+Provider/tool declaration inventory: `npx tsx scripts/generate-catalog.ts --json` (filter `entries` by `family`). Active tools vary by configuration and query. Test counts are reported by the filtered `npm test -- <path>` run; no fixed total is maintained here.

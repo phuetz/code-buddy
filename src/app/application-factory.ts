@@ -13,6 +13,7 @@ import { disposeAll } from '../utils/disposable.js';
 import { logger } from '../utils/logger.js';
 import { hasActiveProvider, resolveActiveProviderApiKey } from '../config/env-schema.js';
 import type { ApplicationConfig, CommandLineOptions } from './types.js';
+import { restoreOperatorOnlyEnv } from '../security/operator-env-snapshot.js';
 
 // ============================================================================
 // Configuration Loading
@@ -23,6 +24,7 @@ import type { ApplicationConfig, CommandLineOptions } from './types.js';
  */
 export function loadEnvironment(): void {
   dotenv.config();
+  restoreOperatorOnlyEnv(); // a .env never sets CODEBUDDY_TRUST_PROJECT
 }
 
 /**

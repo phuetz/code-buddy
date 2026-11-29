@@ -74,3 +74,14 @@ describe('server agent surface provenance', () => {
     });
   });
 });
+
+describe('HTTP output token budget', () => {
+  it('passes the request budget to both agent entry points', async () => {
+    const { agent, processUserMessage, processUserMessageStream } = createAgent();
+    const options = { maxTokens: 2048 };
+    await runAgentCompletion(agent, 'calcul', options);
+    for await (const _chunk of streamAgentDeltas(agent, 'calcul', options)) { /* consume */ }
+    expect(processUserMessage).toHaveBeenCalledWith('calcul', { surface: 'http', maxTokens: 2048 });
+    expect(processUserMessageStream).toHaveBeenCalledWith('calcul', { surface: 'http', maxTokens: 2048 });
+  });
+});

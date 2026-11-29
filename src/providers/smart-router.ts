@@ -31,6 +31,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { getModelPricing } from '../config/model-pricing.js';
 import {
   ProviderFallbackChain,
@@ -128,7 +129,7 @@ export interface SmartRouterEvents {
 const DEFAULT_CONFIG: SmartRouterConfig = {
   providers: ['grok'],
   models: {
-    grok: ['grok-3-mini', 'grok-3', 'grok-3-reasoning'],
+    grok: [...fallbackData.smartRouterDefaults.grok],
   },
   sessionBudget: 10,
   autoDowngrade: true,
@@ -498,7 +499,7 @@ export class SmartModelRouter extends EventEmitter {
     if (modelLower.includes('vision') || modelLower.includes('4o')) {
       return 'vision';
     }
-    if (modelLower.includes('reasoning') || modelLower.includes('o1') || modelLower.includes('opus')) {
+    if (fallbackData.smartRouterDefaults.reasoningMarkers.some(marker => modelLower.includes(marker))) {
       return 'reasoning';
     }
     if (modelLower.includes('mini') || modelLower.includes('haiku') || modelLower.includes('flash')) {

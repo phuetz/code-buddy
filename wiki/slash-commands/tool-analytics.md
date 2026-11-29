@@ -24,7 +24,6 @@ Consulter l’utilisation et les performances des outils.
 
 Attendu : Metriques et statistiques d'utilisation des outils
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/tool-analytics/terminal.txt)
 
 ## Invocation prévue
 

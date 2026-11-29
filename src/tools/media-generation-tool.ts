@@ -875,7 +875,6 @@ export function detectInstalledLisaLoraSync(
     const home = osMod.homedir();
     roots.push(
       pathMod.join(home, 'ComfyUI'),
-      pathMod.join(home, 'DEV', 'ComfyUI'),
       pathMod.join(home, '.codebuddy', 'comfyui'),
     );
     for (const root of roots) {

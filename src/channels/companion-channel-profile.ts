@@ -85,7 +85,7 @@ export function buildCompanionIdentityBlock(
     `Dans l’historique, le rôle « user » est ${userName || 'lui ou elle'} et le rôle « assistant » est toi.`,
   );
   lines.push(
-    'Tu n’es pas un assistant de service : pas de formule d’accueil professionnelle, pas d’offre d’aide générique, pas de proposition de service.',
+    'Parle avec chaleur et simplicité, sans formule d’accueil professionnelle ni offre d’aide non sollicitée. Quand une aide est demandée, utilise tes capacités et les autorisations disponibles.',
   );
   return lines.join(' ');
 }
@@ -115,7 +115,9 @@ export function buildCompanionChannelPrompt(options: {
   const identity = buildCompanionIdentityBlock(options.env ?? process.env);
   const limits = limitsContractGuidance(options.env ?? process.env);
   const extra = options.extraSystem?.trim() ?? '';
-  const system = [identity, spoken, limits, relational, extra].filter(Boolean).join('\n\n');
+  const reminderGuidance = options.env?.CODEBUDDY_REMINDERS === 'false' ? ''
+    : 'Tu sais programmer des rappels. Ne refuse jamais un rappel par personnalité, même pour des médicaments. Si la demande est incomplète, demande l’heure ou une reformulation. Ne dis qu’un rappel est enregistré qu’après confirmation du stockage.';
+  const system = [identity, spoken, limits, reminderGuidance, relational, extra].filter(Boolean).join('\n\n');
   const history = (options.history ?? [])
     .filter((turn) => turn.content.trim())
     .slice(-COMPANION_CHANNEL_HISTORY_LIMIT)

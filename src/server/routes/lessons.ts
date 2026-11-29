@@ -61,7 +61,7 @@ router.get(
 
 /**
  * POST /api/lessons
- * Add a lesson.
+ * Add a lesson. Format-corrupting content/context is rejected with 400 by the tracker.
  */
 router.post(
   '/',
@@ -69,13 +69,19 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     validateRequired(req.body, ['content']);
     const { content, category, context } = req.body as Record<string, unknown>;
+    const lessonCategory = parseCategory(category) ?? 'INSIGHT';
     const tracker = await getTracker();
-    const item = tracker.add(
-      parseCategory(category) ?? 'INSIGHT',
-      String(content),
-      'manual',
-      typeof context === 'string' && context.trim() ? context.trim() : undefined
-    );
+    let item: LessonItem;
+    try {
+      item = tracker.add(
+        lessonCategory,
+        String(content),
+        'manual',
+        typeof context === 'string' && context.trim() ? context.trim() : undefined
+      );
+    } catch (err) {
+      throw ApiServerError.badRequest(err instanceof Error ? err.message : String(err));
+    }
     res.status(201).json(toRestLesson(tracker.get(item.id) ?? item));
   })
 );

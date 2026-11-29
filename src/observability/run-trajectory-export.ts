@@ -52,6 +52,8 @@ export interface RunTrajectoryExportToolCall {
 }
 
 export interface RunTrajectoryExportToolResult {
+  callId?: string;
+  blockedBy?: string;
   durationMs?: number;
   error?: unknown;
   output?: unknown;
@@ -328,6 +330,8 @@ function buildToolResults(
     .map((event, index) => ({ event, index }))
     .filter(({ event }) => event.type === 'tool_result')
     .map(({ event, index }): RunTrajectoryExportToolResult => ({
+      callId: firstString(event.data.toolCallId, event.data.callId, event.data.id),
+      blockedBy: firstString(event.data.blockedBy),
       durationMs: typeof event.data.durationMs === 'number' ? event.data.durationMs : undefined,
       error: event.data.error !== undefined ? redactValue(event.data.error, redaction, maxBytes) : undefined,
       output: extractToolOutput(event.data, redaction, maxBytes),

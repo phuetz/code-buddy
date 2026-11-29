@@ -77,7 +77,7 @@ line prompt. This keeps the autonomy explicit and reviewable.
 
 ```json
 {
-  "repo": "D:/CascadeProjects/grok-cli-weekend",
+  "repo": "D:/ExampleProjects/grok-cli-weekend",
   "task": "Fix the targeted behavior or add the bounded capability.",
   "allowedPaths": ["src/...", "tests/..."],
   "verification": ["npm run typecheck", "npm test -- tests/example.test.ts"],
@@ -522,7 +522,7 @@ authority boundary before inspecting the raw source.
 The workspace also includes passive `supervision` data: whether a human review
 is required, the current supervision state, the panel to open, the next action
 type, and the approval or producer review state that explains the request. This
-lets Cowork route Patrice to the right review surface without approving,
+lets Cowork route the user to the right review surface without approving,
 running, or applying anything.
 
 The workspace also includes a passive `reviewChecklist`: affected files, a
@@ -688,7 +688,7 @@ an approval decision:
   "kind": "agentic-coding-approval-decision",
   "schemaVersion": 1,
   "decision": "approved",
-  "reviewer": "patrice",
+  "reviewer": "Auteur",
   "reason": "Preview reviewed in Cowork."
 }
 ```

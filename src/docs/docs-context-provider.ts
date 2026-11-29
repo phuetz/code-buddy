@@ -12,6 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import { projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
 
 // ============================================================================
 // Constants
@@ -60,7 +61,8 @@ class DocsContextProvider {
   get isLoaded(): boolean { return this._loaded; }
 
   async loadDocsIndex(cwd?: string): Promise<void> {
-    const docsDir = path.join(cwd ?? process.cwd(), '.codebuddy', 'docs');
+    const projectRoot = path.resolve(cwd ?? process.cwd());
+    const docsDir = path.join(projectRoot, '.codebuddy', 'docs');
     this._docsDir = docsDir;
 
     if (!fs.existsSync(docsDir)) {
@@ -73,7 +75,9 @@ class DocsContextProvider {
 
     for (const file of files) {
       try {
-        const content = fs.readFileSync(path.join(docsDir, file), 'utf-8');
+        const filePath = path.join(docsDir, file);
+        if (!projectInstructionFileAllowed(filePath, projectRoot)) continue;
+        const content = fs.readFileSync(filePath, 'utf-8');
         const slug = file.replace(/\.md$/, '');
 
         // Extract title from first H1
@@ -132,7 +136,9 @@ class DocsContextProvider {
 
     for (const file of files) {
       try {
-        const content = fs.readFileSync(path.join(docsDir, file), 'utf-8');
+        const filePath = path.join(docsDir, file);
+        if (!projectInstructionFileAllowed(filePath, cwd)) continue;
+        const content = fs.readFileSync(filePath, 'utf-8');
         const slug = file.replace(/\.md$/, '');
         const titleMatch = content.match(/^# (.+)$/m);
         const title = titleMatch?.[1]?.trim() ?? slug;
@@ -170,7 +176,7 @@ class DocsContextProvider {
         if (fs.existsSync(indexFile)) {
           const mtime = fs.statSync(indexFile).mtimeMs;
           if (mtime > this._loadedAt) {
-            this.loadDocsIndexSync(path.dirname(this._docsDir));
+            this.loadDocsIndexSync(path.dirname(path.dirname(this._docsDir)));
           }
         }
       } catch { /* ignore staleness check errors */ }

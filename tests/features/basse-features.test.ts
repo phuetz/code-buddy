@@ -10,7 +10,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
+import { isGitFilterProbe, throwNoGitFilterConfigured } from '../helpers/git-filter-probe.js';
 
 // ============================================================================
 // Mocks
@@ -27,6 +28,7 @@ jest.mock('../../src/utils/logger.js', () => ({
 
 jest.mock('child_process', () => ({
   execSync: jest.fn(),
+  execFileSync: jest.fn(),
 }));
 
 // ============================================================================
@@ -663,9 +665,11 @@ describe('WorktreeSessionManager', () => {
 
   beforeEach(async () => {
     jest.resetModules();
-    mockExecSync = execSync as unknown as jest.Mock;
+    mockExecSync = execFileSync as unknown as jest.Mock;
     mockExecSync.mockReset();
-    mockExecSync.mockImplementation(() => Buffer.from(''));
+    // La sonde des filtres de git-safety répond « aucun filtre » (tests/helpers/git-filter-probe.ts).
+    mockExecSync.mockImplementation((file: unknown, args?: unknown) =>
+      isGitFilterProbe(file, args) ? throwNoGitFilterConfigured() : Buffer.from(''));
     const mod = await import('../../src/git/worktree-sessions.js');
     WorktreeSessionManager = mod.WorktreeSessionManager;
     WorktreeSessionManager.resetInstance();
@@ -721,9 +725,10 @@ describe('WorktreeSessionManager', () => {
     try {
       mgr.createWorktreeSession('branch-d', tmpDir);
       expect(mgr.isWorktreeActive('branch-d')).toBe(true);
+      // No registered worktree evidence: retain the session instead of claiming removal.
       const result = mgr.cleanupWorktree('branch-d');
-      expect(result).toBe(true);
-      expect(mgr.isWorktreeActive('branch-d')).toBe(false);
+      expect(result).toBe(false);
+      expect(mgr.isWorktreeActive('branch-d')).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

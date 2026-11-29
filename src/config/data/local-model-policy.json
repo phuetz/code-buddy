@@ -1,0 +1,229 @@
+{
+  "recommendedMinParamsB": 8,
+  "recommendedMaxParamsB": 16,
+  "recommendedModels": [
+    {
+      "id": "devstral-7b",
+      "name": "Devstral 7B",
+      "size": "7b",
+      "parameterCount": 7,
+      "description": "Optimized for agentic coding workflows",
+      "huggingFaceRepo": "mistralai/Devstral-Small-2505",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "contextLength": 32768,
+      "license": "Apache-2.0",
+      "tags": [
+        "code",
+        "agentic",
+        "tool-use"
+      ]
+    },
+    {
+      "id": "codellama-7b",
+      "name": "Code Llama 7B",
+      "size": "7b",
+      "parameterCount": 7,
+      "description": "Meta's code-specialized Llama",
+      "huggingFaceRepo": "TheBloke/CodeLlama-7B-GGUF",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "contextLength": 16384,
+      "license": "Llama 2",
+      "tags": [
+        "code",
+        "completion"
+      ]
+    },
+    {
+      "id": "deepseek-coder-7b",
+      "name": "DeepSeek Coder 7B",
+      "size": "7b",
+      "parameterCount": 7,
+      "description": "Strong code generation model",
+      "huggingFaceRepo": "TheBloke/deepseek-coder-6.7B-instruct-GGUF",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "contextLength": 16384,
+      "license": "DeepSeek",
+      "tags": [
+        "code",
+        "instruct"
+      ]
+    },
+    {
+      "id": "qwen-coder-7b",
+      "name": "Qwen 2.5 Coder 7B",
+      "size": "7b",
+      "parameterCount": 7,
+      "description": "Alibaba's code model with long context",
+      "huggingFaceRepo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "contextLength": 131072,
+      "license": "Apache-2.0",
+      "tags": [
+        "code",
+        "long-context",
+        "tool-use"
+      ]
+    },
+    {
+      "id": "llama-3.2-3b",
+      "name": "Llama 3.2 3B",
+      "size": "3b",
+      "parameterCount": 3,
+      "description": "Lightweight, fast inference",
+      "huggingFaceRepo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "contextLength": 131072,
+      "license": "Llama 3.2",
+      "tags": [
+        "general",
+        "fast",
+        "tool-use"
+      ]
+    },
+    {
+      "id": "mistral-7b",
+      "name": "Mistral 7B Instruct",
+      "size": "7b",
+      "parameterCount": 7,
+      "description": "Strong general-purpose model",
+      "huggingFaceRepo": "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q6_K",
+        "Q8_0"
+      ],
+      "contextLength": 32768,
+      "license": "Apache-2.0",
+      "tags": [
+        "general",
+        "instruct"
+      ]
+    },
+    {
+      "id": "granite-3b",
+      "name": "IBM Granite 3B",
+      "size": "3b",
+      "parameterCount": 3,
+      "description": "Excellent JSON/structured output",
+      "huggingFaceRepo": "ibm-granite/granite-3.1-3b-a800m-instruct-GGUF",
+      "defaultQuantization": "Q4_K_M",
+      "supportedQuantizations": [
+        "Q4_K_M",
+        "Q5_K_M",
+        "Q8_0"
+      ],
+      "contextLength": 8192,
+      "license": "Apache-2.0",
+      "tags": [
+        "json",
+        "structured",
+        "rag"
+      ]
+    }
+  ],
+  "ollamaLocalDefault": "llama3.1",
+  "webLlmModels": [
+    "Llama-3.1-8B-Instruct-q4f16_1-MLC",
+    "Llama-3.1-70B-Instruct-q4f16_1-MLC",
+    "Mistral-7B-Instruct-v0.3-q4f16_1-MLC",
+    "Phi-3.5-mini-instruct-q4f16_1-MLC",
+    "Qwen2.5-7B-Instruct-q4f16_1-MLC"
+  ],
+  "speculativeDecoding": {
+    "defaultDraftModel": "qwen2.5-0.5b",
+    "defaultTargetModel": "qwen2.5-7b",
+    "recommendedPairs": [
+      {
+        "draft": "qwen2.5-0.5b",
+        "target": "qwen2.5-7b",
+        "description": "Qwen 2.5 family (same tokenizer)",
+        "expectedSpeedup": 2.0
+      },
+      {
+        "draft": "qwen2.5-1.5b",
+        "target": "qwen2.5-32b",
+        "description": "Qwen 2.5 for large target",
+        "expectedSpeedup": 2.5
+      },
+      {
+        "draft": "llama-3.2-1b",
+        "target": "llama-3.1-8b",
+        "description": "Llama 3.x family",
+        "expectedSpeedup": 1.8
+      },
+      {
+        "draft": "llama-3.2-3b",
+        "target": "llama-3.1-70b",
+        "description": "Llama 3.x for large target",
+        "expectedSpeedup": 2.2
+      },
+      {
+        "draft": "starcoder2-3b",
+        "target": "starcoder2-15b",
+        "description": "StarCoder2 for code generation",
+        "expectedSpeedup": 1.7
+      }
+    ]
+  },
+  "knownModelSpecs": {
+    "devstral-24b": {
+      "name": "Devstral-24B",
+      "paramsBillions": 24,
+      "numLayers": 56,
+      "numKvHeads": 8,
+      "headDim": 128,
+      "defaultContext": 32768,
+      "maxContext": 131072
+    },
+    "llama-8b": {
+      "name": "Llama-8B",
+      "paramsBillions": 8,
+      "numLayers": 32,
+      "numKvHeads": 8,
+      "headDim": 128,
+      "defaultContext": 8192,
+      "maxContext": 131072
+    },
+    "qwen2.5-3b": {
+      "name": "Qwen2.5-3B",
+      "paramsBillions": 3,
+      "numLayers": 36,
+      "numKvHeads": 2,
+      "headDim": 128,
+      "defaultContext": 32768,
+      "maxContext": 131072
+    }
+  }
+}

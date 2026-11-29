@@ -3,19 +3,25 @@
  *
  * The demo intentionally accepts only the two free paths advertised during
  * onboarding: an existing ChatGPT OAuth login, then a reachable local Ollama.
- * Ambient paid API keys are never selected implicitly.
+ * API keys are available through the explicit --use-api-key route.
  */
 
 import { execFile } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, delimiter, join } from 'node:path';
 import { Command } from 'commander';
 import type { ChatEntry } from '../agent/types.js';
 import { normalizeOllamaBaseUrl } from './ollama.js';
+import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 import { getModelToolConfig } from '../config/model-tools.js';
+import { fallbackData } from '../config/model-fallbacks.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { hasCodexCredentials } from '../providers/codex-oauth.js';
 import { resolveProviderFromCatalog } from '../providers/provider-catalog.js';
+import { localModelPurpose } from '../wizard/environment-detection.js';
 
 const OLLAMA_PROBE_TIMEOUT_MS = 2_000;
 const DEMO_MAX_TOOL_ROUNDS = 12;
@@ -23,7 +29,7 @@ const DEMO_MAX_TOOL_ROUNDS = 12;
 type EnvLike = Record<string, string | undefined>;
 
 export interface TryProvider {
-  kind: 'chatgpt' | 'ollama';
+  kind: 'chatgpt' | 'ollama' | 'api';
   label: string;
   apiKey: string;
   baseURL: string;
@@ -45,6 +51,7 @@ export interface TryVerification {
 }
 
 interface ResolveTryProviderOptions {
+  useApiKey?: boolean;
   env?: EnvLike;
   hasChatGptCredentials?: () => boolean;
   fetchImpl?: typeof fetch;
@@ -56,7 +63,10 @@ interface ResolveTryProviderOptions {
 }
 
 export interface RunTryDemoOptions extends ResolveTryProviderOptions {
+  /** Keep the owned demo directory for explicit inspection. Caller-owned workspaces are always kept. */
+  keepWorkspace?: boolean;
   resolveProvider?: () => Promise<TryProvider | null>;
+  /** Overrides the prepared demo fixture; the caller supplies its files. */
   createWorkspace?: () => Promise<string>;
   createAgent?: (provider: TryProvider, workspace: string) => Promise<TryDemoAgent>;
   verify?: (workspace: string) => Promise<TryVerification>;
@@ -77,16 +87,41 @@ interface OllamaTagsResponse {
   models?: Array<{ name?: unknown; model?: unknown }>;
 }
 
-export const TRY_DEMO_PROMPT = `You are driving a short coding-agent demo in an empty temporary folder.
+export const TRY_DEMO_PROMPT = `You are driving a short coding-agent demo in a temporary folder with a failing test fixture.
 
 Exact goal:
-1. Create fizzbuzz.js in CommonJS. Export a function fizzBuzz(value) that returns the number as a string, "Fizz" for multiples of 3, "Buzz" for multiples of 5, and "FizzBuzz" for multiples of 15.
-2. Create fizzbuzz.test.js using node:test and node:assert/strict. Test at least 1, 3, 5, and 15.
+1. Read the existing fizzbuzz.js and fizzbuzz.test.js. The tests are provided; do not rewrite them.
+2. Replace the unfinished function in fizzbuzz.js. Keep its CommonJS export fizzBuzz(value). Return the number as a string, "Fizz" for multiples of 3, "Buzz" for multiples of 5, and "FizzBuzz" for multiples of 15.
 3. Run exactly: node --test fizzbuzz.test.js
 4. If a test fails, fix the code and run it again.
-5. Finish with a very short summary naming the two files you created and the test result.
+5. Finish with a very short summary naming the file you changed and the test result.
 
 Write everything in English. Use the file and terminal tools with the configured permissions. Work only inside the temporary folder; no dependency installation is needed.`;
+
+const DEMO_STARTER_SOURCE = `function fizzBuzz(value) {
+  throw new Error('Implement fizzBuzz');
+}
+
+module.exports = { fizzBuzz };
+`;
+
+const DEMO_STARTER_TESTS = `const test = require('node:test');
+const assert = require('node:assert/strict');
+const { fizzBuzz } = require('./fizzbuzz.js');
+
+test('ordinary numbers', () => {
+  assert.equal(fizzBuzz(1), '1');
+  assert.equal(fizzBuzz(2), '2');
+});
+
+test('multiples of 3 and 5', () => {
+  assert.equal(fizzBuzz(3), 'Fizz');
+  assert.equal(fizzBuzz(5), 'Buzz');
+  assert.equal(fizzBuzz(15), 'FizzBuzz');
+});
+`;
+
+const recommendedOllamaModel = getStartupProviderModels().ollama.defaultModel;
 
 export const NO_TRY_PROVIDER_MESSAGE = [
   'No free provider is ready for the demo.',
@@ -96,16 +131,20 @@ export const NO_TRY_PROVIDER_MESSAGE = [
   '',
   '2. Or run a model locally with Ollama (install it from https://ollama.com first):',
   '   ollama serve',
-  '   ollama pull qwen3:8b',
+  `   ollama pull ${recommendedOllamaModel}`,
   '   buddy try',
   '',
-  'The demo edits files, so the model must be able to call tools. qwen2.5 under 14B',
-  '(including qwen2.5-coder:7b) is chat-only in Code Buddy and cannot pass the demo.',
+  '3. Or use your configured API key (provider usage may be billed):',
+  '   Set OPENAI_API_KEY, ANTHROPIC_API_KEY, or GROK_API_KEY, then run:',
+  '   buddy try --use-api-key',
+  '',
+  `The demo edits files, so the model must be able to call tools. ${fallbackData.localGuidance.chatOnlyFamily} under 14B`,
+  `(including ${fallbackData.localGuidance.chatOnlyExample}) is chat-only in Code Buddy and cannot pass the demo.`,
 ].join('\n');
 
 /** Pick a coding-oriented local model without assuming one exact Ollama tag. */
 export function chooseOllamaModel(models: readonly string[], requested?: string): string | null {
-  const usable = models.map((model) => model.trim()).filter(Boolean);
+  const usable = models.map((model) => model.trim()).filter(model => model && !localModelPurpose({ name: model }));
   const requestedModel = requested?.trim();
   if (requestedModel) {
     const exact = usable.find((model) => model.toLowerCase() === requestedModel.toLowerCase());
@@ -168,7 +207,45 @@ async function probeFirstModel(
   }
 }
 
-/** Resolve only the free demo routes: ChatGPT OAuth first, local Ollama second. */
+/** GET `url` and report whether it answered 200 with a JSON object whose `field` is an array. */
+async function answersWithList(
+  url: string,
+  field: 'models' | 'data',
+  options: ResolveTryProviderOptions,
+): Promise<boolean> {
+  try {
+    const response = await (options.fetchImpl ?? fetch)(url, {
+      signal: AbortSignal.timeout(options.ollamaProbeTimeoutMs ?? OLLAMA_PROBE_TIMEOUT_MS),
+    });
+    if (!response.ok) return false;
+    const payload: unknown = await response.json();
+    return Boolean(payload && typeof payload === 'object' && Array.isArray((payload as Record<string, unknown>)[field]));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `--base-url` may be given with or without the `/v1` prefix (M-code-buddy-019:
+ * `http://host:11434` used to POST `/chat/completions` and get Ollama's
+ * « 404 page not found »). Rewrite only on positive evidence, otherwise keep
+ * what the user typed: Ollama's native tags API, or — for a server that only
+ * serves `/v1/…` — `/v1/models` answering while the root `/models` does not.
+ * OpenAI-compatible servers that serve at the root keep their URL.
+ */
+async function resolveExplicitEndpointPrefix(
+  baseURL: string,
+  options: ResolveTryProviderOptions,
+): Promise<string> {
+  const host = baseURL.replace(/\/v1$/i, '');
+  if (await answersWithList(`${host}/api/tags`, 'models', options)) return `${host}/v1`;
+  if (host !== baseURL) return baseURL;
+  if (await answersWithList(`${baseURL}/models`, 'data', options)) return baseURL;
+  if (await answersWithList(`${baseURL}/v1/models`, 'data', options)) return `${baseURL}/v1`;
+  return baseURL;
+}
+
+/** Free routes by default; API billing requires --use-api-key. */
 export async function resolveTryProvider(
   options: ResolveTryProviderOptions = {},
 ): Promise<TryProvider | null> {
@@ -178,7 +255,7 @@ export async function resolveTryProvider(
   // deviner quand l'utilisateur n'a rien dit, pas à contredire ce qu'il a dit.
   const baseUrlOverride = options.baseUrlOverride?.trim();
   if (baseUrlOverride) {
-    const baseURL = baseUrlOverride.replace(/\/+$/, '');
+    const baseURL = await resolveExplicitEndpointPrefix(baseUrlOverride.replace(/\/+$/, ''), options);
     const model =
       options.modelOverride?.trim() ||
       (await probeFirstModel(baseURL, options)) ||
@@ -186,10 +263,22 @@ export async function resolveTryProvider(
     if (!model) return null;
     return {
       kind: 'ollama',
-      label: `endpoint imposé (${baseURL} · ${model})`,
+      label: `Explicit endpoint (${baseURL} · ${model})`,
       apiKey: env.OPENAI_API_KEY ?? env.GROK_API_KEY ?? 'local',
       baseURL,
       model,
+    };
+  }
+
+  if (options.useApiKey) {
+    const provider = resolveProviderFromCatalog({ env });
+    if (!provider || provider.authMode !== 'api-key' || !provider.apiKey) return null;
+    return {
+      kind: 'api',
+      label: `${provider.label} API key (usage may be billed)`,
+      apiKey: provider.apiKey,
+      baseURL: provider.baseURL,
+      model: options.modelOverride?.trim() || provider.defaultModel,
     };
   }
 
@@ -208,12 +297,12 @@ export async function resolveTryProvider(
         label: 'ChatGPT OAuth',
         apiKey: provider.apiKey,
         baseURL: provider.baseURL,
-        model: provider.defaultModel,
+        model: options.modelOverride?.trim() || provider.defaultModel,
       };
     }
   }
 
-  const host = normalizeTryOllamaHost(env.OLLAMA_HOST);
+  const host = normalizeTryOllamaHost(getOllamaBaseUrl(env));
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
     const response = await fetchImpl(`${host}/api/tags`, {
@@ -258,7 +347,24 @@ async function createDefaultAgent(
   const permMgr = getPermissionModeManager();
   const previousMode = permMgr.getMode();
   permMgr.setMode('bypassPermissions');
+  const previousCwd = process.cwd();
+  const restoreCeiling = setTemporaryEnv('GIT_CEILING_DIRECTORIES',
+    [dirname(workspace), process.env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(delimiter));
+  const restoreContext = (): void => {
+    try {
+      confirmation.setSessionFlag('fileOperations', previousFlags.fileOperations);
+      confirmation.setSessionFlag('bashCommands', previousFlags.bashCommands);
+      confirmation.setSessionFlag('allOperations', previousFlags.allOperations);
+      permMgr.setMode(previousMode);
+    } finally {
+      try { process.chdir(previousCwd); } finally { restoreCeiling(); }
+    }
+  };
   try {
+    // Trust checks use the process cwd. The CLI demo owns this fresh scratch
+    // directory; never persist a trust grant or disable the trust policy.
+    // Also keep Git root discovery inside it when TMPDIR is in another repo.
+    process.chdir(workspace);
     const agent = new CodeBuddyAgent(
       provider.apiKey,
       provider.baseURL,
@@ -275,34 +381,72 @@ async function createDefaultAgent(
         try {
           agent.dispose(options);
         } finally {
-          confirmation.setSessionFlag('fileOperations', previousFlags.fileOperations);
-          confirmation.setSessionFlag('bashCommands', previousFlags.bashCommands);
-          confirmation.setSessionFlag('allOperations', previousFlags.allOperations);
-          permMgr.setMode(previousMode);
+          restoreContext();
         }
       },
     };
   } catch (error) {
-    confirmation.setSessionFlag('fileOperations', previousFlags.fileOperations);
-    confirmation.setSessionFlag('bashCommands', previousFlags.bashCommands);
-    confirmation.setSessionFlag('allOperations', previousFlags.allOperations);
-    permMgr.setMode(previousMode);
+    restoreContext();
     throw error;
   }
 }
 
 async function verifyDefaultDemo(workspace: string): Promise<TryVerification> {
-  return new Promise((resolve) => {
-    execFile(
-      process.execPath,
-      ['--test', 'fizzbuzz.test.js'],
-      { cwd: workspace, timeout: 30_000, maxBuffer: 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const output = `${stdout}${stderr}`.trim();
-        resolve({ success: error === null, output });
-      },
-    );
-  });
+  // This oracle is supplied after generation, outside the model's files.
+  // `node --test empty.js` exits zero and counts the file itself as one test;
+  // that is not evidence that any assertion, or the requested code, ran.
+  const completionMarker = `code-buddy-verified-${randomUUID()}`;
+  const verifier = `
+    const assert = require('node:assert/strict');
+    const path = require('node:path');
+    const { run } = require('node:test');
+    (async () => {
+      const { fizzBuzz } = require(path.resolve('fizzbuzz.js'));
+      assert.equal(typeof fizzBuzz, 'function', 'fizzBuzz must be exported');
+      for (let n = 1; n <= 30; n++) {
+        const expected = n % 15 === 0 ? 'FizzBuzz' : n % 3 === 0 ? 'Fizz' : n % 5 === 0 ? 'Buzz' : String(n);
+        assert.equal(fizzBuzz(n), expected, 'fizzBuzz(' + n + ')');
+      }
+      let passed = 0;
+      let failed = false;
+      for await (const event of run({ files: [path.resolve('fizzbuzz.test.js')], execArgv: [] })) {
+        if (event.type === 'test:stderr') process.stderr.write(event.data.message);
+        if (event.type === 'test:fail') {
+          failed = true;
+          console.error(event.data.details.error);
+        }
+        if (event.type === 'test:pass' && event.data.details.type === 'test'
+            && !event.data.skip && !event.data.todo
+            && path.basename(event.data.name) !== 'fizzbuzz.test.js') passed++;
+      }
+      assert.ok(!failed, 'The generated tests failed');
+      assert.ok(passed > 0, 'No executed test: registering node:test cases is required');
+      console.log('# pass ' + passed + ' — independent FizzBuzz checks: 30/30');
+      console.log(${JSON.stringify(completionMarker)});
+    })().catch(error => { console.error(error.message); process.exitCode = 1; });
+  `;
+  const verificationDir = await mkdtemp(join(tmpdir(), 'code-buddy-verify-'));
+  const script = join(verificationDir, 'verify.cjs');
+  try {
+    await writeFile(script, verifier);
+    return await new Promise<TryVerification>((resolve) => {
+      execFile(
+        process.execPath,
+        [script],
+        { cwd: workspace, timeout: 30_000, maxBuffer: 1024 * 1024 },
+        (error, stdout, stderr) => {
+          const completed = stdout.split(/\r?\n/).includes(completionMarker);
+          const output = `${stdout.replace(completionMarker, '')}${stderr}`.trim();
+          resolve({
+            success: error === null && completed,
+            output: completed || error ? output : `${output}\nIndependent verification did not finish.`.trim(),
+          });
+        },
+      );
+    });
+  } finally {
+    await rm(verificationDir, { recursive: true, force: true });
+  }
 }
 
 function latestAssistantMessage(entries: readonly ChatEntry[]): string | null {
@@ -380,23 +524,56 @@ async function runTryDemoInner(options: RunTryDemoOptions): Promise<number> {
     return 2;
   }
 
-  const createWorkspace = options.createWorkspace
-    ?? (() => mkdtemp(join(tmpdir(), 'code-buddy-try-')));
-  const workspace = await createWorkspace();
   const createAgent = options.createAgent ?? createDefaultAgent;
   const verify = options.verify ?? verifyDefaultDemo;
-  const restoreEnv = [
-    setTemporaryEnv('CODEBUDDY_HEADLESS', 'true'),
-    setTemporaryEnv('CODEBUDDY_DISABLE_MCP', 'true'),
-  ];
+  const keepWorkspace = options.keepWorkspace === true || options.createWorkspace !== undefined;
+  let workspace: string | undefined;
+  const cleanupSync = () => {
+    if (!workspace || keepWorkspace) return;
+    try {
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      writeError(`Could not remove demo sandbox ${workspace}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const signalHandlers = (['SIGINT', 'SIGTERM'] as const).map(signal => {
+    const handler = () => {
+      cleanupSync();
+      // The CLI's existing graceful shutdown still handles the signal. For a
+      // standalone caller, restore Node's default signal behavior after cleanup.
+      if (process.listenerCount(signal) === 1) {
+        process.removeListener(signal, handler);
+        process.kill(process.pid, signal);
+      }
+    };
+    return { signal, handler };
+  });
+  const restoreEnv: Array<() => void> = [];
   let agent: TryDemoAgent | undefined;
 
-  write('Code Buddy — coding-agent demo (duration depends on the model and hardware)');
-  write(`[1/3] Provider: ${provider.label}`);
-  write(`[2/3] Sandbox: ${workspace}`);
-  write('      The agent is creating FizzBuzz, writing its tests, and running them…');
-
   try {
+    if (options.createWorkspace) {
+      workspace = await options.createWorkspace();
+    } else {
+      // Acquire ownership and install cleanup without an async signal window.
+      workspace = mkdtempSync(join(tmpdir(), 'code-buddy-try-'));
+      if (!keepWorkspace) {
+        process.once('exit', cleanupSync);
+        for (const { signal, handler } of signalHandlers) process.prependListener(signal, handler);
+      }
+      // A TMPDIR nested in an ESM project must still follow the demo's CJS contract.
+      await writeFile(join(workspace, 'package.json'), '{"type":"commonjs"}\n');
+      await writeFile(join(workspace, 'fizzbuzz.js'), DEMO_STARTER_SOURCE);
+      await writeFile(join(workspace, 'fizzbuzz.test.js'), DEMO_STARTER_TESTS);
+    }
+    restoreEnv.push(
+      setTemporaryEnv('CODEBUDDY_HEADLESS', 'true'),
+      setTemporaryEnv('CODEBUDDY_DISABLE_MCP', 'true'),
+    );
+    write('Code Buddy — coding-agent demo (duration depends on the model and hardware)');
+    write(`[1/3] Provider: ${provider.label}`);
+    write(`[2/3] Sandbox: ${workspace}`);
+    write('      Failing tests are provided. The agent is completing FizzBuzz and running them…');
     agent = await createAgent(provider, workspace);
     await agent.systemPromptReady;
     const entries = await agent.processUserMessage(TRY_DEMO_PROMPT, { surface: 'cli' });
@@ -405,14 +582,14 @@ async function runTryDemoInner(options: RunTryDemoOptions): Promise<number> {
     const assistantMessage = latestAssistantMessage(entries);
     if (assistantMessage) write(`      Agent: ${assistantMessage}`);
 
-    write('[3/3] Independent verification: node --test fizzbuzz.test.js');
+    write('[3/3] Independent verification: FizzBuzz outputs and executed node:test cases');
     const verification = await verify(workspace);
     if (!verification.success) {
-      writeError('❌ The demo did not produce a green test. The sandbox is kept for inspection.');
+      writeError(`❌ The demo did not produce a green test.${keepWorkspace ? ' The sandbox is kept for inspection.' : ' Run with --keep to inspect the sandbox.'}`);
       if (isChatOnlyModel(provider.model)) {
         writeError(
           `   Likely cause: ${provider.model} is chat-only in Code Buddy (it cannot call tools, so it cannot edit files).\n` +
-            '   Pull a tool-capable model (for example `ollama pull qwen3:8b`) and run `buddy try` again.',
+            `   Pull a tool-capable model (for example \`ollama pull ${recommendedOllamaModel}\`) and run \`buddy try\` again.`,
         );
       }
       if (verification.output) writeError(verification.output);
@@ -425,27 +602,38 @@ async function runTryDemoInner(options: RunTryDemoOptions): Promise<number> {
       const passLine = verification.output.split('\n').find((line) => /pass/i.test(line));
       if (passLine) write(`   ${passLine.trim()}`);
     }
-    write(`   Files to inspect: ${workspace}`);
+    if (keepWorkspace) write(`   Files to inspect: ${workspace}`);
     return 0;
   } catch (error) {
     writeError(`❌ Demo interrupted: ${error instanceof Error ? error.message : String(error)}`);
-    writeError(`   The sandbox is kept: ${workspace}`);
+    if (workspace && keepWorkspace) writeError(`   The sandbox is kept: ${workspace}`);
     return 1;
   } finally {
-    agent?.dispose?.({ skipSessionLearning: true });
-    for (const restore of restoreEnv.reverse()) restore();
+    try {
+      agent?.dispose?.({ skipSessionLearning: true });
+    } finally {
+      for (const restore of restoreEnv.reverse()) restore();
+      try {
+        if (workspace && !keepWorkspace) await rm(workspace, { recursive: true, force: true, maxRetries: 3 });
+      } finally {
+        process.removeListener('exit', cleanupSync);
+        for (const { signal, handler } of signalHandlers) process.removeListener(signal, handler);
+      }
+    }
   }
 }
 
 export function createTryCommand(dependencies: TryCommandDependencies = {}): Command {
   const executeTryDemo = dependencies.runTryDemo ?? runTryDemo;
   return new Command('try')
-    .description('Run an isolated coding-agent demo that must end with a green test (ChatGPT OAuth or local Ollama)')
+    .description('Run an isolated coding-agent demo (ChatGPT OAuth, Ollama, or --use-api-key)')
+    .option('--use-api-key', 'Use a configured API key; provider usage may be billed')
+    .option('--keep', 'Keep the demo sandbox after completion or interruption')
     .option('--verbose', 'Show agent telemetry during the demo')
     .option('--base-url <url>', 'Use this Ollama/OpenAI-compatible endpoint for the demo')
     .option('--model <model>', 'Use this model for the demo')
     .action(async (
-      options: { verbose?: boolean; baseUrl?: string; model?: string },
+      options: { verbose?: boolean; baseUrl?: string; model?: string; useApiKey?: boolean; keep?: boolean },
       command: Command,
     ) => {
       // `--base-url` et `--model` sont des options GLOBALES : sans cette reprise,
@@ -455,6 +643,8 @@ export function createTryCommand(dependencies: TryCommandDependencies = {}): Com
       const model = options.model ?? globals.model;
       process.exitCode = await executeTryDemo({
         verbose: options.verbose === true,
+        useApiKey: options.useApiKey === true,
+        keepWorkspace: options.keep === true,
         ...(baseUrl ? { baseUrlOverride: baseUrl } : {}),
         ...(model ? { modelOverride: model } : {}),
       });

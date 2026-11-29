@@ -1,0 +1,9 @@
+[Unit]
+Description=Résumé public Alexa de la flotte
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/lisa-entree-alexa/env
+ExecStart=/usr/bin/python3 %h/.local/share/lisa-entree-alexa/alexa-etat-court.py
+UMask=0077
+NoNewPrivileges=true

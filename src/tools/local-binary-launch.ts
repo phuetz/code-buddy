@@ -39,11 +39,11 @@ function cmdExeLaunch(commandLine: string): LaunchPlan {
 }
 
 /** `npm <args>` — on win32 through `npm-cli.js` (npm_execpath, else the Node install's own npm). */
-export function resolveNpmLaunch(args: string[]): LaunchPlan {
-  if (!isWindows) return { file: 'npm', args };
+export function resolveNpmLaunch(args: string[], platform = process.platform): LaunchPlan {
+  if (platform !== 'win32') return { file: 'npm', args };
   const fromEnv = process.env.npm_execpath;
   const candidates = [
-    fromEnv && /\.[cm]?js$/i.test(fromEnv) ? fromEnv : undefined,
+    fromEnv && /(?:^|[\\/])npm-cli\.[cm]?js$/i.test(fromEnv) ? fromEnv : undefined,
     path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
   ];
   for (const candidate of candidates) {

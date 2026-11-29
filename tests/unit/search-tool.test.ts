@@ -14,6 +14,13 @@
 
 // Mock ripgrep path resolution
 
+// Legacy fake-process tests emit one close event; count diagnostics are tested
+// with real ripgrep separately in shell-search-recovery.test.ts.
+vi.mock('../../src/tools/search-diagnostics.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/tools/search-diagnostics.js')>(),
+  diagnoseEmptySearch: vi.fn().mockResolvedValue('Directory exists: fixture'),
+}));
+
 import { EventEmitter } from 'events';
 import { vi } from 'vitest';
 import { SearchTool } from '../../src/tools/search.js';
@@ -257,7 +264,7 @@ describe('SearchTool', () => {
       expect(args).not.toContain('--fixed-strings');
     });
 
-    it('should add --max-count when maxResults is provided', async () => {
+    it('should not cap ripgrep per file: maxResults is the page size, the total stays real', async () => {
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 
@@ -274,8 +281,7 @@ describe('SearchTool', () => {
       await searchPromise;
 
       const args = mockSpawn.mock.calls[0][1];
-      expect(args).toContain('--max-count');
-      expect(args).toContain('50');
+      expect(args).not.toContain('--max-count');
     });
 
     it('should add file type filters', async () => {
@@ -420,7 +426,10 @@ describe('SearchTool', () => {
       expect(result.success).toBe(true);
       expect(result.output).toContain('file1.ts');
       expect(result.output).toContain('file2.ts');
-      expect(result.output).toContain('2 matches'); // file1.ts has 2 matches
+      expect(result.output).toContain('3 matches in 2 files');
+      expect(result.output).toContain('file1.ts:5: const query = 1;');
+      expect(result.output).toContain('file1.ts:15: var query = 3;');
+      expect(result.output).toContain('file2.ts:10: let query = 2;');
     });
 
     it('should return "No results found" when no matches', async () => {
@@ -823,7 +832,7 @@ describe('SearchTool', () => {
       expect(result.output).toContain('3 matches');
     });
 
-    it('should limit displayed files to 8', async () => {
+    it('should page the output and announce the continuation offset', async () => {
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 
@@ -841,7 +850,8 @@ describe('SearchTool', () => {
 
       const result = await searchPromise;
 
-      expect(result.output).toContain('+7 more');
+      expect(result.output).toContain('15 matches in 15 files');
+      expect(result.output).toContain('showing 1-15 of 15');
     });
   });
 

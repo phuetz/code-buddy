@@ -24,7 +24,6 @@ affichage du statut d'activation du mode YOLO et des garde-fous.
 
 Attendu : Affichage du statut d'activation du mode YOLO et des garde-fous
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/yolo/terminal.txt)
 
 ## Invocation prévue
 

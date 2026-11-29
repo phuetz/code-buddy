@@ -1,6 +1,7 @@
 import fs from 'fs-extra';
 import path from 'path';
 import os from 'os';
+import { pathToFileURL } from 'url';
 import { EventEmitter } from 'events';
 import semver from 'semver';
 import {
@@ -12,14 +13,61 @@ import {
   PluginIsolationConfig,
   PluginProvider,
   PluginProviderType,
+  PluginHookEvent,
+  PluginHookPayload,
+  PLUGIN_HOOK_EVENTS,
   validateManifest,
   validatePluginConfig,
 } from './types.js';
 import { getToolManager, ToolRegistration } from '../tools/tool-manager.js';
 import { getSlashCommandManager, SlashCommand } from '../commands/slash-commands.js';
 import { createLogger, Logger } from '../utils/logger.js';
+import { allowProjectConfig } from '../security/project-trust.js';
+import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
+import { isPathInside } from '../security/path-comparison.js';
 import { readJsonAtomicSync, readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
-import { IsolatedPluginRunner, createIsolatedPluginRunner } from './isolated-plugin-runner.js';
+import { IsolatedPluginRunner, IsolatedPluginHook, createIsolatedPluginRunner } from './isolated-plugin-runner.js';
+import { getToolHooksManager, ToolHookContext, ToolHookResult } from '../tools/hooks/tool-hooks.js';
+
+/** Plugin hooks run after the built-in ones (ToolHooksManager: higher runs first). */
+const PLUGIN_HOOK_PRIORITY = 50;
+const PLUGIN_HOOK_OUTPUT_LIMIT = 100_000;
+
+/** Trust belongs to the folder supplying executable code, not the caller's cwd. */
+function pluginProjectRoot(pluginPath: string): string {
+  let directory = path.dirname(pluginPath);
+  while (path.dirname(directory) !== directory) {
+    if (path.basename(directory) === '.codebuddy') return path.dirname(directory);
+    directory = path.dirname(directory);
+  }
+  return path.dirname(pluginPath);
+}
+
+function snapshotHookPayload(
+  event: PluginHookEvent,
+  context: ToolHookContext,
+  result?: ToolHookResult,
+): PluginHookPayload {
+  let args: Record<string, unknown> = {};
+  try {
+    args = JSON.parse(JSON.stringify(context.args ?? {})) as Record<string, unknown>;
+  } catch {
+    args = {};
+  }
+  const payload: PluginHookPayload = {
+    event,
+    toolName: context.toolName,
+    toolCallId: context.toolCallId,
+    args,
+  };
+  if (context.sessionId) payload.sessionId = context.sessionId;
+  if (result) {
+    payload.result = { success: result.success };
+    if (typeof result.output === 'string') payload.result.output = result.output.slice(0, PLUGIN_HOOK_OUTPUT_LIMIT);
+    if (typeof result.error === 'string') payload.result.error = result.error;
+  }
+  return payload;
+}
 import { getBundledProviders } from './bundled/index.js';
 
 // Re-export PluginProvider for backward compatibility
@@ -41,6 +89,8 @@ export interface PluginManagerConfig {
 export class PluginManager extends EventEmitter {
   private plugins: Map<string, PluginMetadata> = new Map();
   private isolatedRunners: Map<string, IsolatedPluginRunner> = new Map();
+  /** Runners stopped by this manager: their exit is expected, not a crash. */
+  private stoppingRunners = new WeakSet<IsolatedPluginRunner>();
   private providers: Map<string, PluginProvider> = new Map();
   private providersByType: Map<string, PluginProvider[]> = new Map();
   private pluginConfigs: Map<string, Record<string, unknown>> = new Map();
@@ -62,6 +112,76 @@ export class PluginManager extends EventEmitter {
     };
   }
 
+  /** Directory scanned by discover() and used as install target. */
+  getPluginDir(): string {
+    return this.config.pluginDir;
+  }
+
+  /**
+   * Attach a plugin hook to the agent's tool cycle (ToolHooksManager, the
+   * hooks tool-handler runs around every tool call). Observe-only: the
+   * plugin receives a copy and nothing it returns is applied.
+   */
+  private registerPluginHook(
+    pluginId: string,
+    event: PluginHookEvent,
+    name: string,
+    invoke: (payload: PluginHookPayload) => unknown,
+  ): void {
+    if (!PLUGIN_HOOK_EVENTS.includes(event)) {
+      throw new Error(`Unknown plugin hook event "${event}"`);
+    }
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
+      throw new Error(`Invalid plugin hook name "${name}"`);
+    }
+    const hooks = getToolHooksManager();
+    const options = { name: `${pluginId}:${name}`, priority: PLUGIN_HOOK_PRIORITY, pluginId };
+    if (event === 'before_tool_call') {
+      hooks.registerBeforeHook(name, async (context) => {
+        await invoke(snapshotHookPayload(event, context));
+      }, options);
+    } else {
+      hooks.registerAfterHook(name, async (context, result) => {
+        await invoke(snapshotHookPayload(event, context, result));
+      }, options);
+    }
+    this.logger.debug(`Plugin ${pluginId} hooked ${event} (${name})`);
+    this.emit('plugin:hook-registered', { pluginId, event, name });
+  }
+
+  /**
+   * Reload a plugin from disk without restarting the session: deactivate it,
+   * drop its hooks, re-read manifest + code, then activate it again.
+   */
+  async reloadPlugin(id: string): Promise<{ success: boolean; message: string }> {
+    const metadata = this.plugins.get(id);
+    if (!metadata) {
+      return { success: false, message: `Plugin "${id}" is not loaded.` };
+    }
+    const pluginPath = metadata.path;
+    const wasActive = metadata.status === PluginStatus.ACTIVE;
+    if (wasActive) {
+      await this.deactivatePlugin(id);
+    }
+    getToolHooksManager().unregisterPluginHooks(id);
+    this.plugins.delete(id);
+    this.pluginConfigs.delete(id);
+
+    const loaded = await this.loadPlugin(pluginPath, { freshImport: true });
+    const reloaded = [...this.plugins.values()].find((p) => p.path === pluginPath);
+    if (!loaded || !reloaded) {
+      return { success: false, message: `Plugin "${id}" could not be reloaded from ${pluginPath} (see logs).` };
+    }
+    if (wasActive && reloaded.status !== PluginStatus.ACTIVE) {
+      await this.activatePlugin(reloaded.manifest.id);
+    }
+    const status = this.plugins.get(reloaded.manifest.id)?.status ?? reloaded.status;
+    return {
+      success: status === PluginStatus.ACTIVE || !wasActive,
+      message: `Reloaded ${reloaded.manifest.id} ${reloaded.manifest.version} (${status}).`,
+    };
+  }
+
   /**
    * Load bundled provider plugins (Native Engine v2026.3.14).
    * Called during initialization to register built-in providers.
@@ -80,11 +200,11 @@ export class PluginManager extends EventEmitter {
   }
 
   /**
-   * Load trusted plugins list from .codebuddy/settings.json
+   * Only the operator's settings may grant plugin trust, even in a trusted project.
    */
   private loadTrustedPlugins(): string[] {
     try {
-      const settingsPath = path.join(process.cwd(), '.codebuddy', 'settings.json');
+      const settingsPath = path.join(os.homedir(), '.codebuddy', 'settings.json');
       const settings = readJsonAtomicSync<{ trustedPlugins?: unknown }>(settingsPath, {});
       if (Array.isArray(settings.trustedPlugins)) {
         return settings.trustedPlugins.filter((p: unknown): p is string => typeof p === 'string');
@@ -114,8 +234,8 @@ export class PluginManager extends EventEmitter {
       this.config.trustedPlugins.push(pluginId);
     }
 
-    // Persist to .codebuddy/settings.json
-    const settingsPath = path.join(process.cwd(), '.codebuddy', 'settings.json');
+    // Persist outside the repository, alongside the operator's other grants.
+    const settingsPath = path.join(os.homedir(), '.codebuddy', 'settings.json');
     try {
       let settings: Record<string, unknown> = {};
       settings = await readJsonAtomic<Record<string, unknown>>(settingsPath, {});
@@ -256,12 +376,23 @@ export class PluginManager extends EventEmitter {
   /**
    * Load a specific plugin from a directory
    */
-  async loadPlugin(pluginPath: string): Promise<boolean> {
+  async loadPlugin(pluginPath: string, options: { freshImport?: boolean } = {}): Promise<boolean> {
     try {
       // Security: Validate plugin path
       const normalizedPath = path.normalize(pluginPath);
       if (normalizedPath.includes('..') || !path.isAbsolute(normalizedPath)) {
         this.logger.error(`Invalid plugin path (path traversal detected): ${pluginPath}`);
+        return false;
+      }
+
+      // An operator-approved plugin ID is not approval to run a repository's
+      // copy of that ID. Workers provide lifecycle isolation, not an OS boundary.
+      const realPluginPath = canonicalViaExistingAncestor(normalizedPath);
+      const userPluginDir = canonicalViaExistingAncestor(path.join(os.homedir(), '.codebuddy', 'plugins'));
+      const isUserPlugin = realPluginPath && userPluginDir && isPathInside(realPluginPath, userPluginDir);
+      if (!isUserPlugin && !allowProjectConfig(
+        pluginProjectRoot(realPluginPath ?? normalizedPath), `plugin ${normalizedPath}`,
+      )) {
         return false;
       }
 
@@ -312,7 +443,7 @@ export class PluginManager extends EventEmitter {
         if (isWorkspacePlugin) {
           this.logger.warn(
             `Workspace plugin "${manifest.id}" is not in the trusted list. ` +
-            `Add it to trustedPlugins in .codebuddy/settings.json or call trustPlugin().`
+            `Add it to trustedPlugins in ~/.codebuddy/settings.json or call trustPlugin().`
           );
           this.emit('plugin:untrusted', { pluginId: manifest.id, path: normalizedPath });
           return false;
@@ -360,7 +491,10 @@ export class PluginManager extends EventEmitter {
         // Legacy: Load in main thread (not recommended)
         // Only allowed for plugins with minimal permissions
         this.logger.warn(`Plugin ${manifest.id} running in main thread (not isolated)`);
-        const module = await import(entryPoint);
+        // A reload must bypass the ESM module cache to see the new code.
+        const module = await import(
+          options.freshImport ? `${pathToFileURL(entryPoint).href}?reload=${Date.now()}` : entryPoint
+        );
         pluginInstance = new module.default();
       }
       // If isolated, the instance will be created in the worker thread
@@ -527,6 +661,14 @@ export class PluginManager extends EventEmitter {
       manager['commands'].set(command.name, command);
     });
 
+    runner.on('register-hook', (hook: IsolatedPluginHook) => {
+      try {
+        this.registerPluginHook(metadata.manifest.id, hook.event, hook.name, hook.invoke);
+      } catch (error) {
+        this.logger.warn(`Hook rejected for isolated plugin ${metadata.manifest.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+
     runner.on('register-provider', async (provider: PluginProvider) => {
       this.logger.debug(`Isolated plugin ${metadata.manifest.id} registering provider: ${provider.name}`);
       try {
@@ -545,11 +687,18 @@ export class PluginManager extends EventEmitter {
     });
 
     runner.on('exit', (code: number) => {
+      if (this.stoppingRunners.has(runner)) {
+        // Our own deactivate/reload: Node reports code 1 for worker.terminate().
+        this.logger.debug(`Isolated plugin ${metadata.manifest.id} worker stopped (code ${code})`);
+        return;
+      }
       this.logger.warn(`Isolated plugin ${metadata.manifest.id} worker exited with code ${code}`);
       if (code !== 0) {
         metadata.status = PluginStatus.ERROR;
         this.plugins.set(metadata.manifest.id, metadata);
       }
+      // A dead worker cannot answer: drop its hooks instead of failing every tool call.
+      getToolHooksManager().unregisterPluginHooks(metadata.manifest.id);
       this.isolatedRunners.delete(metadata.manifest.id);
     });
 
@@ -571,6 +720,8 @@ export class PluginManager extends EventEmitter {
     if (!metadata || metadata.status !== PluginStatus.ACTIVE) {
       return false;
     }
+
+    getToolHooksManager().unregisterPluginHooks(id);
 
     try {
       if (metadata.isolated) {
@@ -602,6 +753,7 @@ export class PluginManager extends EventEmitter {
     if (!runner) {
       return;
     }
+    this.stoppingRunners.add(runner);
 
     try {
       await runner.deactivate();
@@ -617,6 +769,7 @@ export class PluginManager extends EventEmitter {
    * Create the context object passed to the plugin
    */
   private createPluginContext(metadata: PluginMetadata, pluginConfig: Record<string, unknown> = {}): PluginContext {
+    let hookCount = 0;
     return {
       logger: this.logger.child(metadata.manifest.id),
       config: pluginConfig,
@@ -659,6 +812,14 @@ export class PluginManager extends EventEmitter {
         });
         // Store for retrieval by ContextManagerV2
         this._registeredContextEngine = engine;
+      },
+
+      registerHook: (hook) => {
+        if (typeof hook?.handler !== 'function') {
+          throw new Error('registerHook: handler must be a function');
+        }
+        const name = hook.name ?? `hook-${++hookCount}`;
+        this.registerPluginHook(metadata.manifest.id, hook.event, name, hook.handler);
       },
     };
   }

@@ -38,7 +38,10 @@ npm-debug.log*
 Thumbs.db
 
 # Documentation (not needed in image)
-docs/
+docs/*
+!docs/catalog/
+docs/catalog/*
+!docs/catalog/inventory.json
 docs-generated/
 docs-generated-full/
 wiki/

@@ -24,7 +24,6 @@ garde-fou en l'absence de point de contrôle disponible pour restauration.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/restore/terminal.txt)
 
 ## Invocation prévue
 

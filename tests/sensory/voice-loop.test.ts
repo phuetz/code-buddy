@@ -442,6 +442,26 @@ describe('voice loop — model resolution (env authoritative)', () => {
     expect(codexOAuthVoiceRoute('mistral-small:24b', () => true)).toBeNull();
   });
 
+  describe.each(['gpt-5.6-local:latest', 'o3-mini:latest', 'openrouter/gpt-5.3-codex'])(
+    'local/gateway pin %s with OAuth available',
+    (model) => {
+      it.each(['FAST', 'FACT'])('keeps the %s lane on its configured local endpoint', async (lane) => {
+        const hasOAuth = vi.fn(() => true);
+        expect(codexOAuthVoiceRoute(model, hasOAuth)).toBeNull();
+        expect(hasOAuth).not.toHaveBeenCalled();
+        const route = await resolveVoiceModel('Pourquoi le ciel est bleu ?', {
+          env: {
+            CODEBUDDY_SENSORY_SPEAK_MODEL: lane === 'FAST' ? model : 'gpt-5.6-luna',
+            ...(lane === 'FACT' ? { CODEBUDDY_SENSORY_SPEAK_FACT_MODEL: model } : {}),
+            CODEBUDDY_SENSORY_SPEAK_BASE_URL: 'http://127.0.0.1:11435/v1',
+          },
+          hasCodexOAuth: hasOAuth,
+        });
+        expect(route).toMatchObject({ model, apiKey: 'ollama', baseURL: 'http://127.0.0.1:11435/v1' });
+      });
+    },
+  );
+
   it('uses a larger pinned factual lane while keeping social chat on the fast model', async () => {
     const env = {
       CODEBUDDY_SENSORY_SPEAK_MODEL: 'qwen2.5:3b-instruct',

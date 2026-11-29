@@ -15,8 +15,10 @@
  */
 
 import type { CommandHandlerResult } from './branch-handlers.js';
+import type { CheckpointManager } from '../../undo/checkpoint-manager.js';
 import { handleColabCommand } from './colab-handler.js';
 import { failureFlag } from '../slash-failure.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 
 // ============================================================================
 // /model - Change Model
@@ -75,9 +77,9 @@ export async function handleChangeModel(args: string[], activeModel?: string): P
     lines.push('Usage: /model <model-name> or /model auto');
     lines.push('');
     lines.push('Examples:');
-    lines.push('  /model grok-beta');
-    lines.push('  /model grok-3-latest');
-    lines.push('  /model llama3.2 (requires GROK_BASE_URL for Ollama)');
+    lines.push(`  /model ${fallbackData.modelExamples.legacy}`);
+    lines.push(`  /model ${fallbackData.modelExamples.grok}`);
+    lines.push(`  /model ${fallbackData.modelExamples.ollama} (requires GROK_BASE_URL for Ollama)`);
     lines.push('  /model auto          (enable automatic routing by task complexity)');
     lines.push('  /model auto off      (disable automatic routing)');
 
@@ -94,7 +96,7 @@ export async function handleChangeModel(args: string[], activeModel?: string): P
 
   // Handle "auto" mode — toggle automatic model routing by task complexity
   if (modelName.toLowerCase() === 'auto') {
-    const { getModelRouter } = await import('../../optimization/model-routing.js');
+    const { getModelRouter, ROUTING_MODELS } = await import('../../optimization/model-routing.js');
     const router = getModelRouter();
     const secondArg = args[1]?.toLowerCase();
 
@@ -118,38 +120,26 @@ All requests will use the current model. Use /model <name> to switch manually.`,
     // Enable auto routing
     router.updateConfig({ enabled: true });
     const config = router.getConfig();
+    const content = `Auto model routing enabled.
+
+Models will be selected automatically based on task complexity:
+  simple          -> ${ROUTING_MODELS.mini} (fast, low cost)
+  moderate        -> ${ROUTING_MODELS.standard} (balanced)
+  complex         -> ${ROUTING_MODELS.standard} (standard reasoning)
+  reasoning-heavy -> ${ROUTING_MODELS.reasoning} (extended reasoning)
+  vision tasks    -> ${ROUTING_MODELS.vision}
+
+Default Model: ${config.defaultModel}
+Cost Sensitivity: ${config.costSensitivity}
+Min Confidence: ${(config.minConfidence * 100).toFixed(0)}%
+
+Use /model auto off to disable, or /model <name> to switch to a specific model.`;
     return {
       handled: true,
-...failureFlag(`Auto model routing enabled.
-
-Models will be selected automatically based on task complexity:
-  simple          -> grok-3-mini (fast, low cost)
-  moderate        -> grok-3 (balanced)
-  complex         -> grok-3 (standard reasoning)
-  reasoning-heavy -> grok-3-reasoning (extended reasoning)
-  vision tasks    -> grok-2-vision
-
-Default Model: ${config.defaultModel}
-Cost Sensitivity: ${config.costSensitivity}
-Min Confidence: ${(config.minConfidence * 100).toFixed(0)}%
-
-Use /model auto off to disable, or /model <name> to switch to a specific model.`),
+      ...failureFlag(content),
       entry: {
         type: 'assistant',
-        content: `Auto model routing enabled.
-
-Models will be selected automatically based on task complexity:
-  simple          -> grok-3-mini (fast, low cost)
-  moderate        -> grok-3 (balanced)
-  complex         -> grok-3 (standard reasoning)
-  reasoning-heavy -> grok-3-reasoning (extended reasoning)
-  vision tasks    -> grok-2-vision
-
-Default Model: ${config.defaultModel}
-Cost Sensitivity: ${config.costSensitivity}
-Min Confidence: ${(config.minConfidence * 100).toFixed(0)}%
-
-Use /model auto off to disable, or /model <name> to switch to a specific model.`,
+        content,
         timestamp: new Date(),
       },
     };
@@ -380,9 +370,10 @@ export async function handleColab(args: string[]): Promise<CommandHandlerResult>
 // ============================================================================
 
 export async function handleDiffCheckpoints(args: string[]): Promise<CommandHandlerResult> {
-  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+  return withCheckpointManager(manager => diffCheckpoints(args, manager));
+}
 
-  const checkpointManager = createCheckpointManager(process.cwd());
+async function diffCheckpoints(args: string[], checkpointManager: CheckpointManager): Promise<CommandHandlerResult> {
   const checkpoints = checkpointManager.getCheckpoints();
 
   if (checkpoints.length < 2) {
@@ -604,10 +595,36 @@ Use /help to see all available commands.
 // /checkpoints - List All Checkpoints
 // ============================================================================
 
-export async function handleListCheckpoints(_args: string[]): Promise<CommandHandlerResult> {
-  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+export async function handleListCheckpoints(args: string[]): Promise<CommandHandlerResult> {
+  return withCheckpointManager(manager => listCheckpoints(args, manager));
+}
 
-  const checkpointManager = createCheckpointManager(process.cwd());
+/** These commands own a short-lived manager, not an automatic snapshot service. */
+async function withCheckpointManager(
+  command: (manager: CheckpointManager) => Promise<CommandHandlerResult>,
+): Promise<CommandHandlerResult> {
+  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+  const manager = createCheckpointManager(process.cwd(), { autoCheckpoint: false });
+  try {
+    await manager.waitUntilReady();
+    return await command(manager);
+  } finally {
+    manager.dispose();
+  }
+}
+
+async function listCheckpoints(args: string[], checkpointManager: CheckpointManager): Promise<CommandHandlerResult> {
+  if (args[0] === 'create') {
+    const name = args.slice(1).join(' ').trim();
+    if (!name) return { handled: true, ...failureFlag('Usage: /checkpoint create <name>'), entry: { type: 'assistant', content: 'Usage: /checkpoint create <name>', timestamp: new Date() } };
+    try {
+      const checkpoint = await checkpointManager.createCheckpoint({ name, operation: 'manual', automatic: false });
+      return { handled: true, entry: { type: 'assistant', content: `Checkpoint created: ${checkpoint.name} (${checkpoint.id})\nFiles: ${checkpoint.files.length}`, timestamp: new Date() } };
+    } catch (error) {
+      const content = `Failed to create checkpoint: ${error instanceof Error ? error.message : String(error)}`;
+      return { handled: true, ...failureFlag(content), entry: { type: 'assistant', content, timestamp: new Date() } };
+    }
+  }
   const checkpoints = checkpointManager.getCheckpoints();
   const currentCheckpoint = checkpointManager.getCurrentCheckpoint();
 
@@ -693,9 +710,10 @@ Use /restore to restore to a previous state.`,
 // ============================================================================
 
 export async function handleRestoreCheckpoint(args: string[]): Promise<CommandHandlerResult> {
-  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+  return withCheckpointManager(manager => restoreCheckpoint(args, manager));
+}
 
-  const checkpointManager = createCheckpointManager(process.cwd());
+async function restoreCheckpoint(args: string[], checkpointManager: CheckpointManager): Promise<CommandHandlerResult> {
   const checkpoints = checkpointManager.getCheckpoints();
 
   if (checkpoints.length === 0) {
@@ -1052,26 +1070,17 @@ export async function handleStatus(activeModel?: string): Promise<CommandHandler
     lines.push('  Persona:         default');
   }
 
-  // Security mode
-  try {
-    const { getSecurityModeManager } = await import('../../security/security-modes.js');
-    const securityManager = getSecurityModeManager();
-    lines.push(`  Security Mode:   ${securityManager.getMode()}`);
-  } catch (_err) {
-    lines.push('  Security Mode:   suggest');
-  }
-
   // YOLO mode
   const yoloEnv = process.env.YOLO_MODE === 'true';
   try {
     const { getAutonomyManager } = await import('../../utils/autonomy-manager.js');
     const autonomyManager = getAutonomyManager();
     const level = autonomyManager.getLevel();
-    const isYolo = level === 'yolo' || yoloEnv;
-    lines.push(`  YOLO Mode:       ${isYolo ? 'ON' : 'OFF'}`);
+    const isYolo = autonomyManager.isYOLOEnabled();
+    lines.push(`  YOLO Mode:       ${isYolo ? 'ON' : 'OFF'}${!isYolo && yoloEnv ? ' (YOLO_MODE ignored; run /yolo on)' : ''}`);
     lines.push(`  Autonomy:        ${level}`);
   } catch (_err) {
-    lines.push(`  YOLO Mode:       ${yoloEnv ? 'ON' : 'OFF'}`);
+    lines.push(`  YOLO Mode:       ${yoloEnv ? 'OFF (YOLO_MODE ignored; run /yolo on)' : 'OFF'}`);
   }
 
   // Persistent memory (project + user counts + last update)

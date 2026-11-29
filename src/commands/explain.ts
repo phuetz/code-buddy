@@ -120,11 +120,11 @@ async function renderDiagramDataUri(
 
 export function createExplainCommand(dependencies: ExplainCommandDependencies = {}): Command {
   return new Command('explain')
-    .description('Comprendre un dépôt inconnu dans un artefact Markdown ou HTML autonome')
-    .argument('[chemin]', 'Dossier du dépôt à analyser', '.')
-    .option('--out <fichier.md|.html>', 'Fichier de sortie (Markdown par défaut)')
-    .option('--depth <quick|deep>', 'Profondeur de collecte', parseDepth, 'quick')
-    .option('--html', 'Produire un HTML autonome zéro CDN', false)
+    .description('Explain an unfamiliar repository in a standalone Markdown or HTML document')
+    .argument('[path]', 'Repository directory to analyze', '.')
+    .option('--out <file.md|.html>', 'Output file (Markdown by default)')
+    .option('--depth <quick|deep>', 'Collection depth', parseDepth, 'quick')
+    .option('--html', 'Produce standalone HTML without a CDN', false)
     .action(async (requestedPath: string, options: ExplainOptions, command: Command) => {
       const cwd = path.resolve(dependencies.cwd ?? process.cwd());
       const rootPath = path.resolve(cwd, requestedPath || '.');

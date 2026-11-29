@@ -473,7 +473,12 @@ export class RelationshipSafetyStreamGuard {
       }
       const guarded = guardRelationshipReply(this.pending);
       for (const issue of guarded.issues) this.issueSet.add(issue);
-      if (guarded.response) released.push(`${guarded.response} `);
+      // A safe segment still owns its whitespace. Trimming every segment and
+      // adding a space collapses Markdown fences, lists and code indentation.
+      const safeText = guarded.intervened
+        ? `${guarded.response} `
+        : sanitizedRelationshipOutput(this.pending);
+      if (safeText) released.push(safeText);
       this.pending = segment;
     }
     return released;
@@ -486,7 +491,8 @@ export class RelationshipSafetyStreamGuard {
     if (!remaining) return [];
     const guarded = guardRelationshipReply(remaining);
     for (const issue of guarded.issues) this.issueSet.add(issue);
-    return guarded.response ? [guarded.response] : [];
+    const safeText = guarded.intervened ? guarded.response : sanitizedRelationshipOutput(remaining);
+    return safeText ? [safeText] : [];
   }
 
   assessment(): Pick<GuardedRelationshipReply, 'intervened' | 'issues'> {

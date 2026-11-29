@@ -70,8 +70,10 @@ describe('CLI session commands', () => {
 
     expect(mocks.searchSessions).toHaveBeenCalledWith('hello');
     expect(logSpy).toHaveBeenCalledWith('Session search results for "hello" (1):\n');
-    expect(logSpy).toHaveBeenCalledWith('  session_ - Child session');
-    expect(logSpy).toHaveBeenCalledWith('    parent: session_');
+    // Banc v2 (F15) : « session_ » (8 caractères) était tout ce qui restait
+    // de chaque identifiant, identique pour toutes les sessions.
+    expect(logSpy).toHaveBeenCalledWith('  session_child_123456 - Child session');
+    expect(logSpy).toHaveBeenCalledWith('    parent: session_parent_abcdef');
     expect(logSpy).toHaveBeenCalledWith('    match (user): [hello] from parent context');
     expect(logSpy).toHaveBeenCalledWith('\nUse `buddy session resume <id>` to resume a session');
   });
@@ -119,6 +121,7 @@ describe('CLI session commands', () => {
     await program.parseAsync(['node', 'buddy', 'sessions', 'list']);
 
     expect(mocks.listUnifiedSessions).toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledWith('  session_cli_abcdef - From CLI');
     expect(logSpy).toHaveBeenCalledWith('    origin: cli');
     expect(mocks.getRecentSessions).not.toHaveBeenCalled();
   });
@@ -153,7 +156,7 @@ describe('CLI session commands', () => {
     expect(logSpy).toHaveBeenCalledWith('Recent sessions (1):\n');
     expect(logSpy).toHaveBeenCalledWith('  unknown - (unnamed)');
     expect(logSpy).toHaveBeenCalledWith('    0 messages | (no date)');
-    expect(logSpy).toHaveBeenCalledWith('    parent: session_');
+    expect(logSpy).toHaveBeenCalledWith('    parent: session_parent_abcdef');
     expect(logSpy).toHaveBeenCalledWith('    match: legacy hit');
   });
 
@@ -180,12 +183,14 @@ describe('CLI session commands', () => {
 
     expect(mocks.searchSessions).toHaveBeenCalledWith('hello world');
     expect(logSpy).toHaveBeenCalledWith('Session search results for "hello world" (1):\n');
-    expect(logSpy).toHaveBeenCalledWith('  session_ - Child session');
+    expect(logSpy).toHaveBeenCalledWith('  session_child_123456 - Child session');
     expect(logSpy).toHaveBeenCalledWith('\nUse `buddy session resume <id>` to resume a session');
   });
 
   it('routes session resume by partial ID', async () => {
     const program = new Command();
+    const startChat = vi.fn();
+    program.option('--resume <id>').action(startChat);
     program.exitOverride();
     registerSessionCommands(program);
     mocks.listSessions.mockReturnValue([{
@@ -195,10 +200,26 @@ describe('CLI session commands', () => {
       lastAccessedAt: new Date('2026-05-16T08:00:00Z'),
     }]);
 
-    await program.parseAsync(['node', 'buddy', 'session', 'resume', 'session_']);
+    await program.parseAsync(['node', 'buddy', 'session', 'resume', 'session_ch']);
 
     expect(mocks.resumeSession).toHaveBeenCalledWith('session_child_123456');
-    expect(logSpy).toHaveBeenCalledWith('Resuming session: Child session (session_)');
+    expect(logSpy).toHaveBeenCalledWith('Resuming session: Child session (session_child_123456)');
+    expect(startChat).toHaveBeenCalledOnce();
+    expect(program.opts().resume).toBe('session_child_123456');
+  });
+
+  it('opens the root chat with the full ID of the last session', async () => {
+    const program = new Command();
+    const startChat = vi.fn();
+    program.option('--resume <id>').action(startChat);
+    registerSessionCommands(program);
+    mocks.getLastSession.mockResolvedValue({
+      id: 'session_last_123456', name: 'Last session', messages: [],
+      lastAccessedAt: new Date('2026-05-16T08:00:00Z'),
+    });
+    await program.parseAsync(['node', 'buddy', 'session', 'last']);
+    expect(startChat).toHaveBeenCalledOnce();
+    expect(program.opts().resume).toBe('session_last_123456');
   });
 
   it('refuses a partial ID shared by several sessions', async () => {

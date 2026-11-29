@@ -1,0 +1,53 @@
+{
+  "anthropic": [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5"
+  ],
+  "openai": [
+    "gpt-5.6-sol",
+    "gpt-5",
+    "gpt-5-codex",
+    "gpt-5-mini"
+  ],
+  "chatgpt": [
+    "gpt-6-sol",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-mini"
+  ],
+  "gemini": [
+    "gemini-2.5-pro",
+    "gemini-2.5-flash"
+  ],
+  "geminiCli": [
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-flash-preview",
+    "gemini-3-pro-preview",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash"
+  ],
+  "grok": [
+    "grok-3-latest",
+    "grok-3-fast",
+    "grok-2-vision"
+  ],
+  "mistral": [
+    "mistral-large-latest",
+    "mistral-medium-latest",
+    "mistral-small-latest",
+    "codestral-latest",
+    "devstral-latest",
+    "magistral-medium-latest",
+    "ministral-8b-latest"
+  ],
+  "openaiLongContext": "gpt-5.6-sol",
+  "chatgptDefault": "gpt-6-sol",
+  "agyCodeFamily": "gpt-oss"
+}

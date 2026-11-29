@@ -773,7 +773,7 @@ describe('FleetBridge', () => {
     /** Three authenticated peers whose socket teardown waits for the test. */
     async function bridgeWithHeldSockets(labels = ['hub', 'relay', 'spoke']) {
       FakeFleetListener.connectImpl = (listener) => authenticate(listener);
-      const closing = new Map<string, ReturnType<typeof deferred>>();
+      const closing = new Map<string, ReturnType<typeof deferred<void>>>();
       FakeFleetListener.disconnectImpl = (listener) => {
         const held = deferred();
         closing.set(listener.options.url, held);
@@ -789,7 +789,7 @@ describe('FleetBridge', () => {
       return { bridge, closing };
     }
 
-    function releaseAll(closing: Map<string, ReturnType<typeof deferred>>) {
+    function releaseAll(closing: Map<string, ReturnType<typeof deferred<void>>>) {
       for (const held of closing.values()) held.resolve();
     }
 

@@ -165,10 +165,7 @@ const ADAPTER_WITH_METADATA_WITHOUT_DEFINITION = new Set<string>([
 ]);
 
 /** TOOL_METADATA names with neither adapter nor schema. Cleanup is out of R9. */
-const ORPHAN_METADATA_WITHOUT_ADAPTER = new Set<string>([
-  'csv_analyze',
-  'terminate',
-]);
+const ORPHAN_METADATA_WITHOUT_ADAPTER = new Set<string>([]);
 
 describe('tool surface (adapter + metadata ⇒ definition)', () => {
   const catalog = () => new Set(exposed);

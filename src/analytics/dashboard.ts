@@ -334,7 +334,7 @@ export class AnalyticsDashboard extends EventEmitter {
       session.tokensOutput += tokensOutput;
 
       // Calculate cost
-      const pricing = getPricingPer1M(model || session.model);
+      const pricing = getPricingPer1M(model || session.model, tokensInput);
       const cost = (tokensInput * pricing.input + tokensOutput * pricing.output) / 1_000_000;
       session.cost += cost;
 

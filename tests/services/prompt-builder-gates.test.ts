@@ -26,9 +26,12 @@ describe('gatesForComplexity exhaustiveness (P3)', () => {
     expect(g.includeMemoryDirective).toBe(true);
   });
 
-  it('complex enables everything', () => {
+  it('complex enables all instructions and keeps prefix variation off', () => {
     const g = gatesForComplexity('complex');
-    expect(Object.values(g).every((v) => v === true)).toBe(true);
+    const { includeVariation, ...instructions } = g;
+    expect(Object.values(instructions).every((v) => v === true)).toBe(true);
+    expect(includeVariation).toBe(false);
+    expect(gatesForComplexity('simple').includeVariation).toBe(false);
   });
 
   it('every tier returns an exhaustive object (no undefined keys)', () => {

@@ -3,11 +3,10 @@
  * not fall through as opaque LLM prompts.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TelegramChannel } from '../../src/channels/telegram/index.js';
-import { listenFakeTelegram, pushTextMessage } from '../../_qa/gk10/fake-telegram.mjs';
+import { listenFakeTelegram, pushTextMessage } from '../fixtures/telegram/fake-telegram.mjs';
 
 const TOKEN = '123456:gk10-fake-token';
 
@@ -34,14 +33,12 @@ describe('Telegram documented slash commands', () => {
   const previousBase = process.env.TELEGRAM_API_BASE;
   const previousHome = process.env.HOME;
   const previousOffsetDir = process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR;
-  const qaHomeRoot = path.join(process.cwd(), '_qa', 'gk10', 'home');
   let home: string;
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
   let channel: TelegramChannel | undefined;
 
   beforeEach(() => {
-    fs.mkdirSync(qaHomeRoot, { recursive: true });
-    home = fs.mkdtempSync(path.join(qaHomeRoot, 'e4-'));
+    home = makeTmpDir('gk10-e4-');
     process.env.HOME = home;
     process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = home;
   });
@@ -51,6 +48,7 @@ describe('Telegram documented slash commands', () => {
     channel = undefined;
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
     if (previousBase === undefined) delete process.env.TELEGRAM_API_BASE;
     else process.env.TELEGRAM_API_BASE = previousBase;
     if (previousHome === undefined) delete process.env.HOME;

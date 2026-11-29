@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * LearningStore — git-backed reversibility for the self-improvement engine.
  *
@@ -109,7 +110,7 @@ export class LearningStore {
 
   private runGit(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
     return new Promise((resolve) => {
-      const proc = spawn('git', args, { cwd: this.storeDir });
+      const proc = spawn('git', withGitSafety(args, this.storeDir), { cwd: this.storeDir });
       let stdout = '';
       let stderr = '';
       proc.stdout.on('data', (d) => (stdout += d.toString()));

@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../../../src/utils/git-safety.js';
 /**
  * One-click "Push to GitHub" for App Studio (G3).
  *
@@ -110,7 +111,7 @@ export class GithubService {
   }
 
   private async git(root: string, args: string[]): Promise<string> {
-    const { stdout, stderr } = await this.exec('git', args, { cwd: root });
+    const { stdout, stderr } = await this.exec('git', withGitSafety(args), { cwd: root });
     return (String(stdout) + String(stderr)).trim();
   }
 

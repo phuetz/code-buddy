@@ -1,3 +1,5 @@
+import type { ModelProvider } from '../utils/model-utils.js';
+import supportedModelData from './data/supported-models.json' with { type: 'json' };
 import { DANGEROUS_COMMANDS } from '../security/dangerous-command-data.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 /**
@@ -62,7 +64,7 @@ export const API_CONFIG = {
   /** Default base URL for CodeBuddy API */
   DEFAULT_BASE_URL: 'https://api.x.ai/v1',
   /** Default model */
-  DEFAULT_MODEL: 'grok-3-fast',
+  DEFAULT_MODEL: supportedModelData.defaultModel,
   /** Request timeout (ms) */
   REQUEST_TIMEOUT: 60000, // 1 minute
   /** Maximum retries for failed requests */
@@ -86,100 +88,9 @@ export const PATHS = {
   CACHE_DIR: '.cache',
 } as const;
 
-export const SUPPORTED_MODELS = {
-  // Grok models (xAI API model identifiers)
-  'grok-4-1-fast': { maxTokens: 2000000, provider: 'xai' },
-  'grok-4-latest': { maxTokens: 256000, provider: 'xai' },
-  'grok-4-fast': { maxTokens: 2000000, provider: 'xai' },
-  'grok-code-fast-1': { maxTokens: 256000, provider: 'xai' },
-  'grok-3-latest': { maxTokens: 131072, provider: 'xai' },
-  'grok-3-mini': { maxTokens: 131072, provider: 'xai' },
-  'grok-3-fast': { maxTokens: 131072, provider: 'xai' },
-  'grok-2-1212': { maxTokens: 32768, provider: 'xai' },
-  'grok-2-vision-1212': { maxTokens: 32768, provider: 'xai' },
-  // Claude models
-  'claude-opus-4-6': { maxTokens: 200000, provider: 'anthropic' },
-  'claude-sonnet-4-5-20250929': { maxTokens: 200000, provider: 'anthropic' },
-  'claude-haiku-4-5-20251001': { maxTokens: 200000, provider: 'anthropic' },
-  'claude-sonnet-4-20250514': { maxTokens: 200000, provider: 'anthropic' },
-  'claude-opus-4-20250514': { maxTokens: 200000, provider: 'anthropic' },
-  // Gemini models
-  'gemini-2.5-flash': { maxTokens: 1000000, provider: 'google' },
-  'gemini-2.5-pro': { maxTokens: 1000000, provider: 'google' },
-  'gemini-2.0-flash': { maxTokens: 1000000, provider: 'google' },
-  'gemini-2.0-flash-thinking': { maxTokens: 1000000, provider: 'google' },
-  'gemini-1.5-pro': { maxTokens: 2000000, provider: 'google' },
-  'gemini-1.5-flash': { maxTokens: 1000000, provider: 'google' },
-  // Gemma 4 models (via bundled plugin)
-  'gemma-4-27b-it': { maxTokens: 8192, provider: 'bundled-gemma4' },
-  'gemma-4-9b-it': { maxTokens: 8192, provider: 'bundled-gemma4' },
-  'gemma-4-2b-it': { maxTokens: 8192, provider: 'bundled-gemma4' },
-  // GPT models
-  'gpt-5.6-sol': { maxTokens: 1050000, provider: 'openai' },
-  'gpt-5.6-luna': { maxTokens: 1050000, provider: 'openai' },
-  'gpt-5.6': { maxTokens: 1050000, provider: 'openai' },
-  'gpt-5.5': { maxTokens: 200000, provider: 'openai' },
-  'gpt-5.2': { maxTokens: 400000, provider: 'openai' },
-  'gpt-5': { maxTokens: 400000, provider: 'openai' },
-  'gpt-4.1': { maxTokens: 1000000, provider: 'openai' },
-  'gpt-4o': { maxTokens: 128000, provider: 'openai' },
-  // LM Studio models (local inference via OpenAI-compatible API)
-  'lmstudio': { maxTokens: 8192, provider: 'lmstudio' },
-  'local-model': { maxTokens: 8192, provider: 'lmstudio' },
-  // Common open-source models used with LM Studio
-  'meta-llama-3.1-8b-instruct': { maxTokens: 131072, provider: 'lmstudio' },
-  'llama-3.1-8b': { maxTokens: 131072, provider: 'lmstudio' },
-  'llama-3.1-70b': { maxTokens: 131072, provider: 'lmstudio' },
-  'llama-3.2-3b': { maxTokens: 131072, provider: 'lmstudio' },
-  'mistral-7b': { maxTokens: 32768, provider: 'lmstudio' },
-  'mixtral-8x7b': { maxTokens: 32768, provider: 'lmstudio' },
-  'codellama-34b': { maxTokens: 16384, provider: 'lmstudio' },
-  'deepseek-coder': { maxTokens: 16384, provider: 'lmstudio' },
-  'qwen2.5-coder': { maxTokens: 32768, provider: 'lmstudio' },
-  'phi-3': { maxTokens: 4096, provider: 'lmstudio' },
-  // Ollama models (local inference via OpenAI-compatible API)
-  'ollama': { maxTokens: 8192, provider: 'ollama' },
-  'llama3.2': { maxTokens: 131072, provider: 'ollama' },
-  'llama3.2:1b': { maxTokens: 131072, provider: 'ollama' },
-  'llama3.2:3b': { maxTokens: 131072, provider: 'ollama' },
-  'llama3.1': { maxTokens: 131072, provider: 'ollama' },
-  'llama3.1:8b': { maxTokens: 131072, provider: 'ollama' },
-  'llama3.1:70b': { maxTokens: 131072, provider: 'ollama' },
-  'mistral': { maxTokens: 32768, provider: 'ollama' },
-  'mixtral': { maxTokens: 32768, provider: 'ollama' },
-  'codellama': { maxTokens: 16384, provider: 'ollama' },
-  'deepseek-coder-v2': { maxTokens: 131072, provider: 'ollama' },
-  'qwen2.5': { maxTokens: 32768, provider: 'ollama' },
-  'qwen2.5:1.5b-instruct': { maxTokens: 32768, provider: 'ollama' },
-  'qwen2.5:3b-instruct': { maxTokens: 32768, provider: 'ollama' },
-  'qwen2.5:7b-instruct': { maxTokens: 32768, provider: 'ollama' },
-  'qwen2.5-coder:7b': { maxTokens: 32768, provider: 'ollama' },
-  'qwen3:4b-instruct': { maxTokens: 32768, provider: 'ollama' },
-  'qwen3.5-ctx32k': { maxTokens: 32768, provider: 'ollama' },
-  'qwen3.5:35b': { maxTokens: 32768, provider: 'ollama' },
-  'qwen3.6:27b': { maxTokens: 32768, provider: 'ollama' },
-  'qwen3.6:35b-a3b-q4_K_M': { maxTokens: 32768, provider: 'ollama' },
-  'moondream': { maxTokens: 2048, provider: 'ollama' },
-  'devstral-small-2': { maxTokens: 131072, provider: 'ollama' },
-  'devstral-small-2:24b-instruct-2512-q4_K_M': { maxTokens: 131072, provider: 'ollama' },
-  'phi3': { maxTokens: 4096, provider: 'ollama' },
-  'gemma4:12b': { maxTokens: 8192, provider: 'ollama' },
-  'gemma2': { maxTokens: 8192, provider: 'ollama' },
-  'command-r': { maxTokens: 131072, provider: 'ollama' },
-} as const;
-
-export const TOKEN_LIMITS = {
-  /** Token limit for grok-4.1 fast */
-  'grok-4-1-fast': 2000000,
-  /** Token limit for grok-4 */
-  'grok-4-latest': 256000,
-  /** Token limit for grok-3 */
-  'grok-3-latest': 131072,
-  /** Token limit for grok-2 */
-  'grok-2-1212': 32768,
-  /** Token limit for other models */
-  'default': 131072,
-} as const;
+type SupportedProvider = Exclude<ModelProvider, 'unknown'>;
+export const SUPPORTED_MODELS = supportedModelData.models as typeof supportedModelData.models & Record<keyof typeof supportedModelData.models, { maxTokens: number; provider: SupportedProvider }>;
+export const TOKEN_LIMITS = supportedModelData.tokenLimits;
 
 // === Server ===
 

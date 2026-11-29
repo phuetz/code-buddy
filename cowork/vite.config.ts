@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron';
@@ -86,6 +87,15 @@ const ignoredWatchPaths = [
   '**/dist-mcp/**',
 ];
 
+/** Révision git courte du dépôt construit ; vide hors dépôt (archive source, paquet). */
+function buildCommit(): string {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return '';
+  }
+}
+
 export default defineConfig({
   plugins: [
     react(),
@@ -97,6 +107,9 @@ export default defineConfig({
         },
         vite: {
           plugins: [copyMainAssets()],
+          resolve: {
+            alias: { '@codebuddy': resolve(__dirname, '..', 'src') },
+          },
           build: {
             outDir: 'dist-electron/main',
             emptyOutDir: true,
@@ -155,5 +168,7 @@ export default defineConfig({
     // runtime expression which evaluates to "production" inside the
     // packaged bundle even when launched with NODE_ENV=development.
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'production'),
+    // Révision construite, affichée à côté de la version au pied des Réglages (recette du 11/10, DEF-13).
+    __COWORK_BUILD_COMMIT__: JSON.stringify(buildCommit()),
   },
 });

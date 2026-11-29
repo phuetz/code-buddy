@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 /**
  * Comprehensive Unit Tests for CodeEvolutionTracker
  *
@@ -103,7 +104,7 @@ describe('CodeEvolutionTracker', () => {
       generateEvolutionReport();
 
       expect(mockExecSync).toHaveBeenCalledWith(
-        expect.stringContaining('git log'),
+        expect.stringContaining(`git ${GIT_SAFETY_ARGS.join(' ')} log --no-ext-diff --no-textconv`),
         expect.objectContaining({
           cwd: process.cwd(),
         })

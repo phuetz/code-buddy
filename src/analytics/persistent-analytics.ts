@@ -149,7 +149,7 @@ export class PersistentAnalytics extends EventEmitter {
    * Calculate cost for tokens
    */
   calculateCost(model: string, tokensIn: number, tokensOut: number): number {
-    const costs = getPricingPer1M(model);
+    const costs = getPricingPer1M(model, tokensIn);
     return (tokensIn * costs.input + tokensOut * costs.output) / 1_000_000;
   }
 

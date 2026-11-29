@@ -14,6 +14,7 @@ import fs from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
+import { loadLocalModelCatalogue } from '../config/local-model-policy.js';
 import { retry, RetryStrategies, RetryPredicates } from '../utils/retry.js';
 import { safeStreamRead, handleStreamError } from '../utils/stream-helpers.js';
 import { UserFriendlyError, ModelNotFoundError, ProviderNotAvailableError } from '../utils/errors.js';
@@ -104,9 +105,11 @@ interface ChatCompletionChunk {
 }
 
 /**
- * WebGPU navigator interface (browser-only API)
+ * WebGPU navigator interface (browser-only API).
+ * Only the `gpu` slot read by the probe: extending `Navigator` broke under
+ * TypeScript 7 lib.dom, which declares `readonly gpu: GPU` (TS2430).
  */
-interface NavigatorWithGPU extends Navigator {
+interface NavigatorWithGPU {
   gpu?: {
     requestAdapter(): Promise<unknown | null>;
   };
@@ -468,14 +471,8 @@ export class WebLLMProvider extends EventEmitter implements LocalLLMProvider {
   }
 
   async getModels(): Promise<string[]> {
-    // WebLLM supported models
-    return [
-      'Llama-3.1-8B-Instruct-q4f16_1-MLC',
-      'Llama-3.1-70B-Instruct-q4f16_1-MLC',
-      'Mistral-7B-Instruct-v0.3-q4f16_1-MLC',
-      'Phi-3.5-mini-instruct-q4f16_1-MLC',
-      'Qwen2.5-7B-Instruct-q4f16_1-MLC',
-    ];
+    // WebLLM supported models (from validated local-model-policy.json)
+    return [...loadLocalModelCatalogue().webLlmModels];
   }
 
   dispose(): void {
@@ -529,7 +526,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
     }
 
     // Check if model is available
-    const model = config.model || 'llama3.1';
+    const model = config.model || loadLocalModelCatalogue().ollamaLocalDefault;
     const models = await this.getModels();
 
     if (!models.includes(model)) {
@@ -627,7 +624,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
     }
 
     const startTime = Date.now();
-    const model = options?.model || this.config?.model || 'llama3.1';
+    const model = options?.model || this.config?.model || loadLocalModelCatalogue().ollamaLocalDefault;
 
     // Use retry with exponential backoff for Ollama API calls
     const response = await retry(
@@ -690,7 +687,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
       throw new Error('Local LLM provider not initialized. Call initialize() with a valid model path first.');
     }
 
-    const model = options?.model || this.config?.model || 'llama3.1';
+    const model = options?.model || this.config?.model || loadLocalModelCatalogue().ollamaLocalDefault;
 
     // Use retry with exponential backoff for stream initialization
     const response = await retry(
@@ -735,7 +732,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
       throw new UserFriendlyError({
         message: 'Ollama returned an empty response body',
         suggestion: 'Check if the Ollama server is running correctly with: ollama list',
-        docs: 'https://docs.codebuddy.dev/providers/ollama#troubleshooting',
+        docs: 'https://github.com/phuetz/code-buddy/blob/main/docs/troubleshooting.md',
         context: { endpoint: this.endpoint, model },
       });
     }

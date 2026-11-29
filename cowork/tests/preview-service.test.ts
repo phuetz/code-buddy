@@ -59,7 +59,7 @@ describe('PreviewService document previews', () => {
 
       mockedLoadCoreModule.mockResolvedValue({ DocumentTool });
 
-      const result = await new PreviewService().getPreview(docPath);
+      const result = await new PreviewService().getPreview(docPath, tempDir);
 
       expect(mockedLoadCoreModule).toHaveBeenCalledWith('tools/document-tool.js');
       expect(result).toMatchObject({
@@ -83,7 +83,7 @@ describe('PreviewService document previews', () => {
     try {
       mockedLoadCoreModule.mockResolvedValue(null);
 
-      const result = await new PreviewService().getPreview(docPath);
+      const result = await new PreviewService().getPreview(docPath, tempDir);
 
       expect(result).toMatchObject({
         kind: 'binary',

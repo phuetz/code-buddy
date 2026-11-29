@@ -33,6 +33,7 @@ import { getCheckpointPath } from '../../agent/autonomous/checkpoint-manager.js'
 import type { FleetDispatchProfile } from '../../fleet/dispatch-profile.js';
 import { executePeerChain } from '../../tools/peer-chain-tool.js';
 import type { ToolResult } from '../../types/index.js';
+import { restoreOperatorOnlyEnv } from '../../security/operator-env-snapshot.js';
 
 interface AutonomousCodeOptions {
   auditOvernightManifest?: string;
@@ -2137,6 +2138,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
       try {
         const dotenv = await import('dotenv');
         dotenv.config();
+        restoreOperatorOnlyEnv(); // a .env never sets CODEBUDDY_TRUST_PROJECT
 
         if (options.auditOvernightManifest) {
           if (

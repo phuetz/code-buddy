@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * MCP (Model Context Protocol) Server for code-buddy
  *
@@ -580,8 +581,8 @@ Provide only the completed code, no explanations.`;
 
         const cwd = (args.path as string) || this.options.workdir || process.cwd();
 
-        const { stdout: status } = await execAsync('git status --porcelain', { cwd });
-        const { stdout: branch } = await execAsync('git branch --show-current', { cwd });
+        const { stdout: status } = await execAsync(safeGitCommand('git status --porcelain'), { cwd });
+        const { stdout: branch } = await execAsync(safeGitCommand('git branch --show-current'), { cwd });
 
         return {
           branch: branch.trim(),
@@ -657,9 +658,9 @@ Provide only the completed code, no explanations.`;
         const cwd = this.options.workdir || process.cwd();
 
         try {
-          const { stdout: branch } = await execAsync('git branch --show-current', { cwd });
-          const { stdout: status } = await execAsync('git status --porcelain', { cwd });
-          const { stdout: log } = await execAsync('git log -5 --oneline', { cwd });
+          const { stdout: branch } = await execAsync(safeGitCommand('git branch --show-current'), { cwd });
+          const { stdout: status } = await execAsync(safeGitCommand('git status --porcelain'), { cwd });
+          const { stdout: log } = await execAsync(safeGitCommand('git log -5 --oneline'), { cwd });
 
           return JSON.stringify({
             branch: branch.trim(),

@@ -8,7 +8,7 @@ Plus/Pro subscription — OAuth, `$0` marginal cost, no API key).
 | :----------------------------------------------------------------------- | :-------------------------------------- | :------------------------------------------------------------------------------------- |
 | [1. One command](#1-one-command-curl--sh)                                | A laptop / workstation                  | `curl -fsSL https://raw.githubusercontent.com/phuetz/code-buddy/main/install.sh \| sh` |
 | [2. Docker / VPS](#2-docker--vps-247)                                    | A server that runs 24/7                 | `docker compose up -d`                                                                 |
-| [3. npm](#3-npm)                                                         | You already have Node ≥ 20              | `npm install -g @phuetz/code-buddy@latest`                                             |
+| [3. npm](#3-npm)                                                         | You already have Node ≥ 22.23.4         | `npm install -g @phuetz/code-buddy@latest`                                             |
 | [4. From source](#4-from-source-linux-including-remote-desktop-sessions) | Newest features, Linux / remote desktop | `git clone … && npm install && npm run build && npm link`                              |
 
 ---
@@ -19,13 +19,17 @@ Plus/Pro subscription — OAuth, `$0` marginal cost, no API key).
 curl -fsSL https://raw.githubusercontent.com/phuetz/code-buddy/main/install.sh | sh
 ```
 
+When downloading Node, the installer requires the Node distribution checksum manifest and a working SHA-256 tool; it stops before extraction if verification cannot be completed.
+
 The installer ([`install.sh`](../install.sh)) is POSIX `sh`, idempotent, and
 **never-destructive**:
 
 - Detects your OS/arch (Linux/macOS, x64/arm64).
-- Ensures **Node.js ≥ 20** — it uses your Node if it is new enough, otherwise it
-  downloads an official Node build into `~/.codebuddy/node` (checksum-verified,
-  **no sudo**). It never replaces or removes an existing Node.
+- Ensures **Node.js ≥ 22.23.4** — it uses your Node if it meets the full
+  `22.23.4` minimum (and upgrades any older `~/.codebuddy/node` private copy),
+  otherwise it downloads an official Node build into `~/.codebuddy/node`
+  (checksum-verified, **no sudo**). It never replaces or removes an existing
+  system Node.
 - Installs the `@phuetz/code-buddy` package globally, falling back to a
   user-local npm prefix when the global one would need root — so it **never runs
   `sudo` behind your back**.
@@ -45,11 +49,11 @@ sh install.sh            # run
 
 Useful overrides (all optional):
 
-| Variable                   | Default        | Purpose                                            |
-| :------------------------- | :------------- | :------------------------------------------------- |
-| `CODEBUDDY_NODE_VERSION`   | `20.18.1`      | Node version fetched when a private copy is needed |
-| `CODEBUDDY_HOME`           | `~/.codebuddy` | Where a private Node / npm prefix is placed        |
-| `CODEBUDDY_MIN_NODE_MAJOR` | `20`           | Minimum acceptable system Node major               |
+| Variable                     | Default        | Purpose                                                              |
+| :--------------------------- | :------------- | :------------------------------------------------------------------- |
+| `CODEBUDDY_NODE_VERSION`     | `22.23.4`      | Node version fetched when a private copy is needed                   |
+| `CODEBUDDY_HOME`             | `~/.codebuddy` | Where a private Node / npm prefix is placed                          |
+| `CODEBUDDY_MIN_NODE_VERSION` | `22.23.4`      | Minimum acceptable Node version (`CODEBUDDY_MIN_NODE_MAJOR` fallback) |
 
 > **Windows:** use **WSL2** (then follow the Linux path above), or the [npm path](#3-npm).
 
@@ -135,7 +139,7 @@ tokens persist in the mounted volume.
 
 ## 3. npm
 
-If `node --version` prints **v20 or newer**:
+If `node --version` prints **v22.23.4 or newer**:
 
 ```sh
 npm install -g @phuetz/code-buddy@latest
@@ -156,12 +160,35 @@ npm run build
 npm link            # exposes `buddy` globally
 ```
 
-> **Requirements:** Node.js **≥ 20** for the CLI (`package.json` declares
-> `engines.node: >=20.0.0`; Node 18 is not supported). For a source checkout,
-> Node 22 or 24 is recommended to avoid engine warnings from ancillary packages.
-> The **Cowork desktop app needs
-> Node ≥ 22** plus a C++ toolchain for native modules (`better-sqlite3`).
+> **Requirements:** Node.js **≥ 22.23.4** for both the CLI and the **Cowork** desktop app
+> (`package.json` and `cowork/package.json` declare `engines.node: >=22.23.4`; Node 18 and 20
+> are end-of-life and not supported). For a source checkout, Node 22 (≥ 22.23.4) or 24 (≥ 24.22.1)
+> is recommended. The **Cowork desktop app** also requires a C++ toolchain for native modules (`better-sqlite3`).
 > Run **`buddy doctor`** anytime to check your environment (`--fix` to remediate).
+
+### Optional features (installed on demand)
+
+A few capabilities rely on packages that npm does **not** install with Code
+Buddy (optional peer dependencies), because their published dependency chains
+carry high-severity advisories. Without them, the tool answers with the exact
+install command instead of failing on a missing module.
+
+| Feature | Package | Install next to a global Code Buddy |
+| :------ | :------ | :---------------------------------- |
+| Browser operator (`browser_operator`) and the Browserbase smoke run | `@browserbasehq/stagehand` 3.x | `npm install -g "@browserbasehq/stagehand@^3.6.0"` |
+| PPTX output of `generate_document` | `pptxgenjs` 4.x | `npm install -g "pptxgenjs@^4.0.1"` |
+| In-process GGUF inference | `node-llama-cpp` 3.x | `npm install -g "node-llama-cpp@^3.14.5"` |
+
+Install into the same npm prefix as Code Buddy: if the one-command installer
+fell back to its user-local prefix, add `--prefix ~/.codebuddy/npm-global`
+(`$CODEBUDDY_HOME/npm-global`). For a local, non-global install, drop `-g`.
+
+What installing them brings back: Stagehand 3 needs Node `^20.19.0` or
+`>=22.12.0` and pulls `undici` 5 and `@fastify/busboy` 2 through the `ai` 5 SDK
+(`npm audit`: high); PptxGenJS 4.0.1 declares `image-size` 1.x (`npm audit`:
+high) but never loads it. Stagehand 4 (Node ≥ 22.18, new API) is not supported
+yet. The Cowork desktop app and the Docker image ship Stagehand and PptxGenJS
+themselves (with the repository overrides, so without these advisories).
 
 ---
 
@@ -191,6 +218,7 @@ that `rg --version` works on `PATH`. Then, from the source checkout, run:
 
 ```bash
 npm ci --ignore-scripts --no-audit --no-fund
+npm --workspace=@phuetz/companion-core run build
 npm run build
 npm link                 # expose `buddy`, or use `node dist/index.js`
 ```
@@ -198,22 +226,34 @@ npm link                 # expose `buddy`, or use `node dist/index.js`
 Code Buddy can select the system `rg` when the bundled binary is unavailable.
 `--ignore-scripts` also skips **all** dependency install scripts, including
 native add-ons; functions requiring those binaries may remain unavailable.
+It also skips `companion-core`'s workspace `prepare`; the explicit workspace
+build above produces the types required by the root build and typecheck.
 The text-only CLI defers semantic indexing until a search requests it; image
 features and local embeddings can still fail without their native modules.
 Use a normal installation after GitHub access is restored if you need them.
 This workaround was reported for an HTTP 403; it is not a substitute for a
 successful native-module installation on every platform.
 
-Desktop GUI (Cowork) in the dev flavour — the one that works over xrdp/VNC:
+Desktop GUI (Cowork) from a source checkout:
 
 ```bash
-buddy install-gui                    # Electron + compile; ignore "Build aborted … electron-builder" (that's only the installer packaging)
-cd cowork && npx vite build && npm run rebuild
-NODE_ENV=production ./node_modules/electron/dist/electron --no-sandbox --disable-gpu ./dist-electron/main/index.js
+buddy install-gui                    # source checkout only: Cowork deps, Electron check, rebuild, build:vite; rc≠0 on any failure
+cd cowork && npm run build:vite && npm run rebuild   # same steps by hand
+NODE_ENV=production ./node_modules/electron/dist/electron ./dist-electron/main/index.js
 ```
 
-`--no-sandbox --disable-gpu` are required in remote-desktop sessions (see `cowork/DEV-LINUX.md`). Update later with
-`git pull --ff-only && npm install && npm run build` (+ `cd cowork && npx vite build`).
+`npm run build:vite` runs `vite build` with an 8 GiB Node heap limit; with Node's default limit the build can stop
+with `JavaScript heap out of memory`. Plan for about 6 GB of free RAM.
+On Ubuntu 24.04, AppArmor can restrict unprivileged user namespaces needed by
+Electron. Build Cowork with `cd cowork && npm ci && npm run build`, then install
+the generated Debian package with `sudo apt install ./release/*.deb`. Its
+post-install script installs a profile for the root-owned binary at
+`/opt/Code Buddy Cowork/code-buddy-cowork` and loads it when AppArmor is active.
+Launch `code-buddy-cowork` normally. Installing the package and loading its
+profile require administrator privileges; the AppImage's temporary mount path
+does not use this fixed-path profile. Do not turn off Chromium's sandbox or the
+system-wide user namespace restriction. Update a source checkout with
+`git pull --ff-only && npm install && npm run build` (+ `cd cowork && npm run build:vite`).
 
 ## First run — free, no env var to edit
 

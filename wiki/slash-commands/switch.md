@@ -24,7 +24,6 @@ Changer de modèle pendant la conversation.
 
 Attendu : Reversion du modele courant vers le reglage auto par defaut
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/switch/terminal.txt)
 
 ## Invocation prévue
 

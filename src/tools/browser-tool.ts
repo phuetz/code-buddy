@@ -17,6 +17,7 @@
  * the tool will provide installation instructions.
  */
 
+import fs from 'fs-extra';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import { EventEmitter } from 'events';
 import * as path from 'path';
@@ -280,7 +281,6 @@ export class BrowserTool extends EventEmitter {
   constructor(config: Partial<BrowserConfig> = {}) {
     super();
     this.config = { ...DEFAULT_CONFIG, ...config };
-    this.ensureScreenshotDir();
   }
 
   /**
@@ -290,13 +290,6 @@ export class BrowserTool extends EventEmitter {
   _injectPlaywright(playwright: unknown): void {
     this.playwright = playwright;
     this.isPlaywrightAvailable = true;
-  }
-
-  /**
-   * Ensure screenshot directory exists
-   */
-  private async ensureScreenshotDir(): Promise<void> {
-    await UnifiedVfsRouter.Instance.ensureDir(this.config.screenshotDir);
   }
 
   /**
@@ -567,11 +560,21 @@ This will install the browser binaries needed for automation.`;
       const filepath = options?.path || path.join(this.config.screenshotDir, filename);
 
       const buffer = await this.page!.screenshot({
-        path: filepath,
         fullPage: options?.fullPage ?? false,
         type: options?.type || 'png',
         quality: options?.type === 'jpeg' ? options?.quality : undefined,
       });
+
+      if (options?.path) {
+        // Explicit tool destinations remain subject to the document write policy.
+        await UnifiedVfsRouter.Instance.ensureDir(path.dirname(filepath));
+        await UnifiedVfsRouter.Instance.writeFileBuffer(filepath, buffer);
+      } else {
+        // The configured cache is internal application storage. Await errors here,
+        // where they become a ToolResult, rather than starting work in the constructor.
+        await fs.ensureDir(this.config.screenshotDir);
+        await fs.writeFile(filepath, buffer);
+      }
 
       this.emit('browser:screenshot', { path: filepath, size: buffer.length });
 

@@ -96,7 +96,7 @@ describe('modèle par défaut configurable', () => {
     expect(chosen).not.toBe(MODEL_DEFAULTS.xai);
   });
 
-  it('le rôle primary choisit le modèle, les autres rôles sont refusés', () => {
+  it('le rôle primary choisit la session, fast est accepté et les rôles inconnus sont refusés', () => {
     const document = parseCatalogueConfig(`
 [model_roles]
 primary = "exemple-principal"
@@ -107,8 +107,9 @@ vision = true
 input = ["text", "image"]
 `);
     expect(resolveRole(document)).toBe('exemple-principal');
-    expect(() => parseCatalogueConfig('[model_roles]\nfast = "exemple-rapide"\n')).toThrow(
-      /le rôle « fast » n'est pas pris en charge/,
+    expect(parseCatalogueConfig('[model_roles]\nfast = "exemple-rapide"\n').roles.fast).toBe('exemple-rapide');
+    expect(() => parseCatalogueConfig('[model_roles]\nunknown = "exemple"\n')).toThrow(
+      /le rôle « unknown » n'est pas pris en charge/,
     );
     expect(selectConfiguredModel({ configText: readBack(document), readDefaultPath: false })).toBe('exemple-principal');
   });
@@ -233,9 +234,9 @@ max_context_tokens = 111111
     expect(show).not.toContain('model_id');
   });
 
-  it('ne déclare pas de sous-commande refresh', () => {
+  it('déclare list/show/refresh/roles', () => {
     const names = createModelsCommand().commands.map((command) => command.name());
-    expect(names).toEqual(['list', 'show']);
+    expect(names.sort()).toEqual(['list', 'refresh', 'roles', 'show']);
   });
 });
 

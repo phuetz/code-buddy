@@ -251,7 +251,13 @@ mod tests {
 
     #[tokio::test]
     async fn backpressured_write_has_a_deadline() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Windows loopback receive autotuning can absorb a single large frame.
+        // Bound the inherited receive buffer and pace frames so the runtime can
+        // reach genuine socket backpressure instead of blocking on serialization.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(64 * 1024).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
         let (tx, rx) = broadcast::channel(8);
         let mut timing = fast_timing();
         // Keep the pong watchdog outside the assertion deadline to isolate write timeout.
@@ -268,12 +274,19 @@ mod tests {
             .unwrap();
         let _peer = tokio_tungstenite::accept_async(sock).await.unwrap();
         let mut large = ev();
-        large.payload = serde_json::json!({"data": "x".repeat(16 * 1024 * 1024)});
-        tx.send(large).unwrap();
+        large.payload = serde_json::json!({"data": "x".repeat(1024 * 1024)});
+        let producer = tokio::spawn(async move {
+            for _ in 0..256 {
+                tx.send(large.clone()).unwrap();
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        });
         timeout(Duration::from_secs(3), listener.accept())
             .await
             .expect("a peer that stops reading must not block event writes forever")
             .unwrap();
+        producer.abort();
+        let _ = producer.await;
         task.abort();
         let _ = task.await;
     }

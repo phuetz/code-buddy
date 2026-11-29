@@ -1,5 +1,5 @@
 /**
- * Assistant-mode P1: manage reminders BY VOICE (list / remove / disable) — so Patrice can say
+ * Assistant-mode P1: manage reminders BY VOICE (list / remove / disable) — so Auteur can say
  * "supprime le rappel du train" instead of needing the CLI. Parse + fuzzy match + spoken summary are
  * pure; handleReminderVoiceCommand is proven end-to-end with injected store seams (no real store).
  */
@@ -54,12 +54,12 @@ describe('matchReminderByLabel', () => {
 describe('describeRemindersForSpeech', () => {
   it('handles none / one / many', () => {
     expect(describeRemindersForSpeech([])).toMatch(/aucun rappel/i);
-    expect(describeRemindersForSpeech([rem('a', 'médicaments')])).toMatch(/un rappel.*médicaments.*09:00.*tous les jours/i);
+    expect(describeRemindersForSpeech([rem('a', 'médicaments')])).toMatch(/un rappel.*médicaments.*neuf heures.*tous les jours/i);
     // Far date → deterministic absolute cadence ("le …") regardless of when the suite runs
     // (a near date would read back relatively, e.g. "demain").
     const many = describeRemindersForSpeech([rem('a', 'x'), rem('b', 'y', { date: '2026-12-25' })]);
-    expect(many).toMatch(/2 rappels/);
-    expect(many).toContain('le 2026-12-25');
+    expect(many).toMatch(/deux rappels/);
+    expect(many).toContain('vingt-cinq décembre');
   });
   it('skips disabled reminders', () => {
     expect(describeRemindersForSpeech([rem('a', 'off', { enabled: false })])).toMatch(/aucun rappel/i);

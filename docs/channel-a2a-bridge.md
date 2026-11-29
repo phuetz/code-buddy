@@ -90,6 +90,10 @@ finds the bot can use it (and it routes to *your* spokes). The hub
 will refuse to forward messages from unlisted users with a warning in
 the logs.
 
+The bridge starts only when at least one enabled channel connects. With
+no `channels.json`, or with every channel disabled or failing, the hub
+attaches no reply handler and does not log `[channel-a2a-bridge] active`.
+
 ### 4. (Optional) tune defaults
 
 Two env vars override the bridge defaults:

@@ -8,6 +8,8 @@
  * - Theme selection
  */
 
+import { getStartupProviderModels } from '../config/provider-model-data.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import fs from 'fs';
 import { logger } from "./logger.js";
 import path from 'path';
@@ -165,24 +167,25 @@ export async function runSetup(): Promise<SetupConfig> {
   // Step 3: Model
   console.log('\nStep 3/4: Default Model');
   console.log('-----------------------');
+  const fastModel = getStartupProviderModels().grok.defaultModel;
   console.log('Available models:');
-  console.log('  1. grok-3-latest (most capable)');
-  console.log('  2. grok-4-latest (latest)');
-  console.log('  3. grok-code-fast-1 (fast code generation)');
+  console.log(`  1. ${fallbackData.offlineGrokDefault} (most capable)`);
+  console.log(`  2. ${fallbackData.roles.reasoning.xai} (latest)`);
+  console.log(`  3. ${fastModel} (fast code generation)`);
   console.log('  4. Custom model name\n');
 
-  const modelChoice = await question(rl3, 'Select model (1-4, or press Enter for grok-3-latest): ');
+  const modelChoice = await question(rl3, `Select model (1-4, or press Enter for ${fallbackData.offlineGrokDefault}): `);
 
   switch (modelChoice) {
     case '1':
     case '':
-      config.model = 'grok-3-latest';
+      config.model = fallbackData.offlineGrokDefault;
       break;
     case '2':
-      config.model = 'grok-4-latest';
+      config.model = fallbackData.roles.reasoning.xai;
       break;
     case '3':
-      config.model = 'grok-3-fast';
+      config.model = fastModel;
       break;
     case '4':
       config.model = await question(rl3, 'Enter custom model name: ');
@@ -191,7 +194,7 @@ export async function runSetup(): Promise<SetupConfig> {
       if (modelChoice) {
         config.model = modelChoice;
       } else {
-        config.model = 'grok-3-latest';
+        config.model = fallbackData.offlineGrokDefault;
       }
   }
 
@@ -314,7 +317,7 @@ async function saveConfig(config: SetupConfig): Promise<void> {
 
     console.log('  API Key: ' + (config.apiKey ? 'Saved' : 'Not set'));
     console.log('  Base URL: ' + (config.baseURL || 'https://api.x.ai/v1 (default)'));
-    console.log('  Model: ' + (config.model || 'grok-3-latest'));
+    console.log('  Model: ' + (config.model || fallbackData.offlineGrokDefault));
     console.log('  Theme: ' + (config.theme || 'default'));
   } catch (error) {
     logger.error('Failed to save configuration:', error as Error);

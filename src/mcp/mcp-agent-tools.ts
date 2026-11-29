@@ -12,6 +12,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ChatEntry } from '../agent/types.js';
 import { isConfinedTarget } from '../agent/workspace-confine.js';
+import { getWorkspaceIsolation } from '../workspace/workspace-isolation.js';
 
 export interface AgentToolRegistrationOptions {
   /** When set, `agent_task` refuses a working directory outside this root. */
@@ -25,8 +26,9 @@ type AgentGetter = () => Promise<import('../agent/codebuddy-agent.js').CodeBuddy
  */
 let agentLock: Promise<void> = Promise.resolve();
 
-function withLock<T>(fn: () => Promise<T>): Promise<T> {
-  const result = agentLock.then(fn, fn);
+function withLock<T>(workspaceRoot: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const run = () => workspaceRoot ? getWorkspaceIsolation().withWorkspaceRootAsync(workspaceRoot, fn) : fn();
+  const result = agentLock.then(run, run);
   agentLock = result.then(() => {}, () => {});
   return result;
 }
@@ -88,7 +90,7 @@ export function registerAgentTools(
     },
     async (args) => {
       try {
-        return await withLock(async () => {
+        return await withLock(options.workspaceRoot, async () => {
           const agent = await getAgent();
           if (args.mode) {
             (agent as unknown as Record<string, unknown>).agentMode = args.mode;
@@ -119,7 +121,7 @@ export function registerAgentTools(
     },
     async (args) => {
       try {
-        return await withLock(async () => {
+        return await withLock(options.workspaceRoot, async () => {
           const agent = await getAgent();
           if (args.working_directory) {
             const root = options.workspaceRoot;
@@ -161,7 +163,7 @@ export function registerAgentTools(
     },
     async (args) => {
       try {
-        return await withLock(async () => {
+        return await withLock(options.workspaceRoot, async () => {
           const agent = await getAgent();
           // Set plan mode so agent creates plan without executing
           (agent as unknown as Record<string, unknown>).agentMode = 'plan';

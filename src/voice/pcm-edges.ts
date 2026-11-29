@@ -1,7 +1,7 @@
+import { loadVoiceEdgeSettings } from '../config/voice-edges-data.js';
 import { probePcm16Wav } from './tts-volume.js';
 
 const PCM16_MAX = 32_767;
-const EDGE_MARGIN_MS = 20;
 
 function paired(buffer: Uint8Array): Buffer {
   const source = Buffer.from(buffer);
@@ -12,28 +12,61 @@ function thresholdAmplitude(thresholdDbfs: number): number {
   return PCM16_MAX * 10 ** (thresholdDbfs / 20);
 }
 
-/** Trim quasi-silent PCM16 head/tail while retaining 20 ms of natural margin. */
+interface EdgeSide {
+  thresholdDbfs: number;
+  marginMs: number;
+}
+export interface EdgeOptions {
+  /** Head (leading silence) threshold, dBFS. */
+  thresholdDbfs?: number;
+  /** Tail threshold, dBFS; lower than the head one so a soft decay survives. */
+  tailThresholdDbfs?: number;
+  fadeMs?: number;
+}
+
+function resolveSides(options: EdgeOptions): { head: EdgeSide; tail: EdgeSide; fadeMs: number } {
+  const settings = loadVoiceEdgeSettings();
+  const head = {
+    thresholdDbfs: options.thresholdDbfs ?? settings.head.thresholdDbfs,
+    marginMs: settings.head.marginMs,
+  };
+  const tail = {
+    // An explicit head threshold alone keeps the historical symmetric behaviour.
+    thresholdDbfs: options.tailThresholdDbfs
+      ?? (options.thresholdDbfs !== undefined ? options.thresholdDbfs : settings.tail.thresholdDbfs),
+    marginMs: settings.tail.marginMs,
+  };
+  return { head, tail, fadeMs: options.fadeMs ?? settings.fadeMs };
+}
+
+function marginSamples(sampleRate: number, marginMs: number): number {
+  return Math.max(0, Math.round(sampleRate * marginMs / 1_000));
+}
+
+/** Trim quasi-silent PCM16 head/tail while retaining a natural margin on each side. */
 export function trimSilence(
   pcm16: Uint8Array,
   sampleRate: number,
-  thresholdDbfs = -50,
+  thresholdDbfs?: number,
+  tailThresholdDbfs?: number,
 ): Buffer {
   const source = paired(pcm16);
   if (source.length === 0 || sampleRate <= 0) return Buffer.alloc(0);
-  const threshold = thresholdAmplitude(thresholdDbfs);
+  const { head, tail } = resolveSides({ thresholdDbfs, tailThresholdDbfs });
+  const headAmp = thresholdAmplitude(head.thresholdDbfs);
+  const tailAmp = thresholdAmplitude(tail.thresholdDbfs);
   const sampleCount = source.length / 2;
   let first = -1;
   let last = -1;
   for (let index = 0; index < sampleCount; index++) {
-    if (Math.abs(source.readInt16LE(index * 2)) >= threshold) {
-      if (first < 0) first = index;
-      last = index;
-    }
+    const amp = Math.abs(source.readInt16LE(index * 2));
+    if (first < 0 && amp >= headAmp) first = index;
+    if (amp >= tailAmp) last = index;
   }
   if (first < 0 || last < 0) return Buffer.alloc(0);
-  const margin = Math.max(0, Math.round(sampleRate * EDGE_MARGIN_MS / 1_000));
-  const start = Math.max(0, first - margin);
-  const end = Math.min(sampleCount, last + 1 + margin);
+  const start = Math.max(0, first - marginSamples(sampleRate, head.marginMs));
+  const end = Math.min(sampleCount, last + 1 + marginSamples(sampleRate, tail.marginMs));
+  if (end <= start) return Buffer.alloc(0);
   return Buffer.from(source.subarray(start * 2, end * 2));
 }
 
@@ -41,7 +74,7 @@ export function trimSilence(
 export function applyEdgeFades(
   pcm16: Uint8Array,
   sampleRate: number,
-  fadeMs = 5,
+  fadeMs = loadVoiceEdgeSettings().fadeMs,
 ): Buffer {
   const output = Buffer.from(paired(pcm16));
   const sampleCount = output.length / 2;
@@ -70,7 +103,7 @@ export function makeInterSentenceSilence(sampleRate: number, ms = 280): Buffer {
 /** Condition a complete PCM16 WAV, optionally inserting a fixed leading sentence gap. */
 export function conditionPcm16Wav(
   input: Uint8Array,
-  options: { prependSilenceMs?: number; thresholdDbfs?: number; fadeMs?: number } = {},
+  options: EdgeOptions & { prependSilenceMs?: number } = {},
 ): Buffer {
   const source = Buffer.from(input);
   const probe = probePcm16Wav(source);
@@ -80,6 +113,7 @@ export function conditionPcm16Wav(
     source.subarray(dataOffset),
     sampleRate,
     options.thresholdDbfs,
+    options.tailThresholdDbfs,
   );
   const faded = applyEdgeFades(trimmed, sampleRate, options.fadeMs);
   const silence = makeInterSentenceSilence(sampleRate, options.prependSilenceMs ?? 0);
@@ -103,17 +137,18 @@ export class Pcm16WavStreamEdges {
   private sampleRate = 0;
   private started = false;
   private outputAudio = false;
-  private readonly thresholdDbfs: number;
+  /** Odd trailing byte of a network chunk, completed by the next chunk. */
+  private pendingByte: Buffer | undefined;
+  private readonly head: EdgeSide;
+  private readonly tailSide: EdgeSide;
   private readonly fadeMs: number;
   private readonly prependSilenceMs: number;
 
-  constructor(options: {
-    prependSilenceMs?: number;
-    thresholdDbfs?: number;
-    fadeMs?: number;
-  } = {}) {
-    this.thresholdDbfs = options.thresholdDbfs ?? -50;
-    this.fadeMs = options.fadeMs ?? 5;
+  constructor(options: EdgeOptions & { prependSilenceMs?: number } = {}) {
+    const sides = resolveSides(options);
+    this.head = sides.head;
+    this.tailSide = sides.tail;
+    this.fadeMs = sides.fadeMs;
     this.prependSilenceMs = options.prependSilenceMs ?? 0;
   }
 
@@ -154,8 +189,10 @@ export class Pcm16WavStreamEdges {
       return output.length > 0 ? [output] : [];
     }
     if (this.mode !== 'pcm' || !this.started) return [];
-    const trimmedTail = trimSilence(this.tail, this.sampleRate, this.thresholdDbfs);
+    // Only the end is trimmed: the head of the retained tail is mid-stream audio.
+    const trimmedTail = this.trimTail(this.tail);
     this.tail = Buffer.alloc(0);
+    this.pendingByte = undefined;
     if (trimmedTail.length === 0) return [];
     const fadedTail = this.fadeOut(trimmedTail);
     this.outputAudio = true;
@@ -167,13 +204,17 @@ export class Pcm16WavStreamEdges {
   }
 
   private processPayload(input: Buffer): Buffer[] {
-    let payload = paired(input);
+    // PCM16 samples can straddle two network chunks: carry the odd byte over
+    // instead of dropping it, which would shift every later sample by a byte.
+    const joined = this.pendingByte ? Buffer.concat([this.pendingByte, input]) : input;
+    this.pendingByte = (joined.length & 1) === 1 ? Buffer.from(joined.subarray(joined.length - 1)) : undefined;
+    let payload = paired(joined);
     if (payload.length === 0) return [];
     if (!this.started) {
       this.leading = Buffer.concat([this.leading, payload]);
       const first = this.firstLoudSample(this.leading);
       if (first < 0) return [];
-      const margin = Math.round(this.sampleRate * EDGE_MARGIN_MS / 1_000);
+      const margin = marginSamples(this.sampleRate, this.head.marginMs);
       payload = Buffer.from(this.leading.subarray(Math.max(0, first - margin) * 2));
       this.leading = Buffer.alloc(0);
       this.started = true;
@@ -198,8 +239,15 @@ export class Pcm16WavStreamEdges {
     return [output];
   }
 
+  private trimTail(buffer: Buffer): Buffer {
+    const last = this.lastLoudSample(buffer);
+    if (last < 0) return Buffer.alloc(0);
+    const end = Math.min(buffer.length / 2, last + 1 + marginSamples(this.sampleRate, this.tailSide.marginMs));
+    return Buffer.from(buffer.subarray(0, end * 2));
+  }
+
   private firstLoudSample(buffer: Buffer): number {
-    const threshold = thresholdAmplitude(this.thresholdDbfs);
+    const threshold = thresholdAmplitude(this.head.thresholdDbfs);
     for (let index = 0; index < buffer.length / 2; index++) {
       if (Math.abs(buffer.readInt16LE(index * 2)) >= threshold) return index;
     }
@@ -207,7 +255,7 @@ export class Pcm16WavStreamEdges {
   }
 
   private lastLoudSample(buffer: Buffer): number {
-    const threshold = thresholdAmplitude(this.thresholdDbfs);
+    const threshold = thresholdAmplitude(this.tailSide.thresholdDbfs);
     for (let index = buffer.length / 2 - 1; index >= 0; index--) {
       if (Math.abs(buffer.readInt16LE(index * 2)) >= threshold) return index;
     }

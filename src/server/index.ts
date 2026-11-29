@@ -1,3 +1,5 @@
+import { duckVoicePlayback } from '../sensory/voice-playback-duck.js';
+import { resolveModelRole } from '../config/model-role-resolver.js';
 import { createA2AJsonRpcRoutes } from './routes/a2a-jsonrpc.js';
 /**
  * API Server
@@ -17,8 +19,10 @@ import express, { Application } from 'express';
 import cors from 'cors';
 import { createServer, Server as HttpServer } from 'http';
 import { createServer as createHttpsServer, Server as HttpsServer } from 'https';
+import { startLoopbackListener, closeServerListeners } from './loopback-listener.js';
 import { resolveServerTlsOptions } from './tls-config.js';
 import { createDeviceAuthRoutes } from './routes/device-auth.js';
+import { createDashboardLogin } from './auth/dashboard-login.js';
 
 const _require = createRequire(import.meta.url);
 let SERVER_VERSION = '0.0.0';
@@ -29,7 +33,8 @@ try {
 }
 import type { ServerConfig } from './types.js';
 import { isOriginAllowed, DEFAULT_LOCALHOST_ORIGINS } from './origin-check.js';
-import { diagnoseServerExposure } from './exposure-diagnostic.js';
+import { createAnonymousBrowserGuard } from './middleware/anonymous-browser-guard.js';
+import { assertServerExposureAllowed, ALLOW_UNAUTHENTICATED_NETWORK_ENV } from './exposure-diagnostic.js';
 import {
   createAuthMiddleware,
   requireLocalAnonymousAccess,
@@ -70,8 +75,9 @@ import {
   wireCognitionBridge,
 } from './websocket/index.js';
 import { setupDesktopWebSocket, closeDesktopWebSocket } from './websocket/desktop-handler.js';
+import { wireLocationBridge } from './websocket/location-bridge.js';
 import { getPeerMethodHandler } from './websocket/peer-rpc.js';
-import { fleetHttpDescribeEnvelope } from '../fleet/fleet-http-surface.js';
+import { fleetHttpDescribeForScopes } from '../fleet/fleet-http-surface.js';
 import { startFleetHeartbeat, stopFleetHeartbeat } from '../fleet/heartbeat-broadcaster.js';
 import { startAutonomousTick, stopAutonomousTick } from '../fleet/autonomous-tick-broadcaster.js';
 import { startApiHeartbeatMonitor, stopApiHeartbeatMonitor } from './heartbeat-monitor.js';
@@ -86,11 +92,14 @@ import {
   unwirePeerMissionExchangeBridge,
 } from '../fleet/peer-mission-exchange-bridge.js';
 import { unwireMobileConfirmationBridge } from './websocket/confirmation-bridge.js';
+import { createAlexaQuestionsRouter } from './routes/alexa-questions.js';
+import { closeSharedQuestionHub } from './questions/runtime.js';
 import { logger } from '../utils/logger.js';
 import { initMetrics, getMetrics as _getMetrics } from '../metrics/index.js';
 import { CSRFProtection } from '../security/csrf-protection.js';
 import { initializeDatabase } from '../database/database-manager.js';
 import type { InboundMessage } from '../channels/index.js';
+import { beginChannelBoot } from '../channels/channel-boot-state.js';
 import { SERVER_CONFIG, TIMEOUT_CONFIG, LIMIT_CONFIG } from '../config/constants.js';
 import { listServerModels } from './agent-adapter.js';
 import {
@@ -235,6 +244,7 @@ function createApp(
   // thus a fresh rate-limit bucket per request (req.ip is the rate-limit key).
   app.set('trust proxy', resolveTrustProxySetting(process.env.CODEBUDDY_TRUSTED_PROXIES));
   app.set('authEnabled', config.authEnabled);
+  app.set('jwtSecret', config.jwtSecret);
 
   // Request ID middleware
   app.use(requestIdMiddleware);
@@ -245,6 +255,12 @@ function createApp(
   // Logging middleware
   if (config.logging) {
     app.use(createLoggingMiddleware(config));
+  }
+
+  // No authentication: every loopback request is an anonymous admin, so a web
+  // page in the operator's browser must not reach it (audit 2026-10-21, n° 6).
+  if (!config.authEnabled) {
+    app.use(createAnonymousBrowserGuard({ bindHost: config.host, corsOrigins: config.corsOrigins }));
   }
 
   // CORS
@@ -278,6 +294,10 @@ function createApp(
   // Separate opt-in peer bearer auth, bounded parser and rate limit; existing REST/JWT routes unchanged.
   if (process.env.CODEBUDDY_A2A_PEERS) {
     app.use(createA2AJsonRpcRoutes({ publicUrl: process.env.CODEBUDDY_A2A_PUBLIC_URL ?? `http://127.0.0.1:${config.port}/a2a/v1` }));
+  }
+
+  if (process.env.CODEBUDDY_ALEXA_QUESTIONS === 'true') {
+    app.use('/api/alexa/questions', createAlexaQuestionsRouter());
   }
 
   // Body parsing
@@ -317,8 +337,13 @@ function createApp(
   // Android pairs with a local code and proves key possession before JWT auth.
   app.use('/api/auth/device', createDeviceAuthRoutes(config.jwtSecret));
 
+  // The optional login is only available on an explicitly loopback-bound server.
+  const dashboardLogin = config.authEnabled && config.host === '127.0.0.1' && process.env.CODEBUDDY_DASHBOARD_LOGIN === 'true'
+    ? createDashboardLogin(app, resolveListenPort) : undefined;
+  app.set('dashboardLogin', dashboardLogin);
+
   // Authentication (applied after public health/metrics/mobile endpoints)
-  app.use(createAuthMiddleware(config));
+  app.use(createAuthMiddleware(config, dashboardLogin?.authenticate));
 
   // A2A routes (auth-based, exempt from CSRF) — must be mounted BEFORE CSRF middleware
   app.use('/api/a2a', createA2AProtocolRoutes());
@@ -337,7 +362,7 @@ function createApp(
     });
   });
 
-  app.get('/api/fleet/describe', async (_req, res) => {
+  app.get('/api/fleet/describe', async (req, res) => {
     const describe = getPeerMethodHandler('peer.describe');
     if (!describe) {
       res.status(503).json({ error: 'Fleet peer description is unavailable' });
@@ -346,14 +371,15 @@ function createApp(
     try {
       const description = await describe({}, {
         connectionId: 'http-fleet-cli',
-        scopes: ['peer:invoke'],
+        scopes: req.auth?.scopes ?? [],
         traceId: `http-fleet-${Date.now().toString(36)}`,
         depth: 0,
       });
-      res.json(fleetHttpDescribeEnvelope(
+      res.json(fleetHttpDescribeForScopes(
         description && typeof description === 'object'
           ? description as Record<string, unknown>
           : { description },
+        req.auth?.scopes,
       ));
     } catch (error) {
       res.status(503).json({
@@ -389,7 +415,8 @@ function createApp(
   app.use('/api/cognition', createCognitionRoutes(cognitiveHub));
   app.use('/api/workflows', createWorkflowApiRouter());
   app.use('/api/acp', createACPRoutes());
-  app.use('/api/cloud/tasks', createCloudTaskRoutes());
+  // Cloud tasks run a tool-using agent: same scope as POST /api/tools/:name/execute.
+  app.use('/api/cloud/tasks', requireScope('tools:execute'), createCloudTaskRoutes());
   app.use('/api/webhooks', createWebhookRoutes());
   app.use('/api', runsRoutes);
 
@@ -483,12 +510,38 @@ function createApp(
 
   app.post('/api/cron/jobs/:id/trigger', requireScope('admin'), async (req, res) => {
     try {
-      const { getCronScheduler } = await import('../scheduler/cron-scheduler.js');
+      const { getCronScheduler, isReliableCronEnv } = await import('../scheduler/cron-scheduler.js');
       const scheduler = getCronScheduler();
       await scheduler.loadFromDisk();
-      const run = await scheduler.runJobNow(String(req.params.id || ''));
+      const reliableCron = isReliableCronEnv();
+      if (reliableCron) {
+        // CODEBUDDY_CRON_RELIABLE: run through a real executor, never a fake success.
+        // Register before attach: a script trigger can chain to a message job,
+        // and a later timer in this process uses the same bridge.
+        await import('../daemon/register-cron-agent.js');
+        const { attachReliableCronExecutor } = await import('../daemon/reliable-cron.js');
+        await attachReliableCronExecutor(scheduler, { bridge: { notepadDir: scheduler.notepadDir } });
+      }
+      let jobId = String(req.params.id || '');
+      if (reliableCron && jobId && !scheduler.getJob(jobId)) {
+        // Same id resolution as `buddy cron run` and the cronjob tool: exact id,
+        // else a unique prefix; an ambiguous prefix is an explicit conflict.
+        const matches = scheduler.listJobs().filter((j) => j.id.startsWith(jobId));
+        if (matches.length > 1) {
+          res.status(409).json({ error: `Job id prefix "${jobId}" is ambiguous (${matches.length} matches)` });
+          return;
+        }
+        if (matches.length === 1) jobId = matches[0]!.id;
+      }
+      const triggered = scheduler.getJob(jobId);
+      // A daemon that already attached CronAgentBridge (default mode, with an
+      // API key or the learning loop) did not pass through the reliable branch.
+      if (!reliableCron && scheduler.hasTaskExecutor() && triggered) {
+        await import('../daemon/register-cron-agent.js');
+      }
+      const run = await scheduler.runJobNow(jobId);
       if (run) {
-        res.json({ success: true, run });
+        res.json({ success: reliableCron ? run.status !== 'error' : true, run });
       } else {
         res.status(404).json({ error: 'Job not found' });
       }
@@ -1121,6 +1174,7 @@ function createApp(
 
   // Dashboard SPA
   app.use('/__codebuddy__/dashboard', createDashboardRouter());
+  if (app.get('dashboardLogin')) app.use('/dashboard', createDashboardRouter());
 
   // 404 handler
   app.use(notFoundHandler);
@@ -1151,6 +1205,12 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
     ...mergedConfig,
     jwtSecret: userConfig.jwtSecret ?? getJwtSecret(mergedConfig.authEnabled),
   };
+  // Before any side effect or socket: an unauthenticated non-loopback bind is
+  // refused unless the operator opted in explicitly.
+  const exposure = assertServerExposureAllowed(config);
+  if (process.env.CODEBUDDY_VOICE_REACHY === 'true' && config.host !== '127.0.0.1') {
+    throw new Error('CODEBUDDY_VOICE_REACHY exige un serveur sur 127.0.0.1');
+  }
 
   try {
     await initializeDatabase();
@@ -1208,6 +1268,8 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
   (server as unknown as { _cognitionPort?: InProcessCognitivePort })._cognitionPort = cognitionPort;
 
   const startChannelBridge = async (baseUrl: string): Promise<void> => {
+    // Durable deliveries wait for this boot before judging a channel missing.
+    const channelBootDone = beginChannelBoot();
     try {
       const { getChannelManager } = await import('../channels/index.js');
       const { loadChannelConfig, instantiateChannel } =
@@ -1216,6 +1278,7 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
 
       const manager = getChannelManager();
       const cfg = loadChannelConfig();
+      let startedChannels = 0;
       if (!cfg || cfg.channels.length === 0) {
         logger.info(
           '[channel-a2a-bridge] no .codebuddy/channels.json found, skipping channel boot'
@@ -1228,6 +1291,7 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
             if (channel) {
               manager.registerChannel(channel);
               await channel.connect();
+              startedChannels++;
               logger.info(`[channel-a2a-bridge] ${chCfg.type} channel started`);
             }
           } catch (err) {
@@ -1237,12 +1301,22 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
           }
         }
       }
+      channelBootDone();
+
+      // Without a running channel there is nothing to bridge: do not attach a
+      // reply handler nor announce a hub model unrelated to the user's provider.
+      if (startedChannels === 0) {
+        if (cfg && cfg.channels.length > 0) {
+          logger.info('[channel-a2a-bridge] no channel started, bridge not started');
+        }
+        return;
+      }
 
       const bridge = startChannelA2ABridge({
         hubBaseUrl: baseUrl,
         channelManager: manager,
         defaultSkill: process.env.A2A_BRIDGE_DEFAULT_SKILL || 'ollama-qwen3-4b',
-        defaultModel: process.env.A2A_BRIDGE_DEFAULT_MODEL || 'qwen3:4b',
+        defaultModel: resolveModelRole('a2a', { provider: 'ollama', explicit: process.env.A2A_BRIDGE_DEFAULT_MODEL }).model,
         defaultAgent: process.env.A2A_BRIDGE_DEFAULT_AGENT,
       });
       // Stash on the http server for graceful shutdown.
@@ -1252,6 +1326,8 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
       logger.warn('[channel-a2a-bridge] init failed', {
         error: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      channelBootDone();
     }
   };
 
@@ -1263,6 +1339,11 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
       unwireCognition;
     logger.info('WebSocket server enabled at /ws');
     logger.info('Cognitive bus enabled at /ws (bounded, scoped, resumable)');
+    if (process.env.CODEBUDDY_LOCATION_SHARING === 'true') {
+      (server as unknown as { _unwireLocation?: () => void })._unwireLocation =
+        wireLocationBridge();
+      logger.info('Phone location sharing enabled at /ws (bmp.location.*, memory only)');
+    }
     // Dedicated desktop (Cowork) endpoint for the conversational core only
     // (chat / sessions / live stream events). Speaks the Cowork ClientEvent
     // /ServerEvent protocol, auth at handshake (JWT), origin-hardened. Mounted
@@ -1358,15 +1439,31 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
     server.listen(config.port, config.host, async () => {
       const bound = server.address();
       if (bound && typeof bound === 'object') advertisedPort.current = bound.port;
+      if (process.env.CODEBUDDY_SERVER_LOOPBACK_ALSO === 'true') {
+        await startLoopbackListener(server, app, config.host, tlsOptions);
+      }
       const baseUrl = getServerBaseUrl(server, config);
 
       logger.info(`API Server started on ${baseUrl}`);
       logger.info(`Health: ${baseUrl}/api/health`);
       logger.info(`Metrics: ${baseUrl}/api/metrics`);
       logger.info(`Dashboard: ${baseUrl}/__codebuddy__/dashboard/`);
+      const dashboardTicket = app.get('dashboardLogin')?.link();
+      if (dashboardTicket) process.stdout.write(`Dashboard login: ${baseUrl}/__codebuddy__/dashboard-login#token=${dashboardTicket}\n`);
       logger.info(`Metrics Dashboard: ${baseUrl}/api/metrics/dashboard`);
       logger.info(`Docs: ${baseUrl}/api/docs`);
       logger.info(`WebSocket: ${config.websocketEnabled ? 'Enabled (/ws)' : 'Disabled'}`);
+      // Non-blocking: warn once when the Ollama model the server will use is not installed.
+      void (async () => {
+        try {
+          const { serverOllamaStartupWarning } = await import('./ollama-model-startup-warning.js');
+          const warning = await serverOllamaStartupWarning();
+          if (warning) logger.warn(warning);
+        } catch {
+          // A diagnostic must never break startup.
+        }
+      })();
+      let alexaVoiceWired = false;
       // Fleet rooms (opt-in): persistent signed messages between members. Wired
       // after listen so auth audiences use the port actually bound.
       if (config.websocketEnabled && process.env.CODEBUDDY_FLEET_ROOMS === 'true') {
@@ -1393,6 +1490,14 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
           const sensoryBridgeHandle = startSensoryBridge();
           sensoryTeardown.push(() => sensoryBridgeHandle.close());
           await sensoryBridgeHandle.ready;
+          if (process.env.CODEBUDDY_VOICE_CONVERSATION === 'true') {
+            if (!process.env.CODEBUDDY_SENSORY_TOKEN) throw new Error('Conversation requires CODEBUDDY_SENSORY_TOKEN');
+            const { startResidentConversation } = await import('../sensory/resident-conversation.js');
+            const conversation = await startResidentConversation();
+            sensoryTeardown.push(conversation.stop);
+            await conversation.ready;
+            alexaVoiceWired = true;
+          } else {
           const unwireReactions = wireSensoryReactions();
           const { wireSensoryWorkspace } = await import('../cognition/sensory-workspace.js');
           const embodiedCognition = wireSensoryWorkspace({
@@ -1842,13 +1947,17 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
                 // MCP set. It is never published, remembered, or treated as a
                 // committed request; only transcript_final can enter cognition.
                 onSpeechPartial: ({ text }) => replyFn.prewarm(text),
+                onBargeInCandidate: () => duckVoicePlayback(true),
+                onBargeInCancel: () => duckVoicePlayback(false),
                 onBargeInStart: (_payload, interruptedTurnId) => {
+                  duckVoicePlayback(false);
                   reply.interrupt(interruptedTurnId);
                   if (interruptedTurnId) {
                     embodiedCognition.mesh.cancelCorrelation(interruptedTurnId);
                   }
                 },
                 onBargeIn: (_text, interruptedTurnId) => {
+                  duckVoicePlayback(false);
                   reply.interrupt(interruptedTurnId);
                   if (interruptedTurnId) {
                     embodiedCognition.mesh.cancelCorrelation(interruptedTurnId);
@@ -1876,6 +1985,7 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
                 wireOpts.shouldRespond = (t) => responseDecider.decide(t);
               }
               sensoryTeardown.push(wireSpeechReaction(wireOpts));
+              alexaVoiceWired = readiness.speakReady;
               sensoryTeardown.push(() => replyFn.dispose());
               sensoryTeardown.push(() => conversationBridge.flush());
               const gateLabel = responsePolicy.policy === 'always'
@@ -2030,8 +2140,20 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
                   '../conversation/cross-channel-bridge.js'
                 );
                 await runEpisodeConsolidation({
-                  readConversation: async (limit) =>
-                    getCrossChannelConversationBridge().history(limit),
+                  readConversation: async (limit) => {
+                    const bridge = getCrossChannelConversationBridge();
+                    if (process.env.CODEBUDDY_DREAM_CURATION === 'true') {
+                      return bridge
+                        .snapshot()
+                        .slice(-Math.max(0, limit))
+                        .map(({ role, content, timestamp }) => ({
+                          role,
+                          content,
+                          timestamp,
+                        }));
+                    }
+                    return bridge.history(limit);
+                  },
                 });
               },
             });
@@ -2169,8 +2291,24 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
             );
           }
           logger.info(`Sensory bridge: Enabled (buddy-sense → event bus; heartbeat treatments every ${everyBeats} beats)`);
+          }
         } catch (err) {
           logger.warn(`Sensory bridge failed to start: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      // Alexa receiver stays append-only. This opt-in consumer also works without the microphone.
+      if (process.env.CODEBUDDY_ALEXA_INBOX === 'true') {
+        try {
+          const { createAlexaConversation } = await import('../sensory/alexa-conversation.js');
+          const { startAlexaInbox } = await import('../sensory/alexa-inbox.js');
+          const conversation = await createAlexaConversation(() => alexaVoiceWired);
+          try {
+            const stop = await startAlexaInbox(conversation.respond);
+            sensoryTeardown.push(async () => { await stop(); conversation.dispose(); });
+          } catch (error) { conversation.dispose(); throw error; }
+          logger.info('[alexa-inbox] enabled');
+        } catch {
+          logger.warn('[alexa-inbox] not armed; configuration unavailable');
         }
       }
       // Persistent named cooking timers are user-requested alerts, not
@@ -2235,9 +2373,10 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
         }
       }
       logger.info(`Auth: ${config.authEnabled ? 'Enabled' : 'Disabled'}`);
-      const exposure = diagnoseServerExposure(config);
       if (exposure.unsafe) {
-        logger.warn(exposure.message);
+        logger.warn(
+          `${exposure.message} Started only because ${ALLOW_UNAUTHENTICATED_NETWORK_ENV}=true.`,
+        );
       } else if (exposure.networkExposed) {
         logger.warn(
           `Server is bound to ${config.host} (non-loopback) and is reachable from the network. ` +
@@ -2252,7 +2391,11 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
         `Security Headers: ${config.securityHeaders?.enabled !== false ? 'Enabled (CSP, X-Frame-Options, HSTS, etc.)' : 'Disabled'}`
       );
 
-      if (config.websocketEnabled) {
+      const inboundAutonomy = process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true';
+      // Intake owns both channel startup and inbound replies when enabled.
+      // Running the A2A bridge as well would create a second adapter/poller
+      // and attach another reply handler to the same ChannelManager.
+      if (config.websocketEnabled && !config.channelIntakeEnabled && !inboundAutonomy) {
         // Channel -> A2A bridge needs the actual bound port when callers use
         // port 0 for ephemeral smoke/integration servers.
         startChannelBridge(baseUrl).catch(() => {
@@ -2263,7 +2406,8 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
       // Inbound channel intake (GAP-7): start enabled channels + wire the AI
       // receiver loop so two-way messaging works without `buddy channels start`.
       // Opt-in via CODEBUDDY_SERVER_CHANNEL_INTAKE to avoid surprise connections.
-      if (config.channelIntakeEnabled) {
+      if (config.channelIntakeEnabled || inboundAutonomy) {
+        const intakeBootDone = beginChannelBoot();
         try {
           const { startConfiguredChannels } =
             await import('../commands/handlers/channel-handlers.js');
@@ -2280,6 +2424,8 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
           }
         } catch (err) {
           logger.error('Channel intake failed to start', err as Error);
+        } finally {
+          intakeBootDone();
         }
       }
 
@@ -2294,6 +2440,16 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
         logger.info('Peer Routing: not initialized');
       }
 
+      if (process.env.CODEBUDDY_VOICE_REACHY === 'true') {
+        try {
+          const { startReachyProcess } = await import('../sensory/reachy-process.js');
+          sensoryTeardown.push(await startReachyProcess(baseUrl));
+        } catch (error) {
+          await stopServer(server);
+          reject(error);
+          return;
+        }
+      }
       resolve({ app, server, config, cognitionPort });
     });
 
@@ -2305,6 +2461,10 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
  * Stop the server gracefully
  */
 export async function stopServer(server: HttpServer): Promise<void> {
+  if (process.env.CODEBUDDY_ALEXA_QUESTIONS === 'true') {
+    unwireMobileConfirmationBridge();
+    await closeSharedQuestionHub();
+  }
   // Tear down the sensory layer (WS bridge, bus listeners, heartbeat scheduler) so
   // an in-process restart doesn't leak listeners or EADDRINUSE the bridge port.
   for (const teardown of sensoryTeardown.splice(0)) {
@@ -2320,6 +2480,12 @@ export async function stopServer(server: HttpServer): Promise<void> {
     ._cognitionPort;
   cognitionPort?.close();
   cognitiveHub?.close();
+  if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true') {
+    const { stopInboundChannelTurns } = await import('../commands/handlers/channel-handlers.js');
+    const { getChannelManager } = await import('../channels/index.js');
+    await stopInboundChannelTurns();
+    await getChannelManager().shutdown();
+  }
   return new Promise((resolve, reject) => {
     // Phase (d).9 — cancel the heartbeat timer so it doesn't keep
     // emitting against a half-shut server. Idempotent.
@@ -2344,6 +2510,7 @@ export async function stopServer(server: HttpServer): Promise<void> {
     const unwireCognition = (server as unknown as { _unwireCognition?: () => void })
       ._unwireCognition;
     unwireCognition?.();
+    (server as unknown as { _unwireLocation?: () => void })._unwireLocation?.();
     (server as unknown as { _fleetRooms?: { stop: () => void } })._fleetRooms?.stop();
 
     // Detach the channel-A2A bridge handler + shut down the
@@ -2357,7 +2524,7 @@ export async function stopServer(server: HttpServer): Promise<void> {
         /* ignore */
       }
     }
-    void (async () => {
+    if (process.env.CODEBUDDY_INBOUND_AUTONOMY !== 'true') void (async () => {
       try {
         const { getChannelManager } = await import('../channels/index.js');
         await getChannelManager().shutdown();
@@ -2372,7 +2539,7 @@ export async function stopServer(server: HttpServer): Promise<void> {
     closeDesktopWebSocket();
 
     // Close HTTP server
-    server.close((err) => {
+    closeServerListeners(server, (err) => {
       if (err) {
         reject(err);
       } else {

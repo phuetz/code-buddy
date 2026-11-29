@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -60,7 +61,7 @@ function isGitRepositoryRoot(candidate: string): boolean {
   try {
     const topLevel = execFileSync(
       'git',
-      ['-C', candidate, 'rev-parse', '--show-toplevel'],
+      withGitSafety(['-C', candidate, 'rev-parse', '--show-toplevel']),
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     ).trim();
     return canonicalPath(topLevel) === candidate;

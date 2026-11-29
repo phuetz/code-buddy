@@ -6,6 +6,8 @@
  */
 
 import { spawn, spawnSync, ChildProcess } from 'child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { logger } from '../utils/logger.js';
 
 export interface BackgroundTask {
@@ -18,25 +20,46 @@ export interface BackgroundTask {
 }
 
 const MAX_OUTPUT_BYTES = 1024 * 1024; // 1MB
-let hasBashCache: boolean | null = null;
 
-function hasUsableBash(): boolean {
-  if (hasBashCache !== null) {
-    return hasBashCache;
-  }
-
+const POWERSHELL_STOP_TREE_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$rootPid = [int]$env:CODEBUDDY_TREE_PID
+$processes = @(Get-Process)
+$childrenByParent = @{}
+foreach ($process in $processes) {
   try {
-    const result = spawnSync('bash', ['--version'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    hasBashCache = result.status === 0;
+    $parent = $process.Parent
   } catch {
-    hasBashCache = false;
+    [Console]::Error.WriteLine(('Could not inspect parent for PID ' + $process.Id + ': ' + $_.Exception.Message))
+    exit 2
   }
-
-  return hasBashCache;
+  if ($null -eq $parent) { continue }
+  $parentPid = [int]$parent.Id
+  if (-not $childrenByParent.ContainsKey($parentPid)) {
+    $childrenByParent[$parentPid] = @()
+  }
+  $childrenByParent[$parentPid] += [int]$process.Id
 }
+$script:orderedPids = @()
+function Add-ProcessTree([int]$processId) {
+  if ($childrenByParent.ContainsKey($processId)) {
+    foreach ($childPid in $childrenByParent[$processId]) {
+      Add-ProcessTree $childPid
+    }
+  }
+  $script:orderedPids += $processId
+}
+Add-ProcessTree $rootPid
+foreach ($processId in $script:orderedPids) {
+  Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+}
+Start-Sleep -Milliseconds 50
+$alive = @($script:orderedPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+if ($alive.Count -gt 0) {
+  [Console]::Error.WriteLine(('Processes still alive: ' + ($alive -join ', ')))
+  exit 1
+}
+`;
 
 /**
  * BackgroundTaskManager spawns and tracks background shell commands.
@@ -65,9 +88,8 @@ export class BackgroundTaskManager {
     this.tasks.set(id, task);
 
     const isWindows = process.platform === 'win32';
-    const useBash = !isWindows || hasUsableBash();
-    const shell = useBash ? 'bash' : (process.env.COMSPEC || 'cmd.exe');
-    const shellArgs = useBash ? ['-c', command] : ['/d', '/s', '/c', command];
+    const shell = isWindows ? (process.env.COMSPEC || 'cmd.exe') : 'bash';
+    const shellArgs = isWindows ? ['/d', '/s', '/c', command] : ['-c', command];
 
     const child = spawn(shell, shellArgs, {
       detached: !isWindows,
@@ -160,21 +182,83 @@ export class BackgroundTaskManager {
       return false;
     }
 
-    try {
-      if (child.pid && process.platform !== 'win32') {
-        process.kill(-child.pid, 'SIGTERM');
-      } else {
-        child.kill('SIGTERM');
+    const task = this.tasks.get(taskId);
+    const reportFailure = (detail: string): false => {
+      const message = `Failed to terminate task ${taskId}: ${detail}`;
+      if (task) {
+        task.output += `\nError: ${message}`;
       }
-    } catch {
+      logger.warn(`[BackgroundTaskManager] ${message}`);
+      return false;
+    };
+
+    try {
+      if (!child.pid) {
+        return reportFailure('process ID is unavailable');
+      }
+
+      if (process.platform === 'win32') {
+        const windowsDirectory = process.env.SystemRoot || process.env.WINDIR;
+        if (!windowsDirectory) {
+          return reportFailure('SystemRoot and WINDIR are unavailable');
+        }
+        const taskkill = path.join(windowsDirectory, 'System32', 'taskkill.exe');
+        const result = spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
+          encoding: 'utf8',
+          timeout: 10_000,
+          windowsHide: true,
+        });
+        if (result.error || result.status !== 0) {
+          const taskkillDetail = result.error?.message
+            || result.stderr.trim()
+            || result.stdout.trim()
+            || `taskkill exited with code ${String(result.status)}`;
+          const programFiles = process.env.ProgramW6432 || process.env.ProgramFiles;
+          const powershell = programFiles
+            ? path.join(programFiles, 'PowerShell', '7', 'pwsh.exe')
+            : undefined;
+          if (!powershell || !existsSync(powershell)) {
+            return reportFailure(`${taskkillDetail}; PowerShell 7 fallback is unavailable`);
+          }
+          const fallback = spawnSync(
+            powershell,
+            ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', POWERSHELL_STOP_TREE_SCRIPT],
+            {
+              encoding: 'utf8',
+              env: { ...process.env, CODEBUDDY_TREE_PID: String(child.pid) },
+              timeout: 10_000,
+              windowsHide: true,
+            },
+          );
+          if (fallback.error || fallback.status !== 0) {
+            const fallbackDetail = fallback.error?.message
+              || fallback.stderr.trim()
+              || fallback.stdout.trim()
+              || `PowerShell exited with code ${String(fallback.status)}`;
+            return reportFailure(`${taskkillDetail}; PowerShell fallback failed: ${fallbackDetail}`);
+          }
+          const fallbackMessage = `taskkill failed (${taskkillDetail}); PowerShell fallback terminated task ${taskId}`;
+          if (task) {
+            task.output += `\nWarning: ${fallbackMessage}`;
+          }
+          logger.warn(`[BackgroundTaskManager] ${fallbackMessage}`);
+        }
+      } else {
+        process.kill(-child.pid, 'SIGTERM');
+      }
+    } catch (error) {
+      if (process.platform === 'win32') {
+        return reportFailure(error instanceof Error ? error.message : String(error));
+      }
       try {
-        child.kill('SIGTERM');
-      } catch {
-        // Process may have already exited or be unkillable on this platform.
+        if (!child.kill('SIGTERM')) {
+          return reportFailure(error instanceof Error ? error.message : String(error));
+        }
+      } catch (fallbackError) {
+        return reportFailure(fallbackError instanceof Error ? fallbackError.message : String(fallbackError));
       }
     }
 
-    const task = this.tasks.get(taskId);
     if (task) {
       task.status = 'failed';
       task.exitCode = 137;
@@ -187,8 +271,15 @@ export class BackgroundTaskManager {
    * Kill all running tasks (for process exit cleanup).
    */
   cleanup(): void {
+    const failedTaskIds: string[] = [];
     for (const [id] of this.processes) {
-      this.killTask(id);
+      if (!this.killTask(id)) {
+        failedTaskIds.push(id);
+      }
+    }
+    if (failedTaskIds.length > 0) {
+      logger.warn(`[BackgroundTaskManager] Failed to clean up tasks: ${failedTaskIds.join(', ')}`);
+      return;
     }
     logger.debug('[BackgroundTaskManager] All tasks cleaned up');
   }

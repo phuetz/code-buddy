@@ -4,9 +4,9 @@
 > live tonight** on a real daemon (no vaporware). Review before posting; nothing
 > here has been published.
 
-The hook that landed tonight: **Patrice talked to his AI assistant from his phone,
+The hook that landed tonight: **a user talked to their AI assistant from a phone,
 it answered by voice, drew a live GDP chart and sent it back — all running free on
-his own machine.** That's the story. Everything below is true and reproducible.
+their own machine.** That's the story. Everything below is true and reproducible.
 
 ---
 

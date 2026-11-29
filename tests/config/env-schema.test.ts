@@ -102,6 +102,19 @@ describe('ENV_SCHEMA', () => {
 
     // Display
     expect(names).toContain('NO_COLOR');
+
+    // Documented feature switches surfaced in `buddy config get`
+    expect(names).toContain('CODEBUDDY_FLEET_MAX_CONCURRENCY');
+    expect(names).toContain('CODEBUDDY_TTS_SHORT_MAX_CHARS');
+    expect(names).toContain('CODEBUDDY_LLM_EXTRA_HEADERS');
+    expect(names).toContain('CODEBUDDY_PROMPT_COMPACT');
+    expect(names).toContain('CODEBUDDY_SYSTEM_VITALS_EVERY');
+    expect(names).toContain('CODEBUDDY_SPEECH_STT_BIN');
+    expect(names).toContain('CODEBUDDY_LISA_SELFIE_COOLDOWN_MS');
+    expect(names).toContain('CODEBUDDY_SENSORY_REGREET_MIN_MS');
+    expect(getEnvDef('CODEBUDDY_LLM_EXTRA_HEADERS')?.sensitive).toBe(true);
+    // Match the runtime cooldown, so config discovery does not lengthen it.
+    expect(getEnvDef('CODEBUDDY_LISA_SELFIE_COOLDOWN_MS')?.default).toBe('45000');
   });
 
   it('should have no duplicate names', () => {

@@ -39,7 +39,7 @@ describe('WorkspaceIsolation with a symlinked HOME', () => {
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
     vi.resetModules();
-    fs.rmSync(linkHome, { force: true });
+    fs.unlinkSync(linkHome);
     fs.rmSync(realHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 

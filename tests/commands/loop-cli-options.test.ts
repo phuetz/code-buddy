@@ -3,6 +3,7 @@ import {
   applyLocalLoopContextCap,
   createLoopCommand,
   loopRunSucceeded,
+  resolveMementoCliSettings,
   validateLoopCommandNumericOptions,
 } from '../../src/commands/loop-cli.js';
 
@@ -65,5 +66,47 @@ describe('applyLocalLoopContextCap', () => {
     process.env.CODEBUDDY_MAX_CONTEXT = '8192';
     applyLocalLoopContextCap({ apiKey: 'ollama', baseURL: 'http://127.0.0.1:11434/v1', providerLabel: 'ollama' });
     expect(process.env.CODEBUDDY_MAX_CONTEXT).toBe('8192');
+  });
+});
+
+describe('buddy loop --memento', () => {
+  it('reste désactivé sans --memento (boucle ordinaire inchangée)', () => {
+    expect(resolveMementoCliSettings({})).toBeNull();
+    expect(resolveMementoCliSettings({ mementoTurns: 5 })).toBeNull();
+  });
+
+  it('applique les défauts et les réglages', () => {
+    expect(resolveMementoCliSettings({ memento: true })).toEqual({
+      turnsPerGeneration: 3,
+      maxGenerations: 4,
+      maxNotebookChars: 4000,
+    });
+    expect(
+      resolveMementoCliSettings({
+        memento: true,
+        mementoTurns: 2,
+        mementoGenerations: 6,
+        mementoMinutes: 90,
+        mementoNotebookMax: 2000,
+        mementoTask: ' bug-y ',
+      }),
+    ).toEqual({ turnsPerGeneration: 2, maxGenerations: 6, generationMinutes: 90, maxNotebookChars: 2000, taskId: 'bug-y' });
+  });
+
+  it('refuse un carnet trop petit pour porter les faits de la boucle', () => {
+    expect(() => resolveMementoCliSettings({ memento: true, mementoNotebookMax: 100 })).toThrow(/at least 500/);
+  });
+
+  it('déclare les options et valide leurs nombres', () => {
+    const noms = createLoopCommand().options.map((o) => o.long);
+    for (const nom of ['--memento', '--memento-turns', '--memento-generations', '--memento-minutes', '--memento-notebook-max', '--memento-task']) {
+      expect(noms).toContain(nom);
+    }
+    expect(() =>
+      validateLoopCommandNumericOptions(['node', 'buddy', 'loop', 'x', '--memento-turns', 'abc']),
+    ).toThrow(/received "abc"/);
+    expect(() =>
+      validateLoopCommandNumericOptions(['node', 'buddy', 'loop', 'x', '--memento-generations=0']),
+    ).toThrow(/received "0"/);
   });
 });

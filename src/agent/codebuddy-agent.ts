@@ -1,3 +1,6 @@
+import { CLIENT_RUNTIME as clientRuntime } from '../config/client-runtime.js';
+import { rememberRuntimeSecret } from '../security/runtime-secrets.js';
+import { registerCronAgentFactory } from '../daemon/cron-agent-factory.js';
 import { CodeBuddyClient, CodeBuddyToolCall } from "../codebuddy/client.js";
 import type { CodeBuddyMessage, CodeBuddyTool } from "../codebuddy/client.js";
 import { ToolSelectionResult } from "../codebuddy/tools.js";
@@ -8,6 +11,7 @@ import { getSettingsManager } from "../utils/settings-manager.js";
 import { getChatOnlySystemPrompt } from "../prompts/index.js";
 import { getAutonomyManager } from "../utils/autonomy-manager.js";
 import { logger } from "../utils/logger.js";
+import { ConfirmationService } from "../utils/confirmation-service.js";
 import { getRepoProfiler } from "./repo-profiler.js";
 import { getToolSelectionStrategy, ToolSelectionStrategy } from "./execution/tool-selection-strategy.js";
 import { PromptBuilder } from "../services/prompt-builder.js";
@@ -18,9 +22,7 @@ import { BaseAgent } from "./base-agent.js";
 import { createAgentInfrastructureSync, AgentInfrastructure } from "./infrastructure/index.js";
 import type { CheckpointManager } from "../checkpoints/checkpoint-manager.js";
 import type { Session, SessionStore } from "../persistence/session-store.js";
-import type { CostTracker, ExtendedCostInfo } from "../utils/cost-tracker.js";
-import { isChatGptSubscriptionModel, isLocalNoCostModel } from "../utils/cost-tracker.js";
-import { hasModelPricing } from "../config/model-pricing.js";
+import type { CostTracker, ExtendedCostInfo, CostBillingContext, ProviderReportedUsage } from "../utils/cost-tracker.js";
 import { getLaneQueue } from "../concurrency/lane-queue.js";
 import type { RouteAgentConfig } from "../channels/peer-routing.js";
 import { findSkill, findStarterPack, resetSkillRegistry } from "../skills/index.js";
@@ -33,6 +35,7 @@ import { initializeMemory, getMemoryManager } from "../memory/persistent-memory.
 import { restoreSessionHistory } from '../persistence/session-history.js';
 import { getUserHooksManager } from "../hooks/user-hooks.js";
 import { isFeatureEnabled } from "../config/feature-flags.js";
+import { clearSessionLlmRouteIfMatches, setSessionLlmRoute } from "../providers/session-llm-route.js";
 import { getActiveRunStore } from "../observability/run-store.js";
 import { recordSkillActivity } from "../skills/skill-usage-store.js";
 import { resetIdentityManager } from "../identity/identity-manager.js";
@@ -64,7 +67,7 @@ import { resetEnhancedMemory } from "../memory/enhanced-memory.js";
 import { resetPluginMarketplace } from "../plugins/marketplace.js";
 import { classifyLisaIntrospection } from '../identity/lisa-introspection.js';
 import { primeLocalRuntimeModelConfig } from '../config/local-runtime-context.js';
-import { getModelToolConfig } from '../config/model-tools.js';
+import { getAnthropicCapabilities, getModelToolConfig } from '../config/model-tools.js';
 import { inferCostProvider } from '../analytics/cost-report.js';
 import path from 'node:path';
 
@@ -94,6 +97,7 @@ export interface AgentModelClient {
   setDefaultThinkingLevel?(level: unknown): void;
   probeToolSupport?(): Promise<boolean>;
   isEffectiveTargetLocal?(): boolean;
+  isSubscriptionAuth?(): boolean;
 }
 
 /**
@@ -108,6 +112,8 @@ export interface McpAgentToolContext {
 export interface CodeBuddyAgentLaunchOptions {
   mcpToolContext?: McpAgentToolContext;
   modelClient?: AgentModelClient;
+  /** True when the caller explicitly requested the model (e.g. CLI `-m` / `--model`). */
+  explicitModel?: boolean;
 }
 
 /**
@@ -160,7 +166,8 @@ export class CodeBuddyAgent extends BaseAgent {
    * over its rounds. `null` when the provider reported none — the caller must
    * then say so rather than pass an estimate off as a measurement.
    */
-  private lastTurnProviderUsage: { promptTokens: number; completionTokens: number } | null = null;
+  private sessionCostEstimated = false;
+  private lastTurnProviderUsage: ProviderReportedUsage | null = null;
 
   private toolSelectionStrategy: ToolSelectionStrategy;
 
@@ -203,19 +210,20 @@ export class CodeBuddyAgent extends BaseAgent {
     launchOptions?: CodeBuddyAgentLaunchOptions,
   ) {
     super();
+    rememberRuntimeSecret(apiKey);
     this.systemPromptAppend = systemPromptAppend;
     this.customSystemPromptOverride = initialSystemPromptOverride?.trim() || null;
-    this.visionGroundingModel = process.env.CODEBUDDY_VISION_GROUNDING_MODEL || undefined;
+    this.visionGroundingModel = process.env[clientRuntime.agentEnv.codebuddyVisionGroundingModel] || undefined;
     const initialWorkingDirectory = workingDirectory || process.cwd();
 
     // Determine model to use
     const manager = getSettingsManager();
     const savedModel = manager.getCurrentModel();
-    const modelToUse = model || savedModel || "grok-code-fast-1";
+    const modelToUse = model || savedModel || clientRuntime.models.default;
 
     // YOLO mode: requires BOTH env var AND explicit config confirmation
     const autonomyManager = getAutonomyManager();
-    const envYoloMode = process.env.YOLO_MODE === "true";
+    const envYoloMode = process.env[clientRuntime.agentEnv.yoloMode] === "true";
     const configYoloMode = autonomyManager.isYOLOEnabled();
 
     if (envYoloMode && !configYoloMode) {
@@ -236,7 +244,7 @@ export class CodeBuddyAgent extends BaseAgent {
     }
 
     // Detect max context from environment
-    const envMaxContext = Number(process.env.CODEBUDDY_MAX_CONTEXT);
+    const envMaxContext = Number(process.env[clientRuntime.agentEnv.codebuddyMaxContext]);
     const maxContextTokens = Number.isFinite(envMaxContext) && envMaxContext > 0
       ? envMaxContext
       : undefined;
@@ -301,7 +309,13 @@ export class CodeBuddyAgent extends BaseAgent {
     // Initialize client. An injected model never opens a socket.
     this.codebuddyClient = launchOptions?.modelClient
       ? launchOptions.modelClient as unknown as CodeBuddyClient
-      : new CodeBuddyClient(apiKey, modelToUse, baseURL);
+      : new CodeBuddyClient(
+          apiKey,
+          modelToUse,
+          baseURL,
+          launchOptions?.explicitModel ? { explicitModel: true } : undefined,
+        );
+    this.publishSessionLlmRoute();
 
     // Apply thinkingLevel from settings if configured
     try {
@@ -340,12 +354,7 @@ export class CodeBuddyAgent extends BaseAgent {
     // structured tool_calls. Everything else uses the native API path.
     const lower = modelToUse.toLowerCase();
     const isLocalOrSmall =
-      lower.startsWith('qwen') ||
-      lower.startsWith('llama') ||
-      lower.startsWith('deepseek') ||
-      lower.startsWith('gemma') ||
-      lower.startsWith('mistral') ||
-      lower.startsWith('ollama/') ||
+      clientRuntime.agentDefaults.smallModelPrefixes.some(prefix => lower.startsWith(prefix)) ||
       lower.includes(':') /* Ollama tag form like `qwen2.5-coder:7b` */;
     this.streamingHandler = new StreamingHandler({
       model: modelToUse,
@@ -372,7 +381,7 @@ export class CodeBuddyAgent extends BaseAgent {
     }
 
     // Initialize Executor
-    const timelineEnabled = process.env.CODEBUDDY_TIMELINE === 'true';
+    const timelineEnabled = process.env[clientRuntime.agentEnv.codebuddyTimeline] === 'true';
     // Lu à chaque tour : /yolo, un changement de projet ou le routage pair
     // changent le plafond après la construction de l'exécuteur.
     const readMaxToolRounds = (): number => this.maxToolRounds;
@@ -386,6 +395,14 @@ export class CodeBuddyAgent extends BaseAgent {
       laneQueue: getLaneQueue(),
       laneId: 'agent-tools',
       messageQueue: this.messageQueue,
+      checkpointSession: async (history) => {
+        // Headless runs need crash recovery mid-turn. Other surfaces own their
+        // persistence and last-mile safety policies; ephemeral turns stay in memory.
+        if (process.env[clientRuntime.agentEnv.codebuddyHeadless] === 'true'
+          && !this.sessionStore.isEphemeral() && this.sessionStore.getCurrentSessionId()) {
+          await this.sessionStore.updateCurrentSession(history);
+        }
+      },
       ...(timelineEnabled
         ? {
             recordTimelineTurn: async (turn) => {
@@ -436,6 +453,10 @@ export class CodeBuddyAgent extends BaseAgent {
           }
           if (!this.promptBuilder) return null;
           const customInstructions = loadCustomInstructions();
+          if (this.codebuddyClient.isAnthropicNative?.() && getAnthropicCapabilities(this.getCurrentModel()).midConversationSystem) {
+            const split = await this.promptBuilder.buildNativeForQuery(msg, systemPromptId, this.getCurrentModel(), customInstructions);
+            return { ...split, dynamicSuffix: this.applyRuntimeSystemPromptAppend(split.dynamicSuffix) };
+          }
           const prompt = await this.promptBuilder.buildForQuery(
             msg,
             systemPromptId,
@@ -635,7 +656,7 @@ export class CodeBuddyAgent extends BaseAgent {
     }).catch((e) => { logger.debug('Skills module load failed (optional)', { error: String(e) }); });
 
     // Initialize MCP servers if configured (can be disabled for headless/one-shot runs).
-    if (process.env.CODEBUDDY_DISABLE_MCP !== 'true') {
+    if (process.env[clientRuntime.agentEnv.codebuddyDisableMcp] !== 'true') {
       this.initializeMCP();
     }
 
@@ -657,84 +678,41 @@ export class CodeBuddyAgent extends BaseAgent {
     );
 
     // Wire visual grounding fallback provider into computer-control-tool
-    import('../tools/computer-control-tool.js').then(({ setVisionGroundingProvider }) => {
+    import('../tools/computer-control-tool.js').then(async ({ setVisionGroundingProvider }) => {
+      const prompts = await import('../desktop-automation/grounding-prompts.js');
       setVisionGroundingProvider(async (req) => {
         try {
+          // Un ancreur séparé (souvent un petit modèle local) peut servir la liste
+          // fermée pendant que le modèle principal reste celui de la session.
+          const client = await this.getVisionGroundingClient();
+          const modelOverride = this.visionGroundingModel ? { model: this.visionGroundingModel } : undefined;
+          const imagePart = { type: 'image_url' as const, image_url: { url: `data:image/png;base64,${req.imageBase64}` } };
+
           if (req.candidates.length === 0) {
-            // Coordinate-based visual grounding fallback for empty UIA tree (e.g., Skia, Avalonia, Canvas)
-            const prompt = `You are a visual grounding agent. Your task is to find the pixel coordinate of the element matching the user's intent: "${req.intent}".${req.roleHint ? ` Expected role hint: "${req.roleHint}".` : ''}
-
-Identify the target element in the provided screenshot. Return the target's center coordinates on a relative scale from 0 to 1000, where (0, 0) is the top-left corner and (1000, 1000) is the bottom-right corner of the image.
-
-Output ONLY a JSON object in this exact format:
-{
-  "x": <integer between 0 and 1000>,
-  "y": <integer between 0 and 1000>
-}
-Do not write any other text or explanations.`;
-
-            const response = await this.codebuddyClient.chat(
-              [
-                {
-                  role: 'user',
-                  content: [
-                    { type: 'text', text: prompt },
-                    { type: 'image_url', image_url: { url: `data:image/png;base64,${req.imageBase64}` } }
-                  ]
-                }
-              ],
+            // Repli en coordonnées 0-1000 (arbre ET régions vides). Fragile : la
+            // tool ne l'appelle que sous CODEBUDDY_VISION_GROUNDING_COORDS=1.
+            const response = await client.chat(
+              [{ role: 'user', content: [{ type: 'text' as const, text: prompts.buildCoordinatePrompt(req.intent, req.roleHint) }, imagePart] }],
               undefined,
-              this.visionGroundingModel ? { model: this.visionGroundingModel } : undefined
+              modelOverride,
             );
-            const reply = response.choices[0]?.message?.content?.trim();
-            if (!reply) return null;
-
-            try {
-              const { parseJsonResponse } = await import('../utils/llm-retry.js');
-              const parsed = parseJsonResponse(reply);
-              if (parsed && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-                return { x: parsed.x, y: parsed.y };
-              }
-            } catch (e) {
-              logger.warn('Failed to parse coordinate response as JSON, trying regex fallback', { reply, error: String(e) });
-              const xMatch = reply.match(/"x"\s*:\s*(\d+)/i);
-              const yMatch = reply.match(/"y"\s*:\s*(\d+)/i);
-              const xStr = xMatch?.[1];
-              const yStr = yMatch?.[1];
-              if (xStr !== undefined && yStr !== undefined) {
-                return { x: parseInt(xStr, 10), y: parseInt(yStr, 10) };
-              }
-            }
-            return null;
+            return prompts.parseCoordinateReply(response.choices[0]?.message?.content);
           }
 
-          // Traditional Set-of-Marks badging flow if candidates are available
-          const prompt = `You are a visual grounding agent. Your task is to identify the unique [ref] number of the interactive element in the provided screenshot that matches the user's intent: "${req.intent}".${req.roleHint ? ` Expected role hint: "${req.roleHint}".` : ''}
-
-Here are the candidate elements present in the screenshot:
-${req.candidates.map(c => `[${c.ref}] role="${c.role}" name="${c.name}"`).join('\n')}
-
-Look at the screenshot and find the element matching the user's intent. Output only the reference number (e.g. 42) or "none" if no matching element can be found. Do not write any explanations or other text.`;
-
-          const response = await this.codebuddyClient.chat(
-            [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: prompt },
-                  { type: 'image_url', image_url: { url: `data:image/png;base64,${req.imageBase64}` } }
-                ]
-              }
-            ],
+          // Liste fermée : le modèle rend un numéro PRÉSENT dans la liste. Avec des
+          // régions visuelles libellées, un modèle texte seul suffit
+          // (CODEBUDDY_VISION_GROUNDING_TEXT_ONLY=1 : aucune image envoyée).
+          const textOnly = process.env[clientRuntime.agentEnv.codebuddyVisionGroundingTextOnly] === '1';
+          const prompt = prompts.buildClosedListPrompt(req.intent, req.candidates, req.roleHint, !textOnly);
+          const response = await client.chat(
+            [{ role: 'user', content: textOnly ? prompt : [{ type: 'text' as const, text: prompt }, imagePart] }],
             undefined,
-            this.visionGroundingModel ? { model: this.visionGroundingModel } : undefined
+            modelOverride,
           );
-          const reply = response.choices[0]?.message?.content?.trim();
-          if (!reply) return null;
-          const match = reply.match(/\b\d+\b/);
-          if (match) {
-            return parseInt(match[0], 10);
-          }
+          return prompts.parseClosedListReply(
+            response.choices[0]?.message?.content,
+            req.candidates.map((c) => c.ref),
+          );
         } catch (err) {
           logger.error('Error in VisionGroundingProvider execution', { error: err });
         }
@@ -743,10 +721,42 @@ Look at the screenshot and find the element matching the user's intent. Output o
     }).catch((e) => { logger.debug('setVisionGroundingProvider setup failed', { error: String(e) }); });
   }
 
+  private visionGroundingClient: CodeBuddyClient | null = null;
+
+  /**
+   * Client de l'ancrage visuel : celui de la session, sauf si
+   * `CODEBUDDY_VISION_GROUNDING_BASE_URL` désigne un serveur séparé (par exemple
+   * Ollama local avec `CODEBUDDY_VISION_GROUNDING_MODEL=qwen3:4b-instruct`).
+   */
+  private async getVisionGroundingClient(): Promise<CodeBuddyClient> {
+    const baseURL = process.env[clientRuntime.agentEnv.codebuddyVisionGroundingBaseUrl]?.trim();
+    if (!baseURL) return this.codebuddyClient;
+    if (!this.visionGroundingClient) {
+      const apiKey = process.env[clientRuntime.agentEnv.codebuddyVisionGroundingApiKey]?.trim() || 'ollama';
+      this.visionGroundingClient = new CodeBuddyClient(apiKey, this.visionGroundingModel, baseURL);
+    }
+    return this.visionGroundingClient;
+  }
+
   /** Resolves when the system prompt has been loaded (or failed gracefully). */
   public systemPromptReady: Promise<void>;
+  private primarySystemPrompt?: CodeBuddyMessage;
   /** Resolves when the asynchronous skill registry startup has settled. */
   private skillsReady: Promise<void> = Promise.resolve();
+
+  /** Snapshot of the capabilities actually loaded for the session header. */
+  public async getSessionBannerInfo(): Promise<{ tools: number; skills: number; mcp: number; contextWindow: number }> {
+    await this.skillsReady;
+    const [{ getAllCodeBuddyTools, getMCPManager }, { getSkillRegistry }] = await Promise.all([
+      import('../codebuddy/tools.js'), import('../skills/registry.js'),
+    ]);
+    return {
+      tools: (await getAllCodeBuddyTools()).length,
+      skills: getSkillRegistry().list().filter(skill => skill.enabled !== false).length,
+      mcp: getMCPManager().getServers().length,
+      contextWindow: getModelToolConfig(this.getCurrentModel()).contextWindow ?? this.getContextStats().maxTokens,
+    };
+  }
 
   public getSkillsReady(): Promise<void> {
     return this.skillsReady;
@@ -822,18 +832,30 @@ Look at the screenshot and find the element matching the user's intent. Output o
 
       // Knowledge base is already injected by PromptBuilder.buildSystemPrompt() — skip duplicate injection here.
 
-      this.messages.push({
-        role: "system",
-        content: systemPrompt,
-      });
+      // A resumed Gemini transcript already owns its sealed system prefix.
+      if (!(this.codebuddyClient?.isGemini?.() && this.historyManager.getSystemMessage()?.anthropic_stable)) {
+        // Head of the list: a session hydrated before the prompt was ready must not end with it.
+        this.installPrimarySystemPrompt(systemPrompt);
+      }
     } catch (error) {
       logger.error("Failed to initialize system prompt", error as Error);
       // Push a minimal fallback system prompt so the agent is still usable
-      this.messages.push({
-        role: "system",
-        content: "You are a helpful AI coding assistant.",
-      });
+      this.installPrimarySystemPrompt("You are a helpful AI coding assistant.");
     }
+  }
+
+  /** Identify the primary prompt separately from auxiliary system context. */
+  private installPrimarySystemPrompt(content: string): void {
+    const primary: CodeBuddyMessage = { role: 'system', name: 'codebuddy-system-prompt', content };
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const message = this.messages[i];
+      if (message?.role === 'system' && (message === this.primarySystemPrompt ||
+          message.name === 'codebuddy-system-prompt' || message.content === content)) {
+        this.messages.splice(i, 1);
+      }
+    }
+    this.primarySystemPrompt = primary;
+    this.messages.unshift(primary);
   }
 
   private async primeLocalRuntimeContext(
@@ -852,7 +874,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
       // CODEBUDDY_MAX_CONTEXT is an explicit user override and therefore wins
       // over discovery. Otherwise, refresh the manager built synchronously in
       // the constructor before the first prompt/turn consumes its limits.
-      const envMaxContext = Number(process.env.CODEBUDDY_MAX_CONTEXT);
+      const envMaxContext = Number(process.env[clientRuntime.agentEnv.codebuddyMaxContext]);
       if (Number.isFinite(envMaxContext) && envMaxContext > 0) return;
       const contextWindow = getModelToolConfig(modelName).contextWindow;
       if (!contextWindow) return;
@@ -862,10 +884,10 @@ Look at the screenshot and find the element matching the user's intent. Output o
         autoCompactThreshold?: number;
       } = {
         maxContextTokens: contextWindow,
-        responseReserveTokens: Math.floor(contextWindow * 0.125),
+        responseReserveTokens: Math.floor(contextWindow * clientRuntime.agentDefaults.responseReserveRatio),
       };
       if (this.explicitAutoCompactTokens === undefined) {
-        contextPatch.autoCompactThreshold = Math.min(200_000, contextWindow);
+        contextPatch.autoCompactThreshold = Math.min(clientRuntime.agentDefaults.autoCompactTokens, contextWindow);
       }
       this.contextManager.updateConfig(contextPatch);
     } catch (error) {
@@ -904,7 +926,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
     if (this._dmProviderWired) return;
     this._dmProviderWired = true;
     // Skip in test environment to avoid expensive module loading
-    if (typeof process !== 'undefined' && process.env.NODE_ENV === 'test') return;
+    if (typeof process !== 'undefined' && process.env[clientRuntime.agentEnv.nodeEnv] === 'test') return;
     // Fire-and-forget: wires the provider once the module is loaded.
     // The executor will skip decision memory injection until the provider is set.
     import('../memory/decision-memory.js').then(({ getDecisionMemory }) => {
@@ -919,9 +941,9 @@ Look at the screenshot and find the element matching the user's intent. Output o
     }).catch((e) => { logger.debug('AskUserQuestion provider register failed (optional)', { error: String(e) }); });
 
     // Wire ExitPlanMode readline UI provider (V4.4 — mirror of V4.3 ADR-01)
-    import('../tools/exit-plan-mode-tool.js').then(({ setExitPlanModeUIProvider }) => {
+    import('../tools/exit-plan-mode-tool.js').then(({ setExitPlanModeUIProvider, getExitPlanModeUIProvider }) => {
       import('../tools/exit-plan-mode-readline-provider.js').then(({ getExitPlanModeReadlineProvider }) => {
-        setExitPlanModeUIProvider(getExitPlanModeReadlineProvider());
+        if (!getExitPlanModeUIProvider()) setExitPlanModeUIProvider(getExitPlanModeReadlineProvider());
       }).catch((e) => { logger.debug('ExitPlanMode readline provider wire failed (optional)', { error: String(e) }); });
     }).catch((e) => { logger.debug('ExitPlanMode provider register failed (optional)', { error: String(e) }); });
 
@@ -929,6 +951,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
     import('../tools/advisor-tool.js').then(({ setAdvisorContextProvider }) => {
       setAdvisorContextProvider(() => ({
         messages: this.historyManager.getMessages(),
+        recordCost: (part) => this.recordAdvisorCost(part),
       }));
     }).catch((e) => { logger.debug('Advisor context provider wire failed (optional)', { error: String(e) }); });
     import('../tools/registry/advisor-tools.js').then(({ setAdvisorConfigProvider }) => {
@@ -1056,7 +1079,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
         return;
       }
       import('./autonomous/fleet-tick-handler.js').then(({ runFleetTick }) => {
-        const intervalMs = (af.interval_minutes ?? 30) * 60 * 1000;
+        const intervalMs = (af.interval_minutes ?? clientRuntime.agentDefaults.autoFileIntervalMinutes) * 60 * 1000;
         const fire = (): void => {
           runFleetTick({
             repoPath: af.repo_path!,
@@ -1071,7 +1094,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
         // First tick after a short warm-up so boot stays fast; then on the
         // configured interval. setInterval is fine — runFleetTick never
         // throws and self-bounds via maxTaskMs.
-        setTimeout(fire, 60_000);
+        setTimeout(fire, clientRuntime.agentDefaults.autoFileInitialDelayMs);
         setInterval(fire, intervalMs);
         logger.info('Autonomous fleet tick scheduled', { intervalMs, host: af.host });
       }).catch((e) => logger.debug('autonomous_fleet module load failed (optional)', { error: String(e) }));
@@ -1135,7 +1158,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
       }
       try {
         const { getMultiAgentSystem } = await import('../agent/multi-agent/multi-agent-system.js');
-        getMultiAgentSystem(apiKey, process.env.GROK_BASE_URL);
+        getMultiAgentSystem(apiKey, process.env[clientRuntime.agentEnv.grokBaseUrl]);
         logger.info('MultiAgentSystem auto-instantiated from TOML config', {
           default_strategy: masCfg.default_strategy ?? 'hierarchical',
         });
@@ -1364,6 +1387,12 @@ Look at the screenshot and find the element matching the user's intent. Output o
       } else {
         // No skill matched - clear any previous skill context
         this.toolSelectionStrategy.setActiveSkill(null);
+        const existingIdx = this.messages.findIndex(
+          m => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('[Skill:')
+        );
+        if (existingIdx >= 0) {
+          this.messages.splice(existingIdx, 1);
+        }
       }
     } catch (error) {
       // Skill matching is best-effort; don't block message processing
@@ -1379,6 +1408,14 @@ Look at the screenshot and find the element matching the user's intent. Output o
       surface?: string;
       /** Exact current user utterance when `message` contains a transport preamble. */
       introspectionText?: string;
+      /** Rounded `<location_context>` block for this turn only (never stored). */
+      locationContext?: string;
+      /** Per-request provider output ceiling. */
+      maxTokens?: number;
+      /** Read-only observer of the turn's streamed events (channel progressive replies). */
+      onEvent?: (event: StreamingChunk) => void;
+      /** Transport-owned cancellation; never inferred from model output. */
+      signal?: AbortSignal;
     } = {},
   ): Promise<ChatEntry[]> {
     const turnStartedAt = Date.now();
@@ -1390,6 +1427,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
     // See processUserMessageStream — the system prompt builds async and a
     // first turn must not race it (embedded hosts don't await it themselves).
     await this.systemPromptReady;
+    options.signal?.throwIfAborted();
 
     if (!readOnlySelfInspection) {
       // These global/context services are irrelevant to the deterministic,
@@ -1413,16 +1451,32 @@ Look at the screenshot and find the element matching the user's intent. Output o
     // Trim history to prevent memory bloat
     this.trimHistory();
 
-    const newEntries = await this.executor.processUserMessage(
-      message,
-      this.chatHistory,
-      this.messages,
-      turnStartedAt,
-      options.transientContext,
-      options.relationshipSafety === true,
-      options.surface,
-      options.introspectionText,
-    );
+    const routing = this.prepareTurnRouting(message, readOnlySelfInspection);
+    let newEntries: ChatEntry[];
+    try {
+      const executorArgs = [
+        message,
+        this.chatHistory,
+        this.messages,
+        turnStartedAt,
+        options.transientContext,
+        options.relationshipSafety === true,
+        options.surface,
+        options.introspectionText,
+        options.locationContext,
+      ] as const;
+      // The observer is appended only when given, so existing callers keep the
+      // exact nine-argument call.
+      newEntries = options.maxTokens !== undefined
+        ? await this.executor.processUserMessage(...executorArgs, options.onEvent, options.signal, options.maxTokens)
+        : options.signal
+        ? await this.executor.processUserMessage(...executorArgs, options.onEvent, options.signal)
+        : options.onEvent
+        ? await this.executor.processUserMessage(...executorArgs, options.onEvent)
+        : await this.executor.processUserMessage(...executorArgs);
+    } finally {
+      this.finishTurnRouting(routing);
+    }
 
     // Fire-and-forget Hermes-style post-session learning review (interactive only).
     if (!readOnlySelfInspection) void this.maybeRunBackgroundReview();
@@ -1486,6 +1540,28 @@ Look at the screenshot and find the element matching the user's intent. Output o
     return true;
   }
 
+  /** Both public entry points resolve and publish the same facade decision. */
+  private prepareTurnRouting(message: string, skip: boolean) {
+    if (skip || !this.isModelRoutingEnabled()) return { originalModel: null, decision: null };
+    const context = this.chatHistory.slice(-5).map(e => e.content)
+      .filter((value): value is string => typeof value === 'string');
+    const current = this.codebuddyClient.getCurrentModel();
+    const decision = this.routingFacade.routeForTurn(message, context, current);
+    const originalModel = decision.recommendedModel !== current ? current : null;
+    if (originalModel) this.codebuddyClient.setModel(decision.recommendedModel);
+    return { originalModel, decision };
+  }
+
+  private finishTurnRouting(routing: ReturnType<CodeBuddyAgent['prepareTurnRouting']>): void {
+    const { originalModel, decision } = routing;
+    if (!decision) return;
+    if (originalModel && this.codebuddyClient.getCurrentModel() === decision.recommendedModel) {
+      this.codebuddyClient.setModel(originalModel);
+    }
+    const inputTokens = this.tokenCounter.countMessageTokens(this.messages as Parameters<typeof this.tokenCounter.countMessageTokens>[0]);
+    this.modelRouter.recordUsage(decision.recommendedModel, inputTokens + (this.streamingHandler.getTokenCount() || 0), decision.estimatedCost);
+  }
+
   async *processUserMessageStream(
     message: string,
     options: {
@@ -1494,6 +1570,10 @@ Look at the screenshot and find the element matching the user's intent. Output o
       surface?: string;
       /** Exact current user utterance when `message` contains a transport preamble. */
       introspectionText?: string;
+      /** Rounded `<location_context>` block for this turn only (never stored). */
+      locationContext?: string;
+      /** Per-request provider output ceiling. */
+      maxTokens?: number;
     } = {},
   ): AsyncGenerator<StreamingChunk, void, unknown> {
     const turnStartedAt = Date.now();
@@ -1564,31 +1644,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
       }
     }
 
-    // Model routing - select optimal model based on task complexity.
-    // Use local variables (not instance state) to avoid race conditions
-    // if multiple streams run concurrently.
-    let originalModel: string | null = null;
-    let routingDecision: typeof this.lastRoutingDecision = null;
-    if (!readOnlySelfInspection && this.useModelRouting) {
-      const conversationContext = this.chatHistory
-        .slice(-5)
-        .map(e => e.content)
-        .filter((c): c is string => typeof c === 'string');
-
-      routingDecision = this.modelRouter.route(
-        message,
-        conversationContext,
-        this.codebuddyClient.getCurrentModel()
-      );
-      this.lastRoutingDecision = routingDecision;
-
-      // Switch model if different from current
-      if (routingDecision.recommendedModel !== this.codebuddyClient.getCurrentModel()) {
-        originalModel = this.codebuddyClient.getCurrentModel();
-        this.codebuddyClient.setModel(routingDecision.recommendedModel);
-        logger.debug(`Model routing: ${originalModel} → ${routingDecision.recommendedModel} (${routingDecision.reason})`);
-      }
-    }
+    const routing = this.prepareTurnRouting(message, readOnlySelfInspection);
 
     try {
       yield* this.executor.processUserMessageStream(
@@ -1601,27 +1657,11 @@ Look at the screenshot and find the element matching the user's intent. Output o
         options.relationshipSafety === true,
         options.surface,
         options.introspectionText,
+        options.locationContext,
+        ...(options.maxTokens === undefined ? [] as const : [options.maxTokens] as const),
       );
     } finally {
-      // Restore original model if it was changed by routing.
-      // Only restore if the model is still the one we set (another call may have changed it).
-      if (originalModel && routingDecision &&
-          this.codebuddyClient.getCurrentModel() === routingDecision.recommendedModel) {
-        this.codebuddyClient.setModel(originalModel);
-        logger.debug(`Model routing: restored to ${originalModel}`);
-      }
-
-      // Record usage with model router for cost tracking
-      if (this.useModelRouting && routingDecision) {
-        const inputTokens = this.tokenCounter.countMessageTokens(this.messages as Parameters<typeof this.tokenCounter.countMessageTokens>[0]);
-        const totalOutputTokens = this.streamingHandler.getTokenCount() || 0;
-
-        this.modelRouter.recordUsage(
-          routingDecision.recommendedModel,
-          inputTokens + totalOutputTokens,
-          routingDecision.estimatedCost
-        );
-      }
+      this.finishTurnRouting(routing);
 
       // Clean up abort controller
       this.abortController = null;
@@ -1684,6 +1724,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
     contextManagerState: import('../context/context-manager-v2.js').ContextManagerConversationState;
     workingDirectory: string;
   }): void {
+    ConfirmationService.getInstance().beginNewConversation();
     const cloned = structuredClone(state);
     this.historyManager.setMessages(cloned.messages);
     this.historyManager.setChatHistory(cloned.chatHistory);
@@ -1730,10 +1771,31 @@ Look at the screenshot and find the element matching the user's intent. Output o
 
   /** Rehydrate chat and LLM history from a persisted session (headless --resume). */
   hydratePersistedSession(session: Session): void {
+    ConfirmationService.getInstance().beginNewConversation();
+    // Optional: test doubles call this method without an executor.
+    this.executor?.resetSessionHandoff();
     const entries = this.sessionStore.convertMessagesToChatEntries(session.messages);
-    const llmMessages = restoreSessionHistory(entries);
-    this.historyManager.setChatHistory(entries);
-    this.historyManager.setMessages(llmMessages);
+    const nativeTranscript = (this.codebuddyClient?.isAnthropicNative?.() || this.codebuddyClient?.isGemini?.()) && session.model === this.getCurrentModel()
+      ? session.messages.at(-1)?.anthropicTranscript
+      : undefined;
+    const llmMessages = nativeTranscript && Array.isArray(nativeTranscript)
+      ? structuredClone(nativeTranscript)
+      : restoreSessionHistory(entries);
+    this.historyManager.setChatHistory(entries, { trim: false });
+    const sealedGemini = this.codebuddyClient?.isGemini?.() === true
+      && llmMessages[0]?.role === 'system' && llmMessages[0].anthropic_stable === true;
+    if (sealedGemini) {
+      // A sealed Gemini transcript owns its system prefix: restore it unchanged.
+      this.historyManager.setMessages(llmMessages);
+    } else {
+      // A native transcript can contain auxiliary system context. It must not
+      // displace the live prompt. Tagged primary prompts (or identical legacy
+      // copies) are replaced; unrelated system messages remain in order.
+      const primary = this.primarySystemPrompt ?? this.messages?.find(m => m.role === 'system');
+      const restored = llmMessages.filter(m => m.role !== 'system' ||
+        (m.name !== 'codebuddy-system-prompt' && (!primary || m.content !== primary.content)));
+      this.historyManager.setMessages([...(primary ? [primary] : []), ...restored]);
+    }
     if (session.workingDirectory) {
       this.setWorkingDirectory(session.workingDirectory);
     }
@@ -1788,11 +1850,24 @@ Look at the screenshot and find the element matching the user's intent. Output o
   }
 
   /**
+   * Provider-level billing context derived from the REAL client, so cost
+   * classification never relies on the model slug alone. A paid aggregator
+   * model such as `deepseek/deepseek-v4.1-flash` served by OpenRouter must not
+   * be reported as a flat-fee subscription.
+   */
+  private getCostBillingContext(): CostBillingContext {
+    return {
+      subscriptionAuth: this.codebuddyClient.isSubscriptionAuth?.() ?? false,
+      localTarget: this.codebuddyClient.isEffectiveTargetLocal?.() ?? false,
+    };
+  }
+
+  /**
    * Token counters as reported by the PROVIDER for the last completed turn.
    * Returns `undefined` when the provider reported none, so a consumer never
    * mistakes an estimate for a measurement.
    */
-  getLastTurnUsage(): { promptTokens: number; completionTokens: number } | undefined {
+  getLastTurnUsage(): { promptTokens: number; completionTokens: number; cost?: number } | undefined {
     return this.lastTurnProviderUsage ? { ...this.lastTurnProviderUsage } : undefined;
   }
 
@@ -1806,19 +1881,10 @@ Look at the screenshot and find the element matching the user's intent. Output o
     const report = this.costTracker.getReport();
     const lastProviderUsage = this.lastTurnProviderUsage;
 
-    // Determine if we have provider usage
-    const estimated = lastProviderUsage === null || lastProviderUsage === undefined;
-
-    // Get billing and pricing status
-    const billing: 'pay-per-use' | 'subscription' =
-      isChatGptSubscriptionModel(model) || isLocalNoCostModel(model)
-        ? 'subscription'
-        : 'pay-per-use';
-
-    const pricing: 'known' | 'unknown' | 'subscription' =
-      billing === 'subscription'
-        ? 'subscription'
-        : hasModelPricing(model) ? 'known' : 'unknown';
+    this.syncCostBillingContext();
+    const details = this.costTracker.calculateCostExtended(report.sessionTokens.input, report.sessionTokens.output, model, 0, lastProviderUsage ?? undefined);
+    const { billing, pricing } = details;
+    const estimated = this.sessionCostEstimated || details.estimated;
 
     return {
       total: this.sessionCost,
@@ -1827,6 +1893,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
       billing,
       inputTokens: report.sessionTokens.input,
       outputTokens: report.sessionTokens.output,
+      ...(typeof details.apiEquivalentUsd === 'number' ? { apiEquivalentUsd: details.apiEquivalentUsd } : {}),
     };
   }
 
@@ -1837,17 +1904,18 @@ Look at the screenshot and find the element matching the user's intent. Output o
     const model = typeof currentModel === 'string' && currentModel.trim()
       ? currentModel
       : 'unknown';
-    const provider = process.env.CODEBUDDY_PROVIDER?.trim() || inferCostProvider(model);
+    const provider = process.env[clientRuntime.agentEnv.codebuddyProvider]?.trim() || inferCostProvider(model);
     const sessionUsage = typeof this.costTracker.getSessionUsage === 'function'
       ? this.costTracker.getSessionUsage()
       : [];
     const turns = sessionUsage.map((row) => ({
       timestamp: row.timestamp.toISOString(),
+      ...(row.role ? { costRole: row.role } : {}),
       inputTokens: row.inputTokens,
       outputTokens: row.outputTokens,
       costUsd: row.cost,
       model: row.model,
-      provider: process.env.CODEBUDDY_PROVIDER?.trim() || inferCostProvider(row.model),
+      provider: process.env[clientRuntime.agentEnv.codebuddyProvider]?.trim() || inferCostProvider(row.model),
     }));
     return this.sessionFacade.saveCurrentSession(this.historyManager.getChatHistory(), {
       provider,
@@ -1856,7 +1924,8 @@ Look at the screenshot and find the element matching the user's intent. Output o
       outputTokens: sessionTokens.output,
       totalCost: this.getSessionCost(),
       turns,
-    });
+    }, (this.codebuddyClient?.isAnthropicNative?.() || this.codebuddyClient?.isGemini?.())
+      ? this.historyManager.getMessages() : undefined);
   }
 
   /**
@@ -1895,8 +1964,29 @@ Look at the screenshot and find the element matching the user's intent. Output o
     return this.codebuddyClient;
   }
 
+  /** Publie la route réelle du client pour les tâches auxiliaires du processus. */
+  private publishSessionLlmRoute(): void {
+    const client = this.codebuddyClient;
+    if (!client?.getApiKey || !client.getBaseURL || !client.getCurrentModel) return;
+    const apiKey = client.getApiKey();
+    const baseURL = client.getBaseURL();
+    const model = client.getCurrentModel();
+    if (!apiKey || !baseURL || !model) return;
+    setSessionLlmRoute({ apiKey, model, baseURL });
+  }
+
+  private clearSessionLlmRoute(): void {
+    const client = this.codebuddyClient;
+    if (!client?.getApiKey || !client.getBaseURL) return;
+    const apiKey = client.getApiKey();
+    const baseURL = client.getBaseURL();
+    if (!apiKey || !baseURL) return;
+    clearSessionLlmRouteIfMatches(baseURL, apiKey);
+  }
+
   setModel(model: string): void {
     this.codebuddyClient.setModel(model);
+    this.publishSessionLlmRoute();
     // Update token counter for new model
     this.tokenCounter.dispose();
     this.tokenCounter = createTokenCounter(model);
@@ -1944,9 +2034,26 @@ Look at the screenshot and find the element matching the user's intent. Output o
     this.contextManager.requestManualCompaction();
   }
 
-  // Clear chat and reset
+  // Clear chat and reset. The saved session is left as it was: the next
+  // interactive turn creates a new one instead of overwriting it. Chained on
+  // the persistence queue so a save already queued still targets the old id.
   clearChat(): void {
+    ConfirmationService.getInstance().beginNewConversation();
     super.clearChat();
+    this.codebuddyClient.resetAdvisorConversation?.();
+    // A new conversation gets the previous-session handoff on its first turn.
+    this.executor?.resetSessionHandoff();
+    const store = this.sessionStore;
+    // A test double, or a store built before this method existed, must not reject
+    // the persistence queue: the rejection is otherwise unhandled and the next
+    // save is skipped. detach is a no-op when the conversation was never saved.
+    this.interactivePersistence = this.interactivePersistence.then(() => {
+      store.detachCurrentSession?.();
+    }).catch((error: unknown) => {
+      logger.warn('[session] clear did not detach the saved session', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   // Image methods
@@ -2021,7 +2128,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
   /**
    * Get most frequently missed tools for debugging
    */
-  getMostMissedTools(limit: number = 10) {
+  getMostMissedTools(limit: number = clientRuntime.diagnostics.missedToolLimit) {
     return this.toolSelectionStrategy.getMostMissedTools(limit);
   }
 
@@ -2104,17 +2211,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
    */
   setSystemPrompt(prompt: string): void {
     this.customSystemPromptOverride = prompt;
-    // Find and update the system message
-    const systemMessage = this.messages.find(m => m.role === 'system');
-    if (systemMessage) {
-      systemMessage.content = prompt;
-    } else {
-      // Add system message if none exists
-      this.messages.unshift({
-        role: 'system',
-        content: prompt,
-      });
-    }
+    this.installPrimarySystemPrompt(prompt);
   }
 
   /**
@@ -2160,7 +2257,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
   private applySessionLimits(yolo: boolean): void {
     const cliPrice = readCliFlagValue(process.argv, '--max-price');
     const cliMaxCost = cliPrice === undefined ? undefined : Number(cliPrice);
-    const envText = process.env.MAX_COST;
+    const envText = process.env[clientRuntime.agentEnv.maxCost];
     const envMaxCost = envText === undefined || envText.trim() === '' ? undefined : Number(envText);
     const resolved = resolveSessionLimits({
       cliMaxToolRounds: this.callerMaxToolRounds,
@@ -2181,7 +2278,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
     } else if (hadExplicitCompact) {
       // Le nouveau projet n'écrit plus de seuil : retour au seuil historique.
       const window = this.contextManager.getConfig().maxContextTokens;
-      this.contextManager.updateConfig({ autoCompactThreshold: Math.min(200_000, window) });
+      this.contextManager.updateConfig({ autoCompactThreshold: Math.min(clientRuntime.agentDefaults.autoCompactTokens, window) });
     }
   }
 
@@ -2200,11 +2297,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
         await this.promptBuilder.buildSystemPrompt(undefined, this.getCurrentModel(), customInstructions)
       );
 
-      // Update the system message
-      const firstMessage = this.messages[0];
-      if (firstMessage && firstMessage.role === "system") {
-        firstMessage.content = systemPrompt;
-      }
+      this.installPrimarySystemPrompt(systemPrompt);
     })().catch(error => {
       logger.error("Failed to update system prompt for YOLO mode", error as Error);
     });
@@ -2268,8 +2361,8 @@ Look at the screenshot and find the element matching the user's intent. Output o
       if (
         !shouldTriggerBackgroundReview({
           interactiveOptIn: this.backgroundReviewEnabled,
-          envFlag: process.env.CODEBUDDY_LEARNING_BACKGROUND_REVIEW,
-          sentinel: process.env.CODEBUDDY_BACKGROUND_REVIEW,
+          envFlag: process.env[clientRuntime.agentEnv.codebuddyLearningBackgroundReview],
+          sentinel: process.env[clientRuntime.agentEnv.codebuddyBackgroundReview],
           transcriptLength: transcript.length,
         })
       ) {
@@ -2299,20 +2392,53 @@ Look at the screenshot and find the element matching the user's intent. Output o
    * @param outputTokens - Number of output tokens (local estimate)
    * @param providerUsage - Optional provider-reported usage (takes precedence over local estimates)
    */
+  private syncCostBillingContext(): void {
+    this.costTracker.setBillingContext({
+      // An injected model client (MCP server, tests) may omit both probes.
+      local: this.codebuddyClient.isEffectiveTargetLocal?.() ?? false,
+      subscription: this.codebuddyClient.isSubscriptionAuth?.() ?? false,
+    });
+  }
+
+  getAdvisorCostBreakdown(): { executor: number; advisor: number } | undefined {
+    const rows = this.costTracker.getSessionUsage();
+    if (!rows.some(row => row.role === 'advisor')) return undefined;
+    return rows.reduce((sum, row) => {
+      sum[row.role === 'advisor' ? 'advisor' : 'executor'] += row.cost;
+      return sum;
+    }, { executor: 0, advisor: 0 });
+  }
+
+  private recordAdvisorCost(part: import('../codebuddy/providers/anthropic-advisor.js').AdvisorCostPart): number {
+    const row = this.costTracker.recordUsage(part.promptTokens, part.completionTokens, part.model,
+      { localTarget: false, subscriptionAuth: false }, { ...part, reportedCostUsd: part.cost });
+    this.sessionCost += row.cost;
+    this.routingFacade?.addSessionCost(row.cost);
+    return row.cost;
+  }
+
   private recordSessionCost(
     inputTokens: number,
     outputTokens: number,
-    providerUsage?: { promptTokens: number; completionTokens: number }
-  ): void {
+    providerUsage?: ProviderReportedUsage
+  ): number {
+    if (providerUsage?.costParts?.length) {
+      const cost = providerUsage.costParts.reduce((sum, part) => sum + this.recordAdvisorCost(part), 0);
+      this.lastTurnProviderUsage = { ...providerUsage, cost };
+      return cost;
+    }
     const model = this.codebuddyClient.getCurrentModel();
-    const cost = this.costTracker.calculateCost(inputTokens, outputTokens, model, 0, providerUsage);
+    this.syncCostBillingContext();
+    const details = this.costTracker.calculateCostExtended(inputTokens, outputTokens, model, 0, providerUsage);
+    const cost = details.total;
+    this.sessionCostEstimated ||= details.estimated;
     this.sessionCost += cost;
     this.routingFacade?.addSessionCost(cost);
 
     // Record usage with effective tokens (provider if available, otherwise local estimate)
     const effectiveInput = providerUsage?.promptTokens ?? inputTokens;
     const effectiveOutput = providerUsage?.completionTokens ?? outputTokens;
-    this.costTracker.recordUsage(effectiveInput, effectiveOutput, model);
+    this.costTracker.recordUsage(effectiveInput, effectiveOutput, model, providerUsage);
 
     // Store provider usage for extended cost info retrieval
     if (providerUsage) {
@@ -2335,6 +2461,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
     if (this.sessionCostLimit !== Infinity) {
       this.budgetAlertManager.check(this.sessionCost, this.sessionCostLimit);
     }
+    return cost;
   }
 
   /**
@@ -2343,6 +2470,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
    */
   protected override estimateSessionCostAfter(inputTokens: number, outputTokens: number): number {
     const model = this.codebuddyClient.getCurrentModel();
+    this.syncCostBillingContext();
     const cost = this.costTracker.calculateCost(inputTokens, outputTokens, model);
     return this.sessionCost + cost;
   }
@@ -2565,18 +2693,52 @@ Look at the screenshot and find the element matching the user's intent. Output o
   }
 
   /**
+   * Remove only the forwarding listeners this instance attached (the
+   * RepairCoordinator is a process-wide singleton: other listeners stay).
+   */
+  private detachInstanceListeners(): void {
+    const { start, success, failed, error } = this.repairListeners;
+    if (start) {
+      this.repairCoordinator.off('repair:start', start);
+      if (success) this.repairCoordinator.off('repair:success', success);
+      if (failed) this.repairCoordinator.off('repair:failed', failed);
+      if (error) this.repairCoordinator.off('repair:error', error);
+    }
+    if (this._budgetAlertListener) {
+      this.budgetAlertManager.off('alert', this._budgetAlertListener);
+      this._budgetAlertListener = undefined;
+    }
+  }
+
+  /**
+   * Release what this instance holds in process-wide objects, WITHOUT the
+   * global side effects of `dispose()` (no SessionEnd hook, no session
+   * learning, no reset of the shared ContextEngine provider, no disposal of
+   * the RepairCoordinator / EnhancedMemory singletons). Meant for short-lived
+   * agents in a long-running process (cron daemon) where other agents may run
+   * concurrently. Idempotent.
+   */
+  releaseInstanceResources(): void {
+    this.detachInstanceListeners();
+    this.contextManager.stopPeriodicSnapshot?.();
+  }
+
+  /**
    * Clean up all resources
    * Should be called when the agent is no longer needed
    */
   dispose(options: { skipSessionLearning?: boolean } = {}): void {
+    // The session's directory, not process.cwd(): Cowork, MCP and the builtin
+    // `cd` never chdir, and the next turn reads HANDOFF.md from this one.
+    const sessionDir = this.toolHandler.getWorkingDirectory() || process.cwd();
     // Fire SessionEnd user hook (non-blocking). Shutdown errors should be
     // visible (warn, not debug) — silent debug logs masked prior bugs.
-    getUserHooksManager(process.cwd()).executeHooks('SessionEnd', {}).catch(
+    getUserHooksManager(sessionDir).executeHooks('SessionEnd', {}).catch(
       (err) => logger.warn(`[user-hooks] SessionEnd error: ${err instanceof Error ? err.message : String(err)}`)
     );
     const headlessProcess =
-      process.env.CODEBUDDY_HEADLESS === 'true' ||
-      process.env.CODEBUDDY_HEADLESS === '1';
+      process.env[clientRuntime.agentEnv.codebuddyHeadless] === 'true' ||
+      process.env[clientRuntime.agentEnv.codebuddyHeadless] === '1';
     const skipAsyncSessionLearning =
       options.skipSessionLearning === true || headlessProcess;
 
@@ -2585,7 +2747,7 @@ Look at the screenshot and find the element matching the user's intent. Output o
       if (chatHistory && chatHistory.length > 0) {
         import('../memory/user-model.js')
           .then(({ runUserDialecticInference }) => {
-            return runUserDialecticInference(chatHistory, process.cwd(), this.codebuddyClient);
+            return runUserDialecticInference(chatHistory, sessionDir, this.codebuddyClient);
           })
           .then((proposed) => {
             if (proposed.length > 0) {
@@ -2605,25 +2767,14 @@ Look at the screenshot and find the element matching the user's intent. Output o
       if (chatHistory && chatHistory.length > 0) {
         import('./session-end-flush.js')
           .then(({ runSessionEndFlush }) =>
-            runSessionEndFlush({ chatHistory, client: this.codebuddyClient }),
+            runSessionEndFlush({ chatHistory, client: this.codebuddyClient, workDir: sessionDir }),
           )
           .catch((err) => {
             logger.debug('[session-end-flush] dispose-path flush failed', { error: String(err) });
           });
       }
     }
-    // Remove only the forwarding listeners we attached (not other listeners)
-    const { start, success, failed, error } = this.repairListeners;
-    if (start) {
-      this.repairCoordinator.off('repair:start', start);
-      if (success) this.repairCoordinator.off('repair:success', success);
-      if (failed) this.repairCoordinator.off('repair:failed', failed);
-      if (error) this.repairCoordinator.off('repair:error', error);
-    }
-    if (this._budgetAlertListener) {
-      this.budgetAlertManager.off('alert', this._budgetAlertListener);
-      this._budgetAlertListener = undefined;
-    }
+    this.detachInstanceListeners();
     // Release the ContextEngine provider to avoid retaining this agent instance
     // via the agent-tools module-level closure.
     import('./multi-agent/agent-tools.js').then(({ setContextEngineProvider }) => {
@@ -2635,12 +2786,17 @@ Look at the screenshot and find the element matching the user's intent. Output o
     });
     this.contextManager.stopPeriodicSnapshot?.();
     this.peerRoutingConfig = null;
+    this.clearSessionLlmRoute();
     super.dispose();
     if (headlessProcess) {
       cleanupHeadlessSingletonWatchers();
     }
   }
 }
+
+registerCronAgentFactory((apiKey, baseURL, model, maxToolRounds, useRag) =>
+  new CodeBuddyAgent(apiKey, baseURL, model, maxToolRounds, useRag),
+);
 
 function cleanupHeadlessSingletonWatchers(): void {
   for (const cleanup of [

@@ -28,7 +28,13 @@ it('authenticates two real Code Buddy processes, combines work, preserves a sess
         XDG_DATA_HOME: path.join(home, 'data'), NODE_ENV: 'test', JWT_SECRET: secrets[index],
         CODEBUDDY_PEER_PROVIDER: 'lmstudio', CODEBUDDY_PEER_MODEL: 'local-model',
         CODEBUDDY_FLEET_HOSTNAME: id, CODEBUDDY_SENSORY: 'false', CODEBUDDY_FLEET_ROOMS: 'false',
-        CODEBUDDY_HEADLESS: 'true', NO_COLOR: '1' });
+        CODEBUDDY_HEADLESS: 'true', NO_COLOR: '1',
+        // Jonction du 20/11 (revue de la reprise 1) : le PATH hérité menait
+        // peer.describe à lancer l'agy du poste, qui met plus de 5 s à son
+        // premier lancement dans ce HOME neuf. Le pair reste sans CLI cloud,
+        // comme capability-registry.test.ts.
+        GEMINI_CLI_PATH: path.join(directory, 'no-gemini-cli'),
+        AGY_CLI_PATH: path.join(directory, 'no-agy-cli') });
       const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
       const child = fork(fileURLToPath(new URL('../fixtures/fleet/worker.ts', import.meta.url)), [], {
         cwd: home, env, execArgv: ['--import', loader], stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

@@ -5,6 +5,7 @@
 
 import { MultiFileEditor } from '../../src/tools/advanced/multi-file-editor';
 import * as fs from 'fs-extra';
+import * as path from 'node:path';
 
 // Mock fs-extra
 jest.mock('fs-extra', () => {
@@ -75,7 +76,7 @@ describe('MultiFileEditor', () => {
       expect(result.success).toBe(false);
       expect(result.operationsExecuted).toBe(1);
       // Verify rollback: should have rewritten file1 with original content
-      expect(fs.writeFile).toHaveBeenCalledWith('file1.ts', 'original content', expect.anything());
+      expect(fs.writeFile).toHaveBeenCalledWith(path.resolve('file1.ts'), 'original content', expect.anything());
     });
   });
 

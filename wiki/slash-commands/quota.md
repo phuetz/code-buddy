@@ -22,7 +22,6 @@ Le catalogue ne détaille pas les arguments de cette commande ; cela ne signifie
 
 Attendu : Affichage des quotas et limites de debit par fournisseur d'API
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/quota/terminal.txt)
 
 ## Invocation prévue
 

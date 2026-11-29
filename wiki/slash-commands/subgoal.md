@@ -24,7 +24,6 @@ garde-fou en l'absence d'objectif actif pour les critères d'acceptation.
 
 Attendu : Affichage de la liste des criteres d'acceptation de l'objectif actif
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/subgoal/terminal.txt)
 
 ## Invocation prévue
 

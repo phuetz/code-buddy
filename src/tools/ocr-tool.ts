@@ -1,6 +1,11 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
-import { spawn as defaultSpawn, execSync as defaultExecSync } from 'child_process';
+import {
+  spawn as defaultSpawn,
+  execSync as defaultExecSync,
+  execFileSync as defaultExecFileSync,
+  execFile as defaultExecFile,
+} from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
 import { fileURLToPath } from 'url';
 import { logger } from '../utils/logger.js';
@@ -64,10 +69,29 @@ export interface OCRToolOptions {
    */
   execSync?: typeof defaultExecSync;
   /**
+   * Injected `execFileSync` (ImageMagick crop). Arguments are passed as an
+   * array: model-supplied values never reach a shell.
+   */
+  execFileSync?: typeof defaultExecFileSync;
+  /** Injected `execFile` (Windows-native OCR through PowerShell). */
+  execFile?: typeof defaultExecFile;
+  /**
    * Override the dynamic `import('tesseract.js')`. Tests supply a rejecting
    * stub so engine 2 fails on a microtask instead of loading WASM.
    */
   loadTesseractJs?: TesseractJsLoader;
+}
+
+const MAX_REGION_COORDINATE = 1_000_000;
+
+/** `WxH+X+Y` for ImageMagick, or null when a coordinate is not a safe integer. */
+function toCropGeometry(region: unknown): string | null {
+  if (!region || typeof region !== 'object') return null;
+  const { x, y, width, height } = region as Record<string, unknown>;
+  const valid = (value: unknown, min: number): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= MAX_REGION_COORDINATE;
+  if (!valid(x, 0) || !valid(y, 0) || !valid(width, 1) || !valid(height, 1)) return null;
+  return `${width}x${height}+${x}+${y}`;
 }
 
 export class OCRTool {
@@ -78,12 +102,16 @@ export class OCRTool {
   private readonly platform: NodeJS.Platform;
   private readonly spawnImpl: typeof defaultSpawn;
   private readonly execSyncImpl: typeof defaultExecSync;
+  private readonly execFileSyncImpl: typeof defaultExecFileSync;
+  private readonly execFileImpl: typeof defaultExecFile;
   private readonly loadTesseractJs: TesseractJsLoader;
 
   constructor(options: OCRToolOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.spawnImpl = options.spawn ?? defaultSpawn;
     this.execSyncImpl = options.execSync ?? defaultExecSync;
+    this.execFileSyncImpl = options.execFileSync ?? defaultExecFileSync;
+    this.execFileImpl = options.execFile ?? defaultExecFile;
     this.loadTesseractJs = options.loadTesseractJs
       ?? (async () => import('tesseract.js') as unknown as Awaited<ReturnType<TesseractJsLoader>>);
   }
@@ -453,6 +481,15 @@ export class OCRTool {
     region: { x: number; y: number; width: number; height: number },
     options: OCROptions = {}
   ): Promise<ToolResult> {
+    // The region comes from the model and is not typed at runtime.
+    const crop = toCropGeometry(region);
+    if (!crop) {
+      return {
+        success: false,
+        error: 'Invalid OCR region: x and y must be non-negative integers, width and height positive integers',
+      };
+    }
+
     // For region extraction, we need ImageMagick to crop first
     try {
       this.execSyncImpl('which convert', { stdio: 'ignore' });
@@ -476,9 +513,7 @@ export class OCRTool {
 
     try {
       // Crop the region using ImageMagick
-      this.execSyncImpl(
-        `convert "${resolvedPath}" -crop ${region.width}x${region.height}+${region.x}+${region.y} "${tempPath}"`
-      );
+      this.execFileSyncImpl('convert', [resolvedPath, '-crop', crop, tempPath], { stdio: 'ignore' });
 
       const result = await this.extractText(tempPath, options);
 
@@ -530,16 +565,19 @@ export class OCRTool {
   private async runWindowsNativeOCR(imagePath: string): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const { exec } = await import('child_process');
-      const { promisify } = await import('util');
-      const execAsync = promisify(exec);
-
       const __filename = fileURLToPath(import.meta.url);
       const __dirname = path.dirname(__filename);
       const scriptPath = path.join(__dirname, 'win-ocr.ps1');
 
-      const cmd = `powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}" -ImagePath "${imagePath}"`;
-      const { stdout } = await execAsync(cmd, { timeout: 15000 });
+      // Arguments as an array: the image path never reaches a command line parser.
+      const stdout = await new Promise<string>((resolve, reject) => {
+        this.execFileImpl(
+          'powershell',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-ImagePath', imagePath],
+          { timeout: 15000, encoding: 'utf8', windowsHide: true },
+          (error, out) => (error ? reject(error) : resolve(String(out))),
+        );
+      });
 
       const parsed = JSON.parse(stdout.trim());
       if (parsed.success) {

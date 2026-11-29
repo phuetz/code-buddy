@@ -1,0 +1,599 @@
+--- a/lambda/lambda_function.py
++++ b/lambda/lambda_function.py
+@@ -1,3 +1,6 @@
+ # -*- coding: utf-8 -*-
+-"""Skill « Lisa Maison » : Alexa sert d'ENTRÉE vers Lisa (7/11/2026).
++"""Lisa Maison : messages et ordres déposés, état et réponses préparés lus à la demande.
++Aucune exécution locale dans la skill et aucun appel au cerveau dans un tour Alexa.
++
++Fonctionnement initial (7/11/2026) :
+
+@@ -8,17 +11,13 @@
+ """
+-import hashlib
+-import hmac
+-import json
+ import logging
+-import time
+-import urllib.error
+-import urllib.request
++from xml.sax.saxutils import escape
++import lisa_terminal
++import lisa_questions
+
+ import ask_sdk_core.utils as ask_utils
+ from ask_sdk_core.dispatch_components import AbstractExceptionHandler, AbstractRequestHandler
+ from ask_sdk_core.skill_builder import SkillBuilder
+
+-import lisa_config
+
+ logger = logging.getLogger(__name__)
+ logger.setLevel(logging.INFO)
+@@ -28,33 +27,9 @@
+
+
+ def deposer(texte, requete, locale):
+-    """Dépose le message dans la boîte de Lisa. Rend (réussi, motif)."""
+-    corps = json.dumps(
+-        {"texte": texte, "requete": requete, "locale": locale}, ensure_ascii=False
+-    ).encode("utf-8")
+-    horodatage = str(int(time.time()))
+-    sig = hmac.new(
+-        lisa_config.SECRET.encode(), horodatage.encode() + b"." + corps, hashlib.sha256
+-    ).hexdigest()
+-    req = urllib.request.Request(
+-        lisa_config.URL,
+-        data=corps,
+-        method="POST",
+-        headers={
+-            "Content-Type": "application/json; charset=utf-8",
+-            "X-Lisa-Horodatage": horodatage,
+-            "X-Lisa-Signature": sig,
+-        },
+-    )
+-    try:
+-        with urllib.request.urlopen(req, timeout=lisa_config.DELAI_S) as rep:
+-            return rep.status == 200, "ok"
+-    except urllib.error.HTTPError as e:
+-        logger.warning("boîte de Lisa : HTTP %s", e.code)  # jamais le texte dans les journaux
+-        return False, "http %s" % e.code
+-    except Exception as e:  # réseau coupé, maison injoignable…
+-        logger.warning("boîte de Lisa injoignable : %s", type(e).__name__)
+-        return False, type(e).__name__
++    """Garde le contrat historique, transport signé borné commun."""
++    result = lisa_terminal.envoyer({"texte": texte, "requete": requete, "locale": locale})
++    return bool(result), "ok" if result else "indisponible"
+
+
+ class Lancement(AbstractRequestHandler):
+@@ -62,6 +37,10 @@
+         return ask_utils.is_request_type("LaunchRequest")(handler_input)
+
+     def handle(self, handler_input):
++        if lisa_questions.enabled():
++            question = lisa_questions.lire()
++            if question:
++                return lisa_questions.afficher(handler_input, question)
+         parole = "Je t'écoute. Quel message pour Lisa ? " + RELANCE
+         return handler_input.response_builder.speak(parole).ask(RELANCE).response
+
+@@ -86,12 +65,107 @@
+         return handler_input.response_builder.speak(parole).set_should_end_session(True).response
+
+
++class Flotte(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_intent_name("FlotteIntent")(handler_input)
++
++    def handle(self, handler_input):
++        ordre = (ask_utils.get_slot_value(handler_input, "ordre") or "").strip()
++        if not ordre:
++            return handler_input.response_builder.speak("Quel ordre pour la flotte ?").ask("Dis à la flotte de vérifier un lot.").response
++        if len(ordre) > TEXTE_MAX:
++            return handler_input.response_builder.speak("Cet ordre est trop long. Dicte un ordre plus court.").response
++        request = handler_input.request_envelope.request
++        result = lisa_terminal.envoyer({"destination": "flotte", "texte": ordre,
++                                        "requete": request.request_id, "locale": request.locale or ""})
++        parole = "C'est transmis à la flotte." if result else "La flotte est injoignable pour l'instant. Réessaie plus tard."
++        return handler_input.response_builder.speak(parole).set_should_end_session(True).response
++
++
++class DerniereReponse(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_intent_name("DerniereReponseIntent")(handler_input)
++
++    def handle(self, handler_input):
++        data = lisa_terminal.lire("reponse")
++        if data is None:
++            parole = "Lisa est injoignable pour l'instant. Réessaie plus tard."
++        elif not data.get("requete") or not lisa_terminal.texte_sur(data.get("texte")):
++            parole = "Il n'y a pas de nouvelle réponse de Lisa."
++        else:
++            try:
++                candidates = data.get("reponses", [data])
++                if not isinstance(candidates, list):
++                    raise ValueError("réponses illisibles")
++                parole = lisa_terminal.reserver_reponse(candidates) or "Il n'y a pas de nouvelle réponse de Lisa."
++            except Exception as error:
++                logger.warning("réservation de parole indisponible : %s", type(error).__name__)
++                parole = "La mémoire des réponses est indisponible pour l'instant. Réessaie plus tard."
++        return handler_input.response_builder.speak(escape(parole)).set_should_end_session(True).response
++
++
++class EtatFlotte(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_intent_name("EtatFlotteIntent")(handler_input)
++
++    def handle(self, handler_input):
++        data = lisa_terminal.lire("etat")
++        parole = lisa_terminal.texte_sur(data.get("texte")) if data else ""
++        if parole:
++            lignes = data.get("lignes", [])
++            if isinstance(lignes, list):
++                lisa_terminal.ecran(handler_input, lignes)
++        else:
++            parole = "L'état de la flotte est indisponible pour l'instant. Réessaie plus tard."
++        return handler_input.response_builder.speak(escape(parole)).set_should_end_session(True).response
++
++
++class Questions(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_intent_name('QuestionsIntent')(handler_input)
++
++    def handle(self, handler_input):
++        if not lisa_questions.enabled():
++            return handler_input.response_builder.speak('Les questions sont désactivées. Réponds sur ton téléphone.').response
++        question = lisa_questions.lire()
++        if question is None:
++            return handler_input.response_builder.speak('Lisa est injoignable. Réponds sur ton téléphone.').response
++        return lisa_questions.afficher(handler_input, question)
++
++
++class QuestionEvent(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_request_type('Alexa.Presentation.APL.UserEvent')(handler_input)
++
++    def handle(self, handler_input):
++        if not lisa_questions.enabled():
++            return handler_input.response_builder.speak('Réponds sur ton téléphone.').response
++        return lisa_questions.event(handler_input)
++
++
++class ReponseQuestion(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return any(ask_utils.is_intent_name(name)(handler_input) for name in
++                   ('AMAZON.YesIntent', 'AMAZON.NoIntent', 'ReponseQuestionIntent'))
++
++    def handle(self, handler_input):
++        if not lisa_questions.enabled():
++            return handler_input.response_builder.speak('Réponds sur ton téléphone.').response
++        # Only numbered info choices are accepted; yes/no never confirms anything.
++        name = handler_input.request_envelope.request.intent.name
++        if name in ('AMAZON.YesIntent', 'AMAZON.NoIntent'):
++            return handler_input.response_builder.speak('Aucune confirmation à la voix. Touche l’écran ou réponds sur ton téléphone.').response
++        number = ask_utils.get_slot_value(handler_input, 'choix') or ''
++        choice = 'c' + str(int(number) - 1) if number.isdigit() and 1 <= int(number) <= 4 else ''
++        return lisa_questions.vocal(handler_input, choice)
++
++
+ class Aide(AbstractRequestHandler):
+     def can_handle(self, handler_input):
+         return ask_utils.is_intent_name("AMAZON.HelpIntent")(handler_input)
+
+     def handle(self, handler_input):
+-        parole = "Je transmets tes messages à Lisa. " + RELANCE
++        parole = "Je transmets tes messages et tes ordres à la flotte. Tu peux demander l'état de la flotte ou ce que Lisa a répondu. " + RELANCE
+         return handler_input.response_builder.speak(parole).ask(RELANCE).response
+
+
+@@ -135,7 +209,7 @@
+
+
+ sb = SkillBuilder()
+-for h in (Lancement(), MessagePourLisa(), Aide(), Arret(), Repli(), FinDeSession()):
++for h in (Lancement(), MessagePourLisa(), Flotte(), DerniereReponse(), EtatFlotte(), Questions(), QuestionEvent(), ReponseQuestion(), Aide(), Arret(), Repli(), FinDeSession()):
+     sb.add_request_handler(h)
+ sb.add_exception_handler(ErreurGenerale())
+
+--- a/lambda/requirements.txt
++++ b/lambda/requirements.txt
+@@ -1,2 +1,2 @@
+-boto3==1.28.78
+-ask-sdk-core==1.19.0
+\ No newline at end of file
++boto3==1.35.99
++ask-sdk-core==1.19.0
+--- /dev/null
++++ b/lambda/lisa_terminal.py
+@@ -0,0 +1,111 @@
++"""Terminal Alexa : données préparées seulement, une réservation durable avant parole."""
++import hashlib
++import hmac
++import json
++import logging
++import os
++import re
++import time
++import urllib.request
++
++import boto3
++from botocore.config import Config
++from botocore.exceptions import ClientError
++import lisa_config
++
++LOG = logging.getLogger(__name__)
++
++
++def envoyer(payload):
++    body = json.dumps(payload, ensure_ascii=False).encode('utf8')
++    stamp = str(int(time.time()))
++    sig = hmac.new(lisa_config.SECRET.encode(), stamp.encode() + b'.' + body, hashlib.sha256).hexdigest()
++    request = urllib.request.Request(lisa_config.URL, data=body, method='POST', headers={
++        'Content-Type': 'application/json; charset=utf-8', 'X-Lisa-Horodatage': stamp, 'X-Lisa-Signature': sig})
++    try:
++        # No retry, no model; same ingress URL also works behind Funnel --set-path.
++        with urllib.request.urlopen(request, timeout=min(float(lisa_config.DELAI_S), 1.5)) as response:
++            body = response.read(256 * 1024 + 1)
++            if response.status != 200 or len(body) > 256 * 1024:
++                return None
++            value = json.loads(body)
++            return value if isinstance(value, dict) and value.get('ok') is True else None
++    except Exception as error:
++        LOG.warning('terminal maison indisponible : %s', type(error).__name__)
++        return None
++
++
++def lire(resource):
++    result = envoyer({'lecture': resource})
++    data = result.get('donnees') if result else None
++    return data if isinstance(data, dict) else None
++
++
++def reserver_reponse(candidates):
++    """Conditional S3 update, shared by devices/sessions. Only hashes are persisted.
++
++    Failure is closed: a reply is not spoken if persistence is unavailable.
++    Claim-before-speech gives at most one attempt, not a playback receipt.
++    """
++    bucket = os.environ.get('S3_PERSISTENCE_BUCKET')
++    if not bucket:
++        raise RuntimeError('mémoire indisponible')
++    key = 'lisa-terminal/lectures.json'
++    client = boto3.client('s3', region_name=os.environ.get('S3_PERSISTENCE_REGION'),
++                          config=Config(connect_timeout=0.4, read_timeout=0.8, retries={'total_max_attempts': 1}))
++    try:
++        previous = client.get_object(Bucket=bucket, Key=key)
++        with previous['Body'] as stream:
++            raw = stream.read(16 * 1024 + 1)
++        if len(raw) > 16 * 1024:
++            raise ValueError('mémoire trop longue')
++        record = json.loads(raw)
++        if (not isinstance(record, dict) or not isinstance(record.get('dites'), list) or
++                not all(isinstance(x, str) and re.fullmatch(r'[a-f0-9]{64}', x) for x in record['dites'])):
++            raise ValueError('mémoire illisible')
++        said = set(record['dites'])
++        condition = {'IfMatch': previous['ETag']}
++    except ClientError as error:
++        if error.response.get('Error', {}).get('Code') not in ('NoSuchKey', '404'):
++            raise
++        said, condition = set(), {'IfNoneMatch': '*'}
++    valid = [row for row in candidates[:64] if isinstance(row, dict) and isinstance(row.get('requete'), str)
++             and row['requete'] and texte_sur(row.get('texte'))]
++    hashes = {hashlib.sha256(row['requete'].encode()).hexdigest() for row in valid}
++    answer = next((row for row in valid if hashlib.sha256(row['requete'].encode()).hexdigest() not in said), None)
++    if answer is None:
++        return None
++    said = (said & hashes) | {hashlib.sha256(answer['requete'].encode()).hexdigest()}
++    try:
++        client.put_object(Bucket=bucket, Key=key, Body=json.dumps({'dites': sorted(said)}).encode(),
++                          ContentType='application/json', **condition)
++        return texte_sur(answer['texte'])
++    except ClientError as error:
++        if error.response.get('ResponseMetadata', {}).get('HTTPStatusCode') == 412:
++            return None
++        raise
++
++
++def texte_sur(value, limit=300):
++    if not isinstance(value, str):
++        return ''
++    value = re.sub(r'<[^>]*>|[\x00-\x1f\x7f]', ' ', value)
++    return ' '.join(value.split())[:limit]
++
++
++def ecran(handler_input, lignes):
++    # Ask SDK serializes supported_interfaces as an object, not a dict.
++    interfaces = handler_input.request_envelope.context.system.device.supported_interfaces
++    if not interfaces or not interfaces.alexa_presentation_apl:
++        return
++    from xml.sax.saxutils import escape
++    rows = [texte_sur(row, 160) for row in lignes[:5] if isinstance(row, str)]
++    document = {'type': 'APL', 'version': '1.4', 'mainTemplate': {'parameters': [], 'items': [{
++        'type': 'Container', 'width': '100vw', 'height': '100vh', 'paddingLeft': '5vw', 'paddingRight': '5vw',
++        'paddingTop': '4vh', 'items': [
++            {'type': 'Text', 'text': 'La flotte', 'fontSize': '32dp', 'fontWeight': 'bold', 'maxLines': 1},
++            {'type': 'ScrollView', 'height': '78vh', 'item': {'type': 'Container', 'items': [
++                {'type': 'Text', 'text': escape(row).replace('${', ''), 'fontSize': '24dp',
++                 'maxLines': 3, 'spacing': '8dp'} for row in rows]}}]}]}}
++    from ask_sdk_model.interfaces.alexa.presentation.apl import RenderDocumentDirective
++    handler_input.response_builder.add_directive(RenderDocumentDirective(token='etat-flotte', document=document))
+--- /dev/null
++++ b/lambda/lisa_questions.py
+@@ -0,0 +1,156 @@
++"""Questions préparées, réponses signées ; aucune confirmation vocale."""
++import hashlib
++import hmac
++import json
++import os
++import time
++import urllib.error
++import urllib.request
++from urllib.parse import urlsplit
++from xml.sax.saxutils import escape
++
++from ask_sdk_model.interfaces.alexa.presentation.apl import RenderDocumentDirective
++import lisa_config
++
++
++def enabled():
++    return os.environ.get('CODEBUDDY_ALEXA_QUESTIONS') == 'true'
++
++
++def envoyer(payload):
++    body = json.dumps(payload, ensure_ascii=False).encode('utf8')
++    stamp = str(int(time.time()))
++    sig = hmac.new(lisa_config.SECRET.encode(), stamp.encode() + b'.' + body, hashlib.sha256).hexdigest()
++    req = urllib.request.Request(lisa_config.URL, body, {'Content-Type': 'application/json',
++        'X-Lisa-Horodatage': stamp, 'X-Lisa-Signature': sig}, method='POST')
++    try:
++        try:
++            response = urllib.request.urlopen(req, timeout=0.8)
++        except urllib.error.HTTPError as error:
++            response = error
++        with response:
++            raw = response.read(256 * 1024 + 1)
++            if len(raw) > 256 * 1024:
++                return None
++            data = json.loads(raw)
++            return data if isinstance(data, dict) else None
++    except (OSError, ValueError, TypeError):
++        return None
++
++
++def lire():
++    if not enabled():
++        return None
++    result = envoyer({'lecture': 'questions'})
++    return result.get('donnees', {}) if result and result.get('ok') is True else None
++
++
++def has_screen(handler_input):
++    context = handler_input.request_envelope.context
++    interfaces = context.system.device.supported_interfaces if context and context.system and context.system.device else None
++    return bool(interfaces and interfaces.alexa_presentation_apl)
++
++
++def safe(value):
++    return escape(str(value)).replace('${', '')
++
++
++def status_screen(handler_input, text):
++    if has_screen(handler_input):
++        document = {'type': 'APL', 'version': '1.7', 'mainTemplate': {'items': [
++            {'type': 'Text', 'text': safe(text), 'fontSize': '32dp', 'padding': '6vw'}]}}
++        handler_input.response_builder.add_directive(RenderDocumentDirective(token='lisa-question-fermee', document=document))
++
++
++def afficher(handler_input, q):
++    builder = handler_input.response_builder
++    if not q:
++        text = "Il n'y a pas de question en attente."
++        status_screen(handler_input, text)
++        return builder.speak(text).set_should_end_session(True).response
++    if q['classe'] == 'argent':
++        text = 'Cette question se règle sur ton téléphone. Les achats et l’argent restent ton geste.'
++        status_screen(handler_input, text)
++        return builder.speak(text).set_should_end_session(True).response
++    attributes = handler_input.attributes_manager.session_attributes
++    attributes['lisa_question_id'] = q['id']
++    if not has_screen(handler_input):
++        return builder.speak(escape(q['texte']) + ' Réponds sur ton téléphone.').set_should_end_session(True).response
++    remaining = max(0, q['expiresAt'] - int(time.time() * 1000))
++    choices = [{'type': 'TouchWrapper', 'id': 'choix-' + c['id'], 'spacing': '10dp',
++        'onPress': {'type': 'SendEvent', 'arguments': ['lisa-question', 'answer', q['id'], c['id']]},
++        'item': {'type': 'Frame', 'backgroundColor': '#244863', 'padding': '16dp', 'borderRadius': '8dp',
++                 'item': {'type': 'Text', 'text': safe(c['texte']), 'fontSize': '28dp'}}} for c in q['choix']]
++    document = {'type': 'APL', 'version': '1.7', 'mainTemplate': {'items': [{
++        'type': 'Container', 'width': '100vw', 'height': '100vh', 'paddingLeft': '5vw', 'paddingRight': '5vw',
++        'paddingTop': '4vh', 'items': [
++            {'type': 'Text', 'text': 'Lisa', 'fontSize': '24dp', 'maxLines': 1},
++            {'type': 'Text', 'id': 'question-text', 'text': safe(q['texte']), 'fontSize': '30dp', 'maxLines': 5},
++            {'type': 'ScrollView', 'height': '55vh', 'item': {'type': 'Container', 'id': 'choices', 'items': choices}}],
++        'onMount': {'type': 'Parallel', 'commands': [
++            {'type': 'Sequential', 'sequencer': 'question-poll', 'commands': [
++                {'type': 'Idle', 'delay': min(5000, remaining)},
++                {'type': 'SendEvent', 'arguments': ['lisa-question', 'refresh', q['id']]}]},
++            {'type': 'Sequential', 'sequencer': 'question-expiry', 'commands': [
++                {'type': 'Idle', 'delay': remaining},
++                {'type': 'SetValue', 'componentId': 'choices', 'property': 'display', 'value': 'none'},
++                {'type': 'SetValue', 'componentId': 'question-text', 'property': 'text', 'value': 'Question expirée.'}]}]}}]}}
++    builder.add_directive(RenderDocumentDirective(token='lisa-question:' + q['id'], document=document))
++    # Omit shouldEndSession: screen stays interactive without opening the microphone.
++    return builder.speak('Une question est affichée. Touche ton choix sur l’écran.').response
++
++
++def event(handler_input):
++    request = handler_input.request_envelope.request
++    args = request.arguments or []
++    if (len(args) not in (3, 4) or args[0] != 'lisa-question' or
++            request.token != 'lisa-question:' + str(args[2])):
++        status_screen(handler_input, 'Question inconnue.')
++        return handler_input.response_builder.speak('Question inconnue.').response
++    if args[1] == 'refresh' and len(args) == 3:
++        q = lire()
++        if q is None:
++            status_screen(handler_input, 'Téléphone disponible pour répondre. Réouvre Lisa plus tard.')
++            return handler_input.response_builder.response
++        if not q or q['id'] != args[2]:
++            status_screen(handler_input, 'Question déjà répondue ou expirée.')
++            return handler_input.response_builder.response
++        # Silent refresh, not another spoken prompt every five seconds.
++        afficher(handler_input, q)
++        handler_input.response_builder.response.output_speech = None
++        return handler_input.response_builder.response
++    source = request.source or {}
++    if (args[1] != 'answer' or len(args) != 4 or source.get('type') != 'TouchWrapper' or
++            source.get('handler') != 'Press'):
++        return handler_input.response_builder.speak('Réponds en touchant l’écran ou sur ton téléphone.').response
++    result = envoyer({'question': args[2], 'choix': args[3], 'mode': 'toucher'})
++    texts = {'accepted': 'Réponse enregistrée.', 'already_answered': 'Question déjà répondue.',
++        'expired': 'Question expirée.', 'cancelled': 'Question annulée.', 'unknown': 'Question inconnue.',
++        'money_forbidden': 'Réponds sur ton téléphone.', 'voice_forbidden': 'Touche ton choix sur l’écran.'}
++    text = texts.get(result.get('status') if result else None, 'Réponse indisponible. Vérifie sur ton téléphone.')
++    status_screen(handler_input, text)
++    return handler_input.response_builder.speak(text).set_should_end_session(True).response
++
++
++def vocal(handler_input, choice):
++    # No bare yes/no and no last-question fallback: session id is mandatory.
++    ident = handler_input.attributes_manager.session_attributes.get('lisa_question_id')
++    q = lire()
++    if not ident or not q or ident != q['id'] or q['classe'] != 'info':
++        return handler_input.response_builder.speak('Aucune confirmation à la voix. Réponds sur ton téléphone ou touche l’écran.').response
++    if choice not in [c['id'] for c in q['choix']]:
++        return handler_input.response_builder.speak('Ce choix est inconnu. Réponds sur ton téléphone.').response
++    result = envoyer({'question': ident, 'choix': choice, 'mode': 'voix'})
++    text = 'Réponse enregistrée.' if result and result.get('status') == 'accepted' else 'Question déjà répondue, expirée ou indisponible.'
++    status_screen(handler_input, text)
++    return handler_input.response_builder.speak(text).set_should_end_session(True).response
++
++
++def image_document(url, title='Lisa'):
++    """Template only. Hosting and URL authorization remain an operator decision."""
++    parsed = urlsplit(url)
++    if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
++        raise ValueError('HTTPS image required')
++    return {'type': 'APL', 'version': '1.7', 'mainTemplate': {'items': [{
++        'type': 'Container', 'items': [{'type': 'Text', 'text': safe(title), 'fontSize': '28dp'},
++            {'type': 'Image', 'source': url, 'width': '100vw', 'height': '85vh', 'scale': 'best-fit'}]}]}}
+--- a/skill-package/interactionModels/custom/fr-FR.json
++++ b/skill-package/interactionModels/custom/fr-FR.json
+@@ -3,14 +3,34 @@
+     "languageModel": {
+       "invocationName": "lisa maison",
+       "intents": [
+-        { "name": "AMAZON.CancelIntent", "samples": [] },
+-        { "name": "AMAZON.HelpIntent", "samples": [] },
+-        { "name": "AMAZON.StopIntent", "samples": [] },
+-        { "name": "AMAZON.NavigateHomeIntent", "samples": [] },
+-        { "name": "AMAZON.FallbackIntent", "samples": [] },
++        {
++          "name": "AMAZON.CancelIntent",
++          "samples": []
++        },
++        {
++          "name": "AMAZON.HelpIntent",
++          "samples": []
++        },
++        {
++          "name": "AMAZON.StopIntent",
++          "samples": []
++        },
++        {
++          "name": "AMAZON.NavigateHomeIntent",
++          "samples": []
++        },
++        {
++          "name": "AMAZON.FallbackIntent",
++          "samples": []
++        },
+         {
+           "name": "MessagePourLisaIntent",
+-          "slots": [{ "name": "message", "type": "AMAZON.SearchQuery" }],
++          "slots": [
++            {
++              "name": "message",
++              "type": "AMAZON.SearchQuery"
++            }
++          ],
+           "samples": [
+             "dis à lisa {message}",
+             "dis à lisa que {message}",
+@@ -25,6 +45,66 @@
+             "message pour lisa {message}",
+             "mon message est {message}"
+           ]
++        },
++        {
++          "name": "FlotteIntent",
++          "slots": [
++            {
++              "name": "ordre",
++              "type": "AMAZON.SearchQuery"
++            }
++          ],
++          "samples": [
++            "dis à la flotte de {ordre}",
++            "demande à la flotte de {ordre}",
++            "transmets à la flotte {ordre}"
++          ]
++        },
++        {
++          "name": "DerniereReponseIntent",
++          "samples": [
++            "ce que lisa a répondu",
++            "lis la réponse de lisa",
++            "quelle est la dernière réponse",
++            "donne moi la réponse de lisa"
++          ]
++        },
++        {
++          "name": "EtatFlotteIntent",
++          "samples": [
++            "comment va la flotte",
++            "quel est l’état de la flotte",
++            "donne moi les nouvelles de la flotte",
++            "état de la flotte"
++          ]
++        },
++        {
++          "name": "QuestionsIntent",
++          "samples": [
++            "quelles sont les questions",
++            "affiche la question",
++            "quelle question attend",
++            "montre les questions"
++          ]
++        },
++        {
++          "name": "ReponseQuestionIntent",
++          "slots": [
++            {
++              "name": "choix",
++              "type": "AMAZON.NUMBER"
++            }
++          ],
++          "samples": [
++            "je choisis le numéro {choix}",
++            "ma réponse est le numéro {choix}"
++          ]
++        },
++        {
++          "name": "AMAZON.YesIntent"
++        },
++        {
++          "name": "AMAZON.NoIntent"
+         }
+       ],
+       "types": []
+--- a/skill-package/skill.json
++++ b/skill-package/skill.json
+@@ -5,7 +5,7 @@
+         "endpoint": {
+           "uri": "arn:aws:lambda:eu-west-1:262995338880:function:f1641bd4-6558-4468-b98e-7120a4d1772f:Release_0"
+         },
+-        "interfaces": [],
++        "interfaces": [{ "type": "ALEXA_PRESENTATION_APL" }],
+         "regions": {
+           "EU": {
+             "endpoint": {

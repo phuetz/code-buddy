@@ -1,0 +1,88 @@
+/**
+ * Chemins du projet courant que les outils d'édition ne doivent pas modifier :
+ * `.git/` (y compris un segment `.git` et un fichier gitfile) et, seulement,
+ * `.codebuddy/hooks.json` plus `.codebuddy/settings.json`.
+ * Le reste de `.codebuddy/` (mémoire, `/init`) reste inscriptible.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { foldPathCase, isPathInside, isSamePath } from './path-comparison.js';
+
+export function relativeInsideRoot(root: string, candidate: string): string | null {
+  const rootAbs = path.resolve(root);
+  const candAbs = path.resolve(candidate);
+  if (!isSamePath(candAbs, rootAbs) && !isPathInside(candAbs, rootAbs)) return null;
+  const rel = path.relative(rootAbs, candAbs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return rel === '' ? '' : null;
+  return rel.split(path.sep).join('/');
+}
+
+/** True when a workspace-relative posix path is a protected project path. */
+export function isProtectedProjectRelative(relPosix: string): boolean {
+  const parts = relPosix.split(/[/\\]/).filter(Boolean).map((part) => foldPathCase(part));
+  if (parts.includes(foldPathCase('.git'))) return true;
+  const joined = parts.join('/');
+  return joined === foldPathCase('.codebuddy/hooks.json')
+    || joined === foldPathCase('.codebuddy/settings.json');
+}
+
+/** True when a directory entry exists, even a dangling symlink (`existsSync` follows links). */
+function entryExists(target: string): boolean {
+  try {
+    fs.lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * Lexical path plus its form through the nearest existing real ancestor.
+ *
+ * The nearest ancestor is found with `lstat`, so a dangling symlink counts as
+ * an existing entry: its target is followed with `readlink` and the walk starts
+ * again from there (audit 2026-10-21, finding 14). Otherwise a write to
+ * `workspace/link` validated `workspace/link` while the write itself created
+ * the link's target outside the workspace. Returns null for a symlink loop or
+ * an unreadable link.
+ */
+export function canonicalViaExistingAncestor(resolvedPath: string): string | null {
+  let current = path.resolve(resolvedPath);
+  for (let hops = 0; hops <= MAX_SYMLINK_HOPS; hops++) {
+    let ancestor = current;
+    while (!entryExists(ancestor)) {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return null;
+      ancestor = parent;
+    }
+    const suffix = path.relative(ancestor, current);
+    try {
+      const realAncestor = fs.realpathSync(ancestor);
+      return suffix ? path.resolve(realAncestor, suffix) : realAncestor;
+    } catch {
+      // The entry exists but does not resolve: a dangling symlink (or a loop).
+      let target: string;
+      try {
+        target = fs.readlinkSync(ancestor);
+      } catch {
+        return null;
+      }
+      const followed = path.resolve(path.dirname(ancestor), target);
+      current = suffix ? path.resolve(followed, suffix) : followed;
+    }
+  }
+  return null;
+}
+
+/** Lexical path plus its canonical form, deduplicated. */
+export function rootForms(root: string): string[] {
+  const lexical = path.resolve(root);
+  const canonical = canonicalViaExistingAncestor(lexical);
+  return canonical && canonical !== lexical ? [lexical, canonical] : [lexical];
+}
+
+export function protectedProjectPathMessage(display: string): string {
+  return `Refusé : « ${display} » est protégé. Les outils d'édition ne peuvent pas modifier .git/ ni .codebuddy/hooks.json ni .codebuddy/settings.json du projet. (sec-default)`;
+}

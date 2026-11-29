@@ -1,4 +1,6 @@
 /**
+ * La liste détaillée de toutes les commandes est sous « /help all » depuis le banc v2 (F16) ;
+ * « /help » seul affiche une page qui tient sur un écran.
  * Unit tests for Help Command Handlers
  *
  * Tests cover:
@@ -137,105 +139,105 @@ describe('Help Command Handler', () => {
 
   describe('handleHelp', () => {
     it('should return a handled result', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.handled).toBe(true);
     });
 
     it('should include assistant entry', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry).toBeDefined();
       expect(result.entry?.type).toBe('assistant');
     });
 
     it('should have title header', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('CODE BUDDY COMMANDS');
     });
 
     it('should include Core category', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Core');
     });
 
     it('should list help command', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('/help');
     });
 
     it('should list clear command', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('/clear');
     });
 
     it('should list model command', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('/model');
     });
 
     it('should show command descriptions', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Show available commands');
       expect(result.entry?.content).toContain('Clear the chat history');
     });
 
     it('should show required arguments', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('<mode>');
     });
 
     it('should show optional arguments', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('[model]');
     });
 
     it('should include Code & Development category', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Code & Development');
     });
 
     it('should include Git & Version Control category', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Git & Version Control');
     });
 
     it('should include Context & Memory category', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Context & Memory');
     });
 
     it('should include Settings & UI category', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Settings & UI');
     });
 
     it('should include usage tip', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('Tip:');
     });
 
     it('should mention exit command', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('exit');
     });
 
     it('should have timestamp in entry', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.timestamp).toBeInstanceOf(Date);
     });
@@ -250,7 +252,7 @@ describe('Help Command Handler', () => {
         { name: 'custom', description: 'Custom command', isBuiltin: true },
       ]);
 
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       // review should be in Code & Development
       // commit should be in Git & Version Control
@@ -274,7 +276,7 @@ describe('Help Command Handler', () => {
         },
       ]);
 
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('mode');
       expect(result.entry?.content).toContain('(required)');
@@ -882,7 +884,7 @@ describe('Edge Cases', () => {
 
 describe('CommandHandlerResult Structure', () => {
   it('should always have handled property', async () => {
-    const result = await handleHelp();
+    const result = await handleHelp(['all']);
 
     expect(result).toHaveProperty('handled');
     expect(typeof result.handled).toBe('boolean');

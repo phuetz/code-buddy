@@ -249,7 +249,7 @@ describe('WorldModel', () => {
     }))).toEqual({ applied: false, reason: 'invalid' });
     expect(model.observe(observation({
       eventId: 'bad-tracker',
-      trackerId: '../../Patrice',
+      trackerId: '../../Auteur',
     }))).toEqual({ applied: false, reason: 'invalid' });
 
     expect(model.observe(observation({ eventId: 'identity-base' })).applied).toBe(true);

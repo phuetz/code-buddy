@@ -1,7 +1,20 @@
 #!/usr/bin/env node
-import { getOllamaBaseUrl, getOllamaV1BaseUrl } from './utils/ollama-url.js';
+// First: record operator-only env vars before any .env is loaded (audit 2026-10-21, n° 1).
+import './security/operator-env-capture.js';
+import { loadProviderModelData } from './config/provider-model-data.js';
+import { xaiOauthDefaultModel } from './config/xai-oauth-model.js';
+import { restoreOperatorOnlyEnv } from './security/operator-env-snapshot.js';
+import { getAnthropicModel } from './config/model-defaults.js';
+import './cli/private-home-bootstrap.js';
+import { isSecretBoundaryEnabled } from './security/runtime-secrets.js';
+import { boundaryDiagnostic } from './security/secret-boundary.js';
+import { getOllamaBaseUrl } from './utils/ollama-url.js';
+import { toHeadlessCost } from './utils/cost-tracker.js';
 // Record startup time as early as possible
 const STARTUP_TIME = Date.now();
+
+import { initializeCliLocale, t } from './i18n/index.js';
+initializeCliLocale();
 
 import { Option, program } from "commander";
 import { readFileSync } from "fs";
@@ -12,7 +25,6 @@ import { join, dirname } from "path";
 
 // Types for dynamically imported modules
 import type { ChatCompletionMessageParam } from "openai/resources/chat";
-import type { SecurityMode } from "./security/security-modes.js";
 import type { CustomAgentConfig } from "./agent/custom/custom-agent-loader.js";
 import type { ChatEntry, CodeBuddyAgent } from "./agent/codebuddy-agent.js";
 import type { RunStore } from "./observability/run-store.js";
@@ -21,14 +33,17 @@ import { fileURLToPath } from 'url';
 import {
   addLazyCommandGroup,
   getNonInteractiveUnknownCommand,
+  suggestCommand,
   removeCommands,
 } from './cli/command-routing.js';
 import { attachUnknownOptionHint } from './cli/unknown-option-hint.js';
-import { parseListenPort } from './cli/listen-port.js';
+import { parseListenPort, resolveListenPortSource } from './cli/listen-port.js';
+import { detachHeadlessSwitchFromFollowingOption } from './cli/headless-argv.js';
 import {
   hoistPermissionModeOption,
   installPermissionModeActionHook,
   parseCliPermissionMode,
+  parseCliSecurityMode,
 } from './cli/permission-mode-option.js';
 import { preloadRequestedProfile } from './cli/preload-profile.js';
 import { registerBackupCommand } from './commands/cli/backup-command.js';
@@ -47,13 +62,25 @@ process.env.CODEBUDDY_CLI = '1';
 process.env.CODEBUDDY_CLI_VERSION = packageJson.version;
 
 // Import logger statically since it's used throughout the file synchronously
-import { logger } from "./utils/logger.js";
+import { logger, setInteractiveLogging } from "./utils/logger.js";
 // Import graceful shutdown for clean application termination
 import {
   initializeGracefulShutdown,
   getShutdownManager,
 } from "./utils/graceful-shutdown.js";
 import { sweepStaleCodebuddyTemp } from "./utils/disk-guard.js";
+import { ensureUsableTmpdir } from "./utils/tmpdir-guard.js";
+
+// A TMPDIR that names a missing directory breaks every temp file the agent's
+// commands and tests create (ENOENT from mkdtemp). Repair it once, loudly.
+{
+  const tmpdirRepair = ensureUsableTmpdir();
+  if (tmpdirRepair.action === 'created') {
+    logger.warn(`TMPDIR ${tmpdirRepair.path} did not exist; created it so commands and tests can use temporary files.`);
+  } else if (tmpdirRepair.action === 'unset') {
+    logger.warn(`TMPDIR ${tmpdirRepair.path} is unusable (${tmpdirRepair.reason}); ignored for this session, temporary files go to the system default.`);
+  }
+}
 
 /**
  * CLI output helper.
@@ -70,13 +97,15 @@ import { sweepStaleCodebuddyTemp } from "./utils/disk-guard.js";
  *     them through the logger would send them to stderr.
  */
 const cli = {
-  info: (msg: string) => logger.info(msg),
-  warn: (msg: string) => logger.warn(msg),
+  info: (msg: string) => {
+    if (process.env.CODEBUDDY_QUIET !== 'true') process.stderr.write(msg + '\n');
+  },
+  warn: (msg: string) => process.stderr.write(msg + '\n'),
   error: (msg: string, err?: unknown) => {
     if (err !== undefined) {
-      logger.error(msg, { error: err instanceof Error ? err.message : String(err) });
+      process.stderr.write(`${msg}: ${err instanceof Error ? err.message : String(err)}\n`);
     } else {
-      logger.error(msg);
+      process.stderr.write(msg + '\n');
     }
   },
   stdout: (msg: string) => process.stdout.write(msg + '\n'),
@@ -94,10 +123,10 @@ function recordStartupPhase(name: string): void {
   startupPhases.push({ name, time: Date.now() - STARTUP_TIME });
 }
 
-function logStartupMetrics(): void {
+function logStartupMetrics(setupDurationMs = 0): void {
   if (!PERF_TIMING || startupPhases.length === 0) return;
   cli.info('\n=== Startup Performance ===');
-  cli.info(`Total time: ${Date.now() - STARTUP_TIME}ms`);
+  cli.info(`Total time: ${Date.now() - STARTUP_TIME - setupDurationMs}ms (setup excluded: ${setupDurationMs}ms)`);
   cli.info('Phase breakdown:');
   for (const phase of startupPhases) {
     cli.info(`  ${phase.name}: ${phase.time}ms`);
@@ -149,7 +178,6 @@ const lazyImport = {
 
   // Commands - only loaded when their command is run
   initProject: () => lazyLoad('initProject', () => import("./utils/init-project.js")),
-  securityModes: () => lazyLoad('securityModes', () => import("./security/security-modes.js")),
   contextLoader: () => lazyLoad('contextLoader', () => import("./context/context-loader.js")),
   renderers: () => lazyLoad('renderers', () => import("./renderers/index.js")),
   performance: () => lazyLoad('performance', () => import("./performance/index.js")),
@@ -185,6 +213,8 @@ async function ensureEnvLoaded(): Promise<void> {
     if (process.cwd() !== launchCwd) {
       dotenv.config();
     }
+    // A .env never sets an operator-only variable (CODEBUDDY_TRUST_PROJECT).
+    restoreOperatorOnlyEnv();
     envLoaded = true;
 
     // Configure HTTP proxy from env vars (HTTP_PROXY, HTTPS_PROXY, NO_PROXY)
@@ -359,7 +389,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
             provider: 'chatgpt',
             apiKey: 'oauth-chatgpt', // sentinel consumed by CodeBuddyClient
             baseURL: 'https://chatgpt.com/backend-api/codex',
-            defaultModel: process.env.CHATGPT_MODEL || 'gpt-6-sol',
+            defaultModel: process.env.CHATGPT_MODEL || loadProviderModelData().chatgpt.defaultModel,
           };
         }
       }
@@ -378,7 +408,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
       provider: 'ollama',
       apiKey: 'ollama', // placeholder — Ollama OpenAI-compat ignores it
       baseURL: host,
-      defaultModel: process.env.GROK_MODEL || process.env.OLLAMA_MODEL || 'qwen2.5-coder:7b',
+      defaultModel: process.env.GROK_MODEL || process.env.OLLAMA_MODEL || loadProviderModelData().ollama.defaultModel,
     };
   }
 
@@ -390,7 +420,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
       provider: 'grok',
       apiKey: process.env.GROK_API_KEY || process.env.XAI_API_KEY || '',
       baseURL: process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
-      defaultModel: process.env.GROK_MODEL || 'grok-3-fast',
+      defaultModel: process.env.GROK_MODEL || loadProviderModelData().grok.defaultModel,
     };
   }
 
@@ -402,7 +432,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
       provider: 'gemini',
       apiKey: process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || '',
       baseURL: 'https://generativelanguage.googleapis.com/v1beta',
-      defaultModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      defaultModel: process.env.GEMINI_MODEL || loadProviderModelData().gemini.defaultModel,
     };
   }
 
@@ -411,7 +441,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
       provider: 'openai',
       apiKey: process.env.OPENAI_API_KEY,
       baseURL: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
-      defaultModel: process.env.OPENAI_MODEL || 'gpt-4o',
+      defaultModel: process.env.OPENAI_MODEL || loadProviderModelData().openai.defaultModel,
     };
   }
 
@@ -420,7 +450,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
       provider: 'anthropic',
       apiKey: process.env.ANTHROPIC_API_KEY,
       baseURL: 'https://api.anthropic.com/v1',
-      defaultModel: process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514',
+      defaultModel: getAnthropicModel(),
     };
   }
 
@@ -453,7 +483,7 @@ async function getDetectedProvider(): Promise<DetectedProvider | null> {
         !process.env.XAI_API_KEY);
     if (xaiWanted) {
       try {
-        const { hasXaiCredentials, getValidXaiAccessToken } = await import(
+        const { hasXaiCredentials, getValidXaiAccessToken, XAI_OAUTH_BASE_URL } = await import(
           './providers/xai-oauth.js'
         );
         if (hasXaiCredentials()) {
@@ -462,10 +492,10 @@ async function getDetectedProvider(): Promise<DetectedProvider | null> {
             cachedProvider = {
               provider: 'grok',
               apiKey: token,
-              baseURL: 'https://api.x.ai/v1',
-              // grok-4-latest is an alias of the current flagship grok-4.3
-              // (verified accessible on the SuperGrok plan; Hermes defaults here too).
-              defaultModel: process.env.GROK_MODEL || 'grok-4-latest',
+              baseURL: XAI_OAUTH_BASE_URL,
+              // Subscription default lives in provider-models.json (xai-oauth).
+              // GROK_MODEL overrides it. A metered key still uses the grok entry.
+              defaultModel: xaiOauthDefaultModel(),
             };
           } else {
             logger.warn('xAI login found but no valid access token — run `buddy login xai` again.');
@@ -491,10 +521,20 @@ async function getDetectedProvider(): Promise<DetectedProvider | null> {
   }
 
   if (cachedProvider) {
-    logger.info(`Auto-detected provider: ${cachedProvider.provider} (model: ${cachedProvider.defaultModel})`);
+    logger.info(`Auto-detected provider: ${cachedProvider.provider}`);
   }
 
   return cachedProvider;
+}
+
+/** Preserve an explicitly configured local runtime on nonstandard ports. */
+async function getSessionLoggingProvider(client: { getCurrentProvider(): string; getBaseURL(): string }): Promise<string> {
+  const active = client.getCurrentProvider();
+  if (active !== 'custom') return active;
+  const configured = await getDetectedProvider();
+  return configured?.baseURL?.replace(/\/+$/, '') === client.getBaseURL().replace(/\/+$/, '')
+    ? configured.provider
+    : active;
 }
 
 /**
@@ -507,23 +547,8 @@ async function detectOnboardedLocalProvider(): Promise<DetectedProvider | null> 
   try {
     const getSettingsManager = await lazyImport.settingsManager();
     const settings = getSettingsManager().loadUserSettings();
-    const provider = (settings.provider || '').toLowerCase();
-    if (provider !== 'ollama' && provider !== 'lmstudio') return null;
-    const fallbackBase = provider === 'ollama'
-      ? getOllamaV1BaseUrl()
-      : 'http://localhost:1234/v1';
-    const baseURL = settings.baseURL || fallbackBase;
-    // Mirror the env path so anything else reading OLLAMA_HOST stays consistent.
-    if (provider === 'ollama' && !process.env.OLLAMA_HOST) {
-      process.env.OLLAMA_HOST = baseURL.replace(/\/v1\/?$/, '');
-    }
-    return {
-      provider: provider as DetectedProvider['provider'],
-      apiKey: provider, // placeholder — ignored by local OpenAI-compat servers
-      baseURL,
-      defaultModel: settings.model || (provider === 'ollama' ? 'llama3' : 'default'),
-      source: 'environment',
-    };
+    const { resolveOnboardedLocalProvider } = await import('./utils/onboarded-local-provider.js');
+    return resolveOnboardedLocalProvider(settings);
   } catch (_error) {
     return null;
   }
@@ -714,6 +739,25 @@ async function loadModel(cliModel?: string): Promise<string | undefined> {
       isCompatible: (model, provider) => isModelCompatibleWithProvider(model, provider),
     });
     startupAliasDecision = decision;
+    if (process.env.CODEBUDDY_DYNAMIC_MODELS === 'true' && decision.model && decision.source !== 'detected') {
+      const { resolveModelRole } = await import('./config/model-role-resolver.js');
+      resolveModelRole('primary', {
+        explicit: decision.model,
+        provider: decision.provider ?? detected?.provider,
+        baseURL: decision.baseUrl ?? detected?.baseURL,
+      });
+    }
+    if (process.env.CODEBUDDY_DYNAMIC_MODELS === 'true'
+      && (decision.source === 'detected' || decision.source === 'none')) {
+      const { resolveModelRole } = await import('./config/model-role-resolver.js');
+      const role = resolveModelRole('primary', {
+        provider: detected?.provider,
+        baseURL: detected?.baseURL,
+        explicit: detected?.provider === 'ollama' ? process.env.OLLAMA_MODEL : undefined,
+      });
+      // Keep the existing local install probe if discovery has never been refreshed.
+      if (role.source !== 'fallback') return role.model;
+    }
     if (decision.model) return decision.model;
     startupAliasDecision = null;
   } catch (error) {
@@ -845,130 +889,6 @@ async function applyActiveLlmFailover(
     logger.debug('Active-LLM failover setup skipped', {
       error: err instanceof Error ? err.message : String(err),
     });
-  }
-}
-
-// Handle commit-and-push command in headless mode
-async function handleCommitAndPushHeadless(
-  apiKey: string,
-  baseURL?: string,
-  model?: string,
-  maxToolRounds?: number
-): Promise<void> {
-  try {
-    const CodeBuddyAgent = await lazyImport.CodeBuddyAgent();
-    const agent = new CodeBuddyAgent(apiKey, baseURL, model, maxToolRounds);
-    await applyActiveLlmFailover(agent);
-
-    // Configure confirmation service for headless mode (auto-approve all operations)
-    const { ConfirmationService } = await import("./utils/confirmation-service.js");
-    const confirmationService = ConfirmationService.getInstance();
-    confirmationService.setSessionFlag("allOperations", true);
-
-    cli.info("🤖 Processing commit and push...\n");
-    cli.info("> /commit-and-push\n");
-
-    // First check if there are any changes at all
-    const initialStatusResult = await agent.executeBashCommand(
-      "git status --porcelain"
-    );
-
-    if (!initialStatusResult.success || !initialStatusResult.output?.trim()) {
-      cli.info("❌ No changes to commit. Working directory is clean.");
-      process.exit(1);
-    }
-
-    cli.info("✅ git status: Changes detected");
-
-    // Add all changes
-    const addResult = await agent.executeBashCommand("git add .");
-
-    if (!addResult.success) {
-      cli.info(
-        `❌ git add: ${addResult.error || "Failed to stage changes"}`
-      );
-      process.exit(1);
-    }
-
-    cli.info("✅ git add: Changes staged");
-
-    // Get staged changes for commit message generation
-    const diffResult = await agent.executeBashCommand("git diff --cached");
-
-    // Generate commit message using AI
-    const commitPrompt = `Generate a concise, professional git commit message for these changes:
-
-Git Status:
-${initialStatusResult.output}
-
-Git Diff (staged changes):
-${diffResult.output || "No staged changes shown"}
-
-Follow conventional commit format (feat:, fix:, docs:, etc.) and keep it under 72 characters.
-Respond with ONLY the commit message, no additional text.`;
-
-    cli.info("🤖 Generating commit message...");
-
-    const commitMessageEntries = await agent.processUserMessage(commitPrompt, { surface: 'cli' });
-    let commitMessage = "";
-
-    // Extract the commit message from the AI response
-    for (const entry of commitMessageEntries) {
-      if (entry.type === "assistant" && entry.content.trim()) {
-        commitMessage = entry.content.trim();
-        break;
-      }
-    }
-
-    if (!commitMessage) {
-      cli.info("❌ Failed to generate commit message");
-      process.exit(1);
-    }
-
-    // Clean the commit message
-    const cleanCommitMessage = commitMessage.replace(/^["']|["']$/g, "");
-    cli.info(`✅ Generated commit message: "${cleanCommitMessage}"`);
-
-    // Execute the commit
-    const commitCommand = `git commit -m "${cleanCommitMessage}"`;
-    const commitResult = await agent.executeBashCommand(commitCommand);
-
-    if (commitResult.success) {
-      cli.info(
-        `✅ git commit: ${
-          commitResult.output?.split("\n")[0] || "Commit successful"
-        }`
-      );
-
-      // If commit was successful, push to remote
-      // First try regular push, if it fails try with upstream setup
-      let pushResult = await agent.executeBashCommand("git push");
-
-      if (
-        !pushResult.success &&
-        pushResult.error?.includes("no upstream branch")
-      ) {
-        cli.info("🔄 Setting upstream and pushing...");
-        pushResult = await agent.executeBashCommand("git push -u origin HEAD");
-      }
-
-      if (pushResult.success) {
-        cli.info(
-          `✅ git push: ${
-            pushResult.output?.split("\n")[0] || "Push successful"
-          }`
-        );
-      } else {
-        cli.info(`❌ git push: ${pushResult.error || "Push failed"}`);
-        process.exit(1);
-      }
-    } else {
-      cli.info(`❌ git commit: ${commitResult.error || "Commit failed"}`);
-      process.exit(1);
-    }
-  } catch (error: unknown) {
-    logger.error("Error during commit and push:", error as Error);
-    process.exit(1);
   }
 }
 
@@ -1113,7 +1033,7 @@ async function loadCustomAgentForCli(
   const agentConfig = loader.getAgent(agentName);
 
   if (!agentConfig) {
-    logger.error(`Agent not found: ${agentName}`);
+    cli.error(`Agent not found: ${agentName}`);
     const agents = loader.listAgents();
     if (agents.length > 0) {
       cli.error('\nAvailable agents:');
@@ -1140,6 +1060,15 @@ async function applyCustomAgentToolFilter(agentConfig: CustomAgentConfig): Promi
 }
 
 // Headless mode processing function
+/** Root-command prompt options forwarded to the headless agent. */
+interface HeadlessSystemPromptOptions {
+  systemPromptId?: string;
+  systemPromptOverride?: string;
+  systemPromptFile?: string;
+  appendSystemPrompt?: string;
+  appendSystemPromptFile?: string;
+}
+
 async function processPromptHeadless(
   prompt: string,
   apiKey: string,
@@ -1151,6 +1080,8 @@ async function processPromptHeadless(
   outputLastMessagePath?: string,
   outputSchemaPath?: string,
   agentName?: string,
+  explicitModel: boolean = false,
+  systemPromptOptions: HeadlessSystemPromptOptions = {},
 ): Promise<number> {
   const previousDisableMCP = process.env.CODEBUDDY_DISABLE_MCP;
   const previousHeadless = process.env.CODEBUDDY_HEADLESS;
@@ -1166,8 +1097,12 @@ async function processPromptHeadless(
   // "with graph" condition). Mirrors the opt-in pattern in goal-cli.ts.
   process.env.CODEBUDDY_DISABLE_MCP = process.env.CODEBUDDY_DISABLE_MCP ?? 'true';
   process.env.CODEBUDDY_HEADLESS = 'true';
+  // The collector prints the user result; technical diagnostics stay in the file.
+  setInteractiveLogging(true);
+  process.env.CODEBUDDY_HEADLESS_ONESHOT = 'true';
   const {
     findUnexecutedProseToolCall,
+    formatChatOnlyHeadlessWarning,
     formatEmptyHeadlessResponseError,
     isHeadlessFinalResponseEmpty,
     resolveHeadlessTurnExitCode,
@@ -1202,18 +1137,30 @@ async function processPromptHeadless(
         `Execution strategy ${strategy.strategyId} in force (rounds ${rounds ?? 'historical'}, cost cap ${cost.maxCostUsd !== undefined ? `$${cost.maxCostUsd}` : 'explicit'}, ${strategy.systemPromptAppend ? 'with' : 'no'} directives)`,
       );
     }
+    // --system-prompt-override/-file et --append-system-prompt/-file : un
+    // fichier absent ou un mélange remplacer+ajouter échoue ici plutôt que de
+    // laisser partir le prompt par défaut sans les consignes demandées.
+    const { resolveCliSystemPrompt, joinSystemPromptAppends } = await import('./services/system-prompt-override.js');
+    const cliSystemPrompt = resolveCliSystemPrompt(systemPromptOptions);
     agent = new CodeBuddyAgent(
       apiKey,
       baseURL,
       modelToUse,
       callerRounds,
       true,
-      undefined,
+      systemPromptOptions.systemPromptId,
       // Nouvelle session : undefined, comme avant (cwd du processus).
       resumeSession?.workingDirectory || undefined,
-      strategy.systemPromptAppend,
+      joinSystemPromptAppends(strategy.systemPromptAppend, cliSystemPrompt.append),
+      cliSystemPrompt.replace,
+      explicitModel && !customAgentConfig?.model ? { explicitModel: true } : undefined,
     );
     await applyActiveLlmFailover(agent);
+    logger.info(`Selected model: ${agent.getCurrentModel()}`);
+
+    // A chat-only model silently loses every tool: say so before it answers.
+    const chatOnlyWarning = formatChatOnlyHeadlessWarning(agent.getCurrentModel(), process.env);
+    if (chatOnlyWarning) process.stderr.write(chatOnlyWarning + '\n');
 
     // A headless prompt is a real session unless --ephemeral was selected.
     // The timeline hook is installed by the agent constructor and resolves the
@@ -1231,6 +1178,9 @@ async function processPromptHeadless(
         const sessionName = prompt.replace(/\s+/gu, ' ').trim().slice(0, 80) || 'Headless session';
         await sessionStore.createSession(sessionName, modelToUse);
       }
+      // Opt-in retention runs once the current session is selected, so it is never pruned.
+      const { applySessionRetention } = await import('./persistence/session-retention.js');
+      await applySessionRetention(sessionStore);
       const sessionId = sessionStore.getCurrentSessionId();
       if (sessionId) {
         const current = existing ?? (await sessionStore.loadSession(sessionId));
@@ -1273,7 +1223,7 @@ async function processPromptHeadless(
       agent.setSelfHealing(false);
     }
 
-    // Configure confirmation service for headless mode (auto-approve all operations)
+    // Configure confirmation service for headless mode (file grants remain scoped to the workspace)
     const { ConfirmationService } = await import("./utils/confirmation-service.js");
     const confirmationService = ConfirmationService.getInstance();
     confirmationService.setSessionFlag("allOperations", true);
@@ -1284,7 +1234,7 @@ async function processPromptHeadless(
       const il = getInteractionLogger();
       il.startSession({
         model: modelToUse || 'unknown',
-        provider: baseURL?.includes('localhost') ? 'local' : 'xai',
+        provider: await getSessionLoggingProvider(agent.getClient()),
         cwd: process.cwd(),
         tags: ['headless'],
       });
@@ -1297,7 +1247,10 @@ async function processPromptHeadless(
       const handler = (await import('./commands/enhanced-command-handler.js')).getEnhancedCommandHandler();
       handler.setCodeBuddyClient(agent.getClient());
       const slash = await dispatchSlashPrompt(prompt.trim(), { client: agent.getClient() });
-      if (slash?.handled) {
+      // A handled command that asks to pass a prompt to the model (e.g.
+      // /pipeline) continues into the agent turn, as the TUI dispatcher does.
+      const forwardToAI = Boolean(slash?.passToAI && slash.prompt && !slash.failed && !slash.denied);
+      if (slash?.handled && !forwardToAI) {
         const resultText = slash.output ?? slash.reason ?? '(slash command produced no output)';
         const format = outputFormat.toLowerCase();
         if (format === 'text' || format === 'markdown') {
@@ -1307,12 +1260,7 @@ async function processPromptHeadless(
           const slashCostExtended = agent.getSessionCostExtended?.() ?? { total: agent.getSessionCost(), estimated: true, pricing: 'unknown' as const, billing: 'pay-per-use' as const, inputTokens: 0, outputTokens: 0 };
           const slashOutputData: Record<string, unknown> = {
             result: resultText,
-            cost: {
-              total: slashCostExtended.total,
-              estimated: slashCostExtended.estimated,
-              pricing: slashCostExtended.pricing,
-              billing: slashCostExtended.billing,
-            },
+            cost: toHeadlessCost(slashCostExtended),
             model: slashEffectiveModel,
             messages: [{ role: 'assistant', content: resultText }],
           };
@@ -1320,10 +1268,11 @@ async function processPromptHeadless(
           // since the agent hasn't processed a user message yet
           cli.stdout(JSON.stringify(slashOutputData));
         }
-        // Code 1: denied surface or failed slash command. Success stays 0.
-        return slash.failed || slash.denied ? 1 : 0;
+        // Persist the same outcome that the caller receives.
+        runStatus = slash.failed || slash.denied ? 'failed' : 'completed';
+        return runStatus === 'completed' ? 0 : 1;
       }
-      if (slash?.passToAI && slash.prompt) {
+      if (forwardToAI && slash?.prompt) {
         prompt = slash.prompt;
       }
     }
@@ -1338,12 +1287,18 @@ async function processPromptHeadless(
     // a hard cap so headless runs keep their continuity write without ever
     // hanging the exit; trivial sessions no-op inside the module.
     try {
-      const { runSessionEndFlush } = await import('./agent/session-end-flush.js');
-      const flushTimeoutMs = parseInt(process.env.CODEBUDDY_SESSION_END_FLUSH_TIMEOUT_MS || '15000', 10);
-      await Promise.race([
-        runSessionEndFlush({ chatHistory: chatEntries }),
-        new Promise<void>((resolve) => setTimeout(resolve, flushTimeoutMs).unref()),
-      ]);
+      const { isConversationOnlyMemory } = await import('./agent/execution/artifact-completion.js');
+      const { isHeadlessProjectStateSuspended } = await import('./utils/headless-project-state.js');
+      if (!isConversationOnlyMemory(prompt) && !isHeadlessProjectStateSuspended()) {
+        const { runSessionEndFlush, proposeSessionSkillAtEnd } = await import('./agent/session-end-flush.js');
+        const skillNotice = proposeSessionSkillAtEnd(agent.getChatHistory());
+        if (skillNotice) process.stderr.write(`\n${skillNotice}\n`);
+        const flushTimeoutMs = parseInt(process.env.CODEBUDDY_SESSION_END_FLUSH_TIMEOUT_MS || '15000', 10);
+        await Promise.race([
+          runSessionEndFlush({ chatHistory: chatEntries, client: agent.getClient(), workDir: projectDir, sessionId: resumeStore.getCurrentSessionId() ?? undefined, startedAt }),
+          new Promise<void>((resolve) => setTimeout(resolve, flushTimeoutMs).unref()),
+        ]);
+      }
     } catch (e) {
       logger.debug('Headless session-end flush skipped', { error: String(e) });
     }
@@ -1410,7 +1365,12 @@ async function processPromptHeadless(
     const lastAssistantEntry = [...chatEntries]
       .reverse()
       .find((entry) => entry.type === 'assistant');
-    const resultText = lastAssistantEntry?.content ?? '';
+    let resultText = lastAssistantEntry?.content ?? '';
+    const refusalSuffix = lastAssistantEntry?.toolRefusalSuffix;
+    if (outputSchemaPath && refusalSuffix && resultText.endsWith(refusalSuffix)) {
+      resultText = resultText.slice(0, -refusalSuffix.length);
+      process.stderr.write(`${refusalSuffix.trim()}\n`);
+    }
 
     const client = agent.getClient();
     const effectiveModel = client.getLastEffectiveModel() ?? modelToUse ?? process.env.GROK_MODEL ?? 'unknown';
@@ -1418,7 +1378,7 @@ async function processPromptHeadless(
       const { detectProviderFromEnv } = await import('./utils/provider-detector.js');
       const providerLabel = process.env.CODEBUDDY_PROVIDER?.trim()
         || detectProviderFromEnv()?.provider
-        || 'inconnu';
+        || 'unknown';
       process.stderr.write(`${formatEmptyHeadlessResponseError({
         provider: providerLabel,
         model: effectiveModel,
@@ -1458,10 +1418,7 @@ async function processPromptHeadless(
       executedToolNames,
     );
     if (proseToolCall) {
-      logger.warn('le modèle a décrit un appel d’outil sans l’exécuter', {
-        toolName: proseToolCall.toolName,
-        line: proseToolCall.line,
-      });
+      cli.warn(`le modèle a décrit un appel d’outil sans l’exécuter : ${proseToolCall.toolName}`);
     }
     const exitCode = resolveHeadlessTurnExitCode(
       resultText,
@@ -1502,12 +1459,7 @@ async function processPromptHeadless(
       const summaryData: Record<string, unknown> = {
         type: 'summary',
         result: resultText,
-        cost: {
-          total: sessionCost,
-          estimated: sessionCostExtended.estimated,
-          pricing: sessionCostExtended.pricing,
-          billing: sessionCostExtended.billing,
-        },
+        cost: toHeadlessCost({ ...sessionCostExtended, total: sessionCost }),
         model: effectiveModel,
       };
       if (requestedModel && requestedModel !== effectiveModel) {
@@ -1528,12 +1480,7 @@ async function processPromptHeadless(
       const candidate = widget.candidate ?? detectWidgetable(resultText, widgetPayloads);
       const outputData: Record<string, unknown> = {
         result: resultText,
-        cost: {
-          total: sessionCost,
-          estimated: sessionCostExtended.estimated,
-          pricing: sessionCostExtended.pricing,
-          billing: sessionCostExtended.billing,
-        },
+        cost: toHeadlessCost({ ...sessionCostExtended, total: sessionCost }),
         model: effectiveModel,
         messages,
         ...(candidate ? { data: candidate.data } : {}),
@@ -1617,14 +1564,17 @@ program
   .version(packageJson.version)
   .argument("[message...]", "Initial message to send to Code Buddy")
   .option("-d, --directory <dir>", "set working directory", process.cwd())
+  .option('--grill-answers <file>', 'JSON replies for -p "/grill <idea>", including final approval')
+  .option('--grill-lang <language>', 'Interview language: fr | en', 'fr')
   .option("-k, --api-key <key>", "API key for a metered provider (optional; or set GROK_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY)")
+  .option("--save-settings", "persist the explicit API key and base URL for future launches")
   .option(
     "-u, --base-url <url>",
     "OpenAI-compatible base URL (optional; or set GROK_BASE_URL)"
   )
   .option(
     "-m, --model <model>",
-    "model id (optional; defaults to the configured provider's model, or set GROK_MODEL)"
+    "model id (optional; defaults to the configured provider model)"
   )
   .option(
     "-p, --prompt <prompt>",
@@ -1644,7 +1594,8 @@ program
   )
   .option(
     "-s, --security-mode <mode>",
-    "security mode: suggest (default), auto-edit, or full-auto"
+    "legacy alias of --permission-mode: suggest=default, auto-edit|full-auto=acceptEdits (shell commands outside the sandbox still ask); --permission-mode wins",
+    parseCliSecurityMode
   )
   .option(
     "--output-format <format>",
@@ -1710,7 +1661,7 @@ program
   )
   .option(
     "--continue",
-    "continue from the most recent saved session (like mistral-vibe)"
+    "continue from the most recent saved session"
   )
   .option(
     "--resume [sessionId]",
@@ -1722,12 +1673,12 @@ program
   )
   .option(
     "--max-price <dollars>",
-    "maximum cost in dollars before stopping (like mistral-vibe)",
+    "maximum cost in dollars before stopping",
     "10.0"
   )
   .option(
     "--auto-approve",
-    "automatically approve all tool executions (like mistral-vibe)"
+    "automatically approve all tool executions"
   )
   .option(
     "--system-prompt <id>",
@@ -1739,7 +1690,7 @@ program
   )
   .option(
     "--agent <name>",
-    "use a custom agent configuration from ~/.codebuddy/agents/ (like mistral-vibe)"
+    "use a custom agent configuration from ~/.codebuddy/agents/"
   )
   .option(
     "--list-agents",
@@ -1772,11 +1723,11 @@ program
   )
   .option(
     "--allowed-tools <patterns>",
-    "only enable tools matching patterns (natively --allowedTools)"
+    "only enable tools matching patterns"
   )
   .option(
     "--disallowed-tools <patterns>",
-    "block tools matching patterns (natively --disallowedTools)"
+    "block tools matching patterns"
   )
   .option(
     "--mcp-debug",
@@ -1854,15 +1805,26 @@ program
     "--channel <name>",
     "Start with a messaging channel (telegram, discord, slack, …)"
   )
+  .addOption(
+    new Option(
+      "--headless",
+      "process the positional message and exit; used when -p would otherwise swallow the next option",
+    ).hideHelp(),
+  )
   .action(async (message, options) => {
+    setInteractiveLogging(Boolean(process.stdin.isTTY && process.stdout.isTTY)
+      && !options.prompt && !options.print && !options.headless);
+    let setupDurationMs = 0;
     const unknownCommand = getNonInteractiveUnknownCommand({
       positionalArgs: Array.isArray(message) ? message : undefined,
-      hasExplicitPrompt: Boolean(options.prompt || options.print),
+      hasExplicitPrompt: Boolean(options.prompt || options.print || options.headless),
       stdinIsTTY: process.stdin.isTTY,
       stdoutIsTTY: process.stdout.isTTY,
     });
     if (unknownCommand) {
-      process.stderr.write(`Commande inconnue « ${unknownCommand} ». Voir buddy --help\n`);
+      process.stderr.write(t('cli.unknown_command', { command: unknownCommand }) + '\n');
+      const suggestion = suggestCommand(unknownCommand, program.commands.flatMap(command => [command.name(), ...command.aliases()]));
+      if (suggestion) process.stderr.write(t('cli.command_suggestion', { command: suggestion }) + '\n');
       process.exitCode = 1;
       return;
     }
@@ -1877,6 +1839,29 @@ program
       process.env.VERBOSE = 'true';
       process.env.DEBUG = 'true';
       logger.setLevel('debug');
+    }
+    const grillPrompt = options.prompt || options.print;
+    if (typeof grillPrompt === 'string' && /^\/grill(?:\s|$)/.test(grillPrompt.trim())) {
+      const output: string[] = [];
+      const json = options.outputFormat === 'json';
+      let complete = false;
+      let failure: string | undefined;
+      try {
+        const { runGrill } = await import('./grill/run.js');
+        complete = await runGrill(grillPrompt.trim().replace(/^\/grill\s*/, ''), {
+          answers: options.grillAnswers, lang: options.grillLang, model: options.model, cwd: options.directory,
+          apiKey: options.apiKey, baseURL: options.baseUrl,
+        }, { output: value => { if (json) output.push(value); else cli.stdout(value); } });
+        if (!complete) process.exitCode = 1;
+      } catch (error) {
+        const { redactGrillProse } = await import('./grill/redaction.js');
+        failure = redactGrillProse(error instanceof Error ? error.message : String(error));
+        cli.error(failure);
+        process.exitCode = 1;
+      } finally {
+        if (json) cli.stdout(JSON.stringify({ result: output.join('\n\n'), approved: complete, ...(failure ? { error: failure } : {}) }));
+      }
+      return;
     }
     if (options.channel) {
       const { handleChannels } = await import('./commands/handlers/channel-handlers.js');
@@ -1939,9 +1924,9 @@ program
         }
         process.exit(0);
       } catch (error) {
-        logger.error(`❌ Error fetching models from ${baseURL}/models:`);
-        logger.error(`   ${error instanceof Error ? error.message : String(error)}`);
-        logger.error("\n💡 Make sure the API server is running (LM Studio, Ollama, etc.)");
+        cli.error(`❌ Error fetching models from ${baseURL}/models:`);
+        cli.error(`   ${error instanceof Error ? error.message : String(error)}`);
+        cli.error("\n💡 Make sure the API server is running (LM Studio, Ollama, etc.)");
         process.exit(1);
       }
     }
@@ -2014,7 +1999,7 @@ program
       const lastSession = await sessionStore.getLastSession();
 
       if (!lastSession) {
-        logger.error("❌ No sessions found. Start a new session first.");
+        cli.error("❌ No sessions found. Start a new session first.");
         process.exit(1);
       }
 
@@ -2043,7 +2028,7 @@ program
       const session = match.kind === 'found' ? match.session : null;
 
       if (!session) {
-        logger.error(`❌ Session not found: ${options.resume}`);
+        cli.error(`❌ Session not found: ${options.resume}`);
         cli.info("\n📋 Recent sessions:");
         const recent = await sessionStore.getRecentSessions(5);
         recent.forEach(s => {
@@ -2086,9 +2071,13 @@ program
     }
 
     // Initialize observability (Sentry/OpenTelemetry)
+    let traceHeadlessRun: typeof import('./observability/tracing.js').traceHeadlessRun | undefined;
     try {
-      const { initObservability } = await import("./observability/index.js");
-      initObservability();
+      const observability = await import("./observability/index.js");
+      observability.initObservability({
+        headless: Boolean(options.prompt || options.print || options.headless || !process.stdin.isTTY),
+      });
+      traceHeadlessRun = observability.traceHeadlessRun;
     } catch (err) {
       logger.debug('Observability init skipped', { error: String(err) });
     }
@@ -2127,17 +2116,34 @@ program
         : undefined;
 
       if (!apiKey) {
+        const { xaiLoginNeedsReauth } = await import('./providers/xai-oauth.js');
+        const { missingProviderGuidance } = await import('./cli/first-run.js');
+        if (xaiLoginNeedsReauth()) {
+          logger.error(missingProviderGuidance({ xaiLoginExpired: true }));
+          process.exit(1);
+        }
         // The shortest first-run path is a direct ChatGPT OAuth login. Keep the
         // full wizard available, but do not make a new user navigate provider,
         // model, and TTS choices before seeing the coding agent work.
         const interactive =
           Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY) &&
-          !options.prompt && !options.print &&
+          !options.prompt && !options.print && !options.headless &&
           process.env.CI !== 'true' && process.env.GITHUB_ACTIONS !== 'true';
 
         const { recoverFirstRunWithChatGpt } = await import('./cli/first-run.js');
+        const setupStarted = Date.now();
         const recoveredProvider = await recoverFirstRunWithChatGpt({
           interactive,
+          probeLocal: async () => {
+            const { detectOllama } = await import('./wizard/environment-detection.js');
+            const local = await detectOllama();
+            return local.available && Boolean(local.models?.length);
+          },
+          setupLocal: async () => {
+            cli.stdout('Ollama is running. Choose an installed model to start chatting.');
+            const { runOnboarding } = await import('./wizard/onboarding.js');
+            await runOnboarding();
+          },
           ask: async (question) => {
             const readline = await import('readline');
             const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -2148,9 +2154,9 @@ program
             }
           },
           login: async () => {
-            const { loginInteractive } = await import('./providers/codex-oauth.js');
-            cli.stdout('\n🔐 ChatGPT login — opening your browser…');
-            const auth = await loginInteractive();
+            const { loginChatGptWithBrowser } = await import('./commands/login-chatgpt.js');
+            cli.stdout('\n🔐 ChatGPT login');
+            const auth = await loginChatGptWithBrowser(cli);
             cli.stdout(`✅ Authenticated${auth.email ? ` as ${auth.email}` : ''}. Starting Code Buddy…`);
           },
           reloadProvider: async () => {
@@ -2173,12 +2179,11 @@ program
             };
           },
           onLoginError: (err) => {
-            logger.error(
-              'ChatGPT login did not complete',
-              err instanceof Error ? err : { error: String(err) },
-            );
+            cli.error(err instanceof Error ? err.message : String(err));
           },
         });
+
+        setupDurationMs += Date.now() - setupStarted;
 
         if (recoveredProvider) {
           apiKey = recoveredProvider.apiKey;
@@ -2187,14 +2192,16 @@ program
         }
 
         if (!recoveredProvider) {
-          const { NO_PROVIDER_GUIDANCE } = await import('./cli/first-run.js');
-          logger.error(NO_PROVIDER_GUIDANCE);
+          const { formatNoProviderGuidance } = await import('./cli/first-run.js');
+          const { detectOllama } = await import('./wizard/environment-detection.js');
+          const local = await detectOllama();
+          cli.error(formatNoProviderGuidance(local.available && Boolean(local.models?.length)));
           process.exit(1);
         }
       }
 
-      // Save API key and base URL to user settings if provided via command line
-      if (options.apiKey || options.baseUrl) {
+      // Command-line connection overrides are transient unless explicitly persisted.
+      if (options.saveSettings && (options.apiKey || options.baseUrl)) {
         await saveCommandLineSettings(options.apiKey, options.baseUrl);
       }
 
@@ -2204,7 +2211,7 @@ program
         cli.error("🔧 Force tools: ENABLED (function calling for local models)");
       }
 
-      // Handle auto-approve mode (like mistral-vibe)
+      // Handle auto-approve mode
       if (options.autoApprove) {
         const { ConfirmationService } = await import("./utils/confirmation-service.js");
         const confirmationService = ConfirmationService.getInstance();
@@ -2224,18 +2231,32 @@ program
         cli.error("   Only use this in trusted containers without network access!");
       }
 
-      // Handle --add-dir: grant additional writable directories to sandbox
-      if (options.addDir && options.addDir.length > 0) {
+      // Handle --add-dir: validate via realpath and grant additional writable directories to workspace + bash sandbox
+      const { resolveAdditionalWritableRoots, setNativeSandboxAdditionalPaths } = await import('./security/native-sandbox.js');
+      if (options.addDir?.length) {
+        const validatedAddDirs = resolveAdditionalWritableRoots(process.cwd(), {}, options.addDir);
+        if (!Array.isArray(validatedAddDirs)) {
+          throw new Error(`Unsafe --add-dir root refused: ${validatedAddDirs.error}`);
+        }
+        setNativeSandboxAdditionalPaths(validatedAddDirs);
+        const { getTrustFolderManager } = await import('./security/trust-folders.js');
+        for (const dir of validatedAddDirs) {
+          if (!getTrustFolderManager().trustSessionFolder(dir)) {
+            throw new Error(`Unsafe --add-dir root refused: ${dir}`);
+          }
+        }
         try {
           const { getSandboxManager } = await import("./security/sandbox.js");
           const sandboxManager = getSandboxManager();
-          for (const dir of options.addDir) {
+          for (const dir of validatedAddDirs) {
             sandboxManager.allowPath(dir);
           }
         } catch (_err) {
-          // Sandbox manager may not be initialized; dirs already passed to workspace isolation
+          // Sandbox manager may not be initialized; dirs already passed to workspace isolation and bash sandbox
         }
-        cli.error(`Writable directories added: ${options.addDir.join(', ')}`);
+        cli.error(`Writable directories added: ${validatedAddDirs.join(', ')}`);
+      } else {
+        setNativeSandboxAdditionalPaths([]);
       }
 
       // Handle --ephemeral: skip session persistence
@@ -2246,7 +2267,7 @@ program
         cli.info("Ephemeral mode: ENABLED (session will not be saved)");
       }
 
-      // Handle --allowed-tools / --disallowed-tools (natively --allowedTools / --disallowedTools)
+      // Handle --allowed-tools / --disallowed-tools
       if (options.allowedTools || options.disallowedTools) {
         const { setToolFilter, createToolFilter, getToolFilter } = await import("./utils/tool-filter.js");
         const existing = getToolFilter();
@@ -2269,19 +2290,33 @@ program
         cli.error("🔍 MCP debug: ENABLED");
       }
 
-      // Set max-price for cost limit (like mistral-vibe)
-      const maxPrice = parseFloat(options.maxPrice) || 10.0;
-      process.env.MAX_COST = maxPrice.toString();
+      // Set max-price for cost limit only when the flag is
+      // given: its Commander default ("10.0") used to overwrite a MAX_COST
+      // budget set in the environment (and the $100 YOLO default).
+      const { readCliFlagValue } = await import('./config/middleware-limits.js');
+      const explicitMaxPrice = readCliFlagValue(process.argv, '--max-price');
+      if (explicitMaxPrice !== undefined) {
+        const maxPrice = parseFloat(explicitMaxPrice) || 10.0;
+        process.env.MAX_COST = maxPrice.toString();
+      }
 
       // Handle tool filtering (like mistral-vibe --enabled-tools)
       if (options.enabledTools || options.disabledTools) {
-        const { setToolFilter, createToolFilter, formatFilterResult, filterTools } = await import("./utils/tool-filter.js");
+        const { setToolFilter, getToolFilter, createToolFilter, formatFilterResult, filterTools } = await import("./utils/tool-filter.js");
         const { getAllCodeBuddyTools } = await import("./codebuddy/tools.js");
 
-        const filter = createToolFilter({
+        // Merge with the filter already set by --allowed-tools / --disallowed-tools:
+        // a tool the operator banned must stay banned when --enabled-tools or
+        // --disabled-tools is also given.
+        const existing = getToolFilter();
+        const requested = createToolFilter({
           enabledTools: options.enabledTools,
           disabledTools: options.disabledTools,
         });
+        const filter = {
+          enabledPatterns: requested.enabledPatterns.length > 0 ? requested.enabledPatterns : existing.enabledPatterns,
+          disabledPatterns: [...new Set([...existing.disabledPatterns, ...requested.disabledPatterns])],
+        };
         setToolFilter(filter);
 
         const allTools = await getAllCodeBuddyTools();
@@ -2293,7 +2328,8 @@ program
       if (options.yolo) {
         const { getAutonomyManager } = await import("./utils/autonomy-manager.js");
         const autonomyManager = getAutonomyManager();
-        autonomyManager.enableYOLO(false);
+        // This run only: a one-shot flag must not leave the directory armed.
+        autonomyManager.enableYOLO(false, { persist: false });
         autonomyManager.updateYOLOConfig({
           maxAutoEdits: 50,
           maxAutoCommands: 100,
@@ -2309,8 +2345,12 @@ program
       }
 
       // Merge --print alias into --prompt
-      const promptArg = options.prompt || options.print;
-      const hasExplicitPrompt = Boolean(promptArg || (Array.isArray(message) && message.length > 0));
+      const promptArg = [options.prompt, options.print].find(
+        (value): value is string => typeof value === 'string' && value.trim().length > 0,
+      );
+      const hasExplicitPrompt = Boolean(
+        promptArg || options.headless || (Array.isArray(message) && message.length > 0),
+      );
 
       // Check for piped input (like mistral-vibe: cat file.txt | grok)
       // Avoid blocking on stdin when an explicit prompt is already provided
@@ -2332,8 +2372,17 @@ program
         pipedInput
       ].filter(Boolean).join('\n\n');
 
+      // Configure dry-run mode BEFORE the headless branch returns: `-p` runs
+      // tools too, and a dry run must not apply them.
+      if (options.dryRun) {
+        const { ConfirmationService } = await import("./utils/confirmation-service.js");
+        const confirmationService = ConfirmationService.getInstance();
+        confirmationService.setDryRunMode(true);
+        cli.info("🔍 Dry-run mode: ENABLED (changes will be previewed, not applied)");
+      }
+
       // Headless mode: process prompt and exit (if prompt, message, or piped input provided)
-      if (combinedPrompt && (promptArg || pipedInput)) {
+      if (combinedPrompt && (promptArg || pipedInput || options.headless)) {
         // `--compact` asks for the shortest possible prompt, whatever the
         // provider. The mode already existed but was only reachable against a
         // local runtime. Measured on a one-sentence question against a remote
@@ -2348,7 +2397,7 @@ program
           applyHeadlessCompactRequest(process.env, true);
         }
         const { resolveHeadlessOutputFormat } = await import('./cli/headless-options.js');
-        const headlessExitCode = await processPromptHeadless(
+        const runPrompt = () => processPromptHeadless(
           combinedPrompt,
           apiKey,
           baseURL,
@@ -2358,9 +2407,29 @@ program
           resolveHeadlessOutputFormat(options),
           options.outputLastMessage,
           options.outputSchema,
-          options.agent
+          options.agent,
+          Boolean(options.model?.trim()),
+          {
+            systemPromptId: options.systemPrompt,
+            systemPromptOverride: options.systemPromptOverride,
+            systemPromptFile: options.systemPromptFile,
+            appendSystemPrompt: options.appendSystemPrompt,
+            appendSystemPromptFile: options.appendSystemPromptFile,
+          },
         );
+        const headlessExitCode = await (traceHeadlessRun ? traceHeadlessRun(runPrompt) : runPrompt());
         await finalizeHeadlessRun(headlessExitCode);
+        return;
+      }
+
+      // Without a terminal the interactive UI can neither read keys nor exit
+      // (Ink: "Raw mode is not supported"): a CI job running
+      // `buddy -p "$PROMPT"` with an empty variable hung forever.
+      if (!process.stdin.isTTY) {
+        process.stderr.write(combinedPrompt
+          ? 'Interactive mode requires a terminal: use -p/--prompt for a non-interactive run.\n'
+          : 'No prompt (-p/--prompt is empty, stdin is empty) and no terminal for interactive mode.\n');
+        process.exitCode = 1;
         return;
       }
 
@@ -2394,7 +2463,7 @@ program
         const agentConfig = loader.getAgent(options.agent);
 
         if (!agentConfig) {
-          logger.error(`❌ Agent not found: ${options.agent}`);
+          cli.error(`❌ Agent not found: ${options.agent}`);
           const agents = loader.listAgents();
           if (agents.length > 0) {
             cli.info("\n📋 Available agents:");
@@ -2414,10 +2483,38 @@ program
         }
       }
 
+      // Folder trust (audit 2026-10-21, finding 1): ask once, before the
+      // agent loads the repository's hooks, MCP servers and policy widening.
+      if (process.stdin.isTTY && process.stdout.isTTY) {
+        const { askProjectTrust } = await import('./commands/project-trust-command.js');
+        await askProjectTrust(process.cwd());
+      }
+
+      const { resolveCliSystemPrompt } = await import('./services/system-prompt-override.js');
+      let cliSystemPrompt: import('./services/system-prompt-override.js').ResolvedCliSystemPrompt;
+      try {
+        cliSystemPrompt = resolveCliSystemPrompt(options);
+      } catch (error) {
+        logger.error(`❌ ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
+
       recordStartupPhase('agent-create-start');
-      const agent = new CodeBuddyAgent(apiKey, baseURL, model, maxToolRounds, true, systemPromptId);
+      const agent = new CodeBuddyAgent(
+        apiKey,
+        baseURL,
+        model,
+        maxToolRounds,
+        true,
+        systemPromptId,
+        undefined,
+        cliSystemPrompt.append,
+        cliSystemPrompt.replace,
+        Boolean(options.model?.trim()) && !customAgentConfig?.model ? { explicitModel: true } : undefined,
+      );
       recordStartupPhase('agent-create-done');
       await applyActiveLlmFailover(agent);
+      logger.info(`Selected model: ${agent.getCurrentModel()}`);
 
       // Apply custom agent system prompt if configured
       if (customAgentConfig?.systemPrompt) {
@@ -2462,27 +2559,6 @@ program
           cli.info("ℹ️ Tool support: NOT DETECTED (switching to chat-only mode)");
           agent.switchToChatOnlyMode();
         }
-      }
-
-      // Configure security mode if specified
-      if (options.securityMode) {
-        const validModes: SecurityMode[] = ["suggest", "auto-edit", "full-auto"];
-        if (validModes.includes(options.securityMode)) {
-          const { getSecurityModeManager } = await lazyImport.securityModes();
-          const securityManager = getSecurityModeManager();
-          securityManager.setMode(options.securityMode);
-          cli.info(`🛡️ Security mode: ${options.securityMode.toUpperCase()}`);
-        } else {
-          cli.warn(`⚠️ Invalid security mode: ${options.securityMode}. Using default (suggest).`);
-        }
-      }
-
-      // Configure dry-run mode
-      if (options.dryRun) {
-        const { ConfirmationService } = await import("./utils/confirmation-service.js");
-        const confirmationService = ConfirmationService.getInstance();
-        confirmationService.setDryRunMode(true);
-        cli.info("🔍 Dry-run mode: ENABLED (changes will be previewed, not applied)");
       }
 
       // Load context files if specified and inject into agent
@@ -2583,9 +2659,9 @@ program
 
       // Log startup metrics before UI render
       recordStartupPhase('ui-render');
-      logStartupMetrics();
+      logStartupMetrics(setupDurationMs);
 
-      const totalStartupMs = Date.now() - STARTUP_TIME;
+      const totalStartupMs = Date.now() - STARTUP_TIME - setupDurationMs;
       if (totalStartupMs > 5000) {
         logger.warn(`Slow startup detected: ${totalStartupMs}ms. Run with PERF_TIMING=true for phase breakdown.`);
       } else {
@@ -2624,7 +2700,17 @@ program
         }
       }
 
-      render(React.createElement(ChatInterface, { agent, initialMessage, initialHistory }), inkOptions);
+      // Opt-in retention runs after --resume/--continue selected their session, so it is never pruned.
+      const { applySessionRetention } = await import('./persistence/session-retention.js');
+      await applySessionRetention(agent.getSessionStore());
+
+      const { proposeSessionSkillAtEnd } = await import('./agent/session-end-flush.js');
+      const proposeSkillOnExit = () => {
+        const notice = proposeSessionSkillAtEnd(agent.getChatHistory());
+        if (notice) process.stderr.write(`\n${notice}\n`);
+      };
+      process.once('exit', proposeSkillOnExit);
+      const terminal = render(React.createElement(ChatInterface, { agent, initialMessage, initialHistory }), inkOptions);
 
       // Initialize plugin system in background (non-blocking)
       setImmediate(async () => {
@@ -2645,7 +2731,7 @@ program
           const currentModel = agent.getCurrentModel?.() || model || 'unknown';
           interactionLogger.startSession({
             model: currentModel,
-            provider: baseURL?.includes('localhost') ? 'local' : 'xai',
+            provider: await getSessionLoggingProvider(agent.getClient()),
             cwd: process.cwd(),
             tags: ['interactive'],
           });
@@ -2662,21 +2748,17 @@ program
               sessionEndFlush.writeHandoffSync(agent.getChatHistory());
             } catch (_err) { /* handoff is best-effort on hard exit */ }
           };
-          const flushThenExit = () => {
+          const flushSession = async () => {
             cleanup();
-            void (async () => {
-              try {
-                await Promise.race([
-                  sessionEndFlush.runSessionEndFlush({ chatHistory: agent.getChatHistory() }),
-                  new Promise<void>((resolve) => setTimeout(resolve, 8000).unref()),
-                ]);
-              } catch (_err) { /* never block exit on the flush */ }
-              process.exit(0);
-            })();
+            try {
+              await Promise.race([
+                sessionEndFlush.runSessionEndFlush({ chatHistory: agent.getChatHistory(), client: agent.getClient() }),
+                new Promise<void>((resolve) => setTimeout(resolve, 8000).unref()),
+              ]);
+            } catch (_err) { /* never block exit on the flush */ }
           };
           process.on('exit', cleanup);
-          process.on('SIGINT', flushThenExit);
-          process.on('SIGTERM', flushThenExit);
+          getShutdownManager().registerHandler({ name: 'interactive-session', priority: 100, handler: flushSession });
         } catch (err) {
           logger.warn('Failed to initialize interaction logger', { error: String(err) });
         }
@@ -2724,16 +2806,6 @@ program
         }
       });
 
-      // Generate .codebuddy/TOOLS.md in the background (non-blocking)
-      setImmediate(async () => {
-        try {
-          const { generateToolsMd } = await import('./tools/tools-md-generator.js');
-          await generateToolsMd();
-        } catch (_err) {
-          logger.debug('TOOLS.md background generation failed', { error: _err });
-        }
-      });
-
       // Start background preloading of common modules after UI renders
       setImmediate(async () => {
         try {
@@ -2743,9 +2815,14 @@ program
           logger.debug('Failed to preload CLI lazy loader', { error: _err });
         }
       });
+      // In raw mode Ctrl+C is consumed by Ink; no OS SIGINT reaches the
+      // shutdown manager. Unmounting alone leaves the agent's timers alive.
+      await terminal.waitUntilExit();
+      await getShutdownManager().shutdown({ exitCode: 0, showProgress: false });
     } catch (error: unknown) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
       logger.error("Error initializing Code Buddy:", errorObj);
+      cli.error(`Could not start Code Buddy: ${errorObj.message}`);
       process.exit(1);
     }
   });
@@ -2760,13 +2837,14 @@ gitCommand
   .description("Generate AI commit message and push to remote")
   .option("-d, --directory <dir>", "set working directory", process.cwd())
   .option("-k, --api-key <key>", "API key for a metered provider (optional; or set GROK_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY)")
+  .option("--save-settings", "persist the explicit API key and base URL for future launches")
   .option(
     "-u, --base-url <url>",
     "OpenAI-compatible base URL (optional; or set GROK_BASE_URL)"
   )
   .option(
     "-m, --model <model>",
-    "model id (optional; defaults to the configured provider's model, or set GROK_MODEL)"
+    "model id (optional; defaults to the configured provider model)"
   )
   .option(
     "--max-tool-rounds <rounds>",
@@ -2804,17 +2882,23 @@ gitCommand
         : undefined;
 
       if (!apiKey) {
-        const { NO_PROVIDER_GUIDANCE } = await import('./cli/first-run.js');
-        logger.error(NO_PROVIDER_GUIDANCE);
+        const { xaiLoginNeedsReauth } = await import('./providers/xai-oauth.js');
+        const { missingProviderGuidance } = await import('./cli/first-run.js');
+        logger.error(missingProviderGuidance({ xaiLoginExpired: xaiLoginNeedsReauth() }));
         process.exit(1);
       }
 
-      // Save API key and base URL to user settings if provided via command line
-      if (options.apiKey || options.baseUrl) {
+      // Command-line connection overrides are transient unless explicitly persisted.
+      if (options.saveSettings && (options.apiKey || options.baseUrl)) {
         await saveCommandLineSettings(options.apiKey, options.baseUrl);
       }
 
-      await handleCommitAndPushHeadless(apiKey, baseURL, model, maxToolRounds);
+      const { handleCommitAndPushHeadless } = await import('./cli/headless.js');
+      await handleCommitAndPushHeadless({
+        apiKey, baseURL, model, maxToolRounds,
+        configureAgent: applyActiveLlmFailover,
+        info: cli.info,
+      });
     } catch (error: unknown) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
       logger.error("Error during git commit-and-push:", errorObj);
@@ -2881,7 +2965,7 @@ addLazyCommand(
 addLazyCommand(
   program,
   'try',
-  'Run an isolated coding-agent demo that must end with a green test (ChatGPT OAuth or local Ollama)',
+  'Run an isolated coding-agent demo (ChatGPT OAuth, Ollama, or --use-api-key)',
   async () => {
     const { createTryCommand } = await import('./commands/try.js');
     return createTryCommand();
@@ -2948,6 +3032,13 @@ addLazyCommand(
   },
 );
 
+if (process.env.CODEBUDDY_FLEET_HARNESS === 'true') {
+  addLazyCommand(program, 'harness', 'Consulter les lots du harnais de flotte', async () => {
+    const { createHarnessCommand } = await import('./commands/harness.js');
+    return createHarnessCommand();
+  });
+}
+
 addLazyCommand(
   program,
   'campaign',
@@ -3006,13 +3097,15 @@ program
 program
   .command("server")
   .description("Start the Code Buddy HTTP/WebSocket API server")
-  .option("--port <port>", "server port", "3000")
+  // No Commander default: it would always win over PORT (documented in
+  // docs/deployment.md as "also settable via PORT").
+  .option("--port <port>", "server port (default: PORT, else 3000)")
   .option("--host <host>", "server host (default: HOST, else 127.0.0.1 — pass 0.0.0.0 to expose on the network)")
   .option("--no-auth", "disable JWT authentication (loopback development only)")
   .action(async (options) => {
     let port: number;
     try {
-      port = parseListenPort(String(options.port));
+      port = parseListenPort(resolveListenPortSource(options.port, process.env.PORT));
     } catch (error) {
       process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
       process.exit(1);
@@ -3286,21 +3379,23 @@ program
     }
   });
 
-// Cowork (the Electron desktop GUI) needs Node >= 22; the terminal CLI runs on
-// Node >= 18. Without this guard a Node 18/20 user gets a cryptic Electron/Vite
-// crash mid-launch instead of a clear message — a classic first-run star-killer.
+// Cowork (the Electron desktop GUI) and the terminal CLI share engines.node
+// (>=22.23.4). Without this guard an end-of-life Node 18/20 user who reaches
+// index.js directly gets a cryptic Electron/Vite crash mid-launch instead of a
+// clear message — a classic first-run star-killer.
 const COWORK_MIN_NODE_MAJOR = 22;
+const COWORK_MIN_NODE_VERSION = "22.23.4";
 function assertNodeForCowork(): void {
   const major = Number(process.versions.node.split(".")[0]);
   if (Number.isFinite(major) && major < COWORK_MIN_NODE_MAJOR) {
     cli.stdout(
-      `❌ Cowork (the desktop GUI) requires Node.js >= ${COWORK_MIN_NODE_MAJOR} — you're on v${process.versions.node}.`,
+      `❌ Cowork (the desktop GUI) requires Node.js >= ${COWORK_MIN_NODE_VERSION} — you're on v${process.versions.node}.`,
     );
     cli.stdout(
-      `   The terminal CLI works on Node >= 18; only the Electron app needs >= ${COWORK_MIN_NODE_MAJOR}.`,
+      `   The terminal CLI and Cowork share the same minimum (engines.node >=${COWORK_MIN_NODE_VERSION}).`,
     );
     cli.stdout(
-      `   Upgrade Node (e.g. \`nvm install 22 && nvm use 22\`) and retry. Linux build notes: cowork/DEV-LINUX.md`,
+      `   Upgrade Node (e.g. \`nvm install ${COWORK_MIN_NODE_VERSION} && nvm use ${COWORK_MIN_NODE_VERSION}\`) and retry. Linux build notes: cowork/DEV-LINUX.md`,
     );
     process.exit(1);
   }
@@ -3347,122 +3442,40 @@ program
   });
 
 /**
- * After a successful xAI login, probe api.x.ai with one tiny real call so the
- * user learns immediately whether their subscription includes API inference
- * (a SuperGrok plan does not always — the OAuth `api:access` scope is
- * requested, not guaranteed granted).
- */
-async function probeXaiInference(): Promise<void> {
-  const { getValidXaiAccessToken, XAI_OAUTH_BASE_URL } = await import(
-    "./providers/xai-oauth.js"
-  );
-  cli.stdout("\nVerifying inference access (api.x.ai) ...");
-  const token = await getValidXaiAccessToken();
-  if (!token) {
-    cli.error("❌ Could not load a valid token after login.");
-    return;
-  }
-  const probeModel = process.env.GROK_MODEL || "grok-3";
-  try {
-    const res = await fetch(`${XAI_OAUTH_BASE_URL}/chat/completions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({
-        model: probeModel,
-        max_tokens: 1,
-        messages: [{ role: "user", content: "hi" }],
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (res.ok) {
-      cli.stdout("✅ Inference access confirmed — your subscription works in Code Buddy.");
-      cli.stdout(`   Try: buddy --model ${probeModel} -p "hello"   (or just \`buddy\`)`);
-    } else if (res.status === 401 || res.status === 403) {
-      const body = await res.text().catch(() => "");
-      cli.error(
-        `⚠️ Login succeeded, but api.x.ai returned ${res.status} — your subscription may not include API inference.`
-      );
-      if (body) cli.error(`   Detail: ${body.slice(0, 200)}`);
-      cli.error("   You can still use Grok with a metered API key: set XAI_API_KEY.");
-    } else {
-      const body = await res.text().catch(() => "");
-      cli.error(`⚠️ Probe returned ${res.status} (model "${probeModel}"?): ${body.slice(0, 200)}`);
-    }
-  } catch (err) {
-    cli.error(`⚠️ Probe call failed (network?): ${err instanceof Error ? err.message : String(err)}`);
-    cli.stdout('   Tokens are stored; try `buddy -p "hello"`.');
-  }
-}
-
-/**
- * xAI / Grok subscription login (`buddy login xai`). Two-step so it works in
- * backgrounded / non-interactive / remote shells where stdin can't be pasted
- * into: step 1 opens the browser + persists the PKCE material, step 2
- * (`--code <code>`) exchanges the code xAI shows in-page. In an interactive
- * TTY, step 1 also accepts the code inline for a one-shot experience.
+ * xAI / Grok subscription login (`buddy login xai`). Same function as
+ * `/login xai` (`src/commands/login-xai.ts`). Two-step so it works when stdin
+ * can't be pasted into: step 1 opens the browser, step 2 (`--code`) exchanges
+ * the code. An interactive TTY can paste the code inline.
  */
 async function loginXaiCli(codeArg?: string): Promise<void> {
-  const xai = await import("./providers/xai-oauth.js");
-
-  // Step 2 — complete a pending login with the copied code.
-  if (codeArg) {
-    try {
-      const auth = await xai.completeLogin(codeArg);
-      cli.stdout("✅ Authenticated with xAI");
-      if (auth.email) cli.stdout(`   Account:   ${auth.email}`);
-      if (typeof auth.expires_in_seconds === "number") {
-        cli.stdout(`   Token TTL: ~${Math.round(auth.expires_in_seconds / 60)} min`);
-      }
-      cli.stdout(`   Tokens stored at: ${xai.getXaiAuthFilePath()}`);
-      await probeXaiInference();
-    } catch (err) {
-      cli.error(`❌ Login failed: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
-    }
-    return;
-  }
-
-  // Step 1 — open the browser and persist the pending PKCE material.
-  cli.stdout("🔐 xAI / Grok login");
-  let authorizeUrl: string;
+  const { loginXai, XAI_LOGIN_FAILED } = await import("./commands/login-xai.js");
   try {
-    ({ authorizeUrl } = await xai.beginLogin());
+    await loginXai({
+      stdout: (message) => cli.stdout(message),
+      error: (message) => cli.error(message),
+      // Probe the model the subscription will run (xai-oauth in
+      // provider-models.json, GROK_MODEL first), not a historical id.
+      probeModel: xaiOauthDefaultModel(),
+      ...(codeArg ? { code: codeArg } : {}),
+      ...(process.stdin.isTTY
+        ? {
+            readCode: async () => {
+              const readline = await import("readline");
+              const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+              const answer: string = await new Promise((resolve) =>
+                rl.question("Paste the code here (or Ctrl-C to finish later): ", resolve)
+              );
+              rl.close();
+              return answer;
+            },
+          }
+        : {}),
+    });
   } catch (err) {
-    cli.error(`❌ Could not start login: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
-    return;
-  }
-  try {
-    const openModule = await import("open");
-    await openModule.default(authorizeUrl);
-    cli.stdout("Opening your browser to authorize Code Buddy with your xAI / SuperGrok plan ...");
-  } catch (_err) {
-    /* browser open is best-effort — fall back to the printed URL below */
-  }
-  cli.stdout(`\nIf your browser didn't open, visit this URL:\n${authorizeUrl}\n`);
-  cli.stdout("xAI shows an authorization CODE in the page. Copy it, then run:");
-  cli.stdout("   buddy login xai --code <PASTE_THE_CODE>\n");
-
-  // Interactive convenience: if we have a real TTY, accept the code inline.
-  if (process.stdin.isTTY) {
-    const readline = await import("readline");
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const answer: string = await new Promise((resolve) =>
-      rl.question("Paste the code here (or Ctrl-C to finish later): ", resolve)
-    );
-    rl.close();
-    if (answer.trim()) {
-      try {
-        const auth = await xai.completeLogin(answer);
-        cli.stdout("✅ Authenticated with xAI");
-        if (auth.email) cli.stdout(`   Account:   ${auth.email}`);
-        cli.stdout(`   Tokens stored at: ${xai.getXaiAuthFilePath()}`);
-        await probeXaiInference();
-      } catch (err) {
-        cli.error(`❌ Login failed: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
-      }
+    if ((err as { code?: string }).code !== XAI_LOGIN_FAILED) {
+      cli.error(`❌ Login failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    process.exit(1);
   }
 }
 
@@ -3474,10 +3487,16 @@ program
   .command("login [provider]")
   .description("Authenticate with a provider (chatgpt | xai — uses your subscription, no API key)")
   .option("--code <code>", "Complete an xAI login with the code shown in the browser")
-  .option("--no-browser", "Do not start the ChatGPT browser sign-in (there is no device-code mode); prints what to do instead")
+  .option("--no-browser", "Do not start browser sign-in; prints setup guidance (use --code to finish a pending xAI login)")
   .action(async (provider: string | undefined, options: { code?: string; browser?: boolean }) => {
     const target = (provider ?? "chatgpt").toLowerCase();
-    if (target === "xai" || target === "grok" || target === "xai-oauth") {
+    const { isXaiLoginProvider } = await import("./commands/login-xai.js");
+    if (isXaiLoginProvider(target)) {
+      if (options.browser === false && !options.code) {
+        cli.error('--no-browser was set, so xAI login did not start. Run `buddy login xai` in a browser session, or use `buddy onboard` to configure an API key. Use `buddy login xai --code <code>` to finish a pending login.');
+        process.exitCode = 1;
+        return;
+      }
       await loginXaiCli(options.code);
       return;
     }
@@ -3486,15 +3505,11 @@ program
       cli.stdout("Other providers (Gemini, Anthropic) authenticate via API key env vars.");
       process.exit(1);
     }
-    const { canAttemptInteractiveLogin, LOGIN_NEEDS_BROWSER_MESSAGE, LOGIN_NO_BROWSER_FLAG_MESSAGE } = await import(
+    const { LOGIN_NO_BROWSER_FLAG_MESSAGE } = await import(
       "./commands/login-prerequisites.js"
     );
     if (options.browser === false) {
       cli.error(LOGIN_NO_BROWSER_FLAG_MESSAGE);
-      process.exit(1);
-    }
-    if (!canAttemptInteractiveLogin()) {
-      cli.error(LOGIN_NEEDS_BROWSER_MESSAGE);
       process.exit(1);
     }
     const { getCodexAuthFilePath } = await import(
@@ -3502,8 +3517,6 @@ program
     );
     const { loginChatGptWithBrowser } = await import('./commands/login-chatgpt.js');
     cli.stdout("🔐 ChatGPT login");
-    cli.stdout("Opening your browser for ChatGPT sign-in ...");
-    cli.stdout("Sign in with your ChatGPT account, then return to this terminal.\n");
     try {
       const auth = await loginChatGptWithBrowser(cli);
       cli.stdout("✅ Authenticated successfully");
@@ -3534,10 +3547,11 @@ program
   .description("Clear stored credentials for a provider (chatgpt | xai)")
   .action(async (provider?: string) => {
     const target = (provider ?? "chatgpt").toLowerCase();
-    if (target === "xai" || target === "grok" || target === "xai-oauth") {
+    const { isXaiLoginProvider } = await import("./commands/login-xai.js");
+    if (isXaiLoginProvider(target)) {
       const { hasXaiCredentials, clearXaiCredentials, getXaiAuthFilePath } =
         await import("./providers/xai-oauth.js");
-      if (!hasXaiCredentials()) {
+      if (!nodeFs.existsSync(getXaiAuthFilePath()) && !hasXaiCredentials()) {
         cli.stdout("No xAI credentials on disk — already logged out.");
         return;
       }
@@ -3560,10 +3574,22 @@ program
   });
 
 program
+  .command("trust [dir]")
+  .description("Trust a folder: load its .codebuddy hooks, MCP servers, permissions.allow, trustedPlugins and autonomy.json")
+  .option("--list", "List trusted folders")
+  .option("--revoke", "Forget the trust decision for the folder")
+  .action(async (dir: string | undefined, options: { list?: boolean; revoke?: boolean }) => {
+    const { runTrustCommand } = await import("./commands/project-trust-command.js");
+    process.exitCode = runTrustCommand(dir, options, (line) => cli.stdout(line));
+  });
+
+program
   .command("whoami")
   .description("Show current authentication status (email, plan, OAuth model)")
   .action(async () => {
-    const { formatWhoamiStatus } = await import("./commands/whoami-status.js");
+    const { formatWhoamiStatus, whoamiLinesAfterChatGptRefreshFailure } = await import(
+      "./commands/whoami-status.js"
+    );
     const {
       hasCodexCredentials,
       getChatGptAuth,
@@ -3612,10 +3638,10 @@ program
         cli.stdout(refreshFailure
           ? `ChatGPT: token refresh failed. ${describeChatGptRefreshFailure(refreshFailure)}`
           : "ChatGPT: token unreadable. Run `buddy logout` then `buddy login`.");
-        if (local) {
-          for (const line of formatWhoamiStatus({ chatgpt: null, local }).filter((line) => line.startsWith('Local:'))) {
-            cli.stdout(line);
-          }
+        for (const line of whoamiLinesAfterChatGptRefreshFailure(
+          formatWhoamiStatus({ chatgpt: null, local }),
+        )) {
+          cli.stdout(line);
         }
         return;
       }
@@ -3826,6 +3852,11 @@ addLazyCommandGroup(program, 'daemon', 'Manage the Code Buddy daemon (background
   registerDaemonCommands(program);
 });
 
+addLazyCommandGroup(program, 'grill', 'Interview an idea before approving a plan', async () => {
+  const { registerGrillCommand } = await import('./commands/cli/grill-command.js');
+  registerGrillCommand(program);
+});
+
 addLazyCommandGroup(program, 'ruche', 'Signed coordination prototype (opt-in)', async () => {
   const { registerRucheCommand } = await import('./commands/cli/ruche-command.js');
   registerRucheCommand(program);
@@ -3993,7 +4024,7 @@ addLazyCommandGroup(program, 'code-explorer', 'Interact with CodeExplorer for co
   registerCodeExplorerCommands(program);
 });
 
-addLazyCommandGroup(program, 'hermes', 'Inspect the native Hermes-inspired Code Buddy agent profile', async () => {
+addLazyCommandGroup(program, 'hermes', 'Inspect the native Code Buddy agent profile', async () => {
   const { registerHermesCommands } = await import('./commands/cli/hermes-commands.js');
   registerHermesCommands(program);
 });
@@ -4051,7 +4082,7 @@ addLazyCommandGroup(program, 'run', 'Inspect and replay agent runs (observabilit
 // Cron — author and manage scheduled jobs (incl. watchdog + pre-check)
 addLazyCommandGroup(program, 'cron', 'Author and manage scheduled cron jobs', async () => {
   const { registerCronCommands } = await import('./commands/cron-cli/index.js');
-  registerCronCommands(program);
+  registerCronCommands(program, { onRunComplete: finalizeHeadlessRun });
 });
 
 // Skills — browse, inspect telemetry, enable/disable installed SKILL.md packages
@@ -4097,7 +4128,7 @@ addLazyCommand(
 addLazyCommand(
   program,
   'research',
-  'Wide Research: spawn parallel agent workers to research a topic (Manus AI-inspired)',
+  'Wide Research: spawn parallel agent workers to research a topic',
   async () => {
     const { createResearchCommand } = await import('./commands/research/index.js');
     return createResearchCommand();
@@ -4185,7 +4216,7 @@ addLazyCommand(
 addLazyCommand(
   program,
   'flow',
-  'Execute a multi-agent planning flow (OpenManus-compatible): plan → execute → synthesize',
+  'Execute a multi-agent planning flow: plan → execute → synthesize',
   async () => {
     const { createFlowCommand } = await import('./commands/flow.js');
     return createFlowCommand();
@@ -4536,12 +4567,12 @@ installPermissionModeActionHook(program, async (mode) => {
 
 // Apply the profile before parsing so it governs root chat, lazy subcommands,
 // slash-command menus, tool selection, and `buddy --help` consistently.
-process.argv = hoistPermissionModeOption(process.argv);
+process.argv = detachHeadlessSwitchFromFollowingOption(hoistPermissionModeOption(process.argv));
 preloadRequestedProfile(process.argv);
 
 function isRootHelpRequest(argv: readonly string[]): boolean {
   const args = argv.slice(2);
-  if (!args.some((arg) => arg === '--help' || arg === '-h')) {
+  if (!args.some((arg) => arg === '--help' || arg === '-h' || arg === '--help-all')) {
     return false;
   }
 
@@ -4554,20 +4585,53 @@ function isRootHelpRequest(argv: readonly string[]): boolean {
 // larger than a macOS pipe buffer, so a slow reader can lose the queued suffix.
 // It is fully registered here: write it once and let Node drain stdout naturally.
 if (process.exitCode !== 1) {
+  program.option('--help-all', 'show every command and advanced option');
   attachUnknownOptionHint(program, program);
-  program.addHelpText('before', `Getting started — 6 demos of the coding-agent core:
-  1. buddy try
-     Writes FizzBuzz and its test, then runs it in a sandbox.
-  2. /loop "Fix the failing tests"                    (inside a buddy session)
-  3. buddy research "Map this repository"
-  4. buddy dev pr "Add a small feature"
-  5. /think deep "Propose the safest refactoring"     (inside a buddy session)
-  6. /share create demo                               (inside a buddy session)
-
-`);
+  const gettingStartedHelp = `
+Getting started:
+  buddy onboard       Choose a provider and model
+  buddy doctor        Check whether you are ready
+  buddy whoami        Inspect authentication status
+  buddy try           Run the isolated coding demo
+  buddy               Start a conversation
+`;
   removeCommands(program, getHiddenCliCommands());
   if (isRootHelpRequest(process.argv)) {
+    // The first screen is a usable starting point. Profiles and --help-all
+    // retain their complete command catalogue, without changing dispatch.
+    if (!process.argv.includes('--help-all') && !process.argv.some(arg => arg === '--profile' || arg.startsWith('--profile='))) {
+      const help = program.createHelp();
+      const commands = new Set([
+        'onboard', 'login', 'whoami', 'doctor', 'try', 'gui', 'config', 'session', 'run', 'dev', 'research', 'completions',
+        'loop', 'improve', 'evolve', 'server', 'cost', 'install-gui', 'lessons', 'replay',
+        'catalog', 'deploy', 'provision', 'figma', 'fleet',
+      ]);
+      const options = new Set([
+        '--help', '--help-all', '--version', '--model', '--prompt', '--directory', '--permission-mode',
+        '--security-mode', '--output-format', '--output-last-message', '--output-schema', '--max-tool-rounds',
+        '--profile', '--continue', '--resume', '--quiet', '--channel',
+      ]);
+      program.configureHelp({
+        visibleCommands: command => help.visibleCommands(command).filter(child => commands.has(child.name())),
+        visibleOptions: command => help.visibleOptions(command).filter(option => options.has(option.long ?? '')),
+      });
+    }
+    const rootHelp = program.createHelp();
+    program.configureHelp({
+      ...program.configureHelp(),
+      formatHelp: (command, helper) => {
+        const output = rootHelp.formatHelp(command, helper);
+        if (command !== program) return output;
+        const split = output.indexOf('\n\n');
+        return split < 0 ? output : output.slice(0, split) + '\n' + gettingStartedHelp + output.slice(split);
+      },
+    });
     program.outputHelp();
+  } else if (isSecretBoundaryEnabled()) {
+    void program.parseAsync().catch(error => {
+      process.stderr.write(`${boundaryDiagnostic(error)}\n`);
+      process.exitCode = 1;
+    });
   } else {
     program.parse();
   }

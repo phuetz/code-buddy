@@ -1,3 +1,4 @@
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 /**
  * Voicebox HTTP adapter for expressive, local text-to-speech.
  *
@@ -707,7 +708,7 @@ export async function openVoiceboxAudioStream(
   env: NodeJS.ProcessEnv = process.env,
   options: VoiceboxRequestOptions = {}
 ): Promise<ReadableStream<Uint8Array> | null> {
-  const clean = text.trim().slice(0, 50_000);
+  const clean = (prepareSpeech(text, { env }) ?? '').slice(0, 50_000);
   if (!clean) return null;
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
   if (!config.profile) return null;

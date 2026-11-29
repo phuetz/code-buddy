@@ -280,6 +280,7 @@ jest.mock("../../src/checkpoints/checkpoint-manager.js", () => ({
 jest.mock("../../src/persistence/session-store.js", () => ({
   getSessionStore: jest.fn().mockReturnValue({
     updateCurrentSession: jest.fn(),
+    detachCurrentSession: jest.fn(),
     getCurrentSessionId: jest.fn().mockReturnValue("session-123"),
     loadSession: jest.fn().mockReturnValue(null),
     saveSession: jest.fn(),
@@ -446,6 +447,7 @@ jest.mock("../../src/optimization/model-routing.js", () => ({
       estimatedCost: 0.001,
     }),
     recordUsage: jest.fn(),
+    updateConfig: jest.fn(),
     getTotalCost: jest.fn().mockReturnValue(0.05),
     getEstimatedSavings: jest.fn().mockReturnValue({ saved: 0.02, percentage: 28.5 }),
     getUsageStats: jest.fn().mockReturnValue(new Map()),
@@ -1255,6 +1257,7 @@ describe("CodeBuddyAgent", () => {
       agent.setSystemPrompt("New system prompt");
       expect((agent as any).messages[0]).toEqual({
         role: "system",
+        name: "codebuddy-system-prompt",
         content: "New system prompt",
       });
     });

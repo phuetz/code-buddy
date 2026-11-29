@@ -5,19 +5,18 @@
  * temporary; provider credentials are removed so no paid API is called.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { ApiScope } from '../../src/server/types.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 
 export const CATALOGUE_JWT_SECRET = 'catalogue-routes-http-test-secret-32b';
 export const CATALOGUE_USER_ID = 'catalogue-http-user';
 
-const REPO_ROOT = process.cwd();
-
+const PROJECT_ROOT = process.cwd();
 const envFrames: Array<Map<string, string | undefined>> = [];
 
 const METRICS_ENV = ['METRICS_FILE', 'METRICS_PATH', 'METRICS_INTERVAL', 'METRICS_CONSOLE'] as const;
@@ -118,6 +117,14 @@ export async function startCatalogueServer(options?: {
   const tempRoot = mkdtempSync(path.join(tmpdir(), 'cb-catalogue-http-'));
   const workDir = path.join(tempRoot, 'work');
   mkdirSync(workDir, { recursive: true });
+  copyFileSync(path.join(PROJECT_ROOT, '.gitignore'), path.join(workDir, '.gitignore'));
+  initializeGitFixture(workDir);
+  execFileSync('git', ['add', '.gitignore'], { cwd: workDir, stdio: 'ignore', windowsHide: true });
+  execFileSync(
+    'git',
+    ['-c', 'user.name=Catalogue Fixture', '-c', 'user.email=catalogue@example.invalid', 'commit', '--quiet', '-m', 'fixture baseline'],
+    { cwd: workDir, stdio: 'ignore', windowsHide: true },
+  );
   isolateCatalogueEnv(tempRoot);
   const cwdBefore = process.cwd();
   let released = false;
@@ -154,7 +161,7 @@ export async function startCatalogueServer(options?: {
     const running = started;
     const port = address.port;
     return {
-      repoRoot: REPO_ROOT,
+      repoRoot: workDir,
       tempRoot,
       workDir,
       server: running.server,

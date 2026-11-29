@@ -28,7 +28,8 @@ describe('ChatView document workshop action', () => {
     const source = source1 + source2;
 
     expect(source).toContain('const contentBlocks = buildComposerContentBlocks(');
-    expect(source).toContain('currentPrompt,');
+    expect(source).toContain("const request = composerMode === 'act' ? currentPrompt");
+    expect(source).toContain('buildComposerContentBlocks(request, attachedFiles, pastedImages)');
     expect(source).toContain('attachedFiles,');
     expect(source).toContain('pastedImages');
   });

@@ -106,7 +106,7 @@ describe('Mission SENSE6 — Trou 6 : Repli Kyutai -> ElevenLabs rejouant une ph
       return healthyWavStream();
     });
 
-    const phrase = 'Bonjour Patrice, je commence à t expliquer le plan pour aujourd hui.';
+    const phrase = 'Bonjour Auteur, je commence à t expliquer le plan pour aujourd hui.';
 
     const speak = __voiceAudioPlayerTest.makeRoutedStreamSpeak(
       __voiceAudioPlayerTest.resolveVoiceAudioPlayer(),
@@ -134,7 +134,7 @@ describe('Mission SENSE6 — Trou 6 : Repli Kyutai -> ElevenLabs rejouant une ph
     // Le premier segment lexical déjà engagé n'est pas rejoué ; ElevenLabs
     // reprend à la frontière suivante.
     expect(streams.elevenlabs.mock.calls[0]?.[0]).toBe(
-      'Patrice, je commence à t expliquer le plan pour aujourd hui.',
+      'Auteur, je commence à t expliquer le plan pour aujourd hui.',
     );
   });
 });

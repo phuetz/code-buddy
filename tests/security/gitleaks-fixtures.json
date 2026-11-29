@@ -1,0 +1,1026 @@
+[
+  {
+    "fingerprint": "cowork/tests/studio-dev-server.test.ts:generic-api-key:62",
+    "file": "cowork/tests/studio-dev-server.test.ts",
+    "startLine": 62,
+    "endLine": 62,
+    "sha256": "143f41e1dc60496a922b37804b7cd1568679a6f93b465bb88c2cb1d355ff3d86",
+    "reason": "Témoin synthétique local : it(\"retire les secrets de l'hôte, injecte ceux du projet et masque les journaux\", async () => {"
+  },
+  {
+    "fingerprint": "cowork/tests/studio-versions-service.test.ts:generic-api-key:189",
+    "file": "cowork/tests/studio-versions-service.test.ts",
+    "startLine": 189,
+    "endLine": 189,
+    "sha256": "da1cece3d2f9b6b43356d4e6122a7e02e79d1e1986c8fd31de8cd780831e3db8",
+    "reason": "Témoin synthétique local : it('les .env* ne sont jamais versionnés, et une restauration ne les touche pas', async () => {"
+  },
+  {
+    "fingerprint": "cowork/tests/studio-secrets-never-leave.test.ts:generic-api-key:19",
+    "file": "cowork/tests/studio-secrets-never-leave.test.ts",
+    "startLine": 19,
+    "endLine": 19,
+    "sha256": "5bd1cb0cabdee31036521fe648c60a9ace1038a7d0c7ca272fe06d4ef10e0472",
+    "reason": "Témoin synthétique local : SECRET (cowork/tests/studio-secrets-never-leave.test.ts:19)"
+  },
+  {
+    "fingerprint": "cowork/tests/studio-secrets-never-leave.test.ts:generic-api-key:20",
+    "file": "cowork/tests/studio-secrets-never-leave.test.ts",
+    "startLine": 20,
+    "endLine": 20,
+    "sha256": "af43ff0cf573263ed3f8da01768c86bdb388e8540b4f9f68d136e83b8c9bf2ff",
+    "reason": "Témoin synthétique local : DOTENV_SECRET (cowork/tests/studio-secrets-never-leave.test.ts:20)"
+  },
+  {
+    "fingerprint": "cowork/tests/studio-iterate/studio-view-request-context.test.tsx:generic-api-key:42",
+    "file": "cowork/tests/studio-iterate/studio-view-request-context.test.tsx",
+    "startLine": 42,
+    "endLine": 42,
+    "sha256": "7feeb6d83155764450e84dd70597d434f4d88b619c19a54d2878e0fb47ae1f4e",
+    "reason": "Témoin synthétique local : SECRET (cowork/tests/studio-iterate/studio-view-request-context.test.tsx:42)"
+  },
+  {
+    "fingerprint": "cowork/tests/project-evolution.test.ts:private-key:329",
+    "file": "cowork/tests/project-evolution.test.ts",
+    "startLine": 329,
+    "endLine": 332,
+    "sha256": "54ec54b0983922f5976cc07517a6aeb85dc3d1ba31eeaa5795d2a9a8f206810e",
+    "reason": "Témoin synthétique local : it('drops complete multi-line private keys before splitting reusable source text', () => {"
+  },
+  {
+    "fingerprint": "scripts/recette-comparatif/consolidation-doctor-readonly.mjs:generic-api-key:22",
+    "file": "scripts/recette-comparatif/consolidation-doctor-readonly.mjs",
+    "startLine": 22,
+    "endLine": 22,
+    "sha256": "9b0866e35346db18cb73c49b76762911ba9744deaa8687345b457bdd47b7a02c",
+    "reason": "Sentinelle synthétique de recette MCP, contrôle du masquage des journaux, sans compte distant. (scripts/recette-comparatif/consolidation-doctor-readonly.mjs:22)"
+  },
+  {
+    "fingerprint": "scripts/recette-comparatif/lot3-doctor-mcp-cwd.mjs:generic-api-key:23",
+    "file": "scripts/recette-comparatif/lot3-doctor-mcp-cwd.mjs",
+    "startLine": 23,
+    "endLine": 23,
+    "sha256": "69ccb394eb9646c4bb5eb3779bff285e05c519aa6a8ad5e1934b4afaae2c18cc",
+    "reason": "Sentinelle synthétique de recette MCP, contrôle du masquage des journaux, sans compte distant. (scripts/recette-comparatif/lot3-doctor-mcp-cwd.mjs:23)"
+  },
+  {
+    "fingerprint": "scripts/recette-comparatif/p7-triage.mjs:jwt:27",
+    "file": "scripts/recette-comparatif/p7-triage.mjs",
+    "startLine": 27,
+    "endLine": 27,
+    "sha256": "e1fd5a83885cf40491ad93997593cd926e7bb92d89a2e5a4ad1cf62fe818c3fa",
+    "reason": "JWT de recette fabriqué, signature HS256 de longueur non valide ; vérification de masquage."
+  },
+  {
+    "fingerprint": "scripts/test-real-conditions-gemini.ts:generic-api-key:1292",
+    "file": "scripts/test-real-conditions-gemini.ts",
+    "startLine": 1292,
+    "endLine": 1292,
+    "sha256": "4d249f1f61a197e00fbebce3a084287408c1ab693abb58de8101950ca122d78f",
+    "reason": "Clé intentionnellement invalide, contrôle du refus par le fournisseur."
+  },
+  {
+    "fingerprint": "tests/agent/autonomous/agentic-coding-redaction.test.ts:generic-api-key:24",
+    "file": "tests/agent/autonomous/agentic-coding-redaction.test.ts",
+    "startLine": 24,
+    "endLine": 24,
+    "sha256": "a3ab451826ac9159ac45413bff1a0d44db5d15b8bc5c47e4f004ad89110dd6f0",
+    "reason": "Témoin synthétique local : SECRET (tests/agent/autonomous/agentic-coding-redaction.test.ts:24)"
+  },
+  {
+    "fingerprint": "tests/agent/autonomous/agentic-coding-runner-security.test.ts:generic-api-key:63",
+    "file": "tests/agent/autonomous/agentic-coding-runner-security.test.ts",
+    "startLine": 63,
+    "endLine": 63,
+    "sha256": "910dff6bcb1fd90a75d40176da92c1cb5677ab612d5892218987c1b6aafde939",
+    "reason": "Témoin synthétique local : it('redacts secrets (e.g. OpenAI API key) when writing files', async () => {"
+  },
+  {
+    "fingerprint": "tests/agent/learning/skill-background-writes.test.ts:generic-api-key:143",
+    "file": "tests/agent/learning/skill-background-writes.test.ts",
+    "startLine": 143,
+    "endLine": 143,
+    "sha256": "3bf3e3d011dba39ecc152a792f7bcc16cbe48730e4c0cc35efcb39d83b003ba2",
+    "reason": "Témoin synthétique local : it('refuses to auto-write a candidate whose content trips the secret screen', async () => {"
+  },
+  {
+    "fingerprint": "tests/agent/learning/background-review-agent.test.ts:generic-api-key:18",
+    "file": "tests/agent/learning/background-review-agent.test.ts",
+    "startLine": 18,
+    "endLine": 18,
+    "sha256": "1b9bbf8d276194d2d2c3c741a2a0993c1bc6c7e190eaf6e1f26769f90e6cabb9",
+    "reason": "Témoin synthétique local : SECRET (tests/agent/learning/background-review-agent.test.ts:18)"
+  },
+  {
+    "fingerprint": "tests/agent/self-improvement/authored-tool-env-isolation.test.ts:generic-api-key:18",
+    "file": "tests/agent/self-improvement/authored-tool-env-isolation.test.ts",
+    "startLine": 18,
+    "endLine": 18,
+    "sha256": "fe07c2b2f93f3b3348a936eeb66f7bd13cb43aaf3a14ed62fb5b8f1d77d0c80a",
+    "reason": "Témoin synthétique local : SECRET_VALUE (tests/agent/self-improvement/authored-tool-env-isolation.test.ts:18)"
+  },
+  {
+    "fingerprint": "tests/agent/security-review-agent.test.ts:generic-api-key:53",
+    "file": "tests/agent/security-review-agent.test.ts",
+    "startLine": 53,
+    "endLine": 53,
+    "sha256": "09a2c380aa9ac2e87822681ec1dd6632792e98bd822792485589910558c0383a",
+    "reason": "Témoin synthétique local : it('should detect hardcoded API keys', async () => {"
+  },
+  {
+    "fingerprint": "tests/agent/security-review-agent.test.ts:generic-api-key:215",
+    "file": "tests/agent/security-review-agent.test.ts",
+    "startLine": 215,
+    "endLine": 215,
+    "sha256": "c60832b3c370e23ba4b1b625bd5235755a05ef7702d6aa78e5ed2c3d6b19797d",
+    "reason": "Témoin synthétique local : it('should generate JSON report', async () => {"
+  },
+  {
+    "fingerprint": "tests/agent/security-review-agent.test.ts:generic-api-key:269",
+    "file": "tests/agent/security-review-agent.test.ts",
+    "startLine": 269,
+    "endLine": 269,
+    "sha256": "09a2c380aa9ac2e87822681ec1dd6632792e98bd822792485589910558c0383a",
+    "reason": "Témoin synthétique local : it('should classify findings by severity', async () => {"
+  },
+  {
+    "fingerprint": "tests/agent/wide-research-checkpoint.test.ts:generic-api-key:79",
+    "file": "tests/agent/wide-research-checkpoint.test.ts",
+    "startLine": 79,
+    "endLine": 79,
+    "sha256": "696585a7cd6962523b81d77c75841cf8bfbbaf7f23bac537880809cfb8208a6d",
+    "reason": "Témoin synthétique local : it('atomically replaces a checkpoint with a closed, versioned JSON document', async () => {"
+  },
+  {
+    "fingerprint": "tests/agent/wide-research-checkpoint.test.ts:generic-api-key:235",
+    "file": "tests/agent/wide-research-checkpoint.test.ts",
+    "startLine": 235,
+    "endLine": 235,
+    "sha256": "0dbb08a9fb535b1bf7cdf483d8a32a8efb1827040a1fcdae438af52471a30afc",
+    "reason": "Témoin synthétique local : it('scrubs exact secrets, credential assignments, bearer tokens and known key shapes', () => {"
+  },
+  {
+    "fingerprint": "tests/code-review.test.ts:generic-api-key:44",
+    "file": "tests/code-review.test.ts",
+    "startLine": 44,
+    "endLine": 44,
+    "sha256": "d0b5ab524eb48a68a3faf96a432395f6059352165a128890c46b45edee5132c6",
+    "reason": "Témoin synthétique local : it('should detect hardcoded secrets', async () => {"
+  },
+  {
+    "fingerprint": "tests/commands/research/checkpoint-flags.test.ts:generic-api-key:245",
+    "file": "tests/commands/research/checkpoint-flags.test.ts",
+    "startLine": 245,
+    "endLine": 245,
+    "sha256": "3162f44791843c92747d03c481b4e3c26ddb6e5b655dfeb757e6f51616a671b6",
+    "reason": "Témoin synthétique local : it('emits partial JSON, exit code 1, and scrubs result credential patterns', async () => {"
+  },
+  {
+    "fingerprint": "tests/config/env-schema.test.ts:generic-api-key:210",
+    "file": "tests/config/env-schema.test.ts",
+    "startLine": 210,
+    "endLine": 210,
+    "sha256": "f71e23a4050fd1cafc1406d5e6420de9a0dab28aa7bb1bd46ed97eee8e0863e5",
+    "reason": "Témoin synthétique local : variable de clé factice dans le test « should pass when required variables are set » ; octets identiques au témoin relu C-05, déplacés de 197 à 210 par la réunion."
+  },
+  {
+    "fingerprint": "tests/channels/google-chat.test.ts:private-key:63",
+    "file": "tests/channels/google-chat.test.ts",
+    "startLine": 63,
+    "endLine": 90,
+    "sha256": "668248023c52c11ce570c912ba83f7d7efb37d421217e585be1e644571c6e17a",
+    "reason": "Témoin synthétique local : TEST_RSA_PRIVATE_KEY (tests/channels/google-chat.test.ts:63)"
+  },
+  {
+    "fingerprint": "tests/doctor/doctor-mcp-cwd.test.ts:generic-api-key:17",
+    "file": "tests/doctor/doctor-mcp-cwd.test.ts",
+    "startLine": 17,
+    "endLine": 17,
+    "sha256": "4666f0fcc14f0cf1690c31a57997822125b5c4297870db53c30505f0032795f8",
+    "reason": "Témoin synthétique local : constante de fixture de la suite de tests ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/doctor/triage.test.ts:jwt:16",
+    "file": "tests/doctor/triage.test.ts",
+    "startLine": 16,
+    "endLine": 16,
+    "sha256": "24d3ce75ae1e90430b4cd09076cc5f73dc8459054bec04c7bc175662cb0c420a",
+    "reason": "Témoin synthétique local : JWT (tests/doctor/triage.test.ts:16)"
+  },
+  {
+    "fingerprint": "tests/doctor/triage.test.ts:generic-api-key:17",
+    "file": "tests/doctor/triage.test.ts",
+    "startLine": 17,
+    "endLine": 17,
+    "sha256": "4ac47ab42a62a7e037164d9069f3d43f84bb5ec71443ee140be54a63f598fcaf",
+    "reason": "Témoin synthétique local : DB_PASSWORD (tests/doctor/triage.test.ts:17)"
+  },
+  {
+    "fingerprint": "tests/features/plugins-commands-summarize.test.ts:generic-api-key:543",
+    "file": "tests/features/plugins-commands-summarize.test.ts",
+    "startLine": 543,
+    "endLine": 543,
+    "sha256": "40291e9ac987421f8d07612c28e30d96808c83f050875a0b3332cc07b12263a1",
+    "reason": "Témoin synthétique local : it('should login with env var present', () => {"
+  },
+  {
+    "fingerprint": "tests/features/plugins-commands-summarize.test.ts:generic-api-key:566",
+    "file": "tests/features/plugins-commands-summarize.test.ts",
+    "startLine": 566,
+    "endLine": 566,
+    "sha256": "40291e9ac987421f8d07612c28e30d96808c83f050875a0b3332cc07b12263a1",
+    "reason": "Témoin synthétique local : it('should default to grok provider', () => {"
+  },
+  {
+    "fingerprint": "tests/features/plugins-commands-summarize.test.ts:generic-api-key:574",
+    "file": "tests/features/plugins-commands-summarize.test.ts",
+    "startLine": 574,
+    "endLine": 574,
+    "sha256": "40291e9ac987421f8d07612c28e30d96808c83f050875a0b3332cc07b12263a1",
+    "reason": "Témoin synthétique local : it('should logout from specific provider', () => {"
+  },
+  {
+    "fingerprint": "tests/features/plugins-commands-summarize.test.ts:generic-api-key:589",
+    "file": "tests/features/plugins-commands-summarize.test.ts",
+    "startLine": 589,
+    "endLine": 589,
+    "sha256": "40291e9ac987421f8d07612c28e30d96808c83f050875a0b3332cc07b12263a1",
+    "reason": "Témoin synthétique local : it('should logout from all providers', () => {"
+  },
+  {
+    "fingerprint": "tests/features/plugins-commands-summarize.test.ts:generic-api-key:607",
+    "file": "tests/features/plugins-commands-summarize.test.ts",
+    "startLine": 607,
+    "endLine": 607,
+    "sha256": "40291e9ac987421f8d07612c28e30d96808c83f050875a0b3332cc07b12263a1",
+    "reason": "Témoin synthétique local : it('should get provider status with key prefix', () => {"
+  },
+  {
+    "fingerprint": "tests/features/plugins-commands-summarize.test.ts:generic-api-key:633",
+    "file": "tests/features/plugins-commands-summarize.test.ts",
+    "startLine": 633,
+    "endLine": 633,
+    "sha256": "40291e9ac987421f8d07612c28e30d96808c83f050875a0b3332cc07b12263a1",
+    "reason": "Témoin synthétique local : it('should persist credentials to disk', () => {"
+  },
+  {
+    "fingerprint": "tests/hooks/moltbot-hooks.test.ts:generic-api-key:484",
+    "file": "tests/hooks/moltbot-hooks.test.ts",
+    "startLine": 484,
+    "endLine": 484,
+    "sha256": "2fc7c8e2ddaac8b966ea07561c9e8329ab349ae2adddbc2da2913068de6315a9",
+    "reason": "Témoin synthétique local : it(\"should redact secrets from commands\", async () => { ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/persistence/session-handoff.test.ts:jwt:29",
+    "file": "tests/persistence/session-handoff.test.ts",
+    "startLine": 29,
+    "endLine": 29,
+    "sha256": "6962812e4c6f712ad8e0cb0247885734136eccd91216962d53c558e5a02cd216",
+    "reason": "Témoin synthétique local : describe('session handoff (P6)', () => {"
+  },
+  {
+    "fingerprint": "tests/fleet/privacy-lint.test.ts:jwt:49",
+    "file": "tests/fleet/privacy-lint.test.ts",
+    "startLine": 49,
+    "endLine": 49,
+    "sha256": "3df66712280cae944ad0389dacc7d527b7e45cd5b6643f86fc5b7df7659b6229",
+    "reason": "Témoin synthétique local : it('detects a JWT', () => {"
+  },
+  {
+    "fingerprint": "tests/review/static-gate.test.ts:aws-access-token:53",
+    "file": "tests/review/static-gate.test.ts",
+    "startLine": 53,
+    "endLine": 53,
+    "sha256": "1c9858d6f8619597697b6dc43ba5e1f48008958098019f442eaf43447f1463f0",
+    "reason": "Témoin synthétique local : it('rejects INTRODUCED secrets but tolerates pre-existing ones', () => {"
+  },
+  {
+    "fingerprint": "tests/review/revision-loop.test.ts:aws-access-token:109",
+    "file": "tests/review/revision-loop.test.ts",
+    "startLine": 109,
+    "endLine": 109,
+    "sha256": "325e9db1c48222a76f2acad418834d5122a8db8a952aa091a11539356e569cc1",
+    "reason": "Témoin synthétique local : it('revises a MERIT static reject (smuggled secret removed) even without a reviewer LLM', async () => {"
+  },
+  {
+    "fingerprint": "tests/review/revision-loop.test.ts:aws-access-token:127",
+    "file": "tests/review/revision-loop.test.ts",
+    "startLine": 127,
+    "endLine": 127,
+    "sha256": "f137922619e626cc0a2fccaac9acd19864a0e4454f6efbb20d96ec2fa7b00c54",
+    "reason": "Témoin synthétique local : it('stops honestly when the reviser fails (non-JSON) — last verdict kept, nothing applied', async () => {"
+  },
+  {
+    "fingerprint": "tests/review/revision-loop.test.ts:aws-access-token:187",
+    "file": "tests/review/revision-loop.test.ts",
+    "startLine": 187,
+    "endLine": 187,
+    "sha256": "e0e539da46ae391072deed01b99b4d1cba054efdfcbc71e92632b06adbe1357b",
+    "reason": "Témoin synthétique local : it('drops paths outside the original diff (a revision must narrow, not expand)', async () => {"
+  },
+  {
+    "fingerprint": "tests/review/revision-loop.test.ts:aws-access-token:202",
+    "file": "tests/review/revision-loop.test.ts",
+    "startLine": 202,
+    "endLine": 202,
+    "sha256": "e0e539da46ae391072deed01b99b4d1cba054efdfcbc71e92632b06adbe1357b",
+    "reason": "Témoin synthétique local : it('KEEP-BASE withdraws a file; withdrawing everything fails closed', async () => {"
+  },
+  {
+    "fingerprint": "tests/review/revision-loop.test.ts:aws-access-token:212",
+    "file": "tests/review/revision-loop.test.ts",
+    "startLine": 212,
+    "endLine": 212,
+    "sha256": "1a94f033ab124f45881f96854bd42de51ae4e3bdb5934a87f6fc92028f4d3d1b",
+    "reason": "Témoin synthétique local : it('carries forgotten files over unchanged (a partial answer must not drop half the proposal)', async () => {"
+  },
+  {
+    "fingerprint": "tests/review/write-gate.test.ts:aws-access-token:130",
+    "file": "tests/review/write-gate.test.ts",
+    "startLine": 130,
+    "endLine": 130,
+    "sha256": "619b1d4689dca6b7a2b3b13148ac465fad3debb7abe9f1da9008cf9d05e44502",
+    "reason": "Témoin synthétique local : it('static mode: introduced secret → blocked with annotations, nothing applied', async () => { ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/review/write-gate.test.ts:aws-access-token:218",
+    "file": "tests/review/write-gate.test.ts",
+    "startLine": 218,
+    "endLine": 218,
+    "sha256": "a727baad04e4cd0f17db573c1705c2e0220a5f270f683b04dae7e419aa875aec",
+    "reason": "Témoin synthétique local : it('static: a blocked patch returns the annotations as the tool error', async () => { ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/review/write-gate.test.ts:aws-access-token:280",
+    "file": "tests/review/write-gate.test.ts",
+    "startLine": 280,
+    "endLine": 280,
+    "sha256": "29569a42529fef369a2ebf2ad4035404406b33e4d9ae9e5b4b658e9685a112c7",
+    "reason": "Témoin synthétique local : it('static: a creation smuggling a secret is blocked with the annotations', async () => { ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/review/write-gate.test.ts:aws-access-token:337",
+    "file": "tests/review/write-gate.test.ts",
+    "startLine": 337,
+    "endLine": 337,
+    "sha256": "f136e4b006931a6ff6636b000da6b3eaf1eb6711553f5646e20eb34a8d1b10c4",
+    "reason": "Témoin synthétique local : it('static: a replacement smuggling a secret is blocked, file untouched', async () => { ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/review/write-gate.test.ts:aws-access-token:392",
+    "file": "tests/review/write-gate.test.ts",
+    "startLine": 392,
+    "endLine": 392,
+    "sha256": "286519dde1bff5a60ef71b6df5d2006353e7429b446840592b74517e588ecc76",
+    "reason": "Témoin synthétique local : it('static: one edit smuggling a secret blocks the WHOLE batch (atomicity preserved)', async () => { ; lignes déplacées par intégration, SHA256 inchangé."
+  },
+  {
+    "fingerprint": "tests/review/review-engine.test.ts:aws-access-token:333",
+    "file": "tests/review/review-engine.test.ts",
+    "startLine": 333,
+    "endLine": 333,
+    "sha256": "325e9db1c48222a76f2acad418834d5122a8db8a952aa091a11539356e569cc1",
+    "reason": "Témoin synthétique local : it('reject → nothing applied, journaled', async () => {"
+  },
+  {
+    "fingerprint": "tests/security/chasse-secu-secret-formats.test.ts:gitlab-pat:19",
+    "file": "tests/security/chasse-secu-secret-formats.test.ts",
+    "startLine": 19,
+    "endLine": 19,
+    "sha256": "ea0445f89349c260974b9687043947d0dfbff980b0347957f1bfa8a0c16424bd",
+    "reason": "Témoin synthétique local : GLPAT (tests/security/chasse-secu-secret-formats.test.ts:19)"
+  },
+  {
+    "fingerprint": "tests/scripts/trailer-commercial-gate.test.ts:generic-api-key:44",
+    "file": "tests/scripts/trailer-commercial-gate.test.ts",
+    "startLine": 44,
+    "endLine": 44,
+    "sha256": "12ef4cd58cae4b09c169ca7faf9ecc4d0d3fe1b21457a794c3cf0e16a2ba0831",
+    "reason": "Témoin synthétique local : it('refuses a known 1/40 manuscript before any render work', async () => {"
+  },
+  {
+    "fingerprint": "tests/security/reprise-4-lecteurs.test.ts:generic-api-key:86",
+    "file": "tests/security/reprise-4-lecteurs.test.ts",
+    "startLine": 86,
+    "endLine": 86,
+    "sha256": "07080b12b371f4cc326f7a5a13e89ee2edf7547503185e2bcb234019d3ed5029",
+    "reason": "Témoin synthétique local : it('scan_secrets ne lit pas un fichier classé secret, même par appel direct', async () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:gcp-api-key:59",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 59,
+    "endLine": 59,
+    "sha256": "12ab675075602353d5015b386f5881b955f41bbd41b76c603f37fc78468bf589",
+    "reason": "Témoin synthétique local : it('should redact Google API keys', () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:private-key:108",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 108,
+    "endLine": 110,
+    "sha256": "6f1129e7093a959c7d87b15f13c1b4be3d533b3c5b7c68e794fcb59880fb69a4",
+    "reason": "Témoin synthétique local : it('should redact RSA private keys', () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:jwt:83",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 83,
+    "endLine": 83,
+    "sha256": "4c4fbcf0cbd00d848ae68ec7b531e16098f984cbbb8a1318d0d12692102d93d5",
+    "reason": "Témoin synthétique local : it('should redact JWT tokens', () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:generic-api-key:187",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 187,
+    "endLine": 187,
+    "sha256": "4271efb161de6f4cf1ab0d08c4dabf7da427d61178e16b521f9d587463188aef",
+    "reason": "Témoin synthétique local : it('should redact high-entropy strings', () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:generic-api-key:210",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 210,
+    "endLine": 210,
+    "sha256": "2ea4753e35e0cd6ec8f0b0b4f12bc7ed13f4a85016826508fadff9044f00f484",
+    "reason": "Témoin synthétique local : it('should redact secrets in objects', () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:generic-api-key:237",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 237,
+    "endLine": 237,
+    "sha256": "12e4ec547cd10d1f0c7fa9976571d7126e7c144085fae60fa851d136ce862c8b",
+    "reason": "Témoin synthétique local : it('should not redact whitelisted values', () => {"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:generic-api-key:264",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 264,
+    "endLine": 264,
+    "sha256": "c347358ebb6e3b9fd547d479a5b1691b3b743b9b26d8d5751efcb10734b2ead7",
+    "reason": "Témoin synthétique local : it('should provide accurate statistics', () => { (tests/data-redaction.test.ts:264)"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:generic-api-key:265",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 265,
+    "endLine": 265,
+    "sha256": "0b4b729b3066f339238e7fcaebee2cdc398a4ab0d4f866915d6a1eda92e2a4c5",
+    "reason": "Témoin synthétique local : it('should provide accurate statistics', () => { (tests/data-redaction.test.ts:265)"
+  },
+  {
+    "fingerprint": "tests/data-redaction.test.ts:generic-api-key:314",
+    "file": "tests/data-redaction.test.ts",
+    "startLine": 314,
+    "endLine": 314,
+    "sha256": "df63ab1aa04a8025b2d636dac4fe36afcef0bd29a70b7629a94c171cdde87bab",
+    "reason": "Témoin synthétique local : it('redactSecrets should work', () => {"
+  },
+  {
+    "fingerprint": "tests/security/audit-secaudit-scanner-provider-keys.test.ts:generic-api-key:30",
+    "file": "tests/security/audit-secaudit-scanner-provider-keys.test.ts",
+    "startLine": 30,
+    "endLine": 30,
+    "sha256": "ae67262067f3546b8aa9cf052b3a225ccd44035f48c5fb2c385eaa890d7bd469",
+    "reason": "Témoin synthétique local : it('détecte une clé OpenAI sk-proj-', () => {"
+  },
+  {
+    "fingerprint": "tests/security/audit-secaudit-scanner-provider-keys.test.ts:generic-api-key:35",
+    "file": "tests/security/audit-secaudit-scanner-provider-keys.test.ts",
+    "startLine": 35,
+    "endLine": 35,
+    "sha256": "53570397f16589d79f89b44ba2b85c903d296fb3759456bb619da8c2d3106847",
+    "reason": "Témoin synthétique local : it('détecte une clé OpenAI legacy sk-', () => {"
+  },
+  {
+    "fingerprint": "tests/security/audit-secaudit-scanner-provider-keys.test.ts:generic-api-key:40",
+    "file": "tests/security/audit-secaudit-scanner-provider-keys.test.ts",
+    "startLine": 40,
+    "endLine": 40,
+    "sha256": "f83d7157778745f25664ba7022247bcbedd7a87423bfc1cf0337329b27154efd",
+    "reason": "Témoin synthétique local : it('détecte une clé xAI xai-', () => {"
+  },
+  {
+    "fingerprint": "tests/plugins/cloud-providers.test.ts:generic-api-key:312",
+    "file": "tests/plugins/cloud-providers.test.ts",
+    "startLine": 312,
+    "endLine": 312,
+    "sha256": "73d0519f16f9118dddd9bd565946d08874aad74e57803028659b292c4892934e",
+    "reason": "Témoin synthétique local : it('should validate auth with API key', async () => { (tests/plugins/cloud-providers.test.ts:312)"
+  },
+  {
+    "fingerprint": "tests/plugins/cloud-providers.test.ts:generic-api-key:325",
+    "file": "tests/plugins/cloud-providers.test.ts",
+    "startLine": 325,
+    "endLine": 325,
+    "sha256": "7ae50800169c0c04c9b16d13c571e445763a3a1c355f149ac9238a5369a641b5",
+    "reason": "Témoin synthétique local : it('should validate auth with API key', async () => { (tests/plugins/cloud-providers.test.ts:325)"
+  },
+  {
+    "fingerprint": "tests/plugins/cloud-providers.test.ts:generic-api-key:334",
+    "file": "tests/plugins/cloud-providers.test.ts",
+    "startLine": 334,
+    "endLine": 334,
+    "sha256": "447b47617c74d869e4b7426941803df64ceb793d87130d52fe48c0c476f18069",
+    "reason": "Témoin synthétique local : it('should validate auth with Azure AD token', async () => {"
+  },
+  {
+    "fingerprint": "tests/security/security-audit.test.ts:generic-api-key:146",
+    "file": "tests/security/security-audit.test.ts",
+    "startLine": 146,
+    "endLine": 146,
+    "sha256": "242cd68fb3ecc0eeac212b6641f4da24ae3e10cba041175d0cf76063a871e4cc",
+    "reason": "Témoin synthétique local : it('should pass when no critical or high findings', async () => {"
+  },
+  {
+    "fingerprint": "tests/security/security-audit.test.ts:generic-api-key:203",
+    "file": "tests/security/security-audit.test.ts",
+    "startLine": 203,
+    "endLine": 203,
+    "sha256": "f179522ad95286677da80733bdb1b7f634a93a8742e727cf5b39d17258bdc778",
+    "reason": "Témoin synthétique local : it('should not flag a long JWT_SECRET', async () => {"
+  },
+  {
+    "fingerprint": "tests/security/security-audit.test.ts:generic-api-key:223",
+    "file": "tests/security/security-audit.test.ts",
+    "startLine": 223,
+    "endLine": 223,
+    "sha256": "d4e05f2efd0c6c1c15b7a177f97e88a79aae6908b3a8465e60e71d0333671b30",
+    "reason": "Témoin synthétique local : it('should flag test/demo API keys', async () => {"
+  },
+  {
+    "fingerprint": "tests/security/secret-files-guard.test.ts:private-key:68",
+    "file": "tests/security/secret-files-guard.test.ts",
+    "startLine": 68,
+    "endLine": 77,
+    "sha256": "75de3ab94a68f9999f338188e152d2a5b96aa433feb4741561b6640bc4134e82",
+    "reason": "Témoin synthétique local : tests/security/secret-files-guard.test.ts:private-key:68 (tests/security/secret-files-guard.test.ts:68)"
+  },
+  {
+    "fingerprint": "tests/security/secret-scrubber.test.ts:private-key:38",
+    "file": "tests/security/secret-scrubber.test.ts",
+    "startLine": 38,
+    "endLine": 40,
+    "sha256": "dc39486342b88f6dae0b3110a47a05120d31eabed4422617418033ebe049fa9a",
+    "reason": "Témoin synthétique local : tests/security/secret-scrubber.test.ts:private-key:38 (tests/security/secret-scrubber.test.ts:38)"
+  },
+  {
+    "fingerprint": "tests/security/secret-scrubber.test.ts:jwt:36",
+    "file": "tests/security/secret-scrubber.test.ts",
+    "startLine": 36,
+    "endLine": 36,
+    "sha256": "e51cc8000d9c857a3f0b19d1215e02cd0617875611ea15ec320020b0aa91ec23",
+    "reason": "Témoin synthétique local : tests/security/secret-scrubber.test.ts:jwt:36 (tests/security/secret-scrubber.test.ts:36)"
+  },
+  {
+    "fingerprint": "tests/server/websocket-jwt-expiry.test.ts:generic-api-key:15",
+    "file": "tests/server/websocket-jwt-expiry.test.ts",
+    "startLine": 15,
+    "endLine": 15,
+    "sha256": "cfd31dd397243fcdefe5a55a4be5f4994054bdccdde84c642002d296375b3d0e",
+    "reason": "Témoin synthétique local : SECRET (tests/server/websocket-jwt-expiry.test.ts:15)"
+  },
+  {
+    "fingerprint": "tests/server/middleware.test.ts:generic-api-key:95",
+    "file": "tests/server/middleware.test.ts",
+    "startLine": 95,
+    "endLine": 95,
+    "sha256": "472cb3672e54f6ee3c3424484656793de28a86ce38c5368a92a827571ee557ad",
+    "reason": "Témoin synthétique local : it('should validate API key format', () => {"
+  },
+  {
+    "fingerprint": "tests/session-export.test.ts:generic-api-key:332",
+    "file": "tests/session-export.test.ts",
+    "startLine": 332,
+    "endLine": 332,
+    "sha256": "dcc751e0f1aa90fbec12b15109b8c10d142114e733ac9b5b1c21b95764b9c0a4",
+    "reason": "Témoin synthétique local : it('should redact secrets by default', () => {"
+  },
+  {
+    "fingerprint": "tests/session-export.test.ts:generic-api-key:343",
+    "file": "tests/session-export.test.ts",
+    "startLine": 343,
+    "endLine": 343,
+    "sha256": "dcc751e0f1aa90fbec12b15109b8c10d142114e733ac9b5b1c21b95764b9c0a4",
+    "reason": "Témoin synthétique local : it('should not redact when disabled', () => {"
+  },
+  {
+    "fingerprint": "tests/server/websocket.test.ts:generic-api-key:118",
+    "file": "tests/server/websocket.test.ts",
+    "startLine": 118,
+    "endLine": 118,
+    "sha256": "94ce8eeb7f9c2eabe0f32eef35c8d45001d7c3dc78a961d727a19f358ddddaad",
+    "reason": "Témoin synthétique local : it('should authenticate with JWT token', () => {"
+  },
+  {
+    "fingerprint": "tests/tools/execute-code-tool-rpc.test.ts:generic-api-key:291",
+    "file": "tests/tools/execute-code-tool-rpc.test.ts",
+    "startLine": 291,
+    "endLine": 291,
+    "sha256": "d77e45a3e1f972540736c37a859b4c072e9616b785b7922917bae1bde80d7d20",
+    "reason": "Témoin synthétique local : it('python scripts can round-trip via codebuddy_tool_call when enabled', async () => {"
+  },
+  {
+    "fingerprint": "tests/tools/bash-tool.test.ts:generic-api-key:426",
+    "file": "tests/tools/bash-tool.test.ts",
+    "startLine": 426,
+    "endLine": 426,
+    "sha256": "18604db4649e619921e8e7f5319c539fb57015e8d287ca3c753a04459c9eb28d",
+    "reason": "Sentinelle synthétique du test « should not expose GROK_API_KEY » (intitulé ligne 423), sans compte ni service externe ; la détection gitleaks porte sur l'affectation factice ligne 426."
+  },
+  {
+    "fingerprint": "tests/unit/client.test.ts:generic-api-key:82",
+    "file": "tests/unit/client.test.ts",
+    "startLine": 82,
+    "endLine": 82,
+    "sha256": "779ee71317c9b487e1ec95501ca5187d7362fce95047d5ad394b28ffd18ce287",
+    "reason": "Témoin synthétique local : describe('CodeBuddyClient', () => { (tests/unit/client.test.ts:80)"
+  },
+  {
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:95",
+    "file": "tests/unit/codebuddy-client.test.ts",
+    "startLine": 95,
+    "endLine": 95,
+    "sha256": "a92faa0292bd78d5ee9d9b7d1e42ba4a41a5ab56c793290029c39a21cbed8668",
+    "reason": "Témoin synthétique local : describe('CodeBuddyClient', () => { (tests/unit/codebuddy-client.test.ts:93)"
+  },
+  {
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:1354",
+    "file": "tests/unit/codebuddy-client.test.ts",
+    "startLine": 1354,
+    "endLine": 1354,
+    "sha256": "599e2f697a3c9fd83ca0044868ff4c2a9af4361ad9688343706e8ad72a3804b5",
+    "reason": "Témoin synthétique local : it('should detect tool support for Hermes models', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2000",
+    "file": "tests/unit/codebuddy-client.test.ts",
+    "startLine": 2000,
+    "endLine": 2000,
+    "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
+    "reason": "Témoin synthétique local : it('anthropic cache_control: last system message gets ephemeral marker on Claude provider', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2026",
+    "file": "tests/unit/codebuddy-client.test.ts",
+    "startLine": 2026,
+    "endLine": 2026,
+    "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
+    "reason": "Témoin synthétique local : it('anthropic JSON mode: last system message gains the IMPORTANT JSON instruction', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2295",
+    "file": "tests/unit/codebuddy-client.test.ts",
+    "startLine": 2295,
+    "endLine": 2295,
+    "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
+    "reason": "Témoin synthétique local : it('chatStream() anthropic cache_control: last system message gets ephemeral marker on Claude provider', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2325",
+    "file": "tests/unit/codebuddy-client.test.ts",
+    "startLine": 2325,
+    "endLine": 2325,
+    "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
+    "reason": "Témoin synthétique local : it('chatStream() anthropic JSON mode: last system message gains the IMPORTANT JSON instruction', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/security-review-agent.test.ts:generic-api-key:128",
+    "file": "tests/unit/security-review-agent.test.ts",
+    "startLine": 128,
+    "endLine": 128,
+    "sha256": "45f71962d14c47dfd19f98bba4b96e3a0141522fc3f08ed817040b87ea0d5659",
+    "reason": "Témoin synthétique local : it('should generate text report', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/secrets-detector.test.ts:jwt:131",
+    "file": "tests/unit/secrets-detector.test.ts",
+    "startLine": 131,
+    "endLine": 131,
+    "sha256": "2b31dc05d875b97a525fbcc684180cc74a10c7d822e4480d935184ea3b20519a",
+    "reason": "Témoin synthétique local : it('detects JWT tokens', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/secrets-detector.test.ts:gitlab-pat:99",
+    "file": "tests/unit/secrets-detector.test.ts",
+    "startLine": 99,
+    "endLine": 99,
+    "sha256": "7d22e56cb43e63a27636899ab7eb6f986798cb3c27fed4a408819d2f3cda316e",
+    "reason": "Témoin synthétique local : it('detects GitLab personal access token', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/secrets-detector.test.ts:generic-api-key:107",
+    "file": "tests/unit/secrets-detector.test.ts",
+    "startLine": 107,
+    "endLine": 107,
+    "sha256": "ae92a31af41002086bf14f60fc875f76e3c68ea68abcb4ee07992a87c43f61b2",
+    "reason": "Témoin synthétique local : it('detects Slack bot token', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/secrets-detector.test.ts:private-key:139",
+    "file": "tests/unit/secrets-detector.test.ts",
+    "startLine": 139,
+    "endLine": 145,
+    "sha256": "0e9c7f6305d629376c52d0716478b8f9fdfbd72fd827e9ac635c9ffb103f3593",
+    "reason": "Témoin synthétique local : it('detects RSA private key header', async () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:gcp-api-key:154",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 154,
+    "endLine": 154,
+    "sha256": "cdaa84e57a4ff04ee3c14e654a90db8896bda1f3d5d55ff0e926e3b9e0613719",
+    "reason": "Témoin synthétique local : it('should redact Google API key (AIza format)', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:npm-access-token:227",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 227,
+    "endLine": 227,
+    "sha256": "0285db83e6c79cf719644c872716e650abb367210b0ad3d052b6cddffbd5e07b",
+    "reason": "Témoin synthétique local : it('should redact NPM token', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:private-key:322",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 322,
+    "endLine": 332,
+    "sha256": "19539b58c031ee96595aa50de97d03388bd19eb3e813cf5877303cc5cf56978b",
+    "reason": "Témoin synthétique local : it('should redact RSA private key', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:private-key:342",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 342,
+    "endLine": 352,
+    "sha256": "1db873cf974d3269a491c1304bb83b44c1103fa8dcee5192dc27f05c571504e5",
+    "reason": "Témoin synthétique local : it('should redact generic private key', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:jwt:289",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 289,
+    "endLine": 289,
+    "sha256": "5ccc6304c6b0bd148a9296b16ae00944b68e9408a6be09331980d18fd5ceecb1",
+    "reason": "Témoin synthétique local : it('should redact JWT token', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:jwt:308",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 308,
+    "endLine": 308,
+    "sha256": "693cc731d3ddf04c1f5f1bf534cf9acb408533b52a1de097fe2f1429cc519add",
+    "reason": "Témoin synthétique local : it('should redact Bearer token', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:sendgrid-api-token:208",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 208,
+    "endLine": 208,
+    "sha256": "31d1e71b41ec43d1e560b718a02f6b9da0ea393023e6359ebd9b5c188bf7cad5",
+    "reason": "Témoin synthétique local : it('should redact SendGrid API key', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:slack-bot-token:270",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 270,
+    "endLine": 270,
+    "sha256": "65a94292af35fe00f6fdec38a2ebacc07b273212298291497a8225074a30f395",
+    "reason": "Témoin synthétique local : it('should redact Slack bot token', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:86",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 86,
+    "endLine": 86,
+    "sha256": "9d469b1b8cedc3031337ac35e683b883014ae566490b3aefea3cc5e3fb1d6aaf",
+    "reason": "Témoin synthétique local : it('should return original text when disabled', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:115",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 115,
+    "endLine": 115,
+    "sha256": "c422b73fc4a4af0c38aa4d822625fab64a2d13b5e9f48da218fcc6498c21d32e",
+    "reason": "Témoin synthétique local : it('should redact OpenAI API key (sk- format)', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:124",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 124,
+    "endLine": 124,
+    "sha256": "166115406560dd1a94a00478fd59b5c94f5323b7966951d5259d3046d794341f",
+    "reason": "Témoin synthétique local : it('should redact multiple OpenAI keys', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:144",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 144,
+    "endLine": 144,
+    "sha256": "d46ea1fb22ae1f24873c65a3667c00e4dc4bd5b40d5915aef2cf66c9fbd3f453",
+    "reason": "Témoin synthétique local : it('should redact xAI API key (xai- format)', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:559",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 559,
+    "endLine": 559,
+    "sha256": "5b53cb13f032d61306a3ead65d7c10f2c1f35f6256c8b3b05dfda6b76d80288c",
+    "reason": "Témoin synthétique local : it('should redact strings in objects', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:734",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 734,
+    "endLine": 734,
+    "sha256": "87307256b59b6baae524202b464db198099df2434271ea318ea4ce7dbf39020a",
+    "reason": "Témoin synthétique local : it('should log redactions when enabled', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:743",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 743,
+    "endLine": 743,
+    "sha256": "e20290820ac6433e60be7aa5b3416258f3e731b5f9c247edf6a1693c5cc7bd70",
+    "reason": "Témoin synthétique local : it('should not log redactions when disabled', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:753",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 753,
+    "endLine": 753,
+    "sha256": "87307256b59b6baae524202b464db198099df2434271ea318ea4ce7dbf39020a",
+    "reason": "Témoin synthétique local : it('should clear log', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:767",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 767,
+    "endLine": 767,
+    "sha256": "87307256b59b6baae524202b464db198099df2434271ea318ea4ce7dbf39020a",
+    "reason": "Témoin synthétique local : it('should emit redaction event when logging', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:802",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 802,
+    "endLine": 802,
+    "sha256": "dd5f9c29005bcdcd755d41b116279803ba260dcd8279a80a8dc318c0b56c1dbc",
+    "reason": "Témoin synthétique local : it('should include position in redaction', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:823",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 823,
+    "endLine": 823,
+    "sha256": "22c96984e8d704e5856290ff1315ebb4e3ee417f445885c9b433276766b53135",
+    "reason": "Témoin synthétique local : it('should calculate total redactions', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:912",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 912,
+    "endLine": 912,
+    "sha256": "8a640124cc511b1d5d698f270c95048a762ab334a9bc941b186b5f38890e9b28",
+    "reason": "Témoin synthétique local : it('should redact secrets using singleton', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:922",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 922,
+    "endLine": 922,
+    "sha256": "7fc91d750c0a0ba928e0c5d305ee25f47d7c9f0bcbdf078f691fe4c943a7a40f",
+    "reason": "Témoin synthétique local : it('should return true when text contains secrets', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:956",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 956,
+    "endLine": 956,
+    "sha256": "0071536a00d451e91d40e65096e3c9a4dfcb560c53129d306e4a31dac78cd9d8",
+    "reason": "Témoin synthétique local : it('should handle unicode characters', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:965",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 965,
+    "endLine": 965,
+    "sha256": "887c4af3deb88ed567256dde2eae4050ad4254f6529df8f3e396a3cefc884d8d",
+    "reason": "Témoin synthétique local : it('should handle newlines and whitespace', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:generic-api-key:975",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 975,
+    "endLine": 975,
+    "sha256": "20b6ff8dd1b6202f5ae90b6cbf898ffed01ccd81bc6380172a4ebb0aee4fcfba",
+    "reason": "Témoin synthétique local : it('should handle multiple matches on same line', () => {"
+  },
+  {
+    "fingerprint": "tests/unit/data-redaction.test.ts:github-pat:251",
+    "file": "tests/unit/data-redaction.test.ts",
+    "startLine": 251,
+    "endLine": 251,
+    "sha256": "ec4121c9fa327406bbff3db92b123dad2792e2a348e4d651790dcbcca8617fe2",
+    "reason": "Témoin synthétique local : it('should redact GitHub personal access token (classic)', () => {"
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:57",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 57,
+    "endLine": 57,
+    "sha256": "c868a28f13edc7c17be08e98bf72acebc1c21ffd8b3cbc5f21af7941701b30fb",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Paramétrage serveur du cas utilisateur autorisé."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:59",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 59,
+    "endLine": 59,
+    "sha256": "86a06f40f1046d904a8d5d602cb785ea8fa888ec9b250cf54a327923cc4d5f46",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Saisie navigateur du cas utilisateur autorisé."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:67",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 67,
+    "endLine": 67,
+    "sha256": "c868a28f13edc7c17be08e98bf72acebc1c21ffd8b3cbc5f21af7941701b30fb",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Paramétrage serveur du cas utilisateur refusé."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:69",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 69,
+    "endLine": 69,
+    "sha256": "86a06f40f1046d904a8d5d602cb785ea8fa888ec9b250cf54a327923cc4d5f46",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Saisie navigateur du cas utilisateur refusé."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:78",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 78,
+    "endLine": 78,
+    "sha256": "c868a28f13edc7c17be08e98bf72acebc1c21ffd8b3cbc5f21af7941701b30fb",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Paramétrage serveur du cas lien avec fragment et liste blanche."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:81",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 81,
+    "endLine": 81,
+    "sha256": "aa33a15e4d5f0f75d28a9ffd88442e65f2cd6c3f8a4c4d22ff95afeb8ffc1b85",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Transmission du témoin par fragment URL avec liste blanche."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:92",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 92,
+    "endLine": 92,
+    "sha256": "06ae8d4d2c6960af40581db6e15c1e31cba192913c2cd16761a70e1b5ff3f9b0",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Paramétrage serveur du cas sans liste blanche."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts:generic-api-key:94",
+    "file": "tests/security/audit-2026-10-21/n07-webchat-browser-allowlist.test.ts",
+    "startLine": 94,
+    "endLine": 94,
+    "sha256": "86a06f40f1046d904a8d5d602cb785ea8fa888ec9b250cf54a327923cc4d5f46",
+    "reason": "Jeton factice fixe des tests WebChat en bouclage : authentification et refus de la liste blanche dans Chromium, sans compte ni service externe. Saisie navigateur du cas sans liste blanche."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n17-instruction-imports.test.ts:generic-api-key:26",
+    "file": "tests/security/audit-2026-10-21/n17-instruction-imports.test.ts",
+    "startLine": 26,
+    "endLine": 26,
+    "sha256": "8afe90115a28aba0a1b18ebd8cb6ff349072e1638de0b2f80d79abe2796a766b",
+    "reason": "Marqueur synthétique dans un fichier d’identifiants factice : prouve le refus de son injection dans le prompt par un lien du projet."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n02-cloud-task-environment.test.ts:generic-api-key:18",
+    "file": "tests/security/audit-2026-10-21/n02-cloud-task-environment.test.ts",
+    "startLine": 18,
+    "endLine": 18,
+    "sha256": "3aa49cbe216e89f316c1e099e8e864fbc3f723d776af7433704faa1d5f00ffaa",
+    "reason": "Marqueur synthétique du banc de filtrage d’environnement cloud : prouve que le processus enfant ne reçoit pas les secrets factices du parent. Valeur OPERATOR_SECRET du profil serveur, utilisée pour signer le JWT opérateur."
+  },
+  {
+    "fingerprint": "tests/security/audit-2026-10-21/n02-cloud-task-environment.test.ts:generic-api-key:19",
+    "file": "tests/security/audit-2026-10-21/n02-cloud-task-environment.test.ts",
+    "startLine": 19,
+    "endLine": 19,
+    "sha256": "a8059a9f6fabbfa3248703734aaf157328cfc74cacbc1aefb4354a39d9b0d12b",
+    "reason": "Marqueur synthétique du banc de filtrage d’environnement cloud : prouve que le processus enfant ne reçoit pas les secrets factices du parent. Valeur CHOSEN_SECRET du demandeur, utilisée pour tenter une substitution du secret serveur."
+  },
+  {
+    "fingerprint": "tests/security/check-npm-package.test.ts:private-key:353",
+    "file": "tests/security/check-npm-package.test.ts",
+    "startLine": 353,
+    "endLine": 364,
+    "sha256": "fe568838eac346aa65704531b03be75574803500b26a1d364c34823a504f1e6d",
+    "reason": "Source littérale du motif de clé privée et exemple PEM tronqué du test de paquet : aucune clé utilisable, contrôle rouge/vert du scanner."
+  }
+]

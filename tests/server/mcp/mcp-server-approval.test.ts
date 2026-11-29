@@ -1,8 +1,7 @@
-import { removeTmpDirStrict } from '../../helpers/tmp.js';
+import { removeTmpDirStrict, repoScratchRoot } from '../../helpers/tmp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as os from 'node:os';
 import { ConfirmationService } from '../../../src/utils/confirmation-service.js';
 import { createMcpApprovalBridge } from '../../../src/server/mcp/approval-elicitation.js';
 import { TextEditorTool } from '../../../src/tools/text-editor.js';
@@ -13,7 +12,7 @@ describe('MCP Server End-to-End Tool Confirmation Flow', () => {
   let confirmationService: ConfirmationService;
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-mcp-test-'));
+    tmpDir = fs.mkdtempSync(path.join(repoScratchRoot(process.cwd()), 'cb-mcp-test-'));
     testFile = path.join(tmpDir, 'sample.txt');
     fs.writeFileSync(testFile, 'line 1\noriginal text\nline 3\n', 'utf8');
 

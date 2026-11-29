@@ -28,7 +28,6 @@ Exemple : [docs/examples/HEARTBEAT.md](../../docs/examples/HEARTBEAT.md).
 
 Attendu : Statut du moteur de heartbeat.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/heartbeat/terminal.txt)
 
 ## Invocation prévue
 

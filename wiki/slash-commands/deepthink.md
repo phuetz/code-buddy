@@ -24,7 +24,6 @@ Examiner un problème sous plusieurs angles en mode lecture seule.
 
 Attendu : Validation des arguments sans démarrer de tâche multi-agents.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/deepthink/terminal.txt)
 
 ## Invocation prévue
 

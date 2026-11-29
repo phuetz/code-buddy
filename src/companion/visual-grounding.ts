@@ -27,7 +27,6 @@ const MAX_VISUAL_UTTERANCE_CHARS = 600;
 const MAX_VISUAL_DESCRIPTION_CHARS = 1_200;
 const MAX_VISUAL_RESPONSE_CHARS = 1_600;
 const MAX_ONE_SHOT_IMAGE_BYTES = 12 * 1024 * 1024;
-const DEFAULT_VISION_BASE_URL = getOllamaV1BaseUrl();
 const DEFAULT_VISION_ANALYSIS_TIMEOUT_MS = 30_000;
 
 export type VisualGroundingStatus =
@@ -252,8 +251,8 @@ function isMissingPathError(error: unknown): boolean {
   );
 }
 
-function normalizeVisionBaseURL(raw: string | undefined): string {
-  const base = raw?.trim() || DEFAULT_VISION_BASE_URL;
+function normalizeVisionBaseURL(raw: string | undefined, env: NodeJS.ProcessEnv): string {
+  const base = raw?.trim() || getOllamaV1BaseUrl(env);
   return base.replace(/\/+$/, '');
 }
 
@@ -444,7 +443,7 @@ export async function groundExplicitVisualRequest(
   if (options.signal?.aborted) {
     return { matched: true, status: 'aborted', response: '' };
   }
-  const baseURL = normalizeVisionBaseURL(env.CODEBUDDY_VISION_BASE_URL);
+  const baseURL = normalizeVisionBaseURL(env.CODEBUDDY_VISION_BASE_URL, env);
   if (!isAllowedVisionEndpoint(baseURL, env)) {
     return { matched: true, status: 'analysis_failed', response: blockedEndpointResponse() };
   }
