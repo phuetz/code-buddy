@@ -127,19 +127,64 @@ export function safeCommitLength(buffer: string): number {
   return Math.max(0, limit);
 }
 
+/** Holds only the unfinished provider sentence until its stop reason is known. */
+export class SpokenReplyBuffer {
+  private buffer = '';
+
+  constructor(private completed = false) {}
+
+  push(delta: string): string {
+    this.buffer += delta;
+    const safe = this.buffer.slice(0, safeCommitLength(this.buffer));
+    const boundaries = /[.!?…]+[)\]}'"»”’]*(?:\s+[»”])*\s+/gu;
+    let consumed = 0;
+    for (const match of safe.matchAll(boundaries)) {
+      const end = match.index + match[0].length;
+      // A French closing quote can arrive in the next delta after "! ".
+      if (!quoteAfter(safe.slice(0, end))) consumed = end;
+    }
+    if (!consumed) return '';
+    const ready = this.buffer.slice(0, consumed);
+    this.buffer = this.buffer.slice(consumed);
+    this.completed = true;
+    return ready;
+  }
+
+  finish(truncated: boolean): string {
+    const tail = this.buffer;
+    this.buffer = '';
+    const terminal = !quoteAfter(tail) && /[.!?…]+[)\]}'"»”’]*(?:\s+[»”])*\s*$/u.test(tail);
+    return truncated && this.completed && !terminal ? '' : tail;
+  }
+}
+
+function quoteAfter(text: string, initial = ''): string {
+  let quote = initial;
+  for (const char of text) {
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === '«') quote = '»';
+    else if (char === '“') quote = '”';
+    else if (char === '"') quote = '"';
+  }
+  return quote;
+}
+
 /** Terminator run (`.` `!` `?` `…`, repeated) plus any trailing closing quote/bracket. */
 function findBoundary(
   working: string,
   from: number,
   flush: boolean,
   allowSoftBoundary: boolean,
+  initialQuote = '',
 ): number {
-  const re = /[.!?…]+[)\]"'”»’]*|[,;:]+[)\]"'”»’]*/g;
+  const re = /[.!?…]+[)\]"'”»’]*|[,;:–—]+[)\]"'”»’]*/g;
   re.lastIndex = from;
   let m: RegExpExecArray | null;
   while ((m = re.exec(working)) !== null) {
-    const soft = /^[,;:]/.test(m[0]);
+    const soft = /^[,;:–—]/.test(m[0]);
     if (soft && !allowSoftBoundary) continue;
+    if (soft && quoteAfter(working.slice(from, m.index), initialQuote)) continue;
     if (soft && m.index + m[0].length - from < MIN_CLAUSE_CHARS) continue;
     const after = m.index + m[0].length;
     if (after >= working.length) {
@@ -171,9 +216,11 @@ function pull(
   firstCap: number,
   emitted: number,
   flush: boolean,
-): { sentences: string[]; consumed: number } {
+  initialQuote = '',
+): { sentences: string[]; consumed: number; quote: string } {
   const sentences: string[] = [];
   let pos = 0;
+  let quote = initialQuote;
   const skipWs = (from: number): number => {
     let np = from;
     while (np < working.length) {
@@ -186,23 +233,30 @@ function pull(
   while (pos < working.length) {
     const firstSegment = emitted + sentences.length === 0;
     const activeCap = firstSegment ? firstCap : cap;
-    const b = findBoundary(working, pos, flush, firstSegment);
+    const b = findBoundary(working, pos, flush, firstSegment, quote);
     if (b >= 0 && b - pos <= activeCap) {
       const s = working.slice(pos, b).trim();
       if (s) sentences.push(s);
+      quote = quoteAfter(working.slice(pos, b), quote);
       pos = skipWs(b);
       continue;
     }
     if (working.length - pos >= activeCap) {
-      const cut = chooseCut(working, pos, activeCap);
+      // Later segments keep natural sentences when they fit; at the cap prefer
+      // an available clause boundary outside quotes over an arbitrary word gap.
+      const soft = findBoundary(working, pos, false, true, quote);
+      const cut = soft > pos && soft - pos <= activeCap
+        ? soft
+        : chooseCut(working, pos, activeCap);
       const s = working.slice(pos, cut).trim();
       if (s) sentences.push(s);
+      quote = quoteAfter(working.slice(pos, cut), quote);
       pos = skipWs(cut);
       continue;
     }
     break;
   }
-  return { sentences, consumed: pos };
+  return { sentences, consumed: pos, quote };
 }
 
 /**
@@ -214,6 +268,7 @@ function pull(
 export class SentenceAssembler {
   private buffer = '';
   private emitted = 0;
+  private quote = '';
 
   constructor(
     private readonly cap: number = DEFAULT_SENTENCE_CAP,
@@ -227,23 +282,26 @@ export class SentenceAssembler {
     const safeLen = safeCommitLength(this.buffer);
     if (safeLen <= 0) return [];
     const safe = this.buffer.slice(0, safeLen);
-    const { sentences, consumed } = pull(safe, this.cap, this.firstCap, this.emitted, false);
+    const { sentences, consumed, quote } = pull(safe, this.cap, this.firstCap, this.emitted, false, this.quote);
     if (consumed > 0) this.buffer = this.buffer.slice(consumed);
     this.emitted += sentences.length;
+    this.quote = quote;
     return sentences;
   }
 
   /** End-of-stream: emit whatever remains (sanitizer strips any dangling artifact). */
   flush(): string[] {
-    const { sentences, consumed } = pull(
+    const { sentences, consumed, quote } = pull(
       this.buffer,
       this.cap,
       this.firstCap,
       this.emitted,
       true,
+      this.quote,
     );
     this.buffer = consumed >= this.buffer.length ? '' : this.buffer.slice(consumed);
     this.emitted += sentences.length;
+    this.quote = quote;
     return sentences;
   }
 }
@@ -408,6 +466,9 @@ export async function streamToSpeech(params: StreamToSpeechParams): Promise<Stre
   const sentenceQ = new AsyncQueue<string>();
   const wavQ = new AsyncQueue<{ text: string; wav: string }>();
   const spoken: string[] = [];
+  // A cap split is still the same sentence. Only a heard punctuation boundary
+  // deserves the configured inter-sentence breath (native, WAV and fallback).
+  const needsSentenceGap = (): boolean => /[.!?…,;:–—][)\]"'”»’]*\s*$/u.test(spoken.at(-1) ?? '');
   let played = false;
   let fallbackSegments = 0;
   let turnNormalizationFactor: number | undefined;
@@ -495,7 +556,7 @@ export async function streamToSpeech(params: StreamToSpeechParams): Promise<Stre
                 ...(turnNormalizationFactor !== undefined
                   ? { ttsNormalizationFactor: turnNormalizationFactor }
                   : {}),
-                ...(segmentIndex > 0 ? { prependInterSentenceSilence: true } : {}),
+                ...(needsSentenceGap() ? { prependInterSentenceSilence: true } : {}),
                 ...(ttsRouteHint ? { ttsRouteHint } : {}),
                 onTtsNormalizationFactor: (factor) => {
                   if (turnNormalizationFactor === undefined) turnNormalizationFactor = factor;
@@ -533,7 +594,7 @@ export async function streamToSpeech(params: StreamToSpeechParams): Promise<Stre
               if (wav && !stop()) {
                 await params.play(wav, {
                   ...(signal ? { signal } : {}),
-                  ...(segmentIndex > 0 ? { prependInterSentenceSilence: true } : {}),
+                  ...(needsSentenceGap() ? { prependInterSentenceSilence: true } : {}),
                   alreadyNormalized: true,
                 });
                 didPlay = !stop();
@@ -616,26 +677,30 @@ export async function streamToSpeech(params: StreamToSpeechParams): Promise<Stre
     }
     await guard(async () => {
       let item: { text: string; wav: string } | null = first;
-      let segmentIndex = 0;
       while (item) {
         if (stop()) {
           await unlink(item.wav);
           break;
         }
+        let segmentPlayed = true;
         try {
-          await params.play(item.wav, {
+          segmentPlayed = (await params.play(item.wav, {
             ...(signal ? { signal } : {}),
-            ...(segmentIndex > 0 ? { prependInterSentenceSilence: true } : {}),
+            ...(needsSentenceGap() ? { prependInterSentenceSilence: true } : {}),
             alreadyNormalized: true,
-          });
+          })) !== false;
         } catch (err) {
+          segmentPlayed = false;
           logger.warn(`[voice] stream play failed: ${errMsg(err)}`);
         }
         await unlink(item.wav);
         if (stop()) break;
-        played = true;
-        spoken.push(item.text);
-        segmentIndex += 1;
+        // A segment the player failed on was never heard: it is neither
+        // "played" nor part of what the robot said.
+        if (segmentPlayed) {
+          played = true;
+          spoken.push(item.text);
+        }
         item = await wavQ.shift(stop);
       }
     });

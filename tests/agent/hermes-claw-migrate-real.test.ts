@@ -52,7 +52,7 @@ function writeOpenClawFixture(home: string): void {
   fs.ensureDirSync(home);
   fs.writeFileSync(path.join(home, 'SOUL.md'), '# Persona\nI am the migrated OpenClaw persona.\n');
   fs.writeFileSync(path.join(home, 'MEMORY.md'), '- OpenClaw remembered fact A\n- fact B\n');
-  fs.writeFileSync(path.join(home, 'USER.md'), '# User\nName: Patrice\n');
+  fs.writeFileSync(path.join(home, 'USER.md'), '# User\nName: Auteur\n');
   fs.writeFileSync(path.join(home, 'AGENTS.md'), '# Agents\nmigrated agent doc\n');
   fs.writeJsonSync(path.join(home, 'clawdbot.json'), {
     model: 'claude-sonnet-4-6',
@@ -117,6 +117,21 @@ describe('hermes claw migrate (real)', () => {
     });
   });
 
+  it('normalizes imported MCP HTTP and excludes literal credentials from settings/report', async () => {
+    const fixture = path.join(openclaw, 'clawdbot.json');
+    const config = fs.readJsonSync(fixture);
+    config.mcpServers = { remote: { url: 'http://127.0.0.1:12345/mcp', transport: 'streamable-http', headers: { Authorization: 'Bearer sk-test-never-copy' } } };
+    fs.writeJsonSync(fixture, config);
+    const report = await runClawMigration({ source: openclaw, workspaceTarget: target, apply: true, skillsHub: hub });
+    const settingsPath = path.join(target, '.codebuddy', 'settings.json');
+    const settings = fs.readJsonSync(settingsPath);
+    expect(settings.mcpServers.remote.transport.type).toBe('streamable_http');
+    expect(fs.readFileSync(settingsPath, 'utf8')).not.toContain('sk-test-never-copy');
+    expect(JSON.stringify(report)).not.toContain('sk-test-never-copy');
+    expect(JSON.stringify(report)).toContain('MCP_IMPORT_REMOTE_HEADERS_AUTHORIZATION');
+    expect(fs.statSync(settingsPath).mode & 0o777).toBe(0o600);
+  });
+
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
@@ -156,7 +171,7 @@ describe('hermes claw migrate (real)', () => {
 
     // Identity files copied to the workspace.
     expect(fs.readFileSync(path.join(target, 'SOUL.md'), 'utf-8')).toContain('migrated OpenClaw persona');
-    expect(fs.readFileSync(path.join(target, 'USER.md'), 'utf-8')).toContain('Patrice');
+    expect(fs.readFileSync(path.join(target, 'USER.md'), 'utf-8')).toContain('Auteur');
     expect(fs.readFileSync(path.join(target, 'AGENTS.md'), 'utf-8')).toContain('migrated agent doc');
 
     // Memory appended to the project memory file.
@@ -353,7 +368,7 @@ describe('hermes claw migrate (real)', () => {
     expect(settings.models).toBeUndefined();
     // The nested `mcp.servers` map lands on the real consumer key with the real
     // server name — the pre-fix reader wrote `mcpServers.servers` instead.
-    expect(settings.mcpServers.filesystem).toEqual({ command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] });
+    expect(settings.mcpServers.filesystem).toMatchObject({ name: 'filesystem', enabled: true, transport: { type: 'stdio', inheritEnv: false, command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] } });
     expect(settings.mcpServers.servers).toBeUndefined();
 
     // SECURITY: the gateway archive carries a nested token, so it MUST be 0600
@@ -1139,7 +1154,7 @@ describe('hermes claw migrate (real)', () => {
 
     try {
       const result = await probeOpenClawGatewayWebSocket({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveProbeConfirmed: true,
         timeoutMs: 2_000,
@@ -1219,7 +1234,7 @@ describe('hermes claw migrate (real)', () => {
 
     try {
       const result = await listOpenClawPendingNodes({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
         timeoutMs: 2_000,

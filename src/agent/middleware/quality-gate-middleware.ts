@@ -180,6 +180,15 @@ export function extractStructuredFindings(data: unknown): QualityFinding[] | nul
   return findings.length > 0 ? findings : null;
 }
 
+/** True when an agent returned a structured findings/issues list that is empty. */
+function reportsEmptyFindingList(data: unknown): boolean {
+  if (Array.isArray(data)) return data.length === 0;
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  const list = Array.isArray(d.findings) ? d.findings : Array.isArray(d.issues) ? d.issues : null;
+  return list !== null && list.length === 0;
+}
+
 // ── Middleware ──────────────────────────────────────────────────────
 
 export class QualityGateMiddleware implements ConversationMiddleware {
@@ -277,6 +286,15 @@ export class QualityGateMiddleware implements ConversationMiddleware {
       action: 'warn',
       message: `[Quality Gate — Suggestions]\n${message}`,
     };
+  }
+
+  /**
+   * The real loop calls `afterTurn` only after a tool round, where the latest
+   * assistant entry always has tool calls, so the completion check can never
+   * pass there. The final prose answer is the point where it can.
+   */
+  async beforeFinish(context: MiddlewareContext): Promise<MiddlewareResult> {
+    return this.afterTurn(context);
   }
 
   // ── Implementation detection ────────────────────────────────────
@@ -463,6 +481,13 @@ export class QualityGateMiddleware implements ConversationMiddleware {
           (f) => f.severity === 'critical' || f.severity === 'high',
         );
         return { gateId: gate.id, passed: !blocking, findings: structured, structured: true };
+      }
+
+      // An explicit empty list (CodeGuardian: `issues: []`) is a clean review.
+      // Its text output ("✅ Aucun problème trouvé") must not be re-parsed into
+      // a finding, which warned and cost one more model call per final answer.
+      if (reportsEmptyFindingList(agentResult.data)) {
+        return { gateId: gate.id, passed: true, findings: [], structured: true };
       }
 
       // Text fallback (legacy agents without structured data).

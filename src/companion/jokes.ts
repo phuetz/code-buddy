@@ -12,6 +12,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCodeBuddyPathForEnv } from '../utils/codebuddy-home.js';
 
 /** Curated, clean, audibly-working French jokes (no spelling-only puns). */
 export const CURATED_JOKES: string[] = [
@@ -92,7 +93,7 @@ export function pickJoke(
 
 function storePath(name: string, env: NodeJS.ProcessEnv = process.env): string {
   const override = env[`CODEBUDDY_JOKES_${name.toUpperCase().replace(/-/g, '_')}_FILE`];
-  return override?.trim() || join(homedir(), '.codebuddy', 'companion', `jokes-${name}.json`);
+  return override?.trim() || getCodeBuddyPathForEnv(env, 'companion', `jokes-${name}.json`);
 }
 
 function loadList(path: string): string[] {
@@ -179,7 +180,8 @@ export async function refreshJokePool(deps: JokeTopupDeps = {}): Promise<number>
 async function defaultChat(): Promise<((s: string, u: string) => Promise<string>) | null> {
   try {
     const { resolveCommandProvider } = await import('../commands/llm-provider-resolution.js');
-    const resolved = resolveCommandProvider({});
+    const { overrideAuxiliaryCommandProvider } = await import('../providers/auxiliary-llm.js');
+    const resolved = overrideAuxiliaryCommandProvider('jokes', resolveCommandProvider({}));
     if (!resolved) return null;
     const { CodeBuddyClient } = await import('../codebuddy/client.js');
     const client = new CodeBuddyClient(resolved.apiKey, resolved.model, resolved.baseURL);

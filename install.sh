@@ -5,7 +5,7 @@
 #
 # What it does (idempotent, never-destructive, no silent sudo):
 #   1. Detects your OS/arch (Linux/macOS, x64/arm64).
-#   2. Ensures Node.js >= 20 — uses yours if new enough, otherwise downloads an
+#   2. Ensures Node.js >= 22.23.4 — uses yours if new enough, otherwise downloads an
 #      official Node build into ~/.codebuddy/node (no sudo). It never replaces or
 #      removes an existing Node.
 #   3. Installs the `@phuetz/code-buddy` npm package globally, falling back to a
@@ -24,8 +24,21 @@ set -eu
 # Configuration (override via environment)
 # --------------------------------------------------------------------------
 PACKAGE="${CODEBUDDY_PACKAGE:-@phuetz/code-buddy}"
-MIN_NODE_MAJOR="${CODEBUDDY_MIN_NODE_MAJOR:-20}"
-NODE_VERSION="${CODEBUDDY_NODE_VERSION:-20.18.1}"
+if [ -n "${CODEBUDDY_MIN_NODE_VERSION:-}" ]; then
+  MIN_NODE_VERSION="${CODEBUDDY_MIN_NODE_VERSION#>=}"
+  MIN_NODE_VERSION="${MIN_NODE_VERSION#v}"
+elif [ -n "${CODEBUDDY_MIN_NODE_MAJOR:-}" ]; then
+  _raw_min="${CODEBUDDY_MIN_NODE_MAJOR#>=}"
+  _raw_min="${_raw_min#v}"
+  case "$_raw_min" in
+    *.*) MIN_NODE_VERSION="$_raw_min" ;;
+    *)   MIN_NODE_VERSION="${_raw_min}.0.0" ;;
+  esac
+else
+  MIN_NODE_VERSION="22.23.4"
+fi
+MIN_NODE_MAJOR="${CODEBUDDY_MIN_NODE_MAJOR:-${MIN_NODE_VERSION%%.*}}"
+NODE_VERSION="${CODEBUDDY_NODE_VERSION:-22.23.4}"
 NODE_DIST_BASE="${CODEBUDDY_NODE_DIST:-https://nodejs.org/dist}"
 CODEBUDDY_HOME="${CODEBUDDY_HOME:-$HOME/.codebuddy}"
 NODE_DIR="$CODEBUDDY_HOME/node"
@@ -93,12 +106,13 @@ fetch_stdout() { # <url>
 
 sha256_of() { # <file> -> prints hex digest, or non-zero if no tool
   if have sha256sum; then
-    sha256sum "$1" | awk '{print $1}'
+    _hash_output=$(sha256sum "$1") || return 1
   elif have shasum; then
-    shasum -a 256 "$1" | awk '{print $1}'
+    _hash_output=$(shasum -a 256 "$1") || return 1
   else
     return 1
   fi
+  printf '%s\n' "$_hash_output" | awk '{print $1}'
 }
 
 # --------------------------------------------------------------------------
@@ -121,7 +135,7 @@ On Windows, use WSL2, or install via npm: npm install -g $PACKAGE"
     armv7l)         NODE_ARCH="armv7l" ;;
     *)
       die "unsupported CPU architecture '$arch'.
-Install Node.js >= $MIN_NODE_MAJOR manually, then: npm install -g $PACKAGE"
+Install Node.js >= $MIN_NODE_VERSION manually, then: npm install -g $PACKAGE"
       ;;
   esac
   info "${C_DIM}Platform: $NODE_OS/$NODE_ARCH${C_RESET}"
@@ -130,15 +144,70 @@ Install Node.js >= $MIN_NODE_MAJOR manually, then: npm install -g $PACKAGE"
 # --------------------------------------------------------------------------
 # Node.js
 # --------------------------------------------------------------------------
-node_major_of() { # <node-binary> -> prints major version, empty on failure
+node_version_of() { # <node-binary> -> prints X.Y.Z version, empty on failure
   _v=$("$1" --version 2>/dev/null) || return 1
   _v=${_v#v}
+  _v=${_v%%[-+]*}
+  [ -n "$_v" ] || return 1
+  printf '%s' "$_v"
+}
+
+node_major_of() { # <node-binary> -> prints major version, empty on failure
+  _v=$(node_version_of "$1") || return 1
   printf '%s' "${_v%%.*}"
+}
+
+version_at_least() { # <have-version> <min-version> -> 0 if have >= min
+  _have_v=${1#>=}
+  _have_v=${_have_v#v}
+  _have_v=${_have_v%%[-+]*}
+  _min_v=${2#>=}
+  _min_v=${_min_v#v}
+  _min_v=${_min_v%%[-+]*}
+
+  [ -n "$_have_v" ] && [ -n "$_min_v" ] || return 1
+
+  _h_maj=${_have_v%%.*}
+  _h_rest=${_have_v#"$_h_maj"}
+  _h_rest=${_h_rest#.}
+  _h_min=${_h_rest%%.*}
+  _h_rest=${_h_rest#"$_h_min"}
+  _h_rest=${_h_rest#.}
+  _h_pat=${_h_rest%%.*}
+
+  _m_maj=${_min_v%%.*}
+  _m_rest=${_min_v#"$_m_maj"}
+  _m_rest=${_m_rest#.}
+  _m_min=${_m_rest%%.*}
+  _m_rest=${_m_rest#"$_m_min"}
+  _m_rest=${_m_rest#.}
+  _m_pat=${_m_rest%%.*}
+
+  [ -n "$_h_maj" ] && [ -n "$_m_maj" ] || return 1
+  _h_min=${_h_min:-0}
+  _h_pat=${_h_pat:-0}
+  _m_min=${_m_min:-0}
+  _m_pat=${_m_pat:-0}
+
+  case "$_h_maj.$_h_min.$_h_pat.$_m_maj.$_m_min.$_m_pat" in
+    *[!0-9.]*) return 1 ;;
+  esac
+
+  if [ "$_h_maj" -gt "$_m_maj" ] 2>/dev/null; then return 0; fi
+  if [ "$_h_maj" -lt "$_m_maj" ] 2>/dev/null; then return 1; fi
+  if [ "$_h_min" -gt "$_m_min" ] 2>/dev/null; then return 0; fi
+  if [ "$_h_min" -lt "$_m_min" ] 2>/dev/null; then return 1; fi
+  [ "$_h_pat" -ge "$_m_pat" ] 2>/dev/null
+}
+
+node_version_at_least() { # <node-binary> <min-version>
+  _nv=$(node_version_of "$1") || return 1
+  version_at_least "$_nv" "$2"
 }
 
 # Adds our bundled Node to PATH (this process) if it exists and looks good.
 prepend_local_node() {
-  if [ -x "$NODE_DIR/bin/node" ]; then
+  if [ -x "$NODE_DIR/bin/node" ] && node_version_at_least "$NODE_DIR/bin/node" "$MIN_NODE_VERSION"; then
     PATH="$NODE_DIR/bin:$PATH"
     export PATH
   fi
@@ -149,8 +218,8 @@ install_node_local() {
 
   # Already present and healthy? Stay idempotent — don't re-download.
   if [ -x "$NODE_DIR/bin/node" ]; then
-    _have=$(node_major_of "$NODE_DIR/bin/node" || printf '0')
-    if [ "${_have:-0}" -ge "$MIN_NODE_MAJOR" ] 2>/dev/null; then
+    _have=$(node_version_of "$NODE_DIR/bin/node" || printf '')
+    if [ -n "$_have" ] && version_at_least "$_have" "$MIN_NODE_VERSION"; then
       ok "Reusing existing $NODE_DIR (Node $("$NODE_DIR/bin/node" --version))"
       prepend_local_node
       return 0
@@ -167,22 +236,16 @@ install_node_local() {
   download_to "$_url" "$WORKDIR/$_tarball" \
     || die "download failed. Check connectivity, or set CODEBUDDY_NODE_VERSION to an available release."
 
-  # Verify integrity against the official signed checksum manifest.
-  _expected=""
-  if _shasums=$(fetch_stdout "${NODE_DIST_BASE}/v${NODE_VERSION}/SHASUMS256.txt" 2>/dev/null); then
-    _expected=$(printf '%s\n' "$_shasums" | awk -v f="$_tarball" '$2 == f {print $1}')
-  fi
-  if [ -n "$_expected" ]; then
-    if _actual=$(sha256_of "$WORKDIR/$_tarball"); then
-      [ "$_actual" = "$_expected" ] \
-        || die "checksum mismatch for $_tarball (expected $_expected, got $_actual). Aborting."
-      ok "Checksum verified"
-    else
-      warn "no sha256 tool found — skipping checksum verification"
-    fi
-  else
-    warn "could not fetch SHASUMS256.txt — skipping checksum verification"
-  fi
+  # Require the checksum manifest and a working hash tool before extraction.
+  _shasums=$(fetch_stdout "${NODE_DIST_BASE}/v${NODE_VERSION}/SHASUMS256.txt" 2>/dev/null) \
+    || die "could not fetch SHASUMS256.txt; cannot verify $_tarball. Aborting."
+  _expected=$(printf '%s\n' "$_shasums" | awk -v f="$_tarball" '$2 == f {print $1}')
+  [ -n "$_expected" ] || die "SHASUMS256.txt has no checksum for $_tarball. Aborting."
+  _actual=$(sha256_of "$WORKDIR/$_tarball") \
+    || die "sha256 calculation failed or no sha256 tool found. Aborting."
+  [ "$_actual" = "$_expected" ] \
+    || die "checksum mismatch for $_tarball (expected $_expected, got $_actual). Aborting."
+  ok "Checksum verified"
 
   step "Extracting..."
   tar -xzf "$WORKDIR/$_tarball" -C "$WORKDIR" \
@@ -203,22 +266,22 @@ install_node_local() {
 ensure_node() {
   prepend_local_node
   if have node; then
-    _major=$(node_major_of "$(command -v node)" || printf '0')
-    if [ "${_major:-0}" -ge "$MIN_NODE_MAJOR" ] 2>/dev/null; then
+    _ver=$(node_version_of "$(command -v node)" || printf '')
+    if [ -n "$_ver" ] && version_at_least "$_ver" "$MIN_NODE_VERSION"; then
       if have npm; then
         ok "Node.js $(node --version) and npm $(npm --version) found"
         return 0
       fi
       warn "Node.js is present but 'npm' is missing — provisioning a self-contained Node."
     else
-      warn "Node.js ${_major:-?}.x found, but Code Buddy needs >= $MIN_NODE_MAJOR. Leaving it untouched and installing a private copy."
+      warn "Node.js v${_ver:-?} found, but Code Buddy needs >= $MIN_NODE_VERSION. Leaving it untouched and installing a private copy."
     fi
   else
     info "Node.js not found — installing a private copy for Code Buddy."
   fi
   install_node_local
-  if ! have node || ! have npm; then
-    die "Node.js/npm still unavailable after install. Please install Node.js >= $MIN_NODE_MAJOR and re-run."
+  if ! have node || ! have npm || ! node_version_at_least "$(command -v node)" "$MIN_NODE_VERSION"; then
+    die "Node.js/npm still unavailable after install. Please install Node.js >= $MIN_NODE_VERSION and re-run."
   fi
 }
 
@@ -278,9 +341,11 @@ install_managed_launcher() { # <npm-prefix>
     "$_npm_launcher") \
     || die "could not resolve the installed buddy entry point at $_npm_launcher"
   case "$_installed_entry" in
-    */dist/index.js) _package_root=${_installed_entry%/dist/index.js} ;;
+    */dist/index.js) _entry=dist/index.js ;;
+    */dist/cli-boot.js) _entry=dist/cli-boot.js ;;
     *) die "unexpected buddy entry point: $_installed_entry" ;;
   esac
+  _package_root=${_installed_entry%/$_entry}
 
   mkdir -p "$MANAGED_BIN_DIR"
   if [ -e "$_package_link" ] && [ ! -L "$_package_link" ]; then
@@ -310,7 +375,7 @@ install_managed_launcher() { # <npm-prefix>
     "$_marker" \
     'set -eu' \
     'BUDDY_BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
-    'exec node "$BUDDY_BIN_DIR/.code-buddy-package/dist/index.js" "$@"' \
+    "exec node \"\$BUDDY_BIN_DIR/.code-buddy-package/$_entry\" \"\$@\"" \
     > "$_launcher_tmp" \
     || die "could not stage launcher in $MANAGED_BIN_DIR"
   chmod 755 "$_launcher_tmp"
@@ -358,7 +423,7 @@ detect_ollama() {
 # --------------------------------------------------------------------------
 main() {
   printf '%s\n' "${C_BOLD}Code Buddy installer${C_RESET}"
-  info "${C_DIM}open-source multi-provider AI coding agent${C_RESET}"
+  info "${C_DIM}source-available multi-provider AI coding agent${C_RESET}"
   info ""
 
   detect_platform
@@ -387,7 +452,7 @@ main() {
   else
     info "  1. ${C_BOLD}buddy login${C_RESET}     — sign in with ChatGPT Plus/Pro (OAuth, \$0 marginal cost)"
     info "  2. ${C_BOLD}buddy try${C_RESET}       — run the 60-second demo after login"
-    info "     ${C_DIM}...or install Ollama (https://ollama.com), run 'ollama serve', then 'ollama pull qwen2.5-coder:7b'.${C_RESET}"
+    info "     ${C_DIM}...or install Ollama (https://ollama.com), run 'ollama serve', then 'ollama pull qwen3:8b'.${C_RESET}"
     info "  3. ${C_BOLD}buddy onboard${C_RESET}   — interactive setup for the local or API path"
     info "  4. ${C_BOLD}buddy${C_RESET}           — start chatting after a provider is configured"
   fi

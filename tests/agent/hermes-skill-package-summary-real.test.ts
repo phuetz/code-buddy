@@ -70,18 +70,18 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       'Run real checks before reporting.',
       'Run real checks and capture evidence before reporting.',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Strengthen verification wording.',
         updatedAt: 3_000,
       },
     );
     hub.setEnabled('disabled-helper', false, {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Paused during review.',
       updatedAt: 4_000,
     });
     hub.setEnabled('deprecated-helper', false, {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Superseded by audit-helper.',
       status: 'deprecated',
       updatedAt: 5_000,
@@ -143,7 +143,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
         exists: false,
         integrityOk: false,
         lastLifecycleReason: 'Paused during review.',
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'disabled-helper',
         status: 'disabled',
         staleTempPath: true,
@@ -151,7 +151,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       expect.objectContaining({
         enabled: false,
         lastLifecycleReason: 'Superseded by audit-helper.',
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'deprecated-helper',
         status: 'deprecated',
       }),
@@ -209,7 +209,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       'lifecycle-helper',
       'disable',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Pause for review.',
         updatedAt: 6_000,
       },
@@ -218,7 +218,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
     expect(disabled).toMatchObject({
       enabled: false,
       lastLifecycleReason: 'Pause for review.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'lifecycle-helper',
       status: 'disabled',
     });
@@ -228,7 +228,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       'lifecycle-helper',
       'deprecate',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Superseded by a reviewed skill.',
         updatedAt: 7_000,
       },
@@ -237,7 +237,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
     expect(deprecated).toMatchObject({
       enabled: false,
       lastLifecycleReason: 'Superseded by a reviewed skill.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       status: 'deprecated',
     });
 
@@ -246,7 +246,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       'lifecycle-helper',
       'enable',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Review passed.',
         updatedAt: 8_000,
       },
@@ -255,7 +255,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
     expect(enabled).toMatchObject({
       enabled: true,
       lastLifecycleReason: 'Review passed.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       status: 'active',
     });
 
@@ -266,7 +266,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       installedCount: 1,
     });
     expect(summary.packages[0]).toMatchObject({
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'lifecycle-helper',
       status: 'active',
     });
@@ -288,7 +288,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       'Original rollback wording.',
       'Updated rollback wording.',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Create rollback evidence.',
         updatedAt: 9_000,
       },
@@ -301,7 +301,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       tempDir,
       'rollback-helper',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Restore reviewed snapshot.',
         updatedAt: 10_000,
       },
@@ -309,7 +309,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
 
     expect(rolledBack).toMatchObject({
       lastLifecycleReason: 'Restore reviewed snapshot.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'rollback-helper',
       status: 'active',
     });
@@ -340,7 +340,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       tempDir,
       'delete-helper',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Remove obsolete reviewed skill.',
       },
     )).resolves.toBe(true);
@@ -399,7 +399,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       tempDir,
       'update-helper',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Use reviewed cached update.',
         updatedAt: 11_000,
       },
@@ -408,7 +408,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
     expect(updated).toMatchObject({
       contentPreview: expect.stringContaining('Updated cached update wording.'),
       lastLifecycleReason: 'Use reviewed cached update.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'update-helper',
       rollbackableCount: 1,
       status: 'active',
@@ -455,7 +455,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       tempDir,
       'reset-helper',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         reason: 'Restore reviewed cache content.',
         updatedAt: 13_000,
       },
@@ -465,7 +465,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       contentPreview: expect.stringContaining('Canonical cached reset wording.'),
       integrityOk: true,
       lastLifecycleReason: 'Restore reviewed cache content.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'reset-helper',
       rollbackableCount: 1,
       status: 'active',
@@ -498,7 +498,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
       tempDir,
       'patch-helper',
       {
-        actor: 'Patrice',
+        actor: 'Auteur',
         expectedReplacements: 1,
         newText: 'Reviewed patch wording.',
         oldText: 'Original patch wording.',
@@ -510,7 +510,7 @@ describe('Hermes skill package summary on real SkillsHub lockfiles', () => {
     expect(patched).toMatchObject({
       contentPreview: expect.stringContaining('Reviewed patch wording.'),
       lastLifecycleReason: 'Review exact SKILL.md wording.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'patch-helper',
       rollbackableCount: 1,
       status: 'active',

@@ -3,6 +3,7 @@
  * Tests API client initialization, chat completion, streaming, error handling, and request formatting
  */
 
+import { resetOllamaEndpointCache } from '../../src/codebuddy/providers/ollama-native-transport.js';
 import {
   CodeBuddyClient,
   CodeBuddyMessage,
@@ -77,7 +78,8 @@ const MockedOpenAI = OpenAI as jest.MockedClass<typeof OpenAI>;
  */
 function stubOllamaNativeWire(): () => Array<Record<string, unknown>> {
   const bodies: Array<Record<string, unknown>> = [];
-  vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: string }) => {
+    if (url.endsWith('/api/tags')) return Response.json({ models: [] });
     bodies.push(JSON.parse(init.body) as Record<string, unknown>);
     return {
       ok: true,
@@ -575,13 +577,14 @@ describe('CodeBuddyClient', () => {
           provider: 'ollama',
           isSupported: true,
         });
-        client = new CodeBuddyClient(mockApiKey, 'gemma4:12b', 'http://localhost:11434/v1');
+        client = new CodeBuddyClient(mockApiKey, 'gemma4:12b', 'http://127.0.0.1:11434/v1');
         const seen = stubOllamaNativeWire();
 
         try {
           await client.chat([{ role: 'user', content: 'Hi' }]);
         } finally {
           vi.unstubAllGlobals();
+          resetOllamaEndpointCache();
         }
 
         // `reasoning_effort: 'none'` is `think: false` on the native endpoint.
@@ -1595,7 +1598,7 @@ describe('CodeBuddyClient', () => {
         isSupported: true,
       });
 
-      client = new CodeBuddyClient(mockApiKey, 'llama3.2', 'http://localhost:11434/v1');
+      client = new CodeBuddyClient(mockApiKey, 'llama3.2', 'http://127.0.0.1:11434/v1');
       const seen = stubOllamaNativeWire();
 
       const tools: CodeBuddyTool[] = [
@@ -1613,6 +1616,7 @@ describe('CodeBuddyClient', () => {
         await client.chat([{ role: 'user', content: 'Hi' }], tools);
       } finally {
         vi.unstubAllGlobals();
+        resetOllamaEndpointCache();
       }
 
       expect(seen()).toHaveLength(1);
@@ -1923,9 +1927,12 @@ describe('CodeBuddyClient', () => {
     // they remain valid if the implementation moves between client.ts and
     // src/codebuddy/providers/.
     const originalFetch = global.fetch;
+    const originalAnthropicNative = process.env.CODEBUDDY_ANTHROPIC_NATIVE;
 
     afterEach(() => {
       global.fetch = originalFetch;
+      if (originalAnthropicNative === undefined) delete process.env.CODEBUDDY_ANTHROPIC_NATIVE;
+      else process.env.CODEBUDDY_ANTHROPIC_NATIVE = originalAnthropicNative;
     });
 
     it('dispatch parity: routes to native fetch (Gemini) when baseURL is generativelanguage.googleapis.com', async () => {
@@ -1987,6 +1994,9 @@ describe('CodeBuddyClient', () => {
         isSupported: true,
       });
 
+      // These invariants cover the OpenAI-compatible path; the native Messages
+      // path (default for api.anthropic.com) would send a REAL request here.
+      process.env.CODEBUDDY_ANTHROPIC_NATIVE = 'false';
       const claudeClient = new CodeBuddyClient(mockApiKey, 'claude-3-5-sonnet', 'https://api.anthropic.com/v1');
       mockCreate.mockResolvedValueOnce({
         choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
@@ -2010,6 +2020,9 @@ describe('CodeBuddyClient', () => {
         isSupported: true,
       });
 
+      // These invariants cover the OpenAI-compatible path; the native Messages
+      // path (default for api.anthropic.com) would send a REAL request here.
+      process.env.CODEBUDDY_ANTHROPIC_NATIVE = 'false';
       const claudeClient = new CodeBuddyClient(mockApiKey, 'claude-3-5-sonnet', 'https://api.anthropic.com/v1');
       mockCreate.mockResolvedValueOnce({
         choices: [{ message: { role: 'assistant', content: '{"ok":true}' }, finish_reason: 'stop' }],
@@ -2276,6 +2289,9 @@ describe('CodeBuddyClient', () => {
         isSupported: true,
       });
 
+      // These invariants cover the OpenAI-compatible path; the native Messages
+      // path (default for api.anthropic.com) would send a REAL request here.
+      process.env.CODEBUDDY_ANTHROPIC_NATIVE = 'false';
       const claudeClient = new CodeBuddyClient(mockApiKey, 'claude-3-5-sonnet', 'https://api.anthropic.com/v1');
 
       async function* gen() {
@@ -2303,6 +2319,9 @@ describe('CodeBuddyClient', () => {
         isSupported: true,
       });
 
+      // These invariants cover the OpenAI-compatible path; the native Messages
+      // path (default for api.anthropic.com) would send a REAL request here.
+      process.env.CODEBUDDY_ANTHROPIC_NATIVE = 'false';
       const claudeClient = new CodeBuddyClient(mockApiKey, 'claude-3-5-sonnet', 'https://api.anthropic.com/v1');
 
       async function* gen() {

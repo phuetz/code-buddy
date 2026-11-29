@@ -9,6 +9,8 @@
 
 import * as crypto from 'crypto';
 import fs from 'fs-extra';
+import { readFileSync } from 'node:fs';
+import { withSessionLock } from '../persistence/session-lock.js';
 import * as path from 'path';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
@@ -24,6 +26,38 @@ const PBKDF2_ITERATIONS = 100000;
 const HKDF_DIGEST = 'sha256';
 const HKDF_INFO = 'codebuddy-session-encryption/v2';
 const ENCRYPTION_VERSION = 2;
+
+/**
+ * The session lock is re-entrant for its own PID, so it does not order key
+ * creations inside one process: parallel first encryptions would each write a
+ * different key and all but the last would become unreadable. Each key path
+ * gets one queue here; the file lock still guards against other processes.
+ */
+const persistentKeyQueues = new Map<string, Promise<unknown>>();
+
+function loadOrCreatePersistentKey(keyPath: string): Promise<Buffer> {
+  const previous = persistentKeyQueues.get(keyPath) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(async () => {
+    await fs.ensureDir(path.dirname(keyPath));
+    return withSessionLock(keyPath, async () => {
+      let key: Buffer;
+      try { key = await fs.readFile(keyPath); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        key = crypto.randomBytes(KEY_LENGTH);
+        await writeFileAtomic(keyPath, key, { mode: 0o600 });
+      }
+      if (key.length !== KEY_LENGTH) throw new Error('Invalid session encryption key');
+      return key;
+    });
+  });
+  persistentKeyQueues.set(keyPath, next);
+  void next.then(
+    () => { if (persistentKeyQueues.get(keyPath) === next) persistentKeyQueues.delete(keyPath); },
+    () => { if (persistentKeyQueues.get(keyPath) === next) persistentKeyQueues.delete(keyPath); },
+  );
+  return next;
+}
 
 export interface EncryptedData {
   /** Encrypted ciphertext (base64) */
@@ -45,6 +79,8 @@ export interface EncryptionConfig {
   usePassword?: boolean;
   /** Enable encryption (can be disabled for performance) */
   enabled?: boolean;
+  /** Refuse volatile/machine-derived fallback for durable session storage. */
+  requirePersistentKey?: boolean;
 }
 
 const DEFAULT_CONFIG: EncryptionConfig = {
@@ -66,6 +102,7 @@ export class SessionEncryption {
       keyPath: config.keyPath ?? DEFAULT_CONFIG.keyPath!,
       usePassword: config.usePassword ?? DEFAULT_CONFIG.usePassword!,
       enabled: config.enabled ?? DEFAULT_CONFIG.enabled!,
+      requirePersistentKey: config.requirePersistentKey ?? false,
     };
   }
 
@@ -74,6 +111,12 @@ export class SessionEncryption {
    */
   async initialize(): Promise<void> {
     if (this.initialized || !this.config.enabled) {
+      return;
+    }
+
+    if (this.config.requirePersistentKey) {
+      this.key = await loadOrCreatePersistentKey(this.config.keyPath);
+      this.initialized = true;
       return;
     }
 
@@ -96,6 +139,14 @@ export class SessionEncryption {
       this.key = this.deriveMachineKey();
       this.initialized = true;
     }
+  }
+
+  /** Read existing key only: decrypting must never generate a replacement key. */
+  initializeForRead(): void {
+    const key = readFileSync(this.config.keyPath);
+    if (key.length !== KEY_LENGTH) throw new Error('Invalid session encryption key');
+    this.key = key;
+    this.initialized = true;
   }
 
   /**

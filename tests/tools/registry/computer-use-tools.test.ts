@@ -180,6 +180,17 @@ describe('Computer Use Tool Adapters', () => {
   describe('ComputerControlExecuteTool', () => {
     let tool: ComputerControlExecuteTool;
 
+    it('accepts the observed contract at the CLI registry boundary', () => {
+      const adapter = new ComputerControlExecuteTool();
+      expect(adapter.validate({ action: 'observe' })).toEqual({ valid: true });
+      expect(adapter.validate({ action: 'act', operation: 'click', observationId: 'obs', expect: { kind: 'visible', role: 'dialog' } })).toEqual({ valid: true });
+      const schema = adapter.getSchema();
+      expect(schema.parameters.properties!.action.enum).toEqual(expect.arrayContaining(['observe', 'act']));
+      expect(schema.parameters.properties).toHaveProperty('expect');
+      expect(schema.parameters.properties).toHaveProperty('observationId');
+      expect(schema.parameters.properties!.operation.enum).toContain('click');
+    });
+
     beforeEach(() => {
       tool = new ComputerControlExecuteTool();
     });

@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from './utils/path-containment.js';
 /**
  * @module main/index
  *
@@ -26,10 +27,12 @@ import {
   clipboard,
   desktopCapturer,
   nativeImage,
+  screen,
 } from 'electron';
-import { join, resolve, dirname, isAbsolute, basename, relative } from 'path';
+import { join, resolve, dirname, isAbsolute, basename } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as fs from 'fs';
+import { resolveAppVersion } from './app-version';
 import { execFileSync } from 'child_process';
 import { config } from 'dotenv';
 import { registerProjectIpcHandlers } from './ipc/project-ipc';
@@ -43,6 +46,12 @@ import {
 import { wireFleetAggregator } from './fleet/aggregator-wiring';
 import { registerOsIpcHandlers } from './ipc/os-ipc';
 import { setMainWindow, setTray, getMainWindow } from './window-management';
+import { initUpdater } from './updater';
+import {
+  activeSessionIdFromMainWindow,
+  registerQuickAskAppshot,
+  type QuickAskAppshotHandles,
+} from './quickask-appshot-ipc';
 import { registerTeamIpcHandlers } from './ipc/team-ipc';
 import { registerMentionIpcHandlers } from './ipc/mention-ipc';
 import { registerCommandIpcHandlers } from './ipc/command-ipc';
@@ -51,6 +60,7 @@ import { registerKnowledgeIpcHandlers } from './ipc/knowledge-ipc';
 import { registerLessonCandidateIpcHandlers } from './ipc/lessons-candidate-ipc';
 import { registerMobileSupervisionIpcHandlers } from './ipc/mobile-supervision-ipc';
 import { registerIdentityIpcHandlers } from './ipc/identity-ipc';
+import { registerFolderInstructionsIpcHandlers } from './ipc/folder-instructions-ipc';
 import { registerDeviceIpcHandlers } from './ipc/device-ipc';
 import { registerChannelsIpcHandlers } from './ipc/channels-ipc';
 // App Studio (bolt.diy-style) main-process IPC + services.
@@ -60,7 +70,17 @@ import { registerStudioFilesIpc } from './studio/studio-files-ipc';
 import { registerCommandRunnerIpc } from './studio/command-runner-ipc';
 import { CommandRunner } from './studio/command-runner';
 import { registerScaffoldIpc } from './studio/scaffold-ipc';
+import { registerPreviewProbeIpc } from './studio/preview-probe-ipc';
 import { registerGithubIpc } from './studio/github-ipc';
+import { registerStudioVersionsIpc } from './studio/studio-versions-ipc';
+import { guardSiteExport, ProjectSecretsService, redactText, registerProjectSecretsIpc } from './studio/project-secrets-service';
+import { PreviewBridge, registerPreviewBridgeIpc } from './studio/preview-bridge';
+import { StudioContextService, registerStudioContextIpc } from './studio/studio-context-service';
+import { STUDIO_ZIP_IGNORE } from './studio/studio-export-excludes';
+import { buildStudioChildEnv } from './studio/child-env';
+import { assertTrustedRoot, StudioVersionsService } from './studio/studio-versions-service';
+import { SiteExportService } from './studio/site-export-service';
+import { registerOneClickDeployIpc } from './one-click-deploy-ipc';
 import { registerMediaGenIpc } from './media/media-gen-ipc';
 import { MediaGenService } from './media/media-gen-service';
 import { synthesizeLocalizedNarration } from '../../../src/tools/video/narration.js';
@@ -79,6 +99,7 @@ import { FilmService } from './film/film-service';
 import { registerAssistantIpc } from './assistant/assistant-ipc';
 import { AssistantService } from './assistant/assistant-service';
 import { ScaffoldService } from './studio/scaffold-service';
+import { PreviewProbeService } from './studio/preview-probe-service';
 import { registerPairingIpcHandlers } from './ipc/pairing-ipc';
 import { registerUserModelIpcHandlers } from './ipc/user-model-ipc';
 import { registerCompanionIpcHandlers } from './ipc/companion-ipc';
@@ -90,6 +111,7 @@ import { registerSpecIpcHandlers } from './ipc/spec-ipc';
 import { registerSpecNextIpcHandlers } from './ipc/spec-next-ipc';
 import { registerLiveLauncherIpcHandlers } from './ipc/live-launcher-ipc';
 import { registerGpuMediaIpcHandlers } from './ipc/gpu-media-ipc';
+import { registerOfficeExportIpcHandlers } from './office-export/office-export-ipc';
 import { GpuMediaAdminBridge } from './gpu-media/gpu-media-admin-bridge';
 import { registerBrowserOperatorRuntimeIpcHandlers } from './ipc/browser-operator-runtime-ipc';
 import { registerMeetingLiveIpcHandlers } from './ipc/meeting-live-ipc';
@@ -110,7 +132,13 @@ import { initDatabase, closeDatabase } from './db/database';
 import { SessionManager, type EngineAdapterLike } from './session/session-manager';
 import { InProcessCoworkCognition } from './companion/cognitive-context';
 import { getServerBridge } from './server/server-bridge';
-import { getExternalSession, listExternalSessions } from './session/cli-session-continuity';
+import {
+  exportCoworkSessionToCli,
+  getExternalSession,
+  listExternalSessions,
+  type SessionHandoffCoreModule,
+} from './session/cli-session-continuity';
+import { listCoworkResources, type ResourceCatalogCoreModule } from './fleet/resource-catalog-view';
 import {
   classifyEngineLoadError,
   resolveEnginePathWithDiagnostic,
@@ -128,6 +156,10 @@ import { ProjectEvolutionService } from './project/project-evolution';
 import { SubAgentBridge } from './agent/sub-agent-bridge';
 import { OrchestratorBridge } from './agent/orchestrator-bridge';
 import { FleetBridge } from './fleet/fleet-bridge';
+import {
+  createFleetDiscoverySchedule,
+  shutdownFleetBridgeForQuit,
+} from './fleet/fleet-bridge-lifecycle';
 import { SagaRunner } from './fleet/saga-runner';
 import { resolveWorkDir } from './ipc/ipc-workdir';
 import {
@@ -398,12 +430,6 @@ for (const envPath of resolveEnvFileCandidates(__dirname, app.getPath('home'))) 
   }
 }
 
-// Apply saved config (this overrides .env if config exists)
-if (configStore.isConfigured()) {
-  log('[Config] Applying saved configuration...');
-  configStore.applyToEnv();
-}
-
 // Disable hardware acceleration for better compatibility
 app.disableHardwareAcceleration();
 
@@ -461,6 +487,7 @@ let taskDispatch: TaskDispatch | null = null;
 const GLOBAL_DICTATION_ACCELERATOR =
   process.env.COWORK_DICTATION_SHORTCUT?.trim() || 'CommandOrControl+Shift+Space';
 let globalDictationRegistered = false;
+let quickAskAppshotHandles: QuickAskAppshotHandles | null = null;
 
 async function resolveScheduledTaskTitle(
   prompt: string,
@@ -1127,9 +1154,13 @@ function createWindow() {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
 
+  mainWindow.webContents.on('render-process-gone', () => cancelEnginePermissions?.());
   mainWindow.on('closed', () => {
+    cancelEnginePermissions?.();
     meetingDisplayAudioBroker.dispose();
     globalShortcut.unregister('CommandOrControl+Alt+S');
+    quickAskAppshotHandles?.dispose();
+    quickAskAppshotHandles = null;
     mainWindow = null;
     setMainWindow(null);
   });
@@ -1159,6 +1190,21 @@ function createWindow() {
       logWarn(`[Voice Dictation] global shortcut unavailable: ${GLOBAL_DICTATION_ACCELERATOR}`);
     }
   }
+
+  quickAskAppshotHandles?.dispose();
+  quickAskAppshotHandles = registerQuickAskAppshot({
+    BrowserWindow,
+    screen,
+    ipcMain,
+    globalShortcut,
+    desktopCapturer,
+    preloadPath: join(__dirname, '../preload/index.js'),
+    dirname: __dirname,
+    userData: app.getPath('userData'),
+    viteDevServerUrl: process.env.VITE_DEV_SERVER_URL,
+    logWarn,
+    getActiveSessionId: () => activeSessionIdFromMainWindow(getMainWindow()),
+  });
 
   // Notify renderer about config status after window is ready
   mainWindow.webContents.on('did-finish-load', () => {
@@ -1374,6 +1420,13 @@ remoteBackendManager.init({
 app
   .whenReady()
   .then(async () => {
+    // Saved config overrides .env. The encrypted stores stay closed until
+    // here: safeStorage is unavailable before the app is ready.
+    if (configStore.isConfigured()) {
+      log('[Config] Applying saved configuration...');
+      configStore.applyToEnv();
+    }
+
     meetingDisplayAudioBroker.install(session.defaultSession, desktopCapturer);
     // Media permission is confined to the canonical Cowork renderer. Preview
     // webviews share defaultSession but must never inherit microphone or
@@ -1688,6 +1741,7 @@ app
       engineAdapter,
       new InProcessCoworkCognition(() => getServerBridge().getCognitionPort()),
       (sessionId) => remoteManager.isRemoteSession(sessionId),
+      projectSecrets,
     );
     sessionManager.setPermissionCanceller(cancelEnginePermissions);
     setPermissionResponder((toolUseId, response, bridgeId) => {
@@ -1744,7 +1798,7 @@ app
     // (W6) Schedule Tailscale + manual YAML discovery at boot and
     // every 5 minutes thereafter. Newly-detected peers are emitted as
     // `fleet.peer.discovered` events; the UI shows a confirm modal.
-    void scheduleFleetDiscovery();
+    fleetDiscovery.start();
 
     // Initialize team bridge — Phase 4 layer 9 (Agent Teams observability)
     teamBridge = new TeamBridge(sendToRenderer);
@@ -2194,17 +2248,10 @@ app
     // only ships inside the packaged binary — a NODE_ENV=production
     // dev launch (which DEV-LINUX.md actually recommends) would
     // otherwise emit a misleading "Failed to load electron-updater"
-    // warning at every boot.
+    // warning at every boot. initUpdater drives the in-app UpdateNotification
+    // banner (download and restart on the user's click).
     if (app.isPackaged && !isE2E) {
-      import('electron-updater')
-        .then(({ autoUpdater }) => {
-          autoUpdater.checkForUpdatesAndNotify().catch((err: unknown) => {
-            log('[AutoUpdater] Update check failed:', err);
-          });
-        })
-        .catch((err: unknown) => {
-          log('[AutoUpdater] Failed to load electron-updater:', err);
-        });
+      void initUpdater();
     }
 
     if (!isE2E) {
@@ -2381,34 +2428,34 @@ let isCleaningUp = false;
 // Diffs against the FleetBridge's current peer registry and surfaces
 // new candidates to the renderer for an "Add this peer?" confirm UI.
 const DISCOVERY_INTERVAL_MS = 5 * 60 * 1_000;
-let discoveryTimer: ReturnType<typeof setInterval> | null = null;
 
-async function scheduleFleetDiscovery(): Promise<void> {
-  const runOnce = async () => {
-    if (!fleetBridge) return;
-    try {
-      const { discoverPeers } = await import('./fleet/discovery');
-      const all = await discoverPeers();
-      const known = new Set((await Promise.resolve(fleetBridge.listPeers())).map((p) => p.url));
-      const fresh = all.filter((p) => !known.has(p.url));
-      if (fresh.length > 0) {
-        sendToRenderer({
-          type: 'fleet.peer.discovered',
-          payload: { peers: fresh },
-        });
-      }
-    } catch (err) {
-      // Silent fail — discovery is best-effort, don't pollute the log.
-      void err;
+async function runFleetDiscoveryPass(isActive: () => boolean): Promise<void> {
+  if (!fleetBridge) return;
+  try {
+    const { discoverPeers } = await import('./fleet/discovery');
+    // Quit may have started meanwhile: don't spawn a Tailscale probe while exiting.
+    if (!isActive()) return;
+    const all = await discoverPeers();
+    const known = new Set((await Promise.resolve(fleetBridge.listPeers())).map((p) => p.url));
+    const fresh = all.filter((p) => !known.has(p.url));
+    if (fresh.length > 0 && isActive()) {
+      sendToRenderer({
+        type: 'fleet.peer.discovered',
+        payload: { peers: fresh },
+      });
     }
-  };
-  // First pass after boot — small delay so Tailscale, FleetBridge init,
-  // and any startup races settle.
-  setTimeout(() => void runOnce(), 5_000);
-  if (!discoveryTimer) {
-    discoveryTimer = setInterval(() => void runOnce(), DISCOVERY_INTERVAL_MS);
+  } catch (err) {
+    // Silent fail — discovery is best-effort, don't pollute the log.
+    void err;
   }
 }
+
+// First pass after boot — small delay so Tailscale, FleetBridge init,
+// and any startup races settle — then every 5 minutes; stopped at quit.
+const fleetDiscovery = createFleetDiscoverySchedule(runFleetDiscoveryPass, {
+  firstDelayMs: 5_000,
+  intervalMs: DISCOVERY_INTERVAL_MS,
+});
 
 function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2443,6 +2490,17 @@ async function cleanupSandboxResources(): Promise<void> {
   tray?.destroy();
   tray = null;
   liveLauncherBridge?.shutdown();
+  // No Tailscale probe or discovery push while quitting.
+  fleetDiscovery.stop();
+  // Disarm fleet reconnection now (the sandbox steps below can take tens of
+  // seconds) and let the peer sockets close alongside them; awaited, bounded, below.
+  const fleetBridgeClosing = shutdownFleetBridgeForQuit(fleetBridge);
+  // No workflow task, confirmation or tool starts while quitting; runs are refused.
+  try {
+    workflowBridge?.shutdown();
+  } catch (error) {
+    logError('[App] Error shutting down workflow bridge:', error);
+  }
 
   // 停止远程控制
   try {
@@ -2514,6 +2572,10 @@ async function cleanupSandboxResources(): Promise<void> {
     logError('[App] Error stopping clipboard watcher:', error);
   }
 
+  // Never rejects; a hang is cut at FLEET_BRIDGE_QUIT_TIMEOUT_MS.
+  const fleetBridgeOutcome = await fleetBridgeClosing;
+  if (fleetBridgeOutcome === 'closed') log('[App] Fleet bridge closed');
+
   sessionManager?.dispose();
   try {
     closeDatabase();
@@ -2580,11 +2642,21 @@ app.on('before-quit', async (event) => {
     globalShortcut.unregister(GLOBAL_DICTATION_ACCELERATOR);
     globalDictationRegistered = false;
   }
+  quickAskAppshotHandles?.dispose();
+  quickAskAppshotHandles = null;
   if (!isCleaningUp) {
     // In dev mode, exit quickly — no need for async sandbox cleanup
     if (process.env.VITE_DEV_SERVER_URL) {
       stopNavServer();
       liveLauncherBridge?.shutdown();
+      fleetDiscovery.stop();
+      // Synchronously disarms fleet reconnection; sockets close best-effort.
+      void shutdownFleetBridgeForQuit(fleetBridge);
+      try {
+        workflowBridge?.shutdown();
+      } catch {
+        /* best-effort */
+      }
       sessionManager?.dispose();
       try {
         closeDatabase();
@@ -2628,7 +2700,12 @@ ipcMain.handle('client-invoke', async (_event, data: ClientEvent) => {
 
 ipcMain.handle('get-version', () => {
   try {
-    return app.getVersion();
+    return resolveAppVersion({
+      isPackaged: app.isPackaged,
+      electronVersion: app.getVersion(),
+      appPath: app.getAppPath(),
+      readFile: (path) => fs.readFileSync(path, 'utf8'),
+    });
   } catch (error) {
     logError('[IPC] Error getting version:', error);
     return 'unknown';
@@ -2636,7 +2713,8 @@ ipcMain.handle('get-version', () => {
 });
 
 // ── Checkpoint IPC handlers ────────────────────────────────────────────
-registerCheckpointIpcHandlers();
+// E8: undo/redo name their session; the SessionManager resolves its workspace (no global fallback).
+registerCheckpointIpcHandlers({ getSession: (sessionId) => sessionManager?.getSession(sessionId) ?? null });
 
 // ── Workspace IPC handlers ────────────────────────────────────────────
 ipcMain.handle('workspace.readDir', async (_event, dirPath: string) => {
@@ -2715,6 +2793,7 @@ registerKnowledgeIpcHandlers(() => knowledgeService, () => projectManager);
 registerLessonCandidateIpcHandlers(() => projectManager);
 registerUserModelIpcHandlers(() => projectManager);
 registerIdentityIpcHandlers(() => projectManager);
+registerFolderInstructionsIpcHandlers(() => projectManager);
 registerDeviceIpcHandlers();
 registerChannelsIpcHandlers();
 registerPairingIpcHandlers();
@@ -2736,11 +2815,75 @@ registerProfilesIpcHandlers();
 // output to whatever window is current via the lazy getMainWindow() getter; the
 // dev server delegates to the core `app_server` tool for loopback-gated spawns.
 // See src/main/studio/*.
-registerDevServerIpc(ipcMain, new StudioDevServer());
-registerStudioFilesIpc(ipcMain);
-registerCommandRunnerIpc(ipcMain, new CommandRunner(), () => getMainWindow()?.webContents ?? null);
+// Secrets du projet : rangés HORS du projet (données de Cowork), injectés
+// seulement dans les processus du projet, masqués partout ailleurs.
+const projectSecrets = new ProjectSecretsService({
+  storeDir: join(app.getPath('userData'), 'studio-secrets'),
+  trustedRoots: () => creativeWorkspaceRoots(),
+});
+registerProjectSecretsIpc(ipcMain, projectSecrets);
+const redactProjectSecrets = async (root: string, text: string): Promise<string> =>
+  redactText(text, await projectSecrets.valuesFor(root));
+registerDevServerIpc(
+  ipcMain,
+  new StudioDevServer({
+    projectEnv: (cwd) => projectSecrets.envFor(cwd),
+    redact: redactProjectSecrets,
+    assertRoot: (cwd) => assertTrustedRoot(cwd, () => creativeWorkspaceRoots()),
+  }),
+);
+// Aperçu : console du navigateur (masquée) + sélection d'un élément ;
+// contexte joint aux demandes (fichiers choisis, élément → fichier/lignes).
+registerPreviewBridgeIpc(ipcMain, new PreviewBridge({ redact: redactProjectSecrets }));
+registerStudioContextIpc(ipcMain, new StudioContextService({ trustedRoots: () => creativeWorkspaceRoots() }));
+registerStudioFilesIpc(ipcMain, {
+  isTrustedWorkspace: async (root) => {
+    try { await assertTrustedRoot(root, () => creativeWorkspaceRoots()); return true; }
+    catch { return false; }
+  },
+});
+// Commandes du studio (npm install, terminal) : dossier de confiance exigé,
+// environnement en liste blanche + secrets du projet (jamais les clés de Cowork).
+registerCommandRunnerIpc(ipcMain, new CommandRunner(), () => getMainWindow()?.webContents ?? null, async (cwd) => {
+  try {
+    const real = await assertTrustedRoot(cwd, () => creativeWorkspaceRoots());
+    return {
+      ok: true as const,
+      env: buildStudioChildEnv(await projectSecrets.envFor(real)),
+      redact: (line: string) => redactProjectSecrets(real, line),
+    };
+  } catch (error) {
+    return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
+  }
+});
 registerScaffoldIpc(ipcMain, new ScaffoldService());
+// Preview health probe: a vite build pass + a hidden, sandboxed window on the
+// loopback preview, so the auto-fix loop sees errors the dev server hides.
+registerPreviewProbeIpc(
+  ipcMain,
+  new PreviewProbeService({
+    createWindow: () =>
+      new BrowserWindow({
+        show: false,
+        width: 1280,
+        height: 800,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+          partition: 'studio-preview-probe',
+        },
+      }),
+    resolveProjectEnv: (root) => projectSecrets.envFor(root),
+  }),
+);
 registerGithubIpc(ipcMain);
+// Versions locales par projet (dépôt git séparé sous .codebuddy/) + verrous de fichiers.
+registerStudioVersionsIpc(
+  ipcMain,
+  new StudioVersionsService({ trustedRoots: () => creativeWorkspaceRoots(), redact: redactProjectSecrets }),
+);
+registerOneClickDeployIpc(ipcMain);
 
 // Media generation surface delegates to the core image_generate tool. Local
 // image egress (Design View edits) is confined in the main process to the
@@ -2774,9 +2917,16 @@ const activeCreativeWorkspace = () => projectManager?.getActive()?.workspacePath
 const creativeAssetRegistry = new CreativeAssetRegistry({
   roots: creativeWorkspaceRoots,
   activeRoot: activeCreativeWorkspace,
-  mySoulmateRoot: join(app.getPath('home'), 'DEV', 'MySoulmate', 'companion-image-cache'),
 });
+if (!process.env.MYSOULMATE_IMAGE_CATALOG_ROOT?.trim()) {
+  log('[Creative assets] External companion catalog disabled. Set MYSOULMATE_IMAGE_CATALOG_ROOT to enable it.');
+}
 registerCreativeAssetIpc(ipcMain, creativeAssetRegistry);
+registerOfficeExportIpcHandlers(ipcMain, {
+  getSession: (id) => sessionManager?.listSessions().find((session) => session.id === id) ?? null,
+  getUserDataPath: () => app.getPath('userData'),
+  getMainWindow,
+});
 registerGpuMediaIpcHandlers(new GpuMediaAdminBridge({
   resolveAssetPath: (id) => creativeAssetRegistry.resolveAssetPath(id),
   activeRoot: activeCreativeWorkspace,
@@ -2862,6 +3012,18 @@ ipcMain.handle('session.externalImport', async (_event, id: string) => {
   const external = getExternalSession(id);
   if (!external) throw new Error('External session not found');
   return sessionManager.importExternalSession(external);
+});
+// P6: export the text conversation to the CLI store and return `buddy --resume <id>`.
+ipcMain.handle('session.exportToCli', async (_event, sessionId: string) => {
+  if (!sessionManager) throw new Error('SessionManager not initialized');
+  if (typeof sessionId !== 'string' || !sessionId) throw new Error('sessionId required');
+  const manager = sessionManager;
+  const session = manager.listSessions().find((item) => item.id === sessionId) ?? null;
+  return exportCoworkSessionToCli({
+    session,
+    messages: session ? manager.getMessages(sessionId) : [],
+    loadCore: () => loadCoreModule<SessionHandoffCoreModule>('persistence/session-handoff.js'),
+  });
 });
 
 ipcMain.handle(
@@ -3132,12 +3294,22 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
       try { return await fs.promises.realpath(candidate); } catch { return null; }
     }))).filter((candidate): candidate is string => Boolean(candidate));
     const trusted = trustedRoots.some((candidate) => {
-      const child = relative(candidate, root);
-      return child === '' || (!child.startsWith('..') && !isAbsolute(child));
+      return isPathWithinRoot(candidate, root);
     });
     if (!trusted) return { ok: false, error: 'project is outside trusted workspaces' };
     const st = await fs.promises.stat(root);
     if (!st.isDirectory()) return { ok: false, error: 'not a directory' };
+    // Un secret du projet écrit en clair dans un fichier exporté : export refusé.
+    const zipLeaks = await projectSecrets.findZipLeaks(root).catch(() => [] as string[]);
+    if (zipLeaks.length > 0) {
+      return {
+        ok: false,
+        error: `Export annulé : un secret du projet figure en clair dans ${zipLeaks.slice(0, 3).join(', ')}.`,
+        // Cas stable pour l'interface : la phrase est écrite au rendu, dans la langue active.
+        code: 'secretLeak',
+        files: zipLeaks.slice(0, 3),
+      };
+    }
     const win = getMainWindow();
     const defaultName = `${basename(root) || 'projet'}.zip`;
     const result = win
@@ -3150,13 +3322,16 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
       const output = fsMod.createWriteStream(result.filePath!);
       const archive = archiver('zip', { zlib: { level: 9 } });
       output.on('close', () => resolvePromise());
+      // Un chemin non inscriptible (droits, disque plein) lève l'erreur sur le flux de sortie :
+      // sans écouteur, la promesse ne se résolvait jamais et l'export restait muet.
+      output.on('error', (err: Error) => rejectPromise(err));
       archive.on('error', (err: Error) => rejectPromise(err));
       archive.pipe(output);
       archive.glob('**/*', {
         cwd: root,
         dot: true,
         follow: false,
-        ignore: ['node_modules/**', '.git/**', '.codebuddy/**'],
+        ignore: [...STUDIO_ZIP_IGNORE],
       });
       archive.glob('.codebuddy/media-generation/{images,videos,audio}/**/*.{png,jpg,jpeg,webp,gif,avif,mp4,webm,mov,wav,mp3,ogg,flac}', {
         cwd: root,
@@ -3171,6 +3346,26 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
     return { ok: false, error: String(err) };
   }
 });
+
+// « Exporter le site » : le site CONSTRUIT (npm run build → dist) ou les
+// fichiers du site statique, copiés dans un dossier choisi par l'utilisateur.
+const siteExportService = new SiteExportService({
+  trustedRoots: () => creativeWorkspaceRoots(),
+  resolveProjectEnv: (root) => projectSecrets.envFor(root),
+  chooseDirectory: async (defaultPath) => {
+    const win = getMainWindow();
+    const options = {
+      title: 'Exporter le site dans…',
+      defaultPath,
+      properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  },
+});
+ipcMain.handle('studio.exportSite', async (_event, input: unknown) =>
+  guardSiteExport(projectSecrets, (input as { root?: unknown } | null)?.root, await siteExportService.exportSite(input)),
+);
 
 // Media library (ChatGPT-library parity): every generated media across all
 // session roots; export = native Save-As dialog + copy.
@@ -4651,10 +4846,9 @@ ipcMain.handle(
 
 ipcMain.handle(
   'workflow.approve',
-  async (_event, stepId: string, approved: boolean): Promise<boolean> => {
-    if (!workflowBridge) return false;
-    return workflowBridge.approveStep(stepId, approved);
-  }
+  // The whole answer goes to the bridge, which validates it against the pending request.
+  async (_event, answer: unknown): Promise<boolean> =>
+    workflowBridge ? workflowBridge.approveStep(answer) : false
 );
 
 // Tools list — exposes the core FormalToolRegistry's catalogue so the
@@ -4787,6 +4981,11 @@ ipcMain.handle('tools.hermesTrajectories.export', async (_, options) => {
     return { success: false, error: String(err) };
   }
 });
+
+// P8: read-only resource catalog (no probe, no URL, no fingerprint).
+ipcMain.handle('tools.resourceCatalog.list', async () =>
+  listCoworkResources(() => loadCoreModule<ResourceCatalogCoreModule>('fleet/resource-catalog.js')),
+);
 
 ipcMain.handle('tools.hermesDoctor.get', async () => {
   try {
@@ -5677,7 +5876,10 @@ ipcMain.handle('preview.get', async (_event, filePath: string) => {
     };
   }
   try {
-    return await previewService.getPreview(filePath);
+    return await previewService.getPreview(
+      filePath,
+      projectManager?.getActive()?.workspacePath ?? currentWorkingDir,
+    );
   } catch (err) {
     logError('[preview.get] failed:', err);
     return {
@@ -5777,7 +5979,9 @@ ipcMain.handle('model.capabilities', async (_event, model: string) => {
 });
 
 // Git status panel + commit composer — Claude Cowork parity Phase 3 step 2
-registerGitIpcHandlers();
+registerGitIpcHandlers(
+  () => projectManager?.getActive()?.workspacePath ?? currentWorkingDir,
+);
 
 // Hunk diff accept/reject — Claude Cowork parity Phase 3 step 1
 registerDiffIpcHandlers(

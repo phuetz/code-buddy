@@ -176,7 +176,7 @@ export class JetBrainsBridge {
   <id>com.codebuddy.jetbrains</id>
   <name>Code Buddy</name>
   <version>0.1.0</version>
-  <vendor email="support@codebuddy.dev" url="https://codebuddy.dev">Code Buddy</vendor>
+  <vendor email="noreply@example.com" url="https://github.com/phuetz/code-buddy">Code Buddy</vendor>
   <description><![CDATA[
     AI coding agent for JetBrains IDEs. Provides inline diffs, selection sharing,
     diagnostic context, and quick launch integration.

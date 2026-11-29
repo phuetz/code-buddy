@@ -10,7 +10,7 @@
  * - Full context recovery capability
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import { estimateImageUrlTokens, TokenCounter } from './token-counter.js';
 import {
   CompressionResult,
@@ -194,9 +194,6 @@ export class EnhancedContextCompressor {
     // Extract key information to preserve
     const keyInfo = this.extractKeyInformation(messages);
 
-    // Classify messages by content type
-    const classified = this.classifyMessages(messages);
-
     // Preserve every system message. The context pipeline injects multiple
     // independent blocks (base prompt, lessons, todo, decisions, etc.).
     const systemMsgs = messages.filter(m => m.role === 'system');
@@ -204,6 +201,11 @@ export class EnhancedContextCompressor {
 
     let compressed: CodeBuddyMessage[] = [...conversationMsgs];
     let currentTokens = this.countTokens(compressed);
+
+    // Classifications are keyed by index: they must describe the array each
+    // strategy receives (not the full array with its system messages), and
+    // be recomputed after a strategy reshapes it.
+    let classified = this.classifyMessages(compressed);
 
     // Strategy 1: Sliding window with overlap
     if (currentTokens > tokenLimit) {
@@ -214,6 +216,7 @@ export class EnhancedContextCompressor {
       ) as CodeBuddyMessage[];
       currentTokens = this.countTokens(compressed);
       strategiesApplied.push('sliding_window_overlap');
+      classified = this.classifyMessages(compressed);
     }
 
     // Strategy 2: Content-aware tool result truncation
@@ -233,6 +236,7 @@ export class EnhancedContextCompressor {
       );
       currentTokens = this.countTokens(compressed);
       strategiesApplied.push('intelligent_summarization');
+      classified = this.classifyMessages(compressed);
     }
 
     // Strategy 4: Importance-based removal
@@ -282,21 +286,21 @@ export class EnhancedContextCompressor {
       return messages;
     }
 
-    // Find important messages to preserve beyond the window
-    const importantOldMessages: CodeBuddyMessage[] = [];
     const oldMessageCount = messages.length - windowSize;
+    // Get overlap messages (transition zone)
+    const overlapStart = Math.max(0, messages.length - windowSize - overlapSize);
+    const overlapMessages = messages.slice(overlapStart, messages.length - windowSize);
 
-    for (let i = 0; i < oldMessageCount; i++) {
+    // Find important messages to preserve beyond the window. The overlap is
+    // emitted below anyway: scanning it here sent those messages twice.
+    const importantOldMessages: CodeBuddyMessage[] = [];
+    for (let i = 0; i < overlapStart; i++) {
       const msg = messages[i];
       const classInfo = classified.get(i);
       if (msg && classInfo && classInfo.preserve) {
         importantOldMessages.push(msg);
       }
     }
-
-    // Get overlap messages (transition zone)
-    const overlapStart = Math.max(0, messages.length - windowSize - overlapSize);
-    const overlapMessages = messages.slice(overlapStart, messages.length - windowSize);
 
     // Get window messages (most recent)
     const windowMessages = messages.slice(-windowSize);

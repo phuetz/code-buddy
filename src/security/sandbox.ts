@@ -1,6 +1,8 @@
-import { spawn, SpawnOptions } from 'child_process';
+import { normalizeCommandPaths } from './normalized-command-paths.js';
 import path from 'path';
 import os from 'os';
+import { DANGEROUS_COMMAND_BLOCK_PATTERNS } from './dangerous-command-data.js';
+import { addNativeSandboxAdditionalPath } from './native-sandbox.js';
 
 export interface SandboxConfig {
   // Filesystem restrictions
@@ -20,14 +22,6 @@ export interface SandboxConfig {
   method: 'none' | 'firejail' | 'docker' | 'native';
 }
 
-export interface SandboxResult {
-  stdout: string;
-  stderr: string;
-  exitCode: number;
-  timedOut: boolean;
-  sandboxed: boolean;
-}
-
 const DEFAULT_BLOCKED_PATHS = [
   path.join(os.homedir(), '.ssh'),
   path.join(os.homedir(), '.gnupg'),
@@ -45,27 +39,14 @@ const DEFAULT_BLOCKED_PATHS = [
   '/etc/sudoers',
 ];
 
-const DANGEROUS_COMMANDS = [
-  '\\brm\\s+-[^\\s]*r[^\\s]*f[^\\s]*\\s+/(?:\\s*)$',
-  '\\brm\\s+-[^\\s]*r[^\\s]*f[^\\s]*\\s+/\\*(?:\\s*)$',
-  'dd if=',
-  'mkfs',
-  ':(){ :|:& };:',
-  'chmod -R 777 /',
-  'chown -R',
-  '> /dev/sda',
-  '\\bwget\\b.*\\|\\s*(?:ba)?sh\\b',
-  '\\bcurl\\b.*\\|\\s*(?:ba)?sh\\b',
-  'sudo rm',
-  'sudo dd',
-];
 
 /**
- * Sandbox Manager for secure command execution
+ * Sandbox policy for shell commands: validates a command against the dangerous-pattern
+ * and blocked-path lists (used by BashTool) and holds the allowed/blocked path config.
+ * It does not execute anything; execution isolation lives in `native-sandbox.ts`.
  */
 export class SandboxManager {
   private config: SandboxConfig;
-  private firejailAvailable: boolean | null = null;
 
   constructor(config?: Partial<SandboxConfig>) {
     this.config = {
@@ -81,32 +62,14 @@ export class SandboxManager {
   }
 
   /**
-   * Check if firejail is available on the system
-   */
-  async isFirejailAvailable(): Promise<boolean> {
-    if (this.firejailAvailable !== null) {
-      return this.firejailAvailable;
-    }
-
-    try {
-      await this.executeRaw('which firejail', { timeout: 5000 });
-      this.firejailAvailable = true;
-    } catch {
-      this.firejailAvailable = false;
-    }
-
-    return this.firejailAvailable;
-  }
-
-  /**
    * Validate a command before execution
    */
   validateCommand(command: string): { valid: boolean; reason?: string } {
     // Note: lowerCommand reserved for case-insensitive pattern matching if needed
 
     // Check for dangerous patterns
-    for (const pattern of DANGEROUS_COMMANDS) {
-      if (new RegExp(pattern, 'i').test(command)) {
+    for (const pattern of DANGEROUS_COMMAND_BLOCK_PATTERNS) {
+      if (pattern.test(command)) {
         return {
           valid: false,
           reason: `Potentially dangerous command pattern detected: ${pattern}`
@@ -119,13 +82,15 @@ export class SandboxManager {
     const normalizeForPathMatch = (value: string): string => value.replace(/\\/g, '/').toLowerCase();
     const normalizedCommand = normalizeForPathMatch(command);
     const normalizedExpandedCommand = normalizeForPathMatch(commandForPathChecks);
+    const canonicalCommand = normalizeForPathMatch(normalizeCommandPaths(commandForPathChecks));
 
     // Check for attempts to access blocked paths
     for (const blockedPath of this.config.blockedPaths) {
       const normalizedBlockedPath = normalizeForPathMatch(blockedPath);
       if (
         normalizedCommand.includes(normalizedBlockedPath) ||
-        normalizedExpandedCommand.includes(normalizedBlockedPath)
+        normalizedExpandedCommand.includes(normalizedBlockedPath) ||
+        canonicalCommand.includes(normalizedBlockedPath)
       ) {
         return {
           valid: false,
@@ -152,152 +117,6 @@ export class SandboxManager {
     }
 
     return { valid: true };
-  }
-
-  /**
-   * Execute a command with sandbox protection
-   */
-  async execute(command: string): Promise<SandboxResult> {
-    // Validate command first
-    const validation = this.validateCommand(command);
-    if (!validation.valid) {
-      return {
-        stdout: '',
-        stderr: validation.reason || 'Command validation failed',
-        exitCode: 1,
-        timedOut: false,
-        sandboxed: false
-      };
-    }
-
-    // Choose execution method based on config and availability
-    switch (this.config.method) {
-      case 'firejail':
-        if (await this.isFirejailAvailable()) {
-          return this.executeWithFirejail(command);
-        }
-        // Fallback to native
-        return this.executeNative(command);
-
-      case 'native':
-      default:
-        return this.executeNative(command);
-    }
-  }
-
-  /**
-   * Execute with firejail sandbox (Linux)
-   */
-  private async executeWithFirejail(command: string): Promise<SandboxResult> {
-    const firejailArgs = [
-      '--quiet',
-      '--private-tmp',
-      '--nogroups',
-      '--nonewprivs',
-      '--noroot',
-      `--timeout=${Math.floor(this.config.timeoutMs / 1000)}`,
-    ];
-
-    // Add path restrictions
-    for (const blockedPath of this.config.blockedPaths) {
-      firejailArgs.push(`--blacklist=${blockedPath}`);
-    }
-
-    // Network restrictions
-    if (!this.config.networkEnabled) {
-      firejailArgs.push('--net=none');
-    }
-
-    // Working directory
-    firejailArgs.push(`--whitelist=${process.cwd()}`);
-
-    const fullCommand = `firejail ${firejailArgs.join(' ')} -- bash -c "${command.replace(/"/g, '\\"')}"`;
-
-    return this.executeRaw(fullCommand, {
-      timeout: this.config.timeoutMs,
-      sandboxed: true
-    });
-  }
-
-  /**
-   * Execute with native restrictions (basic validation only)
-   */
-  private async executeNative(command: string): Promise<SandboxResult> {
-    return this.executeRaw(command, {
-      timeout: this.config.timeoutMs,
-      sandboxed: false,
-      env: {
-        ...process.env,
-        // Restrict some environment variables
-        HISTFILE: '/dev/null',
-        HISTSIZE: '0'
-      }
-    });
-  }
-
-  /**
-   * Raw command execution
-   */
-  private executeRaw(
-    command: string,
-    options: { timeout?: number; sandboxed?: boolean; env?: NodeJS.ProcessEnv }
-  ): Promise<SandboxResult> {
-    return new Promise((resolve) => {
-      const { timeout = 30000, sandboxed = false, env } = options;
-
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
-
-      const spawnOptions: SpawnOptions = {
-        shell: true,
-        cwd: process.cwd(),
-        env: env || process.env
-      };
-
-      const proc = spawn('bash', ['-c', command], spawnOptions);
-
-      const timer = setTimeout(() => {
-        timedOut = true;
-        proc.kill('SIGKILL');
-      }, timeout);
-
-      proc.stdout?.on('data', (data) => {
-        const chunk = data.toString();
-        if (stdout.length + chunk.length <= this.config.maxOutputSize) {
-          stdout += chunk;
-        }
-      });
-
-      proc.stderr?.on('data', (data) => {
-        const chunk = data.toString();
-        if (stderr.length + chunk.length <= this.config.maxOutputSize) {
-          stderr += chunk;
-        }
-      });
-
-      proc.on('close', (exitCode) => {
-        clearTimeout(timer);
-        resolve({
-          stdout: stdout.trim(),
-          stderr: stderr.trim(),
-          exitCode: exitCode ?? 1,
-          timedOut,
-          sandboxed
-        });
-      });
-
-      proc.on('error', (error) => {
-        clearTimeout(timer);
-        resolve({
-          stdout: '',
-          stderr: error.message,
-          exitCode: 1,
-          timedOut: false,
-          sandboxed
-        });
-      });
-    });
   }
 
   /**
@@ -331,6 +150,9 @@ export class SandboxManager {
     const resolved = path.resolve(pathToAllow);
     if (!this.config.allowedPaths.includes(resolved)) {
       this.config.allowedPaths.push(resolved);
+    }
+    if (this === sandboxManagerInstance) {
+      addNativeSandboxAdditionalPath(resolved);
     }
   }
 

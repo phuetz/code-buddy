@@ -6,23 +6,32 @@
  */
 
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '../../utils/logger.js';
 import { isDirectLoopbackRequest } from '../middleware/auth.js';
-import { verifyToken } from '../auth/jwt.js';
+import { readActiveMobileJwt } from './request-auth.js';
 import { listAlbum, readAlbumEntry } from './album.js';
 import { buildMobileStatus } from './status.js';
 import { readConversationLog } from '../../companion/mobile-conversation-log.js';
 import { fetchLinkPreview } from './link-preview.js';
 import { forwardMobileTextToTelegram } from './telegram-forward.js';
+import { isMobileLisa3dEnabled, mobileLisa3dRouter, readMobileLisa3dShell, withMobileLisa3dWorker } from './lisa-3d.js';
 import {
   deletePushSubscription,
   isMobilePushEnabled,
   loadOrCreateVapidKeys,
   savePushSubscription,
 } from './push.js';
+import {
+  handleContinueResumeSession,
+  handleGetResumeSession,
+  handleGetSharedPresence,
+  handleGrantResumeAccess,
+  handleListResumeSessions,
+  requireResumeAccess,
+} from './resume-sessions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -80,6 +89,14 @@ export function sendAsset(res: Response, fileName: string, root: string = ASSETS
 }
 
 function sendHtml(res: Response, fileName: string): void {
+  if (isMobileLisa3dEnabled()) {
+    res.setHeader('Content-Security-Policy', MOBILE_PWA_CSP
+      .replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'")
+      .replace("connect-src 'self'", "connect-src 'self' blob:"));
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('html').send(readMobileLisa3dShell(ASSETS_DIR, fileName));
+    return;
+  }
   res.setHeader('Content-Security-Policy', MOBILE_PWA_CSP);
   sendAsset(res, fileName);
 }
@@ -96,7 +113,18 @@ mobilePwaRouter.get('/manifest.webmanifest', (_req: Request, res: Response) => {
 mobilePwaRouter.get('/sw.js', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/javascript');
   res.setHeader('Service-Worker-Allowed', '/__codebuddy__/mobile/');
+  if (isMobileLisa3dEnabled()) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(withMobileLisa3dWorker(readFileSync(path.join(ASSETS_DIR, 'sw.js'), 'utf8')));
+    return;
+  }
   sendAsset(res, 'sw.js');
+});
+
+mobilePwaRouter.use('/lisa-3d', mobileLisa3dRouter);
+mobilePwaRouter.get('/assets/index.html', (_req, res, next) => {
+  if (isMobileLisa3dEnabled()) sendHtml(res, 'index.html');
+  else next(); // Preserve the historical express.static response and headers.
 });
 
 mobilePwaRouter.use(
@@ -116,14 +144,12 @@ mobilePwaRouter.use(
  * AnonymousAccess` applies, no proxy assertion is trusted.
  */
 export function requireAlbumAccess(req: Request, res: Response, next: NextFunction): void {
-  const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const secret = process.env.JWT_SECRET ?? '';
-  if (token && secret && verifyToken(token, secret)) {
+  if (readActiveMobileJwt(req)) {
     next();
     return;
   }
-  if (isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)) {
+  // A supplied but invalid/revoked credential must not fall back to local access.
+  if (!req.headers.authorization && isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)) {
     next();
     return;
   }
@@ -131,11 +157,7 @@ export function requireAlbumAccess(req: Request, res: Response, next: NextFuncti
 }
 
 function readRequestUserId(req: Request): string | undefined {
-  const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const secret = process.env.JWT_SECRET ?? '';
-  if (!token || !secret) return undefined;
-  const payload = verifyToken(token, secret);
+  const payload = readActiveMobileJwt(req);
   const sub = payload && typeof (payload as { sub?: unknown }).sub === 'string'
     ? (payload as { sub: string }).sub
     : undefined;
@@ -218,6 +240,8 @@ mobilePwaRouter.get('/health', (_req: Request, res: Response) => {
       '/__codebuddy__/mobile/forward',
       '/__codebuddy__/mobile/album',
       '/__codebuddy__/mobile/album/{id}',
+      '/__codebuddy__/mobile/sessions',
+      '/__codebuddy__/mobile/sessions/{id}',
       '/__codebuddy__/mobile/assets/{*path}',
     ],
   });
@@ -226,6 +250,36 @@ mobilePwaRouter.get('/health', (_req: Request, res: Response) => {
 mobilePwaRouter.get('/status', async (_req: Request, res: Response) => {
   res.json(await buildMobileStatus());
 });
+
+mobilePwaRouter.get('/sessions', requireResumeAccess, (req: Request, res: Response) => {
+  void handleListResumeSessions(req, res);
+});
+
+mobilePwaRouter.get('/sessions/:id/presence', requireResumeAccess, (req: Request, res: Response) => {
+  void handleGetSharedPresence(req, res);
+});
+
+mobilePwaRouter.get('/sessions/:id', requireResumeAccess, (req: Request, res: Response) => {
+  void handleGetResumeSession(req, res);
+});
+
+mobilePwaRouter.post(
+  '/sessions/:id/continue',
+  express.json({ limit: '32kb' }),
+  requireResumeAccess,
+  (req: Request, res: Response) => {
+    void handleContinueResumeSession(req, res);
+  },
+);
+
+mobilePwaRouter.post(
+  '/sessions/:id/grant',
+  express.json({ limit: '4kb' }),
+  requireResumeAccess,
+  (req: Request, res: Response) => {
+    void handleGrantResumeAccess(req, res);
+  },
+);
 
 mobilePwaRouter.get('/history', requireAlbumAccess, (req: Request, res: Response) => {
   const userId = readRequestUserId(req);

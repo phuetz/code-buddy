@@ -13,6 +13,8 @@
  * @module sensory/speech-reaction
  */
 
+import { getAvatarEventBus } from '../avatar/avatar-event-bus.js';
+import { traceVoiceCaptureFinal, traceVoiceLatency } from './voice-latency.js';
 import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
@@ -63,7 +65,22 @@ import {
   type TurnDecisionProvider,
 } from './turn-detector.js';
 
+/**
+ * What the journal keeps of a heard utterance. The microphone is open all day:
+ * every conversation in the room, most of it never addressed to the robot, used
+ * to land verbatim in journald (3 161 phrases in 36 h), bypassing the encrypted
+ * percept store. By default only its length is logged; the text stays available
+ * at debug level, or at info with CODEBUDDY_SPEECH_LOG_TRANSCRIPTS=true.
+ */
+export function describeHeardForLog(text: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (env.CODEBUDDY_SPEECH_LOG_TRANSCRIPTS === 'true') return text;
+  logger.debug(`[speech] transcript: ${text}`);
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return `${words} mot${words > 1 ? 's' : ''}, texte masqué`;
+}
+
 // Re-exported for back-compat: callers + tests import these from speech-reaction.
+
 export { resolveSpeechRecognitionEngine };
 export type { SpeechRecognitionEngine };
 
@@ -129,6 +146,8 @@ export interface SpeechReactionOptions {
   /** Interrupt the active think/speak turn when an explicit barge-in transcript arrives. */
   onBargeIn?: (text: string, interruptedTurnId?: string) => void;
   /** Interrupt the active spoken turn directly from an acoustic speech_start event. */
+  onBargeInCandidate?: (interruptedTurnId?: string) => void;
+  onBargeInCancel?: (interruptedTurnId?: string) => void;
   onBargeInStart?: (payload: Record<string, unknown>, interruptedTurnId?: string) => void;
   /**
    * Human-like response gate. The percept is ALWAYS recorded (observation/memory stay
@@ -518,7 +537,6 @@ function resolveSpeechPython(): string {
 
   const candidates = [
     join(homedir(), '.codebuddy/voice/.venv/bin/python'),
-    join(homedir(), 'DEV/ai-stack/voice/.venv/bin/python'),
     join(homedir(), 'ai-stack/voice/.venv/bin/python'),
     join(homedir(), 'vision_tests/venv/bin/python'),
   ];
@@ -1164,11 +1182,22 @@ async function transcribeWavOneShot(
   return new Promise<string>((resolve, reject) => {
     // Capture stderr (was ignored) so an STT failure is LOUD in the journal, not silent.
     const proc = spawn(python, ['-c', py, wav], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const timeoutMs = numericEnv('CODEBUDDY_SPEECH_ONESHOT_TIMEOUT_MS', 120_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, timeoutMs);
     let out = '';
     let err = '';
     proc.stdout.on('data', (d) => (out += String(d)));
     proc.stderr.on('data', (d) => (err += String(d)));
     proc.on('close', (code) => {
+      clearTimeout(timeout);
+      if (timedOut) {
+        reject(new Error(`faster-whisper STT timed out after ${timeoutMs}ms`));
+        return;
+      }
       if (code !== 0) {
         const cause = err.trim().slice(0, 300) || `process exited with code ${code}`;
         logger.warn(
@@ -1180,6 +1209,7 @@ async function transcribeWavOneShot(
       resolve(out.trim());
     });
     proc.on('error', (e) => {
+      clearTimeout(timeout);
       logger.warn(
         `[speech] STT spawn failed (python='${python}'): ${e instanceof Error ? e.message : String(e)}`
       );
@@ -1202,11 +1232,22 @@ async function transcribeWavParakeetOneShot(
   ].join('\n');
   return new Promise<string>((resolve, reject) => {
     const proc = spawn(python, ['-c', py, wav], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const timeoutMs = numericEnv('CODEBUDDY_SPEECH_ONESHOT_TIMEOUT_MS', 120_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, timeoutMs);
     let out = '';
     let err = '';
     proc.stdout.on('data', (d) => (out += String(d)));
     proc.stderr.on('data', (d) => (err += String(d)));
     proc.on('close', (code) => {
+      clearTimeout(timeout);
+      if (timedOut) {
+        reject(new Error(`Parakeet STT timed out after ${timeoutMs}ms`));
+        return;
+      }
       const lines = out
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -1223,6 +1264,7 @@ async function transcribeWavParakeetOneShot(
       resolve(text.trim());
     });
     proc.on('error', (e) => {
+      clearTimeout(timeout);
       logger.warn(
         `[speech] Parakeet STT spawn failed (python='${python}'): ${e instanceof Error ? e.message : String(e)}`
       );
@@ -1285,6 +1327,41 @@ function disposeSherpaRustWorker(worker: FasterWhisperWorker): void {
   worker.rl.close();
   worker.proc.stdin.destroy();
   worker.proc.kill();
+}
+
+/** Release idle persistent STT processes after a finite batch (notably video STT).
+ * Interactive speech can start a new worker on its next request. Never interrupt a
+ * request owned by another caller. Wait for child close so pipes cannot keep a
+ * headless CLI process alive after its result has been returned. */
+export async function closeIdleSpeechWorkers(): Promise<void> {
+  const workers: Array<[FasterWhisperWorker | null, (worker: FasterWhisperWorker) => void]> = [
+    [fasterWhisperWorker, disposeFasterWhisperWorker],
+    [parakeetWorker, disposeParakeetWorker],
+    [sherpaRustWorker, disposeSherpaRustWorker],
+  ];
+  await Promise.all(workers.map(async ([worker, dispose]) => {
+    if (!worker || worker.pending.size > 0) return;
+    const proc = worker.proc;
+    if (proc.stdin.destroyed && proc.stdout?.destroyed && proc.stderr?.destroyed) {
+      dispose(worker);
+      return;
+    }
+    const closed = new Promise<void>((resolve) => proc.once('close', () => resolve()));
+    dispose(worker);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const closedPromptly = await Promise.race([
+      closed.then(() => true),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2_000); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (!closedPromptly) {
+      proc.kill('SIGKILL');
+      await Promise.race([closed, new Promise<void>((resolve) => {
+        const forcedTimer = setTimeout(resolve, 1_000);
+        void closed.then(() => clearTimeout(forcedTimer));
+      })]);
+    }
+  }));
 }
 
 async function createSherpaRustWorker(
@@ -1469,6 +1546,11 @@ export function warnSpeechFallbackOnce(
 }
 
 export interface SpeechTranscriptionOutcome {
+  requested?: string;
+  attempts?: import('../voice/speech-service.js').SpeechAttempt[];
+  elapsedMs?: number;
+  segments?: import('../voice/speech-service.js').SpeechSegment[];
+  language?: string;
   text: string;
   engine: SpeechRecognitionEngine;
 }
@@ -1476,8 +1558,18 @@ export interface SpeechTranscriptionOutcome {
 /** Transcribe a WAV and report the decoder that produced the returned text. */
 export async function transcribeWavWithMetadata(
   wav: string,
-  engineOverride?: SpeechRecognitionEngine
+  engineOverride?: SpeechRecognitionEngine,
+  options: import('../voice/speech-service.js').SpeechOptions = {}
 ): Promise<SpeechTranscriptionOutcome> {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+    const { getSpeechService } = await import('../voice/speech-service.js');
+    const result = await getSpeechService().transcribe(wav, { ...options, engine: engineOverride ?? options.engine });
+    return { ...result, engine: result.engine as 'faster-whisper' | 'parakeet' };
+  }
+  if (process.env.CODEBUDDY_VOICE_CONVERSATION === 'true' && (!engineOverride || engineOverride === 'faster-whisper')) {
+    const { getConversationStt } = await import('./conversation-stt.js');
+    return { text: await getConversationStt().transcribe(wav), engine: 'faster-whisper' };
+  }
   // `engineOverride` lets ONE call path (e.g. long/video transcription) prefer a faster
   // engine WITHOUT touching the global `CODEBUDDY_SPEECH_ENGINE` default that the
   // companion/sensory hot paths read. Unset → the env-driven resolution (unchanged).
@@ -1627,6 +1719,20 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
   let disposed = false;
   let liveSeq = 0; // unique dedup key for live-mic finals (there's no WAV to key on)
   let turnSeq = 0;
+  const singleEndpoint = env.CODEBUDDY_VOICE_SINGLE_ENDPOINT === 'true';
+  const pendingStarts: Array<{ at: number; receivedAt: number; id: string }> = [];
+  let decodeQueue: Promise<void> = Promise.resolve();
+  let candidateTimer: ReturnType<typeof setTimeout> | undefined;
+  const finishCandidate = (confirmed: boolean): void => {
+    if (!candidateTimer) return;
+    clearTimeout(candidateTimer);
+    candidateTimer = undefined;
+    if (confirmed) traceVoiceLatency('barge_confirm');
+    else {
+      traceVoiceLatency('barge_cancel');
+      options.onBargeInCancel?.(activeTurnId);
+    }
+  };
   let pendingSpeechStartedAtMs: number | undefined;
   let pendingSpeechTurnId: string | undefined;
   let pendingSpeechPartialText: string | undefined;
@@ -1710,6 +1816,8 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
     text: string;
     key: string;
     timer: ReturnType<typeof setTimeout>;
+    release: () => void;
+    continuationPending: boolean;
     speechStartedAtMs?: number;
     turnId?: string;
   } | null = null;
@@ -1722,8 +1830,8 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
     // existing local speech path, and only when this wire is actually configured to speak.
     if (!options.onHeard) return false;
     try {
-      const { sayNow } = await import('./voice-loop.js');
-      return await sayNow(STT_FAILURE_REPLY, { phoneDelivery: 'never' });
+      const { sayNowViaPort } = await import('./voice-say-port.js');
+      return await sayNowViaPort(STT_FAILURE_REPLY, { phoneDelivery: 'never' });
     } catch (error) {
       logger.warn(
         `[speech] local STT failure recovery failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1783,6 +1891,7 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
         aecActive: (job.p.payload as Record<string, unknown> | undefined)?.aecActive === true,
       });
     }
+    traceVoiceLatency('turn_released', { turnId });
     turnCoordinator.transition(turnId, 'transcribing');
     activeTurnId = turnId;
 
@@ -1814,8 +1923,10 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
           if (job.presetText !== undefined) {
             rawText = job.presetText;
           } else if (customTranscribe) {
+            traceVoiceLatency('stt_start', { turnId }, env);
             rawText = await customTranscribe(job.wav);
           } else {
+            traceVoiceLatency('stt_start', { turnId }, env);
             const outcome = await transcribeWavWithMetadata(job.wav);
             rawText = outcome.text;
             actualSttEngine = outcome.engine;
@@ -1823,10 +1934,14 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
         } catch (error) {
           sttFailure = error instanceof Error ? error : new Error(String(error));
         }
+        if (job.presetText === undefined && !sttFailure) traceVoiceLatency('stt_final', { turnId });
         const normalizedText: NormalizedSpeechTranscript = sttFailure
           ? { text: '' }
           : normalizeSpeechTranscript(rawText);
+        traceVoiceLatency('text_ready', { turnId, isContent: Boolean(normalizedText.text), ok: !sttFailure }, env);
         const text = normalizedText.text;
+        traceVoiceLatency('stt_disposition', { turnId, isContent: Boolean(text),
+          reason: text ? 'accepted' : normalizedText.filteredReason ?? 'empty' });
         const ingestMs = elapsedSince(transcribeStartMs, now);
         // On live `transcript_final`, the real decode happened upstream in
         // buddy-sense. Report its payload timing instead of the near-zero cost of
@@ -2090,7 +2205,7 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
             ? 'applied'
             : 'none';
         logger.info(
-          `[speech] heard (${sttMs}ms STT, engine=${sttEngine}, model=${sttModel}, language=${sttLanguage}, hotwords=${hotwordsState}) → ${text}`
+          `[speech] heard (${sttMs}ms STT, engine=${sttEngine}, model=${sttModel}, language=${sttLanguage}, hotwords=${hotwordsState}) → ${describeHeardForLog(text)}`
         );
 
         let backchannel: ConversationCueHandle | null = null;
@@ -2379,7 +2494,17 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
     })();
   };
 
-  const id = bus.on('sensory:perception', (evt: BaseEvent) => {
+  // Keep the original fragment while the next segment is being decoded. A
+  // bounded fallback avoids keeping a turn forever after a false VAD start or
+  // a lost final; duplicate start/partial events must not extend the deadline.
+  const protectHeldContinuation = (): void => {
+    if ((!singleEndpoint && env.CODEBUDDY_SENSORY_HOLD_CONTINUATION !== 'true') || !heldLiveTurn || heldLiveTurn.continuationPending) return;
+    clearTimeout(heldLiveTurn.timer);
+    heldLiveTurn.continuationPending = true;
+    heldLiveTurn.timer = setTimeout(heldLiveTurn.release, 20_000);
+  };
+
+  const onPerception = (evt: BaseEvent): void => {
     const p = perceptionOf(evt);
     if (p.modality !== 'audio') return;
 
@@ -2387,11 +2512,25 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
     // human's speaking time for preparation, but keep the response decision on
     // `transcript_final`: television/noise can warm a standby, never make it talk.
     if (p.kind === 'speech_start') {
+      traceVoiceLatency('human_start');
+      protectHeldContinuation();
       const payload = (p.payload as Record<string, unknown> | undefined) ?? {};
       pendingSpeechStartedAtMs = finiteTimestamp(payload.startedAtMs)
         ?? finiteTimestamp(p.receivedAt)
         ?? now();
       pendingSpeechTurnId = `voice_${pendingSpeechStartedAtMs}_${++turnSeq}`;
+      if (singleEndpoint) {
+        // VAD starts need not have finals (noise, empty STT, Smart Turn merges).
+        // Compare local receipt times, never capture timestamps from another clock.
+        while (pendingStarts.length && now() - pendingStarts[0]!.at >= 20_000) pendingStarts.shift();
+        pendingStarts.push({ at: pendingSpeechStartedAtMs, receivedAt: now(), id: pendingSpeechTurnId });
+      }
+      if (env.CODEBUDDY_VOICE_LOCAL_PRESENCE === 'true') {
+        getAvatarEventBus().publish({ type: 'avatar.listening', turnId: pendingSpeechTurnId,
+          cue: { affect: 'attentive', intensity: .35, gesture: 'head_tilt', gaze: 'user',
+            speakingStyle: 'brief', backchannel: 'attentive_nod' } });
+        traceVoiceLatency('listening_cue');
+      }
       pendingSpeechPartialText = undefined;
       bargedSpeechTurnId = undefined;
       turnCoordinator.transition(pendingSpeechTurnId, 'listening', {
@@ -2399,6 +2538,14 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
       });
       const speechStartedAtMs = pendingSpeechStartedAtMs ?? now();
       const playbackActive = measureVoiceResumeTiming(speechStartedAtMs)?.kind === 'during_playback';
+      if (playbackActive) traceVoiceLatency('human_during_playback', { turnId: activeTurnId });
+      if (env.CODEBUDDY_VOICE_BARGE_STAGED === 'true' && inFlight && playbackActive
+        && voiceBargeInEnabled(env) && isSensoryAecTrusted(payload.aecActive === true, env)
+        && !candidateTimer) {
+        traceVoiceLatency('barge_candidate');
+        options.onBargeInCandidate?.(activeTurnId);
+        candidateTimer = setTimeout(() => finishCandidate(false), 400);
+      }
       const suspectedOwnPlayback = playbackActive
         && payload.aecActive !== true
         && (env.CODEBUDDY_SENSORY_REPAIR === 'true' || sensoryBackchannelEnabled)
@@ -2416,6 +2563,7 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
         && (pendingSpeechTurnId === undefined || bargedSpeechTurnId !== pendingSpeechTurnId)
       ) {
         bargedSpeechTurnId = pendingSpeechTurnId;
+        finishCandidate(true);
         try {
           if (options.onBargeInStart) {
             options.onBargeInStart(payload, activeTurnId);
@@ -2440,6 +2588,7 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
       const payload = (p.payload as Record<string, unknown> | undefined) ?? {};
       const text = typeof payload.text === 'string' ? payload.text.trim() : '';
       if (!text) return;
+      protectHeldContinuation();
       pendingSpeechPartialText = text;
       const acousticBargeIn = shouldTriggerAcousticBargeIn(payload, pendingSpeechStartedAtMs);
       if (
@@ -2449,6 +2598,7 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
         (pendingSpeechTurnId === undefined || bargedSpeechTurnId !== pendingSpeechTurnId)
       ) {
         if (pendingSpeechTurnId !== undefined) bargedSpeechTurnId = pendingSpeechTurnId;
+        finishCandidate(true);
         try {
           if (acousticBargeIn && options.onBargeInStart) {
             options.onBargeInStart(payload, activeTurnId);
@@ -2480,6 +2630,7 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
     // and carried in the payload — drive the same cognition with the text directly,
     // no WAV / no STT. Keyed on a synthetic id since there's no file to dedup on.
     if (p.kind === 'transcript_final') {
+      traceVoiceLatency('stt_final');
       const livePayload = p.payload as {
         text?: string;
         turnDetector?: string;
@@ -2488,7 +2639,21 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
       let speechStartedAtMs = finiteTimestamp(
         (p.payload as Record<string, unknown> | undefined)?.startedAtMs,
       ) ?? pendingSpeechStartedAtMs;
-      let turnId = pendingSpeechTurnId;
+      // Only starts after the current endpoint can be a concurrent continuation.
+      // Consume ALL preceding starts, including orphan edges and merged segments.
+      let decodedStart: (typeof pendingStarts)[number] | undefined;
+      if (singleEndpoint) {
+        const decodedBefore = now() - (finiteTimestamp(
+          (p.payload as Record<string, unknown> | undefined)?.decodeMs,
+        ) ?? 0);
+        while (pendingStarts.length && pendingStarts[0]!.receivedAt <= decodedBefore) {
+          decodedStart = pendingStarts.shift();
+        }
+      }
+      if (decodedStart) speechStartedAtMs = decodedStart.at;
+      let turnId = decodedStart?.id ?? pendingSpeechTurnId;
+      traceVoiceCaptureFinal(turnId, (p.payload as Record<string, unknown> | undefined) ?? {}, env);
+      const continuationAlreadyStarted = singleEndpoint && pendingStarts.length > 0;
       const suspectedOwnPlayback = turnId !== undefined
         && suspectedOwnPlaybackTurnId === turnId;
       const repairAddressHint = pendingSpeechPartialText;
@@ -2505,10 +2670,14 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
             sceneConfidence: 0.98,
           });
         }
+        traceVoiceLatency('stt_disposition', { reason: 'own_playback_fragment' });
         logger.info('[speech] dropped own playback fragment');
         return;
       }
-      if (!text && env.CODEBUDDY_SENSORY_REPAIR !== 'true') return;
+      if (!text && env.CODEBUDDY_SENSORY_REPAIR !== 'true' && !(singleEndpoint && heldLiveTurn)) {
+        traceVoiceLatency('stt_disposition', { reason: 'empty', isContent: false });
+        return;
+      }
       const key = `live:${liveSeq++}`;
       if (heldLiveTurn) {
         clearTimeout(heldLiveTurn.timer);
@@ -2530,19 +2699,25 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
       }
       // Smart Turn has already considered prosody and the complete audio. The
       // text heuristic is only a fail-open fallback for VAD-only sources.
-      const conversationalEndSilenceMs = resolveConversationalTurnEndSilenceMs(text, env);
+      const suspended = singleEndpoint
+        ? isLikelyIncompleteVoiceTurn(text.replace(/[.!?]+$/, '')) || /(?:^|\s)(?:euh|heu|hum)[.!?]*$/i.test(text)
+        : isLikelyIncompleteVoiceTurn(text);
+      const conversationalEndSilenceMs = singleEndpoint
+        ? (suspended ? 900 : 350)
+        : resolveConversationalTurnEndSilenceMs(text, env);
       const endpointWaitMs = finiteTimestamp(livePayload?.endpointWaitMs) ?? 0;
       const remainingIncompleteHoldMs = conversationalEndSilenceMs === null
         ? incompleteTurnHoldMs
-        : Math.max(0, conversationalEndSilenceMs - endpointWaitMs);
+        : Math.max(0, conversationalEndSilenceMs - endpointWaitMs
+          - (singleEndpoint ? finiteTimestamp((p.payload as Record<string, unknown>)?.decodeMs) ?? 0 : 0));
       if (
         // CONV1 shortens the hold by the endpoint silence already waited. A
         // probabilistic detector may confirm a complete turn, but may not
         // override an explicit syntactic suspension in the transcript.
-        remainingIncompleteHoldMs > 0 &&
-        (turnDecision?.endOfTurn === false || isLikelyIncompleteVoiceTurn(text))
+        continuationAlreadyStarted || (remainingIncompleteHoldMs > 0 &&
+        (turnDecision?.endOfTurn === false || suspended))
       ) {
-        const timer = setTimeout(() => {
+        const release = (): void => {
           const held = heldLiveTurn;
           if (!held || held.key !== key || disposed) return;
           heldLiveTurn = null;
@@ -2558,12 +2733,16 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
           };
           if (inFlight) queuePendingSpeech(job);
           else startSpeechJob(job);
-        }, remainingIncompleteHoldMs);
+        };
+        traceVoiceLatency('stt_disposition', { reason: 'held' });
+        const timer = setTimeout(release, continuationAlreadyStarted ? 20_000 : remainingIncompleteHoldMs);
         heldLiveTurn = {
           p,
           text,
           key,
           timer,
+          release,
+          continuationPending: continuationAlreadyStarted,
           ...(speechStartedAtMs !== undefined ? { speechStartedAtMs } : {}),
           ...(turnId ? { turnId } : {}),
         };
@@ -2581,7 +2760,8 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
           (turnId === undefined || bargedSpeechTurnId !== turnId)
         ) {
           if (turnId !== undefined) bargedSpeechTurnId = turnId;
-          logger.info(`[speech] barge-in → ${text}`);
+          finishCandidate(true);
+          logger.info(`[speech] barge-in → ${describeHeardForLog(text)}`);
           try {
             if (acousticBargeIn && options.onBargeInStart) {
               options.onBargeInStart(payload, activeTurnId);
@@ -2616,6 +2796,30 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
     }
 
     if (p.kind !== 'speech_end') return;
+    if (singleEndpoint) {
+      const payload = (p.payload as Record<string, unknown> | undefined) ?? {};
+      const wav = typeof payload.wav === 'string' ? payload.wav : undefined;
+      if (!wav) return;
+      // Decode independently of the answer queue, preserving capture order.
+      // Both STT transports then use the very same endpoint decision above.
+      const began = now(); // Includes queue wait: this is the endpoint, not decoder dispatch.
+      decodeQueue = decodeQueue.then(async () => {
+        if (disposed) return;
+        try {
+          const outcome = customTranscribe ? { text: await customTranscribe(wav) }
+            : await transcribeWavWithMetadata(wav);
+          if (!disposed) onPerception({ ...evt, metadata: { ...evt.metadata,
+            modality: 'audio', kind: 'transcript_final', payload: {
+              ...payload, text: outcome.text, decodeMs: now() - began,
+            },
+          } });
+        } catch {
+          pendingStarts.shift();
+          if (!disposed) await speakSttFailure({ wav, cause: 'decode_failed', count: ++sttFailureCount });
+        } finally { await cleanupSpeechJob({ p, wav }); }
+      });
+      return;
+    }
     const wav = (p.payload as { wav?: string } | undefined)?.wav;
     const speechStartedAtMs = finiteTimestamp(
       (p.payload as Record<string, unknown> | undefined)?.startedAtMs,
@@ -2647,10 +2851,12 @@ export function wireSpeechReaction(options: SpeechReactionOptions = {}): () => v
       ...(speechStartedAtMs !== undefined ? { speechStartedAtMs } : {}),
       ...(turnId ? { turnId } : {}),
     });
-  });
+  };
+  const id = bus.on('sensory:perception', onPerception);
 
   return () => {
     disposed = true;
+    finishCandidate(false);
     conversationCues.dispose();
     if (heldLiveTurn) clearTimeout(heldLiveTurn.timer);
     heldLiveTurn = null;

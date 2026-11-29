@@ -20,6 +20,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import { instructionFileRefusal, instructionsMayLeaveProject } from './instruction-file-guard.js';
 
 // ============================================================================
 // Constants
@@ -53,6 +54,12 @@ export interface ImportResolveOptions {
   maxDepth?: number;
   /** Max total content size after imports, in chars (default 50000) */
   maxBytes?: number;
+  /**
+   * May an import leave the project root? Default: only when the project
+   * folder is trusted, or when the importing file is the operator's own
+   * (`~/.codebuddy`, `~/.claude`). Passed down to nested imports.
+   */
+  allowOutsideProject?: boolean;
 }
 
 // ============================================================================
@@ -83,6 +90,8 @@ export function resolveImportDirectives(
     maxDepth = MAX_IMPORT_DEPTH,
     maxBytes = MAX_IMPORT_CONTENT,
   } = options;
+  const allowOutsideProject = options.allowOutsideProject
+    ?? instructionsMayLeaveProject(projectRoot, baseDir, homeDir);
 
   if (depth >= maxDepth) {
     logger.debug(`Import directive: max depth ${maxDepth} reached, skipping further imports`);
@@ -124,6 +133,12 @@ export function resolveImportDirectives(
       return `<!-- import not found: ${importPath} -->`;
     }
 
+    const refusal = instructionFileRefusal(absolutePath, projectRoot, allowOutsideProject);
+    if (refusal) {
+      logger.warn(`Import directive refused (${refusal}): ${importPath}`);
+      return `<!-- import refused (${refusal}): ${importPath} -->`;
+    }
+
     try {
       let importedContent = fs.readFileSync(absolutePath, 'utf-8');
 
@@ -149,6 +164,7 @@ export function resolveImportDirectives(
         visited: newVisited,
         maxDepth,
         maxBytes,
+        allowOutsideProject,
       });
 
       totalSize += resolved.length;

@@ -1,5 +1,5 @@
 /**
- * GK21 — real mini-app loop: app_server starts `_qa/gk21-app`, web_test
+ * GK21 — real mini-app loop: app_server starts the tracked fixture, web_test
  * reports console errors + screenshot + assertions, occupied port is
  * refused, never DISPLAY=:10 / never a pre-existing browser.
  */
@@ -20,10 +20,10 @@ import { getAppServerTool, resetAppServerTool } from '../../src/tools/app-server
 import { resetDevOrigins } from '../../src/security/dev-origins.js';
 import { resetProcessTool } from '../../src/tools/process-tool.js';
 import { chromiumExecutableExists } from '../helpers/cifix2-dependencies.js';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const appCwd = path.join(repoRoot, '_qa/gk21-app');
-const gk21Home = path.join(repoRoot, '_qa/gk21/home');
+const appCwd = path.join(repoRoot, 'tests/fixtures/gk21-app');
 
 async function freePort(): Promise<number> {
   return await new Promise<number>((resolve) => {
@@ -38,20 +38,24 @@ async function freePort(): Promise<number> {
 describe.skipIf(!chromiumExecutableExists())('GK21 real mini-app (app_server + web_test)', () => {
   const webTest = new WebTestTool();
   const browser = new BrowserExecuteTool();
+  let gk21Home: string | undefined;
   let savedDisplay: string | undefined;
   let savedWayland: string | undefined;
   let savedHome: string | undefined;
+  let savedUserProfile: string | undefined;
   let savedPlaywrightBrowsers: string | undefined;
 
   beforeAll(() => {
     savedDisplay = process.env.DISPLAY;
     savedWayland = process.env.WAYLAND_DISPLAY;
     savedHome = process.env.HOME;
+    savedUserProfile = process.env.USERPROFILE;
     savedPlaywrightBrowsers = process.env.PLAYWRIGHT_BROWSERS_PATH;
     delete process.env.DISPLAY;
     delete process.env.WAYLAND_DISPLAY;
-    fs.mkdirSync(gk21Home, { recursive: true });
+    gk21Home = makeTmpDir('gk21-');
     process.env.HOME = gk21Home;
+    process.env.USERPROFILE = gk21Home;
     // Reuse the already-installed Playwright cache; do not download, never Brave.
     if (!savedPlaywrightBrowsers) {
       process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(savedHome || os.homedir(), '.cache/ms-playwright');
@@ -65,8 +69,11 @@ describe.skipIf(!chromiumExecutableExists())('GK21 real mini-app (app_server + w
     else process.env.WAYLAND_DISPLAY = savedWayland;
     if (savedHome === undefined) delete process.env.HOME;
     else process.env.HOME = savedHome;
+    if (savedUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = savedUserProfile;
     if (savedPlaywrightBrowsers === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH;
     else process.env.PLAYWRIGHT_BROWSERS_PATH = savedPlaywrightBrowsers;
+    removeTestDir(gk21Home);
   });
 
   afterEach(async () => {
@@ -131,8 +138,7 @@ describe.skipIf(!chromiumExecutableExists())('GK21 real mini-app (app_server + w
     expect(home.output).toContain('Server logs (app_server)');
     expect(home.output).toContain('GK21 hit');
     expect(homeData.screenshotPath).toBeTruthy();
-    expect(homeData.screenshotPath, 'evidence must not land in shared /tmp').not.toMatch(/^\/tmp(?:\/|$)/);
-    expect(homeData.screenshotPath).toContain(gk21Home);
+    expect(path.dirname(homeData.screenshotPath!)).toBe(path.join(gk21Home!, '.codebuddy', 'browser-screenshots'));
     expect(fs.existsSync(homeData.screenshotPath as string), `missing screenshot ${homeData.screenshotPath}`).toBe(
       true,
     );
@@ -153,8 +159,7 @@ describe.skipIf(!chromiumExecutableExists())('GK21 real mini-app (app_server + w
     expect(about.output).toContain('✓ step 1 click "#nav-about"');
     const aboutShot = (about.data as { screenshotPath?: string }).screenshotPath;
     expect(aboutShot).toBeTruthy();
-    expect(aboutShot, 'evidence must not land in shared /tmp').not.toMatch(/^\/tmp(?:\/|$)/);
-    expect(aboutShot).toContain(gk21Home);
+    expect(path.dirname(aboutShot!)).toBe(path.join(gk21Home!, '.codebuddy', 'browser-screenshots'));
     expect(fs.existsSync(aboutShot as string)).toBe(true);
   });
 });

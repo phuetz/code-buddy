@@ -12,8 +12,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { makeTmpDir, removeTmpDir } from './helpers/tmp.js';
 
-const qaRoot = path.join(process.cwd(), '_qa', 'persona1');
-
 async function flushAsyncInitialization(): Promise<void> {
   for (let i = 0; i < 5; i++) {
     await Promise.resolve();
@@ -41,7 +39,7 @@ describe('EnhancedMemory', () => {
 
   beforeEach(() => {
     resetEnhancedMemory();
-    dataDir = makeTmpDir('memory-', qaRoot);
+    dataDir = makeTmpDir('memory-');
     memory = new EnhancedMemory({
       enabled: true,
       maxMemories: 100,
@@ -59,7 +57,8 @@ describe('EnhancedMemory', () => {
 
   describe('Constructor', () => {
     it('should keep the production default data directory', () => {
-      expect(getDefaultMemoryDataDir()).toBe(path.join(os.homedir(), '.codebuddy', 'memory'));
+      const profileRoot = process.env.CODEBUDDY_HOME || path.join(os.homedir(), '.codebuddy');
+      expect(getDefaultMemoryDataDir()).toBe(path.join(profileRoot, 'memory'));
     });
 
     it('should accept custom config', async () => {

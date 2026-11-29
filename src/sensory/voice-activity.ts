@@ -129,8 +129,18 @@ export function isSpeaking(now: number = Date.now()): boolean {
   return activePlays > 0 || now < speakingUntilMs;
 }
 
+let conversationMouthOwner: symbol | undefined;
+/** Exclusive resident profile: other spoken paths stay silent until released. */
+export function reserveConversationMouth(): { owner: symbol; release: () => void } {
+  if (conversationMouthOwner) throw new Error('Conversation mouth already reserved');
+  const owner = Symbol('conversation');
+  conversationMouthOwner = owner;
+  return { owner, release: () => { if (conversationMouthOwner === owner) conversationMouthOwner = undefined; } };
+}
+
 /** Serializes the mouth: the tail of the last queued spoken output. */
 let mouthChain: Promise<void> = Promise.resolve();
+let mouthGeneration = 0;
 
 /**
  * Run a blocking play under the speaking guard, SERIALIZED against every other spoken output — so
@@ -139,13 +149,19 @@ let mouthChain: Promise<void> = Promise.resolve();
  * half-duplex guard for exactly its own playback. The guard's echo tail bridges the gap between
  * queued plays, so the ear stays muted across the whole spoken sequence.
  */
-export async function withSpeakingGuard(play: () => Promise<void>): Promise<void> {
+export async function withSpeakingGuard(play: () => Promise<unknown>, owner?: symbol, before?: () => Promise<void>): Promise<void> {
+  const generation = mouthGeneration;
   const run = mouthChain.then(async () => {
+    if (generation !== mouthGeneration) return;
+    if (conversationMouthOwner && owner !== conversationMouthOwner) return;
+    if (before) await before();
+    if (generation !== mouthGeneration) return;
+    if (conversationMouthOwner && owner !== conversationMouthOwner) return;
     beginSpeaking();
     try {
       await play();
     } finally {
-      endSpeaking();
+      if (generation === mouthGeneration) endSpeaking();
     }
   });
   // Keep the chain alive even if this play throws, so one failure doesn't wedge the mouth; the
@@ -301,21 +317,24 @@ export function measureVoiceResumeTiming(humanStartedAtMs: number): VoiceResumeT
  * which arms the tail for a normal end-of-utterance. Idempotent, never-throws.
  */
 export function interruptSpeaking(now: number = Date.now()): void {
+  const staged = process.env.CODEBUDDY_VOICE_BARGE_STAGED === 'true';
+  if (staged) mouthGeneration++;
+  const earReady = staged ? now + TAIL_MS : now;
   if (currentPlayback && finiteClock(now)) {
     currentPlayback.endedAtMs = now;
-    currentPlayback.earReadyAtMs = now;
+    currentPlayback.earReadyAtMs = earReady;
     currentPlayback.interrupted = true;
-    currentPlayback.tailBypassed = true;
+    currentPlayback.tailBypassed = !staged;
     currentPlayback = undefined;
   } else {
     const latest = playbackIntervals.at(-1);
     if (latest?.earReadyAtMs !== undefined && now < latest.earReadyAtMs) {
-      latest.earReadyAtMs = now;
-      latest.tailBypassed = true;
+      latest.earReadyAtMs = earReady;
+      latest.tailBypassed = !staged;
     }
   }
   activePlays = 0;
-  speakingUntilMs = 0;
+  speakingUntilMs = staged ? earReady : 0;
   mouthChain = Promise.resolve();
 }
 

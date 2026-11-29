@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Extra Slash Command Handlers
  *
@@ -15,9 +16,12 @@ import { ChatEntry } from '../../agent/codebuddy-agent.js';
 import fs from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import path from 'path';
+import { failureFlag } from '../slash-failure.js';
+import { resolveNpmLaunch } from '../../tools/local-binary-launch.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
+  failed?: boolean;
   entry?: ChatEntry;
   passToAI?: boolean;
   prompt?: string;
@@ -29,6 +33,31 @@ export interface CommandHandlerResult {
 
 export async function handleUndo(_args: string[]): Promise<CommandHandlerResult> {
   try {
+    // File-editing tools checkpoint into the in-process manager
+    // (tool-handler -> service container -> getCheckpointManager()); the
+    // persistent manager below is only a fallback for older checkpoints.
+    const { getCheckpointManager } = await import('../../checkpoints/checkpoint-manager.js');
+    const toolCheckpoints = getCheckpointManager();
+    const lastToolCheckpoint = toolCheckpoints.getCheckpoints().at(-1);
+    if (lastToolCheckpoint) {
+      const result = toolCheckpoints.undoLast();
+      const files = (list: string[]) => list.map((f) => `  - ${path.relative(process.cwd(), f)}`).join('\n');
+      const header = [
+        'Reverting to checkpoint:',
+        `  ID: ${lastToolCheckpoint.id}`,
+        `  Description: ${lastToolCheckpoint.description}`,
+        `  Time: ${new Date(lastToolCheckpoint.timestamp).toLocaleString()}`,
+        '',
+      ].join('\n');
+      if (result.success) {
+        // undoLast consumes this checkpoint and preserves its redo snapshot.
+        const content = `${header}\nUndo successful. Files restored:\n${files(result.restored)}`;
+        return { handled: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+      }
+      const content = `${header}\nUndo failed: ${result.errors.join(', ')}`;
+      return { handled: true, failed: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+    }
+
     const { getPersistentCheckpointManager } = await import('../../checkpoints/persistent-checkpoint-manager.js');
     const checkpointManager = getPersistentCheckpointManager();
     const checkpoints = checkpointManager.getCheckpoints();
@@ -36,6 +65,7 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
     if (checkpoints.length === 0) {
       return {
         handled: true,
+...failureFlag('No checkpoints available to undo. File changes create automatic checkpoints that can be reverted.'),
         entry: {
           type: 'assistant',
           content: 'No checkpoints available to undo. File changes create automatic checkpoints that can be reverted.',
@@ -49,6 +79,7 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
     if (!lastCheckpoint) {
       return {
         handled: true,
+...failureFlag('No checkpoints available to undo. File changes create automatic checkpoints that can be reverted.'),
         entry: {
           type: 'assistant',
           content: 'No checkpoints available to undo. File changes create automatic checkpoints that can be reverted.',
@@ -81,6 +112,8 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
 
       return {
         handled: true,
+...failureFlag(previewLines.join('\n') +
+            `Undo successful. Files restored:\n${restoredList}`),
         entry: {
           type: 'assistant',
           content: previewLines.join('\n') +
@@ -91,6 +124,7 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
     } else {
       return {
         handled: true,
+        failed: true,
         entry: {
           type: 'assistant',
           content: previewLines.join('\n') +
@@ -102,6 +136,7 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error during undo: ${error instanceof Error ? error.message : String(error)}`),
       entry: {
         type: 'assistant',
         content: `Error during undo: ${error instanceof Error ? error.message : String(error)}`,
@@ -121,10 +156,11 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
 
     // Check if we're in a git repository
     try {
-      execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, stdio: 'pipe' });
+      execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree'], cwd), { cwd, stdio: 'pipe' });
     } catch {
       return {
         handled: true,
+...failureFlag('Not inside a git repository.'),
         entry: {
           type: 'assistant',
           content: 'Not inside a git repository.',
@@ -136,7 +172,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get unstaged changes
     let unstagedDiff = '';
     try {
-      unstagedDiff = execFileSync('git', ['diff'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      unstagedDiff = execFileSync('git', withGitSafety(['diff'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
     } catch {
       // Ignore errors
     }
@@ -144,7 +180,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get staged changes
     let stagedDiff = '';
     try {
-      stagedDiff = execFileSync('git', ['diff', '--cached'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      stagedDiff = execFileSync('git', withGitSafety(['diff', '--cached'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
     } catch {
       // Ignore errors
     }
@@ -152,6 +188,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     if (!unstagedDiff && !stagedDiff) {
       return {
         handled: true,
+...failureFlag('No uncommitted changes.'),
         entry: {
           type: 'assistant',
           content: 'No uncommitted changes.',
@@ -173,8 +210,8 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get summary stats
     let statsSummary = '';
     try {
-      const shortStat = execFileSync('git', ['diff', '--stat'], { cwd, encoding: 'utf-8' });
-      const cachedStat = execFileSync('git', ['diff', '--cached', '--stat'], { cwd, encoding: 'utf-8' });
+      const shortStat = execFileSync('git', withGitSafety(['diff', '--stat'], cwd), { cwd, encoding: 'utf-8' });
+      const cachedStat = execFileSync('git', withGitSafety(['diff', '--cached', '--stat'], cwd), { cwd, encoding: 'utf-8' });
       if (shortStat.trim() || cachedStat.trim()) {
         const statsLines: string[] = [];
         if (cachedStat.trim()) statsLines.push('Staged:\n' + cachedStat.trim());
@@ -187,6 +224,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
 
     return {
       handled: true,
+...failureFlag(sections.join('\n\n') + (statsSummary ? '\n' + statsSummary : '')),
       entry: {
         type: 'assistant',
         content: sections.join('\n\n') + (statsSummary ? '\n' + statsSummary : ''),
@@ -196,6 +234,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error getting diff: ${error instanceof Error ? error.message : String(error)}`),
       entry: {
         type: 'assistant',
         content: `Error getting diff: ${error instanceof Error ? error.message : String(error)}`,
@@ -238,6 +277,7 @@ export async function handleContextStats(
   if (!agent) {
     return {
       handled: true,
+...failureFlag('Context stats are only available when an agent is active.'),
       entry: {
         type: 'assistant',
         content: 'Context stats are only available when an agent is active.',
@@ -354,6 +394,7 @@ export async function handleContextStats(
 
     return {
       handled: true,
+...failureFlag(lines.join('\n')),
       entry: {
         type: 'assistant',
         content: lines.join('\n'),
@@ -366,6 +407,7 @@ export async function handleContextStats(
       const formatted = agent.formatContextStats();
       return {
         handled: true,
+...failureFlag(formatted),
         entry: {
           type: 'assistant',
           content: formatted,
@@ -375,6 +417,7 @@ export async function handleContextStats(
     } catch {
       return {
         handled: true,
+...failureFlag(`Error getting context stats: ${error instanceof Error ? error.message : String(error)}`),
         entry: {
           type: 'assistant',
           content: `Error getting context stats: ${error instanceof Error ? error.message : String(error)}`,
@@ -395,6 +438,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
   if (!query) {
     return {
       handled: true,
+...failureFlag('Usage: /search <query>\n\nSearch the codebase for a text pattern.\n\nExamples:\n  /search TODO\n  /search function handleSubmit\n  /search import.*express'),
       entry: {
         type: 'assistant',
         content: 'Usage: /search <query>\n\nSearch the codebase for a text pattern.\n\nExamples:\n  /search TODO\n  /search function handleSubmit\n  /search import.*express',
@@ -407,9 +451,12 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
     const cwd = process.cwd();
     let output = '';
 
+    // Explicit `.` path: without one, ripgrep searches stdin whenever stdin is
+    // not a TTY (every non-interactive spawn), so real matches were reported as
+    // "No matches" (status 1).
     const rgResult = runCommand(
       'rg',
-      ['--line-number', '--no-heading', '--color=never', '--max-count=20', '--', query],
+      ['--line-number', '--no-heading', '--color=never', '--max-count=20', '--', query, '.'],
       { cwd, timeoutMs: 10000 }
     );
 
@@ -418,6 +465,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
     } else if (rgResult.status === 1) {
       return {
         handled: true,
+...failureFlag(`No matches found for: ${query}`),
         entry: {
           type: 'assistant',
           content: `No matches found for: ${query}`,
@@ -427,7 +475,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
     } else {
       const gitGrepResult = runCommand(
         'git',
-        ['grep', '-n', '-I', '-m', '20', '-e', query, '--', '.'],
+        withGitSafety(['grep', '-n', '-I', '-m', '20', '-e', query, '--', '.'], cwd),
         { cwd, timeoutMs: 10000 }
       );
 
@@ -436,6 +484,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
       } else if (gitGrepResult.status === 1) {
         return {
           handled: true,
+...failureFlag(`No matches found for: ${query}`),
           entry: {
             type: 'assistant',
             content: `No matches found for: ${query}`,
@@ -450,6 +499,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
     if (!output.trim()) {
       return {
         handled: true,
+...failureFlag(`No matches found for: ${query}`),
         entry: {
           type: 'assistant',
           content: `No matches found for: ${query}`,
@@ -471,6 +521,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
 
     return {
       handled: true,
+...failureFlag(`Search results for "${query}"${totalLabel}:\n\n\`\`\`\n${formattedLines.join('\n')}\n\`\`\``),
       entry: {
         type: 'assistant',
         content: `Search results for "${query}"${totalLabel}:\n\n\`\`\`\n${formattedLines.join('\n')}\n\`\`\``,
@@ -480,6 +531,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Search error: ${error instanceof Error ? error.message : String(error)}`),
       entry: {
         type: 'assistant',
         content: `Search error: ${error instanceof Error ? error.message : String(error)}`,
@@ -501,8 +553,14 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
 
     // Detect test framework
     let output = '';
-    const testArgs = file ? ['test', '--', file] : ['test'];
-    const result = spawnSync('npm', testArgs, {
+    const launch = resolveNpmLaunch(['test']);
+    // A filename must remain a single argv element, including on Windows.
+    if (file && launch.windowsVerbatimArguments) {
+      throw new Error('Cannot find npm-cli.js to pass the test filename without a shell.');
+    }
+    const testArgs = file ? [...launch.args, '--', file] : launch.args;
+    const result = spawnSync(launch.file, testArgs, {
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
       cwd,
       encoding: 'utf-8',
       maxBuffer: 5 * 1024 * 1024,
@@ -517,13 +575,14 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
       output += `${output ? '\n' : ''}${result.stderr}`;
     }
     if (!output && result.error) {
-      output = result.error.message;
+      throw result.error;
     }
 
     const truncated = truncateOutput(output.trim(), 5000);
 
     return {
       handled: true,
+...failureFlag(`Test results${file ? ` for ${file}` : ''}:\n\n\`\`\`\n${truncated}\n\`\`\``),
       entry: {
         type: 'assistant',
         content: `Test results${file ? ` for ${file}` : ''}:\n\n\`\`\`\n${truncated}\n\`\`\``,
@@ -533,6 +592,7 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error running tests: ${error instanceof Error ? error.message : String(error)}`),
       entry: {
         type: 'assistant',
         content: `Error running tests: ${error instanceof Error ? error.message : String(error)}`,
@@ -600,6 +660,7 @@ export async function handleFix(_args: string[]): Promise<CommandHandlerResult> 
 
     return {
       handled: true,
+...failureFlag(results.join('\n\n')),
       entry: {
         type: 'assistant',
         content: results.join('\n\n'),
@@ -609,6 +670,7 @@ export async function handleFix(_args: string[]): Promise<CommandHandlerResult> 
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error running fix: ${error instanceof Error ? error.message : String(error)}`),
       entry: {
         type: 'assistant',
         content: `Error running fix: ${error instanceof Error ? error.message : String(error)}`,
@@ -631,7 +693,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
     let diffSource = '';
 
     try {
-      diff = execFileSync('git', ['diff', '--cached'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      diff = execFileSync('git', withGitSafety(['diff', '--cached'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
       if (diff.trim()) {
         diffSource = 'staged changes';
       }
@@ -641,7 +703,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
 
     if (!diff.trim()) {
       try {
-        diff = execFileSync('git', ['diff'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+        diff = execFileSync('git', withGitSafety(['diff'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
         if (diff.trim()) {
           diffSource = 'unstaged changes';
         }
@@ -653,6 +715,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
     if (!diff.trim()) {
       return {
         handled: true,
+...failureFlag('No changes to review. Stage changes with `git add` or make modifications first.'),
         entry: {
           type: 'assistant',
           content: 'No changes to review. Stage changes with `git add` or make modifications first.',
@@ -682,6 +745,7 @@ Provide a structured code review covering:
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error getting changes for review: ${error instanceof Error ? error.message : String(error)}`),
       entry: {
         type: 'assistant',
         content: `Error getting changes for review: ${error instanceof Error ? error.message : String(error)}`,
@@ -729,6 +793,7 @@ function runCommand(
 ): RunCommandResult {
   const result = spawnSync(command, args, {
     cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
     maxBuffer: 5 * 1024 * 1024,
     timeout: timeoutMs,

@@ -11,6 +11,7 @@ import {
   registerAutonomousCodeCommand,
 } from '../../src/commands/cli/autonomous-code-command.js';
 import { saveCheckpoint } from '../../src/agent/autonomous/checkpoint-manager.js';
+import { removeTestDirAsync } from '../helpers/tmp.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -117,7 +118,7 @@ describe('autonomous-code CLI command', () => {
     consoleLogSpy.mockRestore();
     consoleErrorSpy.mockRestore();
     // Retry: Windows may still hold a handle on just-closed files (AV/indexer).
-    await fs.rm(tempRoot, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+    await removeTestDirAsync(tempRoot);
   });
 
   it('prints JSON report for a valid task contract', async () => {
@@ -4096,7 +4097,7 @@ describe('autonomous-code CLI command', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Preview reviewed in Cowork.',
     }), 'utf8');
     registerAutonomousCodeCommand(program);
@@ -4128,7 +4129,7 @@ describe('autonomous-code CLI command', () => {
     expect(output.approvalDecision).toEqual(expect.objectContaining({
       decision: 'approved',
       file: approvalDecisionFile,
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
     }));
     expect(output.editPreviews).toEqual([
       expect.objectContaining({ path: 'docs/note.md', status: 'previewed' }),

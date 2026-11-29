@@ -6,6 +6,14 @@ import { DefaultContextEngine } from '../../src/context/default-context-engine.j
 import { getGlobalEventBus, resetEventBus } from '../../src/events/event-bus.js';
 import { logger } from '../../src/utils/logger.js';
 import type { CodeBuddyMessage } from '../../src/codebuddy/client.js';
+import { tmpdir as osTmpdirForTests } from 'node:os';
+import { realpathSync as fsRealpathForTmp } from 'node:fs';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
+
+import { getTrustFolderManager, resetTrustFolderManager } from '../../src/security/trust-folders.js';
 
 function makeMessages(): CodeBuddyMessage[] {
   const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'Base system prompt.' }];
@@ -34,8 +42,14 @@ function managerFor(workDir?: string): ContextManagerV2 {
 }
 
 describe('COMPACT1 — global compaction events and preservation hooks', () => {
-  beforeEach(() => resetEventBus());
-  afterEach(() => resetEventBus());
+  beforeEach(() => {
+    resetEventBus();
+    resetTrustFolderManager();
+  });
+  afterEach(() => {
+    resetEventBus();
+    resetTrustFolderManager();
+  });
 
   it('emits pre_compact and post_compact with the before/after counters', () => {
     const manager = managerFor();
@@ -89,7 +103,8 @@ describe('COMPACT1 — global compaction events and preservation hooks', () => {
   });
 
   it('injects a command hook preserve response into the compaction summary', () => {
-    const workDir = fs.mkdtempSync(path.join(process.cwd(), '.compact1-test-'));
+    const workDir = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'compact1-test-')));
+    getTrustFolderManager().trustFolder(workDir);
     try {
       const script = path.join(workDir, 'preserve-hook.cjs');
       fs.writeFileSync(script, [
@@ -119,7 +134,9 @@ describe('COMPACT1 — global compaction events and preservation hooks', () => {
   });
 
   it('ignores a failing or timed-out hook and still compacts', () => {
-    const workDir = fs.mkdtempSync(path.join(process.cwd(), '.compact1-test-'));
+    const workDir = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'compact1-test-')));
+    // Exercise hook failure/timeout, not the earlier untrusted-project refusal.
+    getTrustFolderManager().trustFolder(workDir);
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     try {
       const script = path.join(workDir, 'timeout-hook.cjs');

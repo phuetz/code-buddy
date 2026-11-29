@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { logger } from '../utils/logger.js';
-import { CodeBuddyClient } from '../codebuddy/client.js';
-import { detectProviderFromEnv } from '../utils/provider-detector.js';
+import type { CodeBuddyClient } from '../codebuddy/client.js';
+import { clientFromDecision, resolveAuxiliaryLlm } from '../providers/auxiliary-llm.js';
 
 export const FactCategorySchema = z.enum([
   'Profil',      // User profile / roles
@@ -41,13 +42,51 @@ export const ReconciliationActionSchema = z.object({
 
 export type ReconciliationAction = z.infer<typeof ReconciliationActionSchema>;
 
+/**
+ * Client of the live session (the provider and endpoint the user actually
+ * started with). Without it, reconciliation fell back to environment
+ * auto-detection and could send project memories to a different, cloud
+ * provider than the local session (e.g. xAI because GROK_API_KEY was set while
+ * the CLI ran on --base-url http://127.0.0.1:11434/v1).
+ */
+let sessionClient: CodeBuddyClient | null = null;
+const sessionScope = new AsyncLocalStorage<{ client: CodeBuddyClient | null }>();
+
+/** Keep concurrent command sessions on their own provider, including an explicit offline scope. */
+export function withFactsMemorySessionClient<T>(client: CodeBuddyClient | null, action: () => T): T {
+  return sessionScope.run({ client }, action);
+}
+
+/**
+ * Async generators execute on next/return/throw, not when they are created.
+ * Scope every resumption so model/tool/cleanup work belongs to this agent,
+ * while consumers outside a yielded event keep their own async context.
+ */
+export function bindFactsMemorySession<T>(
+  client: CodeBuddyClient,
+  iterator: AsyncGenerator<T, void, unknown>,
+): AsyncGenerator<T, void, unknown> {
+  return {
+    next(...args) { return withFactsMemorySessionClient(client, () => iterator.next(...args)); },
+    return(value) { return withFactsMemorySessionClient(client, () => iterator.return(value)); },
+    throw(error) { return withFactsMemorySessionClient(client, () => iterator.throw(error)); },
+    [Symbol.asyncIterator]() { return this; },
+    async [Symbol.asyncDispose]() {
+      await withFactsMemorySessionClient(client, () => iterator.return());
+    },
+  };
+}
+
+export function setFactsMemorySessionClient(client: CodeBuddyClient | null): void {
+  sessionClient = client;
+}
+
 export class FactsMemoryService {
-  private client: CodeBuddyClient | null = null;
+  private readonly explicitClient: CodeBuddyClient | null;
+  private fallbackClient: CodeBuddyClient | null = null;
 
   constructor(client?: CodeBuddyClient) {
-    if (client) {
-      this.client = client;
-    }
+    this.explicitClient = client ?? null;
   }
 
   async isAvailable(): Promise<boolean> {
@@ -56,18 +95,26 @@ export class FactsMemoryService {
   }
 
   private async getClient(): Promise<CodeBuddyClient | null> {
-    if (this.client) return this.client;
+    if (this.explicitClient) return this.explicitClient;
+    const scoped = sessionScope.getStore();
+    if (scoped) return scoped.client;
+    if (sessionClient) return sessionClient;
+    if (this.fallbackClient) return this.fallbackClient;
     // Skip auto-detecting client in unit tests to prevent timeouts/real API calls
-    if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+    const decision = resolveAuxiliaryLlm({ role: 'facts' });
+    const reusableInTests = decision.status === 'resolved'
+      && (decision.source === 'explicit' || decision.source === 'session');
+    if ((process.env.NODE_ENV === 'test' || process.env.VITEST) && !reusableInTests) {
       return null;
     }
-    const detected = detectProviderFromEnv();
-    if (!detected) {
+    if (decision.status !== 'resolved') {
       logger.warn('[FactsMemory] No LLM provider configuration found.');
       return null;
     }
-    this.client = new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL);
-    return this.client;
+    const resolved = clientFromDecision(decision);
+    if (!resolved) return null;
+    this.fallbackClient = resolved;
+    return this.fallbackClient;
   }
 
   /**

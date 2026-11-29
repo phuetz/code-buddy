@@ -1,10 +1,21 @@
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import { ChatEntry } from "../../agent/codebuddy-agent.js";
 import { getEnhancedMemory, getMemoryManager } from "../../memory/index.js";
 import { getCommentWatcher } from "../../tools/comment-watcher.js";
 import { getErrorMessage } from "../../errors/index.js";
+import type { MemoryWriteResult } from "../../memory/persistent-memory.js";
+import { formatProvenance } from '../../memory/memory-provenance.js';
+import { failureFlag } from '../slash-failure.js';
+
+export interface MemoryCommandContext {
+  cwd?: string;
+  botId?: string;
+}
 
 export interface CommandHandlerResult {
   handled: boolean;
+  failed?: boolean;
   entry?: ChatEntry;
   passToAI?: boolean;
   prompt?: string;
@@ -32,78 +43,131 @@ function formatTimeAgo(date: Date, now: Date = new Date()): string {
   return `${yr} year${yr === 1 ? "" : "s"} ago`;
 }
 
+/**
+ * Report a remember operation honestly: the persistent write is the primary
+ * result; fact reconciliation and the semantic index are secondary and their
+ * failures are shown without hiding (or overstating) the saved memory.
+ */
+async function describeRememberOutcome(
+  write: MemoryWriteResult | undefined,
+  requestedKey: string,
+  scope: "project" | "user",
+  storeSemantic: () => Promise<unknown>,
+): Promise<string> {
+  const lines = [`✅ Remembered: "${write?.key ?? requestedKey}" in persistent ${scope} memory.`];
+  if (write?.reconciliation?.status === "failed") {
+    lines.push(`⚠️ Fact reconciliation failed (${write.reconciliation.reason ?? "unknown error"}); the memory was saved directly and existing memories were kept unchanged.`);
+  }
+  try {
+    await storeSemantic();
+    lines.push("Semantic index updated.");
+  } catch (error) {
+    lines.push(`⚠️ Semantic index not updated: ${getErrorMessage(error)}`);
+  }
+  return lines.join("\n");
+}
+
+async function updateCommandSemantic(
+  memory: ReturnType<typeof getEnhancedMemory>, key: string, value: string,
+  scope: "project" | "user", owner: string,
+): Promise<void> {
+  await memory.forgetCommandKey(key, scope, owner);
+  await memory.store({ type: 'fact', content: `${key}: ${value}`, tags: [key, scope],
+    metadata: { commandMemoryOwner: owner }, importance: 0.8 });
+}
+
 function clip(text: string, max = 180): string {
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
+}
+
+function commandMemoryOwners(context?: MemoryCommandContext): { project: string; user: string } {
+  const project = context?.botId ? `bot:${context.botId}` : `project:${resolve(context?.cwd ?? process.cwd())}`;
+  const user = context?.botId ? `bot:${context.botId}` : 'user';
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  return { project: digest(project), user: digest(user) };
 }
 
 /**
  * Memory - Manage persistent memory using PersistentMemoryManager (Markdown) and EnhancedMemory (SQLite/Vector)
  */
-export async function handleMemory(args: string[]): Promise<CommandHandlerResult> {
+export async function handleMemory(args: string[], context?: MemoryCommandContext): Promise<CommandHandlerResult> {
   const enhancedMemory = getEnhancedMemory();
-  const persistentMemory = getMemoryManager();
+  const persistentMemory = getMemoryManager(undefined, context?.botId, context?.cwd);
   const action = args[0]?.toLowerCase() || 'list';
+  const owners = commandMemoryOwners(context);
 
   try {
+    await persistentMemory.initialize();
+    const withProvenance = persistentMemory.isProvenanceEnabled?.() ?? false;
     let content: string;
 
     switch (action) {
       case "recall":
       case "find":
         if (args[1]) {
-          const query = args.slice(1).join(" ");
+          if (action === "recall" && (args.length > 3 || (args[2] && args[2] !== "project" && args[2] !== "user"))) {
+            content = `Usage: /memory recall <key> [project|user]`;
+            break;
+          }
+          const scope = action === "recall" ? args[2] as "project" | "user" | undefined : undefined;
+          const query = action === "recall" ? args[1] : args.slice(1).join(" ");
           
-          // Try persistent memory first (exact/keyword match)
-          const persistentResult = persistentMemory.recall(query);
+          // User memory can be changed by another project manager or process.
+          await persistentMemory.refreshUserMemory();
+          // Try persistent memory first (exact match).
+          const persistentResult = persistentMemory.recall(query, scope);
           
-          // Also try enhanced memory (semantic search)
-          const enhancedResults = await enhancedMemory.recall({ query, limit: 5 });
+          // A single-key recall must not return semantically similar keys.
+          const enhancedResults = action === "recall"
+            ? await enhancedMemory.recallCommandKey(query, owners.project, owners.user, scope)
+            : await enhancedMemory.recall({ query, limit: 5 });
           
           if (!persistentResult && enhancedResults.length === 0) {
             content = "No matching memories found.";
           } else {
             let formatted = "";
             if (persistentResult) {
-              formatted += `📁 **Persistent Memory (Markdown)**:\n- ${query}: ${persistentResult}\n\n`;
+              const memory = persistentMemory.get(query, scope);
+              const display = memory && withProvenance
+                ? persistentMemory.formatMemoryForPrompt(memory) : `${query}: ${persistentResult}`;
+              formatted += `📁 **Persistent Memory (Markdown)**:\n- ${display}\n\n`;
             }
             if (enhancedResults.length > 0) {
               formatted += `🔍 **Enhanced Memory (Semantic)**:\n`;
               formatted += enhancedResults.map(r => {
                 const date = new Date(r.createdAt).toLocaleDateString();
-                return `- [${r.type}] ${r.content} (score: ${r.importance.toFixed(2)}, ${date})`;
+                const unknown = withProvenance
+                  ? ' [provenance inconnue ; fraîcheur inconnue]' : '';
+                return `- [${r.type}] ${r.content} (score: ${r.importance.toFixed(2)}, ${date})${unknown}`;
               }).join('\n');
             }
             content = formatted;
           }
         } else {
-          content = `Usage: /memory recall <query>`;
+          content = action === "find" ? `Usage: /memory find <query>` : `Usage: /memory recall <key> [project|user]`;
         }
         break;
 
       case "forget":
         if (args[1]) {
           const key = args[1];
+          if (args[2] && args[2] !== "project" && args[2] !== "user") {
+            content = `Usage: /memory forget <key> [project|user]`;
+            break;
+          }
           const scope = (args[2] as "project" | "user") || "project";
           
+          if (scope === "user") await persistentMemory.refreshUserMemory();
           const forgottenPersistent = await persistentMemory.forget(key, scope);
           
-          // For backward compatibility, also try enhanced memory
-          let forgottenEnhanced = 0;
-          if (!forgottenPersistent) {
-            const mems = await enhancedMemory.recall({ query: key, limit: 10 });
-            for (const m of mems) {
-              await enhancedMemory.forget(m.id);
-              forgottenEnhanced++;
-            }
-          }
+          const forgottenEnhanced = await enhancedMemory.forgetCommandKey(key, scope, owners[scope]);
 
-          if (forgottenPersistent) {
-            content = `🗑️ Forgot "${key}" from persistent ${scope} memory.`;
-          } else if (forgottenEnhanced > 0) {
-            content = `🗑️ Forgot ${forgottenEnhanced} memories from enhanced memory matching "${key}".`;
+          if (forgottenPersistent || forgottenEnhanced.removed > 0) {
+            content = `🗑️ Forgot "${key}" from ${scope} memory (persistent: ${forgottenPersistent ? 'yes' : 'no'}, semantic entries: ${forgottenEnhanced.removed}).`;
           } else {
             content = `No memory found matching "${key}".`;
           }
+          if (forgottenEnhanced.legacy > 0) content += `\n${forgottenEnhanced.legacy} entrées anciennes sans projet conservées.`;
         } else {
           content = `Usage: /memory forget <key> [project|user]`;
         }
@@ -113,15 +177,28 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
         // The recoverable half of the Ebbinghaus forgetting pass.
         const scope = args[1] === "user" || args[1] === "project" ? (args[1] as "project" | "user") : undefined;
         const archived = await persistentMemory.listArchived(scope);
-        if (archived.length === 0) {
+        const { isDreamCurationEnabled, listArchivedContradictions } = await import("../../sensory/dreaming.js");
+        const contradictions =
+          isDreamCurationEnabled() && (!scope || scope === "project")
+            ? await listArchivedContradictions({ cwd: context?.cwd ?? process.cwd() })
+            : [];
+        if (archived.length === 0 && contradictions.length === 0) {
           content = "Archive is empty — nothing has been forgotten" + (scope ? ` in ${scope} scope` : "") + ".";
         } else {
           const lines = archived.slice(0, 25).map((e) => {
             const when = e.forgottenAt.slice(0, 10);
-            return `- **${e.key}** (${e.category}, ${e.scope}, forgotten ${when}): ${e.value.slice(0, 80)}${e.value.length > 80 ? "…" : ""}`;
+            const attribution = withProvenance
+              ? ` [${formatProvenance(e.kind ?? 'hypothesis', e.provenance)}]` : '';
+            return `- **${e.key}** (${e.category}, ${e.scope}, forgotten ${when}): ${e.value.slice(0, 80)}${e.value.length > 80 ? "…" : ""}${attribution}`;
           });
+          for (const c of contradictions.slice(0, 25)) {
+            lines.push(
+              `- **${c.key}** (contradiction, project, archived ${c.archiveDate}): ${c.archivedValue.slice(0, 80)}${c.archivedValue.length > 80 ? "…" : ""} — ${c.reason}`,
+            );
+          }
+          const totalCount = archived.length + contradictions.length;
           content =
-            `🗄️ ${archived.length} forgotten memor${archived.length > 1 ? "ies" : "y"}` +
+            `🗄️ ${totalCount} forgotten memor${totalCount > 1 ? "ies" : "y"}` +
             (scope ? ` (${scope})` : "") +
             `:\n${lines.join("\n")}` +
             (archived.length > 25 ? `\n… and ${archived.length - 25} more.` : "") +
@@ -139,6 +216,16 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
         const scope = args[2] === "user" || args[2] === "project" ? (args[2] as "project" | "user") : undefined;
         const restored = await persistentMemory.restoreFromArchive(key, scope);
         if (!restored) {
+          const { isDreamCurationEnabled, restoreArchivedContradiction } = await import("../../sensory/dreaming.js");
+          if (isDreamCurationEnabled() && (!scope || scope === "project")) {
+            const restoredContradiction = await restoreArchivedContradiction(key, {
+              cwd: context?.cwd ?? process.cwd(),
+            });
+            if (restoredContradiction) {
+              content = `♻️ Restored contradicted memory "${restoredContradiction.key}" to project memory (archived ${restoredContradiction.archiveDate}).`;
+              break;
+            }
+          }
           content = `No archived memory found for "${key}"${scope ? ` in ${scope} scope` : ""}. See /memory archived.`;
         } else if (restored.result.status === "stored" || restored.result.status === "updated") {
           content = `♻️ Restored "${key}" to ${restored.restored.scope} memory (was forgotten ${restored.restored.forgottenAt.slice(0, 10)}). The forgetting curve restarts fresh.`;
@@ -162,15 +249,8 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
           const value = args.slice(2).join(" ");
 
           // Store in both for redundancy and better retrieval
-          await persistentMemory.remember(key, value, { scope, category: "custom" });
-          await enhancedMemory.store({
-            type: 'fact',
-            content: `${key}: ${value}`,
-            tags: [key, scope],
-            importance: 0.8
-          });
-          
-          content = `✅ Remembered: "${key}" in persistent ${scope} memory and semantic index.`;
+          const write = await persistentMemory.remember(key, value, { scope, category: "custom" });
+          content = await describeRememberOutcome(write, key, scope, () => updateCommandSemantic(enhancedMemory, key, value, scope, owners[scope]));
         } else {
           content = `Usage: /memory remember <key> <content> [project|user]`;
         }
@@ -194,6 +274,12 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
             content = result.message;
           } else {
             content = `✅ ${result.message}\nCapacity: ${result.usage.used}/${result.usage.limit} chars (${result.usage.percent}%).`;
+            try {
+              await updateCommandSemantic(enhancedMemory, key, value, scope, owners[scope]);
+              content += "\nSemantic index updated.";
+            } catch (error) {
+              content += `\n⚠️ Semantic index not updated: ${getErrorMessage(error)}`;
+            }
           }
         } else {
           content = `Usage: /memory replace <key> <content> [project|user]`;
@@ -227,8 +313,10 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
           for (const m of recent) {
             const ago = formatTimeAgo(m.updatedAt);
             const valuePreview = m.value.length > 200 ? m.value.slice(0, 200) + "…" : m.value;
-            lines.push(`[${m.scope}] ${m.key} (${m.category}) — ${ago}`);
-            lines.push(`  ${valuePreview}`);
+            lines.push(`[${m.scope}] ${m.key} (${m.category}) — ${withProvenance ? 'stored ' : ''}${ago}`);
+            lines.push(withProvenance
+              ? `  ${persistentMemory.formatMemoryForPrompt({ ...m, value: valuePreview })}`
+              : `  ${valuePreview}`);
             lines.push("");
           }
           content = lines.join("\n").trimEnd();
@@ -246,7 +334,7 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
           : undefined;
         const rawLimit = parseInt(args[status ? 2 : 1] ?? "20", 10);
         const limit = Math.min(50, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 20));
-        const candidates = getMemoryCandidateQueue(process.cwd()).list(status).slice(0, limit);
+        const candidates = getMemoryCandidateQueue(context?.cwd ?? process.cwd(), context?.botId).list(status).slice(0, limit);
 
         if (candidates.length === 0) {
           content = status ? `No ${status} memory candidates.` : "No memory candidates yet.";
@@ -282,9 +370,19 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
           content = `Usage: /memory accept <candidate-id> [reviewer]`;
           break;
         }
+        const { isDreamCurationEnabled, promoteLessonProposal } = await import("../../sensory/dreaming.js");
+        if (isDreamCurationEnabled()) {
+          const promotedLesson = await promoteLessonProposal(id, {
+            cwd: context?.cwd ?? process.cwd(),
+          });
+          if (promotedLesson) {
+            content = `✅ Promoted recurring lesson proposal ${promotedLesson.id} into project memory as "lesson:${promotedLesson.id}".`;
+            break;
+          }
+        }
         const reviewedBy = args.slice(2).join(" ").trim() || "user";
         const { getMemoryCandidateQueue } = await import("../../memory/memory-candidate-queue.js");
-        const { candidate, write } = await getMemoryCandidateQueue(process.cwd()).accept(id, { reviewedBy });
+        const { candidate, write } = await getMemoryCandidateQueue(context?.cwd ?? process.cwd(), context?.botId).accept(id, { reviewedBy });
         content = `✅ Accepted ${candidate.id} into ${candidate.scope} memory as "${candidate.key}".\n` +
           `Write status: ${write.status}. Capacity: ${write.usage.used}/${write.usage.limit} chars (${write.usage.percent}%).`;
         break;
@@ -299,7 +397,7 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
         }
         const reason = args.slice(2).join(" ").trim();
         const { getMemoryCandidateQueue } = await import("../../memory/memory-candidate-queue.js");
-        const candidate = getMemoryCandidateQueue(process.cwd()).reject(id, {
+        const candidate = getMemoryCandidateQueue(context?.cwd ?? process.cwd(), context?.botId).reject(id, {
           reviewedBy: "user",
           ...(reason ? { reason } : {}),
         });
@@ -316,6 +414,7 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
 
     return {
       handled: true,
+...failureFlag(content),
       entry: {
         type: "assistant",
         content,
@@ -326,6 +425,7 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error accessing memory: ${getErrorMessage(error)}`),
       entry: {
         type: "assistant",
         content: `Error accessing memory: ${getErrorMessage(error)}`,
@@ -338,10 +438,11 @@ export async function handleMemory(args: string[]): Promise<CommandHandlerResult
 /**
  * Remember - Quick memory store using PersistentMemoryManager and EnhancedMemory
  */
-export async function handleRemember(args: string[]): Promise<CommandHandlerResult> {
+export async function handleRemember(args: string[], context?: MemoryCommandContext): Promise<CommandHandlerResult> {
   if (args.length < 2) {
     return {
       handled: true,
+...failureFlag(`Usage: /remember <key> <value> [project|user]`),
       entry: {
         type: "assistant",
         content: `Usage: /remember <key> <value> [project|user]`,
@@ -354,6 +455,7 @@ export async function handleRemember(args: string[]): Promise<CommandHandlerResu
   if (key === undefined) {
     return {
       handled: true,
+...failureFlag(`Usage: /remember <key> <value> [project|user]`),
       entry: {
         type: "assistant",
         content: `Usage: /remember <key> <value> [project|user]`,
@@ -367,28 +469,27 @@ export async function handleRemember(args: string[]): Promise<CommandHandlerResu
   const value = args.slice(1).join(" ");
 
   try {
-    const persistentMemory = getMemoryManager();
+    const persistentMemory = getMemoryManager(undefined, context?.botId, context?.cwd);
     const enhancedMemory = getEnhancedMemory();
 
-    await persistentMemory.remember(key, value, { scope, category: "custom" });
-    await enhancedMemory.store({
-      type: 'fact',
-      content: `${key}: ${value}`,
-      tags: [key, scope],
-      importance: 0.8
-    });
+    await persistentMemory.initialize();
+    const write = await persistentMemory.remember(key, value, { scope, category: "custom" });
+    const owners = commandMemoryOwners(context);
+    const content = await describeRememberOutcome(write, key, scope, () => updateCommandSemantic(enhancedMemory, key, value, scope, owners[scope]));
 
     return {
       handled: true,
+...failureFlag(content),
       entry: {
         type: "assistant",
-        content: `✅ Remembered: "${key}" in persistent ${scope} memory and semantic index.`,
+        content,
         timestamp: new Date(),
       },
     };
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error storing memory: ${getErrorMessage(error)}`),
       entry: {
         type: "assistant",
         content: `Error storing memory: ${getErrorMessage(error)}`,
@@ -409,6 +510,7 @@ export async function handleScanTodos(): Promise<CommandHandlerResult> {
 
   return {
     handled: true,
+...failureFlag(content),
     entry: {
       type: "assistant",
       content,
@@ -429,6 +531,9 @@ export async function handleAddressTodo(
   if (isNaN(index)) {
     return {
       handled: true,
+...failureFlag(`Usage: /address-todo <index>
+
+Run /scan-todos first to see available items`),
       entry: {
         type: "assistant",
         content: `Usage: /address-todo <index>
@@ -444,6 +549,7 @@ Run /scan-todos first to see available items`,
   if (index < 1 || index > comments.length) {
     return {
       handled: true,
+...failureFlag(`❌ Invalid index. Available: 1-${comments.length}`),
       entry: {
         type: "assistant",
         content: `❌ Invalid index. Available: 1-${comments.length}`,
@@ -456,6 +562,7 @@ Run /scan-todos first to see available items`,
   if (comment === undefined) {
     return {
       handled: true,
+...failureFlag(`❌ Invalid index. Available: 1-${comments.length}`),
       entry: {
         type: "assistant",
         content: `❌ Invalid index. Available: 1-${comments.length}`,

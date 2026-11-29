@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { SpawnSyncReturns } from 'child_process';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { createAgentTaskExecutor, buildAgentEnv, type SpawnFn } from '../../src/daemon/agent-task-executor.js';
 import type { ColabTask } from '../../src/fleet/colab-store.js';
 import type { AutonomousModelChoice } from '../../src/agent/model-tier.js';
@@ -7,7 +10,7 @@ import type { AutonomousModelChoice } from '../../src/agent/model-tier.js';
 const localModel = {
   model: 'qwen3.6:35b-a3b',
   tier: 'local',
-  baseUrl: 'http://localhost:11434/v1',
+  baseUrl: 'http://127.0.0.1:11434/v1',
   paid: false,
   reason: 'free-first',
 } as unknown as AutonomousModelChoice;
@@ -70,20 +73,20 @@ describe('agent-task-executor', () => {
     expect(args).toEqual(expect.arrayContaining(['-p', '--permission-mode', 'acceptEdits', '--output-format', 'text']));
     const env = opts.env as NodeJS.ProcessEnv;
     expect(env.CODEBUDDY_PROVIDER).toBe('ollama');
-    expect(env.OLLAMA_HOST).toBe('http://localhost:11434'); // /v1 stripped
+    expect(env.OLLAMA_HOST).toBe('http://127.0.0.1:11434'); // /v1 stripped
     expect(env.GROK_MODEL).toBe('qwen3.6:35b-a3b');
   });
 
-  it('appends extra args (e.g. --disallowedTools) to tighten the tool surface', async () => {
+  it('appends extra args (e.g. --disallowed-tools) to tighten the tool surface', async () => {
     const { fn, calls } = spawnReturning({ status: 0 });
     const exec = createAgentTaskExecutor({
       workspaceRoot: '/tmp/ws',
       repoRoot: process.cwd(),
-      extraArgs: ['--disallowedTools', 'bash,run_command'],
+      extraArgs: ['--disallowed-tools', 'bash,run_command'],
       spawnImpl: fn,
     });
     await exec(task, localModel);
-    expect(calls[0]!.args).toEqual(expect.arrayContaining(['--disallowedTools', 'bash,run_command']));
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(['--disallowed-tools', 'bash,run_command']));
   });
 
   it('reports failure on a non-zero agent exit', async () => {
@@ -143,7 +146,7 @@ describe('agent-task-executor', () => {
   it('buildAgentEnv pins ollama for local tiers and leaves paid tiers on their provider', () => {
     const local = buildAgentEnv(localModel, {});
     expect(local.CODEBUDDY_PROVIDER).toBe('ollama');
-    expect(local.OLLAMA_HOST).toBe('http://localhost:11434');
+    expect(local.OLLAMA_HOST).toBe('http://127.0.0.1:11434');
     expect(local.GROK_MODEL).toBe('qwen3.6:35b-a3b');
 
     const paid = buildAgentEnv(paidModel, {});
@@ -168,6 +171,69 @@ describe('agent-task-executor', () => {
       expect(r.error).toMatch(/filesToModify|unchanged|no change/i);
     } finally {
       rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it('killable mode: never spawns once the service stop was requested', async () => {
+    const { fn, calls } = spawnReturning({});
+    const controller = new AbortController();
+    controller.abort();
+    const exec = createAgentTaskExecutor({ workspaceRoot: process.cwd(), repoRoot: process.cwd(), spawnImpl: fn, killable: true, signal: controller.signal });
+    const r = await exec(task, localModel);
+    expect(r).toMatchObject({ ok: false, aborted: true, error: 'interrupted: service stopping' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('killable mode: children do not inherit the systemd notification channel', async () => {
+    const { fn, calls } = spawnReturning({});
+    const saved = { s: process.env.NOTIFY_SOCKET, u: process.env.WATCHDOG_USEC };
+    process.env.NOTIFY_SOCKET = '/run/notify';
+    process.env.WATCHDOG_USEC = '30000000';
+    try {
+      const exec = createAgentTaskExecutor({ workspaceRoot: process.cwd(), repoRoot: process.cwd(), spawnImpl: fn, killable: true, allowVerifyCommand: true });
+      await exec(taskWithGate, localModel);
+    } finally {
+      if (saved.s === undefined) delete process.env.NOTIFY_SOCKET; else process.env.NOTIFY_SOCKET = saved.s;
+      if (saved.u === undefined) delete process.env.WATCHDOG_USEC; else process.env.WATCHDOG_USEC = saved.u;
+    }
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      const env = call.opts['env'] as NodeJS.ProcessEnv;
+      expect(env.NOTIFY_SOCKET).toBeUndefined();
+      expect(env.WATCHDOG_USEC).toBeUndefined();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('killable mode: a stop kills the running agent turn and its children', async () => {
+    // A fake repo whose entrypoint is a shell tree that never ends on its own.
+    const repo = makeTmpDir('agent-killable-');
+    try {
+      const pidFile = path.join(repo, 'pids');
+      fs.mkdirSync(path.join(repo, 'dist'));
+      fs.writeFileSync(path.join(repo, 'dist', 'index.js'),
+        `const { spawn } = require('node:child_process');\n` +
+        `const c = spawn('sleep', ['30'], { stdio: 'ignore' });\n` +
+        `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, process.pid + ' ' + c.pid);\n` +
+        `setInterval(() => {}, 1000);\n`);
+      fs.writeFileSync(path.join(repo, 'package.json'), '{"type":"commonjs"}');
+      const controller = new AbortController();
+      const exec = createAgentTaskExecutor({ workspaceRoot: repo, repoRoot: repo, killable: true, signal: controller.signal });
+      const running = exec(task, localModel);
+      let pids: number[] = [];
+      for (let i = 0; i < 200 && pids.length < 2; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (fs.existsSync(pidFile)) pids = fs.readFileSync(pidFile, 'utf8').split(' ').map(Number);
+      }
+      expect(pids).toHaveLength(2);
+      controller.abort();
+      const r = await running;
+      expect(r).toMatchObject({ ok: false, aborted: true });
+      const alive = (pid: number) => {
+        try { return !/^\S+ \(.*\) [ZX]/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+      };
+      if (process.platform === 'linux') expect(pids.filter(alive)).toEqual([]);
+    } finally {
+      removeTestDir(repo);
     }
   });
 });

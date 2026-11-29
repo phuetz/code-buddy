@@ -9,7 +9,7 @@ describe('buildAiGenerationPrompt — design guide', () => {
       targetDir: '/tmp/iceland-journal',
       vars: {},
       stack: 'react-vite',
-    });
+    }, { lang: 'fr' });
 
     expect(prompt).toContain('palette tirée du sujet');
     expect(prompt).toContain('deux familles de polices');
@@ -25,5 +25,23 @@ describe('buildAiGenerationPrompt — design guide', () => {
     expect(prompt).toContain('web_search');
     expect(prompt).toContain('Ne bloque jamais la génération sur 21st.dev');
     expect(prompt).toContain('continue immédiatement avec les primitives locales');
+  });
+
+  // Reprise 7 : interface anglaise → le même contrat, en anglais, sans consigne française.
+  it('ships the same contract in English when the interface is English', () => {
+    const prompt = buildAiGenerationPrompt({
+      template: 'react-tailwind',
+      prompt: 'a travel journal in Iceland',
+      targetDir: '/tmp/iceland-journal',
+      vars: {},
+      stack: 'react-vite',
+    }, { lang: 'en' });
+    expect(prompt.startsWith('[App Studio · generation]\n')).toBe(true);
+    for (const needle of ['palette drawn from the subject', 'two distinct font families', 'Type hierarchy', 'WCAG AA', 'light AND dark themes',
+      'purple gradient on a white background', 'center everything', 'Inter by default', 'CODE RULES', 'Never block the generation on 21st.dev']) {
+      expect(prompt).toContain(needle);
+    }
+    expect(prompt).not.toMatch(/[àâçéèêëîïôûùœ«»]|\b(le|la|les|des|une|pour|avec|dans|sans)\b/i);
+    expect(prompt.endsWith('[App Studio · request]\na travel journal in Iceland')).toBe(true);
   });
 });

@@ -11,6 +11,7 @@
 import type { ToolResult } from '../../types/index.js';
 import fs from 'fs/promises';
 import path from 'path';
+import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secret-files.js';
 import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType, IToolExecutionContext } from './types.js';
 import {
   synthesizeTextToSpeech,
@@ -239,6 +240,7 @@ export class TextToSpeechTool implements ITool {
         rate: optionalNumber(input, 'rate'),
         volume: optionalNumber(input, 'volume'),
         timeoutMs: optionalNumber(input, 'timeout_ms'),
+        ...(process.env.CODEBUDDY_VOICE_CONTRACT === 'true' ? { signal: context?.abortSignal } : {}),
       }, {
         ...this.options,
         rootDir: this.options.rootDir ?? context?.cwd,
@@ -249,6 +251,10 @@ export class TextToSpeechTool implements ITool {
         data: result,
       };
     } catch (error) {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        const { SpeechError } = await import('../../voice/speech-service.js');
+        if (error instanceof SpeechError) return { success: false, error: error.message, data: { code: error.code, operation: error.operation, attempts: error.attempts } };
+      }
       return {
         success: false,
         error: error instanceof Error ? error.message : String(error),
@@ -494,7 +500,12 @@ export class ImageEditTool implements ITool {
 
 async function loadBoundedWorkspaceImage(value: string, workspace: string, requirePng: boolean): Promise<string> {
   const resolved = path.resolve(workspace, value);
+  const verdict = checkSecretFileAccess(resolved, 'read');
+  if (verdict.secret) throw new Error(formatSecretRefusal(resolved, verdict));
   const [root, realPath] = await Promise.all([fs.realpath(workspace), fs.realpath(resolved)]);
+  // The canonical path is the one read below; check it as well as the lexical path.
+  const realVerdict = checkSecretFileAccess(realPath, 'read');
+  if (realVerdict.secret) throw new Error(formatSecretRefusal(realPath, realVerdict));
   if (realPath !== root && !realPath.startsWith(`${root}${path.sep}`)) {
     throw new Error('image path escapes the current workspace');
   }
@@ -631,6 +642,7 @@ export class UnderstandVideoTool implements ITool {
           source: result.source,
           method: result.method,
           ...(result.cloud ? { cloud: result.cloud } : {}),
+          ...(result.cloud?.answer ? { answer: result.cloud.answer } : {}),
         },
       };
     } catch (error) {

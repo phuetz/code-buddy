@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 import { execSync } from 'child_process';
 import {
   accessSync,
@@ -11,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'fs';
-import { freemem, homedir } from 'os';
+import { homedir } from 'os';
 import { join } from 'path';
 import { logger } from '../utils/logger.js';
 import { getFreeSpaceInfo } from '../utils/disk-guard.js';
@@ -27,9 +28,12 @@ import {
   selectOllamaModel,
   type OllamaModelSelection,
 } from './ollama-model-selection.js';
+import { availableMemoryBytes } from '../wizard/local-model-ranking.js';
+import { checkDomainPolicy } from './domain-policy-check.js';
 import type { OllamaModelCandidate } from '../wizard/environment-detection.js';
 import { isDeclaredProviderFallbackEnabled } from '../providers/provider-failover-policy.js';
 import { formatProviderHealthLines, readProviderHealthSnapshot } from '../providers/provider-health.js';
+import { isLoopbackHttpUrl } from '../security/ssrf-guard.js';
 
 export interface FixResult {
   success: boolean;
@@ -90,23 +94,110 @@ function commandExists(cmd: string): boolean {
   }
 }
 
-function getCommandAvailability(cmd: string): 'installed' | 'not found' {
-  return commandExists(cmd) ? 'installed' : 'not found';
+/** PATH lookup without a child process (used by `buddy triage`). */
+export function commandExistsOnPath(cmd: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const executable = (file: string) => {
+    try {
+      if (!statSync(file).isFile()) return false;
+      accessSync(file, fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (cmd.includes('/') || cmd.includes('\\')) return executable(cmd);
+  const extensions = process.platform === 'win32'
+    ? ['', ...(env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)]
+    : [''];
+  for (const dir of (env.PATH ?? env.Path ?? '').split(process.platform === 'win32' ? ';' : ':')) {
+    if (!dir) continue;
+    if (extensions.some((ext) => executable(join(dir, cmd + ext)))) return true;
+  }
+  return false;
 }
 
-function checkNodeVersion(): DoctorCheck {
-  const major = parseInt(process.version.slice(1), 10);
-  if (major < 20) {
-    return { name: 'Node.js version', status: 'error', message: `${process.version} — Node.js >= 20 is required (playwright-core, loaded by the browser tools, exits on < 20)` };
+type CommandLookup = (cmd: string) => boolean;
+
+function getCommandAvailability(cmd: string, lookup: CommandLookup = commandExists): 'installed' | 'not found' {
+  return lookup(cmd) ? 'installed' : 'not found';
+}
+
+export const MIN_SUPPORTED_NODE_VERSION = '22.23.4';
+
+export interface NodeSecuritySeriesBaseline {
+  readonly major: number;
+  readonly minimumSafeVersion: string;
+  readonly minimumSafeTuple: readonly [number, number, number];
+}
+
+/**
+ * Dated and sourced Node.js security release table (offline, no network required).
+ * Source: Node.js October 2026 Security Releases (2026-10-21)
+ * https://nodejs.org/en/blog/vulnerability/october-2026-security-releases
+ */
+export const NODE_SECURITY_RELEASE_TABLE = {
+  publishedAt: '2026-10-21',
+  advisoryUrl: 'https://nodejs.org/en/blog/vulnerability/october-2026-security-releases',
+  minimumSupportedVersion: MIN_SUPPORTED_NODE_VERSION,
+  minimumSupportedTuple: [22, 23, 4] as const,
+  maintainedSeries: {
+    22: { major: 22, minimumSafeVersion: '22.23.4', minimumSafeTuple: [22, 23, 4] },
+    24: { major: 24, minimumSafeVersion: '24.22.1', minimumSafeTuple: [24, 22, 1] },
+    26: { major: 26, minimumSafeVersion: '26.12.1', minimumSafeTuple: [26, 12, 1] },
+  } as const satisfies Record<number, NodeSecuritySeriesBaseline>,
+} as const;
+
+function parseNodeSemver(rawVersion: string): [number, number, number] | null {
+  const cleaned = rawVersion.trim().replace(/^v/i, '').split('-')[0] ?? '';
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function isSemverBelow(
+  current: readonly [number, number, number],
+  target: readonly [number, number, number],
+): boolean {
+  if (current[0] !== target[0]) return current[0] < target[0];
+  if (current[1] !== target[1]) return current[1] < target[1];
+  return current[2] < target[2];
+}
+
+export function checkNodeVersion(rawVersion: string = process.version): DoctorCheck {
+  const displayVersion = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
+  const parsed = parseNodeSemver(rawVersion);
+  if (!parsed || parsed[0] < NODE_SECURITY_RELEASE_TABLE.minimumSupportedTuple[0]) {
+    return {
+      name: 'Node.js version',
+      status: 'error',
+      message: `${displayVersion} — Code Buddy requires Node.js >= ${MIN_SUPPORTED_NODE_VERSION} (CLI and Cowork; Node.js 18 and 20 are end-of-life)`,
+    };
   }
-  if (major < 22) {
+  const [major] = parsed;
+  const maintained = (
+    NODE_SECURITY_RELEASE_TABLE.maintainedSeries as Record<number, NodeSecuritySeriesBaseline | undefined>
+  )[major];
+  if (maintained && isSemverBelow(parsed, maintained.minimumSafeTuple)) {
     return {
       name: 'Node.js version',
       status: 'warn',
-      message: `${process.version} — OK for the CLI (>= 20), but the Cowork desktop app needs >= 22`,
+      message:
+        `${displayVersion} — Node.js ${major}.x is below security patch v${maintained.minimumSafeVersion} ` +
+        `(Code Buddy minimum: >= ${MIN_SUPPORTED_NODE_VERSION}; Node.js security release ${NODE_SECURITY_RELEASE_TABLE.publishedAt}: ${NODE_SECURITY_RELEASE_TABLE.advisoryUrl})`,
     };
   }
-  return { name: 'Node.js version', status: 'ok', message: `${process.version} (CLI >= 20 and Cowork >= 22 OK)` };
+  if (isSemverBelow(parsed, NODE_SECURITY_RELEASE_TABLE.minimumSupportedTuple)) {
+    return {
+      name: 'Node.js version',
+      status: 'error',
+      message: `${displayVersion} — Code Buddy requires Node.js >= ${MIN_SUPPORTED_NODE_VERSION}`,
+    };
+  }
+  return {
+    name: 'Node.js version',
+    status: 'ok',
+    message: `${displayVersion} (CLI and Cowork >= ${MIN_SUPPORTED_NODE_VERSION} OK)`,
+  };
 }
 
 // The SQLite layer (memory/sessions/cache/analytics) is a native module. On a
@@ -129,7 +220,7 @@ async function checkNativeSqlite(): Promise<DoctorCheck> {
   }
 }
 
-function checkDependencies(): DoctorCheck[] {
+function checkDependencies(lookup: CommandLookup = commandExists): DoctorCheck[] {
   const checks: DoctorCheck[] = [];
 
   // Optionality is INTRINSIC to the tool, never derived from whether it is
@@ -189,7 +280,7 @@ function checkDependencies(): DoctorCheck[] {
   ];
 
   for (const dep of externalTools) {
-    const installed = getCommandAvailability(dep.cmd) === 'installed';
+    const installed = getCommandAvailability(dep.cmd, lookup) === 'installed';
     checks.push({
       name: dep.label,
       status: installed ? 'ok' : dep.level,
@@ -199,9 +290,10 @@ function checkDependencies(): DoctorCheck[] {
   }
 
   const audioPlayers = ['ffplay', 'aplay', 'mpv'];
-  const found = audioPlayers.filter(cmd => commandExists(cmd));
+  const found = audioPlayers.filter(cmd => lookup(cmd));
   checks.push({
     name: 'Audio playback',
+    optional: true,
     status: found.length > 0 ? 'ok' : 'warn',
     message: found.length > 0 ? `available: ${found.join(', ')}` : 'no player found (install ffplay, aplay, or mpv)',
   });
@@ -233,7 +325,7 @@ function checkApiKeys(): DoctorCheck[] {
  * credentials present (user might be using API keys instead — non-fatal).
  * `error` only when the file is corrupt or refresh fails.
  */
-async function checkChatGptOAuth(): Promise<DoctorCheck> {
+async function checkChatGptOAuth(offline = false): Promise<DoctorCheck> {
   try {
     const { hasCodexCredentials, getChatGptAuth, getCodexAuthFilePath } = await import(
       '../providers/codex-oauth.js'
@@ -242,7 +334,16 @@ async function checkChatGptOAuth(): Promise<DoctorCheck> {
       return {
         name: 'ChatGPT OAuth',
         status: 'warn',
+        optional: true,
         message: `not signed in (run \`buddy login\` to use your ChatGPT subscription) — file: ${getCodexAuthFilePath()}`,
+      };
+    }
+    if (offline) {
+      // getChatGptAuth() may refresh (network + token rotation): never offline.
+      return {
+        name: 'ChatGPT OAuth',
+        status: 'ok',
+        message: 'credential file present (token refresh and model discovery skipped: --offline)',
       };
     }
     const auth = await getChatGptAuth();
@@ -288,6 +389,7 @@ function checkConfigFiles(cwd: string): DoctorCheck[] {
   const dirExists = existsSync(codeBuddyDir);
   checks.push({
     name: '.codebuddy directory',
+    optional: true,
     status: dirExists ? 'ok' : 'warn',
     message: dirExists ? 'exists' : 'not found',
     fixable: !dirExists,
@@ -330,6 +432,18 @@ function checkConfigFiles(cwd: string): DoctorCheck[] {
     }
   }
 
+  const homeSettings = join(homedir(), '.codebuddy', 'settings.json');
+  if (homeSettings !== settingsFile && existsSync(homeSettings)) {
+    const invalid = isJsonCorrupted(homeSettings);
+    checks.push({
+      name: '~/.codebuddy/settings.json',
+      status: invalid ? 'error' : 'ok',
+      message: invalid ? 'corrupted (invalid JSON object); repair this user settings file before continuing' : 'valid',
+      // An offline diagnostic must never replace the user's settings or secrets.
+      fixable: false,
+    });
+  }
+
   return checks;
 }
 
@@ -356,8 +470,8 @@ function checkStaleLockFiles(cwd: string): DoctorCheck[] {
   return checks;
 }
 
-export function checkTtsProviders(): DoctorCheck[] {
-  const pocketLauncher = ['pocket-tts', 'uvx'].find((command) => commandExists(command));
+export function checkTtsProviders(lookup: CommandLookup = commandExists): DoctorCheck[] {
+  const pocketLauncher = ['pocket-tts', 'uvx'].find((command) => lookup(command));
   const available: string[] = [];
   if (pocketLauncher) available.push(`Pocket TTS (via ${pocketLauncher})`);
   if (process.env.ELEVENLABS_API_KEY?.trim()) {
@@ -366,6 +480,7 @@ export function checkTtsProviders(): DoctorCheck[] {
 
   return [{
     name: 'TTS providers',
+    optional: true,
     status: available.length > 0 ? 'ok' : 'warn',
     message: available.length > 0
       ? `available: ${available.join(', ')}`
@@ -387,7 +502,7 @@ function checkDiskSpace(cwd: string): DoctorCheck {
   return { name: 'Disk space', status: 'ok', message: `${freeGB.toFixed(1)} GB free` };
 }
 
-function checkProfilePermissions(): DoctorCheck {
+export function checkProfilePermissions(): DoctorCheck {
   const dir = join(homedir(), '.codebuddy');
   if (!existsSync(dir)) {
     return {
@@ -450,7 +565,10 @@ function checkProfilePermissions(): DoctorCheck {
   };
 }
 
-function checkNativeSandbox(): DoctorCheck {
+function checkNativeSandbox(noSubprocess = false): DoctorCheck {
+  if (noSubprocess) {
+    return { name: 'Native sandbox (kernel)', status: 'ok', message: 'not probed (no child process in this mode); run `buddy doctor` to probe bwrap/Landlock', optional: true };
+  }
   const caps = detectNativeSandboxCapabilities();
   return {
     name: 'Native sandbox (kernel)',
@@ -460,15 +578,30 @@ function checkNativeSandbox(): DoctorCheck {
   };
 }
 
-function checkGit(cwd: string): DoctorCheck {
-  if (!commandExists('git')) {
+function insideGitWorkTree(cwd: string): boolean {
+  let dir = cwd;
+  for (;;) {
+    if (existsSync(join(dir, '.git'))) return true;
+    const parent = join(dir, '..');
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+function checkGit(cwd: string, noSubprocess = false): DoctorCheck {
+  if (!(noSubprocess ? commandExistsOnPath('git') : commandExists('git'))) {
     return { name: 'Git', status: 'error', message: 'git not found' };
   }
+  if (noSubprocess) {
+    return insideGitWorkTree(cwd)
+      ? { name: 'Git', status: 'ok', message: 'installed, inside a git repo (.git found)' }
+      : { name: 'Git', status: 'warn', optional: true, message: 'installed, but not inside a git repo (no .git found)' };
+  }
   try {
-    execSync('git rev-parse --is-inside-work-tree', { cwd, stdio: 'ignore' });
+    execSync(safeGitCommand('git rev-parse --is-inside-work-tree'), { cwd, stdio: 'ignore' });
     return { name: 'Git', status: 'ok', message: 'installed, inside a git repo' };
   } catch {
-    return { name: 'Git', status: 'warn', message: 'installed, but not inside a git repo' };
+    return { name: 'Git', status: 'warn', optional: true, message: 'installed, but not inside a git repo' };
   }
 }
 
@@ -508,8 +641,8 @@ const DEFAULT_SETTINGS = {
 function isJsonCorrupted(filePath: string): boolean {
   try {
     const content = readFileSync(filePath, 'utf-8');
-    JSON.parse(content);
-    return false;
+    const value: unknown = JSON.parse(content);
+    return value === null || typeof value !== 'object' || Array.isArray(value);
   } catch {
     return true;
   }
@@ -711,9 +844,9 @@ export function isOllamaSelectionCurrent(
  * it" (env var / onboarded settings / OAuth / API key), because a running
  * Ollama that was never selected still dead-ends the first chat.
  */
-async function checkProviderReadiness(): Promise<DoctorCheck> {
+async function checkProviderReadiness(offline = false): Promise<DoctorCheck> {
   const { detectEnvironment } = await import('../wizard/environment-detection.js');
-  const snap = await detectEnvironment();
+  const snap = await detectEnvironment({ offline });
 
   const oauthOrKey = snap.capabilities.some(
     (c) => c.available && (c.kind === 'oauth' || c.kind === 'api-key'),
@@ -724,7 +857,7 @@ async function checkProviderReadiness(): Promise<DoctorCheck> {
   let userSettings: (UserSettings & OllamaSelectionSettings) | undefined;
   try {
     const { getSettingsManager } = await import('../utils/settings-manager.js');
-    userSettings = getSettingsManager().readUserSettingsIfPresent();
+    userSettings = getSettingsManager().readUserSettingsIfPresent({ preserveMissingModelFields: true });
   } catch {
     /* settings unreadable — treat as not onboarded */
   }
@@ -737,34 +870,64 @@ async function checkProviderReadiness(): Promise<DoctorCheck> {
   const liveOllamaSelection: OllamaModelSelection | undefined = ollama?.available && ollama.baseURL
     ? selectOllamaModel(
       ollama.modelDetails ?? (ollama.models ?? []).map((name): OllamaModelCandidate => ({ name })),
-      freemem(),
+      availableMemoryBytes(),
+      { remote: !isLoopbackHttpUrl(ollama.baseURL) },
     )
     : undefined;
 
-  if (ollama?.available && ollamaModels > 0 && ollama.baseURL && !isOllamaSelectionCurrent(ollama.models ?? [], userSettings)) {
-    const selection = liveOllamaSelection;
+  // A subscription or API key that is available wins over a local Ollama the
+  // user never selected: only an explicit local choice (saved provider or
+  // OLLAMA_HOST/LMSTUDIO_HOST) makes a stale Ollama selection worth fixing.
+  const usesLmStudio = p === 'lmstudio'
+    || (!onboardedLocal && Boolean(process.env.LMSTUDIO_HOST) && !process.env.OLLAMA_HOST);
+
+  const otherProviderConfigured = oauthOrKey && !onboardedLocal && !envLocal;
+
+  const advertisedOllamaModels = ollama?.models ?? [];
+  if (!usesLmStudio && !otherProviderConfigured && ollama?.available && ollamaModels > 0 && ollama.baseURL && !isOllamaSelectionCurrent(advertisedOllamaModels, userSettings)) {
+    const selectionProblems = (['model', 'defaultModel'] as const).flatMap((field) => {
+      const saved = userSettings?.[field]?.trim();
+      if (!saved) return [`settings field "${field}" is missing`];
+      if (advertisedModel(advertisedOllamaModels, saved)) return [];
+      return [`settings field "${field}" points to ${saved}, which Ollama does not advertise`];
+    });
+    const context = `Ollama is running (${ollamaModels} model${ollamaModels === 1 ? '' : 's'}) but ${selectionProblems.join('; ')}`;
+    const savedModel = advertisedModel(advertisedOllamaModels, userSettings?.model)
+      ?? advertisedModel(advertisedOllamaModels, userSettings?.defaultModel);
+    const selection = savedModel
+      ? { model: savedModel, reason: 'preserving the model already selected in settings' }
+      : liveOllamaSelection;
     if (!selection?.model) {
       const reason = selection?.reason ?? 'no model-selection data was returned by Ollama';
       return {
         name: 'AI provider ready',
         status: 'warn',
-        message: `Ollama is running (${ollamaModels} model${ollamaModels === 1 ? '' : 's'}) but no suitable model was selected — ${reason}; --fix made no changes`,
+        message: `${context} — no suitable model was selected (${reason}); --fix made no changes`,
       };
     }
-    const savedModel = userSettings?.defaultModel ?? userSettings?.model ?? 'none';
-    const selectionContext = onboardedLocal
-      ? `saved model ${savedModel} is not currently advertised`
-      : 'no model is currently selected';
     return {
       name: 'AI provider ready',
       status: 'warn',
-      message: `Ollama is running (${ollamaModels} model${ollamaModels === 1 ? '' : 's'}) but ${selectionContext} — --fix to select ${selection.model} ($0; ${selection.reason})`,
+      message: `${context} — --fix to select ${selection.model} ($0; ${selection.reason})`,
       fixable: true,
       fix: async () => fixSelectRunningOllama(ollama.baseURL!, selection.model!, selection.reason),
     };
   }
 
-  const configured = oauthOrKey || ((envLocal || onboardedLocal) && ollamaModels > 0);
+  // The local runtime the user chose decides which model list proves it is
+  // usable: an LM Studio selection is served by LM Studio, never by Ollama.
+  const lmstudio = snap.capabilities.find((c) => c.id === 'lmstudio');
+  const lmstudioModels = lmstudio?.available ? (lmstudio.models?.length ?? 0) : 0;
+  const localModels = usesLmStudio ? lmstudioModels : ollamaModels;
+  const configured = oauthOrKey || ((envLocal || onboardedLocal) && localModels > 0);
+
+  if (offline && !configured && (envLocal || onboardedLocal)) {
+    return {
+      name: 'AI provider ready',
+      status: 'warn',
+      message: `local ${p || 'runtime'} configured but not probed (--offline); run \`buddy doctor\` without --offline to verify it`,
+    };
+  }
 
   if (configured) {
     const rec = snap.recommended;
@@ -780,7 +943,7 @@ async function checkProviderReadiness(): Promise<DoctorCheck> {
     return {
       name: 'AI provider ready',
       status: 'warn',
-      message: 'Ollama is running but has no model — run `buddy onboard`, or --fix to pull qwen2.5-coder:7b ($0)',
+      message: `Ollama is running but has no model — run \`buddy onboard\`, or --fix to pull ${DOCTOR_PULL_MODEL} ($0, can call tools)`,
       fixable: true,
       fix: async () => fixPullAndSelectOllama(baseURL),
     };
@@ -797,7 +960,7 @@ async function checkProviderReadiness(): Promise<DoctorCheck> {
 async function fixSelectRunningOllama(baseURL: string, model: string, reason?: string): Promise<FixResult> {
   try {
     const { getSettingsManager } = await import('../utils/settings-manager.js');
-    getSettingsManager().saveUserSettings({ provider: 'ollama', baseURL, model, defaultModel: model });
+    getSettingsManager().saveUserSettings({ provider: 'ollama', baseURL, model, defaultModel: model, models: [model] });
     return {
       success: true,
       message: `Selected local Ollama model ${model}: ${reason ?? 'selected from the installed model list'} (written to user-settings.json) — try: buddy try`,
@@ -812,15 +975,22 @@ async function fixSelectRunningOllama(baseURL: string, model: string, reason?: s
   }
 }
 
-/** Pull a small coding model with Ollama, then select it. */
+/**
+ * Model pulled by `buddy doctor --fix` when Ollama has none. It must call
+ * tools: the qwen2.5 family under 14B is chat-only in model-tools.ts, so
+ * `buddy try` could never go green with it.
+ */
+export const DOCTOR_PULL_MODEL = 'qwen3:8b';
+
+/** Pull a small tool-capable model with Ollama, then select it. */
 async function fixPullAndSelectOllama(baseURL: string): Promise<FixResult> {
-  const model = 'qwen2.5-coder:7b';
+  const model = DOCTOR_PULL_MODEL;
   try {
     execSync(`ollama pull ${model}`, { stdio: 'inherit' });
   } catch (err) {
     return {
       success: false,
-      message: `Failed to pull ${model}: ${err instanceof Error ? err.message : String(err)}. Install Ollama from https://ollama.ai`,
+      message: `Failed to pull ${model}: ${err instanceof Error ? err.message : String(err)}. Install Ollama from https://ollama.com`,
       action: 'pull-ollama-model',
     };
   }
@@ -857,31 +1027,55 @@ function checkProviderFailoverHealth(): DoctorCheck {
   };
 }
 
-export async function runDoctorChecks(cwd?: string): Promise<DoctorCheck[]> {
+export interface DoctorRunOptions {
+  /** Skip every network call: live key validation, OAuth refresh/discovery, local runtime probes. */
+  offline?: boolean;
+  /** Never start a child process: PATH/.git filesystem lookups, sandbox probe skipped (`buddy triage`). */
+  noSubprocess?: boolean;
+}
+
+export async function runDoctorChecks(cwd?: string, options: DoctorRunOptions = {}): Promise<DoctorCheck[]> {
   const dir = cwd ?? process.cwd();
+  const offline = options.offline === true;
+  const noSubprocess = options.noSubprocess === true;
+  const lookup: CommandLookup = noSubprocess ? (cmd) => commandExistsOnPath(cmd) : commandExists;
   const { checkLlmKeysLive } = await import('./llm-key-check.js');
+  let userConfigCheck: DoctorCheck;
+  try {
+    const { checkUserConfigRecovery } = await import('./config-recovery.js');
+    userConfigCheck = checkUserConfigRecovery();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    userConfigCheck = {
+      name: 'User config file',
+      status: 'warn',
+      message: `check skipped: ${message}`,
+    };
+  }
   return [
-    await checkProviderReadiness(),
+    await checkProviderReadiness(offline),
     checkNodeVersion(),
     await checkNativeSqlite(),
-    ...checkDependencies(),
+    ...checkDependencies(lookup),
     ...checkApiKeys(),
     // Validation LIVE des clés configurées (endpoint /models, 0 token) :
     // distingue clé invalide (401/403 → error) de quota épuisé (429 → warn).
-    ...(await checkLlmKeysLive()),
-    await checkChatGptOAuth(),
+    ...(offline ? [] : await checkLlmKeysLive()),
+    await checkChatGptOAuth(offline),
     ...checkConfigFiles(dir),
+    userConfigCheck,
     // Accidents de collage dans .env (commande shell, guillemets, doublons) —
     // détectés sans jamais afficher les valeurs. src/doctor/env-sanity.ts.
     ...(await import('./env-sanity.js')).checkEnvSanity(dir),
     ...checkStaleLockFiles(dir),
-    ...checkTtsProviders(),
+    ...checkTtsProviders(lookup),
     checkServerExposureEnvironment(),
     checkProfilePermissions(),
     checkDiskSpace(dir),
-    checkGit(dir),
-    checkNativeSandbox(),
+    checkGit(dir, noSubprocess),
+    checkNativeSandbox(noSubprocess),
     checkProviderFailoverHealth(),
+    checkDomainPolicy(),
   ];
 }
 

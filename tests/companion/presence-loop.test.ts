@@ -1,15 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   hasConfirmedPresence,
   runPresenceTick,
+  wirePresenceLoop,
   resetPresenceState,
   type Moment,
   type PresenceDeps,
 } from '../../src/companion/presence-loop.js';
 import { addFollowUp, dueFollowUp } from '../../src/companion/event-followups.js';
+
+const memory = vi.hoisted(() => ({ initialize: vi.fn(async () => {}), recall: vi.fn(() => 'Point encore ouvert : réparer la charnière du placard.') }));
+vi.mock('../../src/memory/persistent-memory.js', () => ({ getMemoryManager: () => memory }));
 
 const AFTERNOON = new Date('2026-06-26T14:00:00');
 const EVENING = new Date('2026-06-26T20:00:00');
@@ -55,6 +59,96 @@ describe('presence loop — the conductor speaks only when it warms (rails)', ()
     expect(hasConfirmedPresence({ hasMatch: false })).toBe(false);
     expect(hasConfirmedPresence({})).toBe(false);
     expect(hasConfirmedPresence(null)).toBe(false);
+  });
+
+  it('recalls an open question at reunion after three days and engages', async () => {
+    writeFileSync(path.join(stateDir, 'relationship-state.json'), JSON.stringify({
+      lastPresentAt: AFTERNOON.getTime() - 3 * 86_400_000,
+      celebratedMilestones: [],
+    }));
+    const say = vi.fn(async (_text: string) => {});
+    const onEngage = vi.fn();
+    const episode = { recentEpisode: () => 'Point encore ouvert : réparer la charnière du placard.' };
+    const line = await runPresenceTick(baseDeps({ say, onEngage, ...episode }));
+    expect(line).toContain('3 jours');
+    expect(line).toContain('« réparer la charnière du placard »');
+    expect(say).toHaveBeenCalledWith(line);
+    expect(onEngage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    undefined,
+    () => ({ openLoops: [], commitments: ['un engagement'], lastUserPoint: 'autre sujet' }),
+    () => 'Engagement ou prochaine étape : un engagement.',
+  ])('keeps the original reunion greeting without an open loop (%#)', async (recentEpisode) => {
+    writeFileSync(path.join(stateDir, 'relationship-state.json'), JSON.stringify({
+      lastPresentAt: AFTERNOON.getTime() - 3 * 86_400_000,
+      celebratedMilestones: [],
+    }));
+    const line = await runPresenceTick(baseDeps({ recentEpisode }));
+    expect(line).toBe('Te revoilà — ça faisait 3 jours. Content de te retrouver, tout va bien ?');
+  });
+
+  it('recalls an open loop from an episode object', async () => {
+    writeFileSync(path.join(stateDir, 'relationship-state.json'), JSON.stringify({
+      lastPresentAt: AFTERNOON.getTime() - 3 * 86_400_000,
+      celebratedMilestones: [],
+    }));
+    const line = await runPresenceTick(baseDeps({
+      recentEpisode: async () => ({ openLoops: ['réparer la charnière du placard'], commitments: [], lastUserPoint: '' }),
+    }));
+    expect(line).toContain('« réparer la charnière du placard »');
+  });
+
+  it('still greets and engages if the episode source fails', async () => {
+    writeFileSync(path.join(stateDir, 'relationship-state.json'), JSON.stringify({
+      lastPresentAt: AFTERNOON.getTime() - 3 * 86_400_000, celebratedMilestones: [],
+    }));
+    const say = vi.fn(async (_text: string) => {});
+    const onEngage = vi.fn();
+    const line = await runPresenceTick(baseDeps({ say, onEngage, recentEpisode: async () => { throw new Error('memory unavailable'); } }));
+    expect(line).toContain('3 jours');
+    expect(say).toHaveBeenCalledWith(line);
+    expect(onEngage).toHaveBeenCalledTimes(1);
+  });
+
+  it('wires the real episode reader by default in the production loop', async () => {
+    writeFileSync(path.join(stateDir, 'relationship-state.json'), JSON.stringify({
+      lastPresentAt: AFTERNOON.getTime() - 3 * 86_400_000, celebratedMilestones: [],
+    }));
+    memory.initialize.mockClear();
+    memory.recall.mockClear();
+    const say = vi.fn(async (_text: string) => {});
+    const onEngage = vi.fn();
+    const stop = wirePresenceLoop({
+      ...baseDeps({ say, onEngage }),
+      tickMs: 20,
+      homePolicy: async () => ({ allowed: true, spontaneousDailyLimit: 2, privateContentAllowed: true, reason: 'test' }),
+      claimDailyBudget: async () => ({ granted: true, release: async () => undefined }),
+    });
+    try {
+      await vi.waitFor(() => expect(say).toHaveBeenCalled(), { timeout: 3000, interval: 20 });
+      expect(memory.initialize).toHaveBeenCalled();
+      expect(memory.recall).toHaveBeenCalledWith('episode:recent', 'project');
+      expect(say).toHaveBeenCalledWith(expect.stringContaining('« réparer la charnière du placard »'));
+      expect(onEngage).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the open loop private when the household policy forbids private content', async () => {
+    writeFileSync(path.join(stateDir, 'relationship-state.json'), JSON.stringify({
+      lastPresentAt: AFTERNOON.getTime() - 3 * 86_400_000, celebratedMilestones: [],
+    }));
+    const recentEpisode = vi.fn(() => 'Point encore ouvert : réparer la charnière du placard.');
+    const line = await runPresenceTick(baseDeps({
+      recentEpisode,
+      homePolicy: async () => ({ allowed: true, spontaneousDailyLimit: 2, privateContentAllowed: false, reason: 'guests' }),
+    }));
+    expect(line).toContain('3 jours');
+    expect(line).not.toContain('charnière');
+    expect(recentEpisode).not.toHaveBeenCalled();
   });
 
   it('is silent when not opted in (default OFF)', async () => {

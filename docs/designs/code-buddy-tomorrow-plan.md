@@ -62,7 +62,7 @@ remplacer.
 
 ### 1. Le Pacte du soir
 
-Avant la nuit, Patrice peut dire ou écrire :
+Avant la nuit, l’utilisateur peut dire ou écrire :
 
 > « Demain, prépare les scènes fortes de mon roman et une page de présentation,
 > mais ne publie rien et n'utilise pas de modèle payant. »
@@ -146,7 +146,7 @@ inférence ponctuelle ne devient pas un trait durable.
 
 Le système construit une représentation temporaire de la journée suivante :
 agenda, échéances, promesses, projets actifs, temps disponible, dépendances et
-incertitudes. Ce jumeau n'est pas une copie de Patrice ; c'est une simulation
+incertitudes. Ce jumeau n'est pas une copie de l’utilisateur ; c'est une simulation
 auditable de contraintes de travail, supprimable à tout moment.
 
 Il prépare trois scénarios au maximum : ambitieux, équilibré et reposé. Le
@@ -377,7 +377,7 @@ La reprise doit produire zéro double brouillon, double événement ou double
 
 Avant la première action « Intendant », Tomorrow tourne quatorze jours en
 **shadow mode** : briefs et artefacts privés uniquement. Chaque correction de
-Patrice devient ensuite un test de régression. Une seule capacité à effet est
+l’utilisateur devient ensuite un test de régression. Une seule capacité à effet est
 activée à la fois derrière le kill switch global.
 
 ## Feuille de route autonome

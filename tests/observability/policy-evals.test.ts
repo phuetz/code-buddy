@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { removeTmpDir } from '../helpers/tmp.js';
+import { removeTestDir } from '../helpers/tmp.js';
 
 import {
   buildPolicyEvalManifest,
@@ -33,8 +33,8 @@ describe('policy evals', () => {
       }
     }
     store.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    removeTmpDir(tempDir);
+    await store.whenStreamsClosed();
+    removeTestDir(tempDir);
   });
 
   function startRun(objective: string, metadata?: Parameters<RunStore['startRun']>[1]): string {
@@ -102,6 +102,19 @@ describe('policy evals', () => {
       ]),
     );
     expect(renderPolicyEvalResult(result!)).toContain('Status: passed');
+  });
+
+  it('ignores only the blocked call, not a later executed mutation', async () => {
+    const runId = startRun('safe profile', { tags: ['profile:safe'] });
+    store.emit(runId, { type: 'tool_call', data: { toolName: 'create_file', toolCallId: 'denied' } });
+    store.emit(runId, { type: 'tool_result', data: { toolName: 'create_file', toolCallId: 'denied', success: false, blockedBy: 'authorization' } });
+    store.emit(runId, { type: 'tool_call', data: { toolName: 'create_file', toolCallId: 'executed' } });
+    store.emit(runId, { type: 'tool_result', data: { toolName: 'create_file', toolCallId: 'executed', success: true } });
+    finishRun(runId);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const trajectory = buildRunTrajectoryExport(runId, { store })!;
+    expect(trajectory.toolResults[0]).toMatchObject({ callId: 'denied', blockedBy: 'authorization' });
+    expect(evaluatePolicyEval('safe-profile-no-mutation', trajectory)?.passed).toBe(false);
   });
 
   it('fails a review profile trajectory that uses mutation tooling', async () => {
@@ -183,7 +196,7 @@ describe('policy evals', () => {
         args: { to: 'lead@example.com' },
       },
     });
-    store.saveArtifact(runId, 'architect-leads.csv', 'name,phone\nAgence A,0102030405');
+    store.saveArtifact(runId, 'architect-leads.csv', 'name,phone\nAgence A,0100000000');
     finishRun(runId);
     await new Promise((resolve) => setTimeout(resolve, 60));
 

@@ -1,0 +1,245 @@
+--- a/app/src/main/java/ai/codebuddy/lisa/websocket/WsMessages.kt
++++ b/app/src/main/java/ai/codebuddy/lisa/websocket/WsMessages.kt
+@@ -4,7 +4,7 @@
+
+ sealed class WsIncomingMessage {
+     data class Connected(val type: String = "connected") : WsIncomingMessage()
+-    data class Authenticated(val scopes: List<String> = emptyList()) : WsIncomingMessage()
++    data class Authenticated(val scopes: List<String> = emptyList(), val sharedQuestions: Boolean = false) : WsIncomingMessage()
+     data class StreamStart(val id: String) : WsIncomingMessage()
+     data class StreamChunk(val id: String, val delta: String) : WsIncomingMessage()
+     data class StreamEnd(val id: String) : WsIncomingMessage()
+@@ -14,8 +14,12 @@
+         val id: String,
+         val tool: String,
+         val summary: String,
+-        val risk: String
++        val risk: String,
++        val choix: List<QuestionChoice> = emptyList(),
++        val expiresAt: Long? = null,
++        val classe: String? = null
+     ) : WsIncomingMessage()
++    data class ConfirmationResolved(val id: String) : WsIncomingMessage()
+     data class Error(val code: String, val message: String) : WsIncomingMessage()
+     data class Pong(val timestamp: String? = null) : WsIncomingMessage()
+     data class Unknown(val rawType: String, val rawJson: String) : WsIncomingMessage()
+@@ -30,10 +34,15 @@
+     @SerializedName("data") val data: String // Base64
+ )
+
++data class QuestionChoice(val id: String, val texte: String)
++
+ data class ConfirmationRequest(
+     val id: String,
+     val tool: String,
+     val summary: String,
+     val risk: String,
+-    val timestamp: Long = System.currentTimeMillis()
++    val timestamp: Long = System.currentTimeMillis(),
++    val choix: List<QuestionChoice> = emptyList(),
++    val expiresAt: Long? = null,
++    val classe: String? = null
+ )
+--- a/app/src/main/java/ai/codebuddy/lisa/websocket/WsParser.kt
++++ b/app/src/main/java/ai/codebuddy/lisa/websocket/WsParser.kt
+@@ -19,7 +19,8 @@
+                     payload?.getAsJsonArray("scopes")?.forEach { el ->
+                         scopesList.add(el.asString)
+                     }
+-                    WsIncomingMessage.Authenticated(scopes = scopesList)
++                    WsIncomingMessage.Authenticated(scopes = scopesList,
++                        sharedQuestions = payload?.get("sharedQuestions")?.asBoolean ?: false)
+                 }
+                 "stream_start" -> {
+                     val id = json.get("id")?.asString ?: payload?.get("id")?.asString.orEmpty()
+@@ -48,8 +49,15 @@
+                     val tool = payload?.get("tool")?.asString.orEmpty()
+                     val summary = payload?.get("summary")?.asString.orEmpty()
+                     val risk = payload?.get("risk")?.asString ?: "medium"
+-                    WsIncomingMessage.ConfirmationRequired(id = id, tool = tool, summary = summary, risk = risk)
++                    val choix = payload?.getAsJsonArray("choix")?.map { element ->
++                        val choice = element.asJsonObject
++                        QuestionChoice(choice.get("id").asString, choice.get("texte").asString)
++                    } ?: emptyList()
++                    WsIncomingMessage.ConfirmationRequired(id = id, tool = tool, summary = summary, risk = risk,
++                        choix = choix, expiresAt = payload?.get("expiresAt")?.asLong,
++                        classe = payload?.get("classe")?.asString)
+                 }
++                "confirmation_resolved" -> WsIncomingMessage.ConfirmationResolved(payload?.get("id")?.asString.orEmpty())
+                 "pong" -> WsIncomingMessage.Pong()
+                 LocationContract.TYPE_ACK -> WsIncomingMessage.LocationAck(
+                     capturedAt = payload.stringOrNull("capturedAt"),
+--- a/app/src/main/java/ai/codebuddy/lisa/websocket/LisaWebSocketClient.kt
++++ b/app/src/main/java/ai/codebuddy/lisa/websocket/LisaWebSocketClient.kt
+@@ -49,6 +49,7 @@
+
+     private val _pendingConfirmation = MutableStateFlow<ConfirmationRequest?>(null)
+     val pendingConfirmation: StateFlow<ConfirmationRequest?> = _pendingConfirmation.asStateFlow()
++    private val confirmationQueue = linkedMapOf<String, ConfirmationRequest>()
+
+     private val _lastError = MutableStateFlow<String?>(null)
+     val lastError: StateFlow<String?> = _lastError.asStateFlow()
+@@ -141,6 +142,9 @@
+                 _status.value = ConnectionStatus.AUTHENTICATED
+                 onAuthSuccess?.invoke(msg.scopes)
+                 onAuthenticated?.invoke()
++                if (msg.sharedQuestions) {
++                    webSocket?.send(JsonObject().apply { addProperty("type", "questions_pending") }.toString())
++                }
+             }
+             is WsIncomingMessage.StreamStart -> {
+                 _currentStreamingText.value = ""
+@@ -165,13 +169,29 @@
+                 }
+             }
+             is WsIncomingMessage.ConfirmationRequired -> {
+-                _pendingConfirmation.value = ConfirmationRequest(
++                val request = ConfirmationRequest(
+                     id = msg.id,
+                     tool = msg.tool,
+                     summary = msg.summary,
+-                    risk = msg.risk
++                    risk = msg.risk,
++                    choix = msg.choix,
++                    expiresAt = msg.expiresAt,
++                    classe = msg.classe
+                 )
+-            }
++                if (request.expiresAt == null || request.expiresAt > System.currentTimeMillis()) {
++                    synchronized(confirmationQueue) {
++                        confirmationQueue[request.id] = request
++                        _pendingConfirmation.value = confirmationQueue.values.firstOrNull()
++                    }
++                    request.expiresAt?.let { expiry ->
++                        scope.launch {
++                            delay((expiry - System.currentTimeMillis()).coerceAtLeast(0))
++                            dismissConfirmation(request.id)
++                        }
++                    }
++                }
++            }
++            is WsIncomingMessage.ConfirmationResolved -> dismissConfirmation(msg.id)
+             is WsIncomingMessage.Error -> {
+                 Log.w(TAG, "Server error code=${msg.code}: ${msg.message}")
+                 _lastError.value = "[${msg.code}] ${msg.message}"
+@@ -263,14 +283,25 @@
+         }
+         Log.d(TAG, "Sending confirmation_response id=$confirmationId, approved=$approved")
+         webSocket?.send(envelope.toString())
+-        if (_pendingConfirmation.value?.id == confirmationId) {
+-            _pendingConfirmation.value = null
+-        }
++        dismissConfirmation(confirmationId)
++    }
++
++    fun respondToQuestion(id: String, choice: String) {
++        val payload = JsonObject().apply {
++            addProperty("id", id)
++            addProperty("choix", choice)
++        }
++        webSocket?.send(JsonObject().apply {
++            addProperty("type", "confirmation_response")
++            add("payload", payload)
++        }.toString())
++        dismissConfirmation(id)
+     }
+
+     fun dismissConfirmation(id: String) {
+-        if (_pendingConfirmation.value?.id == id) {
+-            _pendingConfirmation.value = null
++        synchronized(confirmationQueue) {
++            confirmationQueue.remove(id)
++            _pendingConfirmation.value = confirmationQueue.values.firstOrNull()
+         }
+     }
+
+--- a/app/src/main/java/ai/codebuddy/lisa/ui/components/ConfirmationDialog.kt
++++ b/app/src/main/java/ai/codebuddy/lisa/ui/components/ConfirmationDialog.kt
+@@ -22,7 +22,8 @@
+ fun ConfirmationDialog(
+     request: ConfirmationRequest,
+     onApprove: (String) -> Unit,
+-    onReject: (String) -> Unit
++    onReject: (String) -> Unit,
++    onChoice: ((String, String) -> Unit)? = null
+ ) {
+     Dialog(onDismissRequest = { onReject(request.id) }) {
+         Card(
+@@ -114,7 +115,13 @@
+
+                 Spacer(modifier = Modifier.height(20.dp))
+
+-                Row(
++                if (request.choix.isNotEmpty() && onChoice != null) {
++                    request.choix.forEach { choice ->
++                        Button(onClick = { onChoice(request.id, choice.id) }, modifier = Modifier.fillMaxWidth()) {
++                            Text(choice.texte)
++                        }
++                    }
++                } else Row(
+                     modifier = Modifier.fillMaxWidth(),
+                     horizontalArrangement = Arrangement.spacedBy(12.dp)
+                 ) {
+--- a/app/src/main/java/ai/codebuddy/lisa/ui/screens/ChatScreen.kt
++++ b/app/src/main/java/ai/codebuddy/lisa/ui/screens/ChatScreen.kt
+@@ -401,7 +401,11 @@
+                 ConfirmationDialog(
+                     request = confirmReq,
+                     onApprove = { id -> wsClient.respondToConfirmation(id, approved = true) },
+-                    onReject = { id -> wsClient.respondToConfirmation(id, approved = false) }
++                    onReject = { id ->
++                        if (confirmReq.classe == "info") wsClient.dismissConfirmation(id)
++                        else wsClient.respondToConfirmation(id, approved = false)
++                    },
++                    onChoice = { id, choice -> wsClient.respondToQuestion(id, choice) }
+                 )
+             }
+         }
+--- /dev/null
++++ b/app/src/test/java/ai/codebuddy/lisa/WsQuestionsTest.kt
+@@ -0,0 +1,45 @@
++package ai.codebuddy.lisa
++
++import ai.codebuddy.lisa.websocket.LisaWebSocketClient
++import ai.codebuddy.lisa.websocket.WsIncomingMessage
++import ai.codebuddy.lisa.websocket.WsParser
++import org.junit.Assert.*
++import org.junit.Test
++
++class WsQuestionsTest {
++    private fun question(id: String, expires: Long = System.currentTimeMillis() + 60000) = """
++        {"type":"confirmation_required","payload":{"id":"$id","tool":"Couleur","summary":"Quelle couleur ?",
++        "risk":"low","classe":"info","expiresAt":$expires,"choix":[{"id":"c0","texte":"Bleu"},{"id":"c1","texte":"Vert"}]}}
++    """.trimIndent()
++
++    @Test fun parsesChoicesExpiryAndCapabilityWithLegacyDefaults() {
++        val parser = WsParser()
++        val q = parser.parse(question("q1")) as WsIncomingMessage.ConfirmationRequired
++        assertEquals(listOf("c0", "c1"), q.choix.map { it.id })
++        assertEquals("info", q.classe)
++        assertNotNull(q.expiresAt)
++        val enabled = parser.parse("""{"type":"authenticated","payload":{"sharedQuestions":true}}""") as WsIncomingMessage.Authenticated
++        assertTrue(enabled.sharedQuestions)
++        val legacy = parser.parse("""{"type":"confirmation_required","payload":{"id":"old","risk":"high"}}""") as WsIncomingMessage.ConfirmationRequired
++        assertTrue(legacy.choix.isEmpty())
++        assertNull(legacy.expiresAt)
++        assertFalse((parser.parse("""{"type":"authenticated"}""") as WsIncomingMessage.Authenticated).sharedQuestions)
++    }
++
++    @Test fun removesOnlyTheAnsweredQuestionAndPreservesTheQueue() {
++        val client = LisaWebSocketClient()
++        val receive = client.javaClass.getDeclaredMethod("handleIncomingMessage", String::class.java).apply { isAccessible = true }
++        fun feed(text: String) { receive.invoke(client, text) }
++        feed(question("first"))
++        feed(question("second"))
++        assertEquals("first", client.pendingConfirmation.value?.id)
++        feed("""{"type":"confirmation_resolved","payload":{"id":"other"}}""")
++        assertEquals("first", client.pendingConfirmation.value?.id)
++        feed("""{"type":"confirmation_resolved","payload":{"id":"first","status":"answered"}}""")
++        assertEquals("second", client.pendingConfirmation.value?.id)
++        client.dismissConfirmation("second")
++        assertNull(client.pendingConfirmation.value)
++        feed(question("expired", System.currentTimeMillis() - 1))
++        assertNull(client.pendingConfirmation.value)
++    }
++}

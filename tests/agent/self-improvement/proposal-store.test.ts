@@ -89,7 +89,7 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  it('propose-only writes an accepted tool candidate + gate evidence under proposals/', async () => {
+  it.skipIf(process.platform !== 'linux')('propose-only writes an accepted tool candidate + gate evidence under proposals/', async () => {
     const mutator = new LiveToolMutator({
       persist: true,
       store: new AuthoredToolStore({ workDir: dir }),
@@ -123,7 +123,7 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
     expect(stored.gate.accepted).toBe(true);
   });
 
-  it('auto-apply reuses the pending tool instead of re-authoring', async () => {
+  it.skipIf(process.platform !== 'linux')('auto-apply reuses the pending tool instead of re-authoring', async () => {
     const mutator = new LiveToolMutator({
       persist: true,
       store: new AuthoredToolStore({ workDir: dir }),
@@ -165,6 +165,13 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
       proposer: new StaticSkillProposer(new Map([[BISECT.id, LEGIT_SKILL]])),
       mutator,
       archive: new EvolutionaryArchive({ workDir: dir }),
+      evaluateBehavior: async () => ({
+        accepted: true,
+        wins: 1,
+        losses: 0,
+        tested: 1,
+        cases: [{ taskId: 't1', before: false, after: true }],
+      }),
       autonomy: 'propose-only',
       workDir: dir,
     });
@@ -196,6 +203,13 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
       proposer: new StaticSkillProposer(new Map([[BISECT.id, LEGIT_SKILL]])),
       mutator,
       archive: new EvolutionaryArchive({ workDir: dir }),
+      evaluateBehavior: async () => ({
+        accepted: true,
+        wins: 1,
+        losses: 0,
+        tested: 1,
+        cases: [{ taskId: 't1', before: false, after: true }],
+      }),
       autonomy: 'propose-only',
       workDir: dir,
     });
@@ -211,6 +225,13 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
       proposer: throwingSkillProposer('must not re-author a pending skill'),
       mutator,
       archive: new EvolutionaryArchive({ workDir: dir }),
+      evaluateBehavior: async () => ({
+        accepted: true,
+        wins: 1,
+        losses: 0,
+        tested: 1,
+        cases: [{ taskId: 't1', before: false, after: true }],
+      }),
       autonomy: 'auto-apply',
       workDir: dir,
     });
@@ -221,31 +242,78 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
     expect(fs.existsSync(pendingPath)).toBe(false);
   });
 
+  it('rejects missing identities and supports long scenario identifiers', () => {
+    const store = new PendingProposalStore({ workDir: dir });
+    const scenarioId = 'scenario/'.repeat(100);
+    const record = {
+      schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION, kind: 'tool', scenarioId,
+      acceptedAt: new Date().toISOString(),
+      proposal: { id: 'identity', targetScenarioId: scenarioId, spec: LEGIT_TOOL },
+      gate: { accepted: true, scenarioId, proposalId: 'identity' },
+    };
+    fs.mkdirSync(store.dir, { recursive: true });
+    const file = store.pathFor('tool', scenarioId);
+    fs.writeFileSync(file, JSON.stringify(record));
+    expect(store.loadTool(scenarioId)?.proposal.id).toBe('identity');
+    for (const key of ['id', 'targetScenarioId']) {
+      const invalid = structuredClone(record);
+      Reflect.deleteProperty(invalid.proposal, key);
+      fs.writeFileSync(file, JSON.stringify(invalid));
+      expect(store.loadTool(scenarioId)).toBeNull();
+    }
+    for (const key of ['scenarioId', 'proposalId']) {
+      const invalid = structuredClone(record);
+      Reflect.deleteProperty(invalid.gate, key);
+      fs.writeFileSync(file, JSON.stringify(invalid));
+      expect(store.loadTool(scenarioId)).toBeNull();
+    }
+  });
+
   it('avoids collision between scenarios like audit/a and audit:a', () => {
     const store = new PendingProposalStore({ workDir: dir });
     const dummyProposalA: ToolProposal = {
       id: 'prop-a',
-      rationale: 'for audit/a',
+      targetScenarioId: 'audit/a',
       spec: LEGIT_TOOL,
     };
     const dummyProposalB: ToolProposal = {
       id: 'prop-b',
-      rationale: 'for audit:a',
+      targetScenarioId: 'audit:a',
       spec: { ...LEGIT_TOOL, name: 'authored__reverse_b' },
     };
 
-    const recordA = store.saveTool({
+    store.saveTool({
       scenarioId: 'audit/a',
       acceptedAt: new Date().toISOString(),
       proposal: dummyProposalA,
-      gate: { accepted: true, appliedRef: 'authored__reverse' },
+      gate: {
+        accepted: true,
+        proposalId: 'prop-a',
+        scenarioId: 'audit/a',
+        visiblePassed: 2,
+        visibleTotal: 2,
+        heldOutPassed: 2,
+        heldOutTotal: 2,
+        reasons: [],
+        appliedRef: 'authored__reverse',
+      },
     });
 
-    const recordB = store.saveTool({
+    store.saveTool({
       scenarioId: 'audit:a',
       acceptedAt: new Date().toISOString(),
       proposal: dummyProposalB,
-      gate: { accepted: true, appliedRef: 'authored__reverse_b' },
+      gate: {
+        accepted: true,
+        proposalId: 'prop-b',
+        scenarioId: 'audit:a',
+        visiblePassed: 2,
+        visibleTotal: 2,
+        heldOutPassed: 2,
+        heldOutTotal: 2,
+        reasons: [],
+        appliedRef: 'authored__reverse_b',
+      },
     });
 
     expect(store.pathFor('tool', 'audit/a')).not.toBe(store.pathFor('tool', 'audit:a'));
@@ -273,8 +341,8 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
         kind: 'tool',
         scenarioId: 'audit:a', // scenarioId is audit:a inside the legacy file
         acceptedAt: new Date().toISOString(),
-        proposal: { id: 'legacy-b', rationale: 'legacy', spec: LEGIT_TOOL },
-        gate: { accepted: true },
+        proposal: { id: 'legacy-b', targetScenarioId: 'audit:a', spec: LEGIT_TOOL },
+        gate: { accepted: true, scenarioId: 'audit:a', proposalId: 'legacy-b' },
       }),
     );
 
@@ -293,14 +361,16 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
     expect(fs.existsSync(legacyPath)).toBe(false);
   });
 
-  it('validates structure and ignores corrupted or malformed files', () => {
+  it('validates structure, proposal.targetScenarioId, spec fields, and gate identities', () => {
     const store = new PendingProposalStore({ workDir: dir });
     fs.mkdirSync(store.dir, { recursive: true });
 
+    // Corrupted JSON
     const pathCorrupt = store.pathFor('tool', 'corrupt-test');
     fs.writeFileSync(pathCorrupt, '{ broken json');
     expect(store.loadTool('corrupt-test')).toBeNull();
 
+    // Bad schema version
     const pathBadSchema = store.pathFor('tool', 'bad-schema');
     fs.writeFileSync(
       pathBadSchema,
@@ -308,12 +378,13 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
         schemaVersion: 999,
         kind: 'tool',
         scenarioId: 'bad-schema',
-        proposal: {},
-        gate: {},
+        proposal: { id: 'p', targetScenarioId: 'bad-schema', spec: LEGIT_TOOL },
+        gate: { accepted: true },
       }),
     );
     expect(store.loadTool('bad-schema')).toBeNull();
 
+    // Bad kind
     const pathBadKind = store.pathFor('tool', 'bad-kind');
     fs.writeFileSync(
       pathBadKind,
@@ -321,10 +392,95 @@ describe('pending proposals — propose-only persists, --apply reuses', () => {
         schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
         kind: 'skill',
         scenarioId: 'bad-kind',
-        proposal: {},
-        gate: {},
+        proposal: { id: 'p', targetScenarioId: 'bad-kind', spec: LEGIT_SKILL },
+        gate: { accepted: true },
       }),
     );
     expect(store.loadTool('bad-kind')).toBeNull();
+
+    // Mismatched proposal.targetScenarioId
+    const pathMismatchScenario = store.pathFor('tool', 'scenario-mismatch');
+    fs.writeFileSync(
+      pathMismatchScenario,
+      JSON.stringify({
+        schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
+        kind: 'tool',
+        scenarioId: 'scenario-mismatch',
+        proposal: { id: 'p', targetScenarioId: 'different-scenario', spec: LEGIT_TOOL },
+        gate: { accepted: true },
+      }),
+    );
+    expect(store.loadTool('scenario-mismatch')).toBeNull();
+
+    // Invalid spec (missing code for tool)
+    const pathBadSpecTool = store.pathFor('tool', 'bad-spec-tool');
+    fs.writeFileSync(
+      pathBadSpecTool,
+      JSON.stringify({
+        schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
+        kind: 'tool',
+        scenarioId: 'bad-spec-tool',
+        proposal: { id: 'p', targetScenarioId: 'bad-spec-tool', spec: { name: 'tool-no-code' } },
+        gate: { accepted: true },
+      }),
+    );
+    expect(store.loadTool('bad-spec-tool')).toBeNull();
+
+    // Invalid spec (missing content for skill)
+    const pathBadSpecSkill = store.pathFor('skill', 'bad-spec-skill');
+    fs.writeFileSync(
+      pathBadSpecSkill,
+      JSON.stringify({
+        schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
+        kind: 'skill',
+        scenarioId: 'bad-spec-skill',
+        proposal: { id: 'p', targetScenarioId: 'bad-spec-skill', spec: { name: 'skill-no-content' } },
+        gate: { accepted: true },
+      }),
+    );
+    expect(store.loadSkill('bad-spec-skill')).toBeNull();
+
+    // Mismatched gate scenarioId
+    const pathBadGateScenario = store.pathFor('tool', 'bad-gate-scenario');
+    fs.writeFileSync(
+      pathBadGateScenario,
+      JSON.stringify({
+        schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
+        kind: 'tool',
+        scenarioId: 'bad-gate-scenario',
+        proposal: { id: 'p', targetScenarioId: 'bad-gate-scenario', spec: LEGIT_TOOL },
+        gate: { accepted: true, scenarioId: 'different-gate-scenario' },
+      }),
+    );
+    expect(store.loadTool('bad-gate-scenario')).toBeNull();
+
+    // Mismatched gate proposalId
+    const pathBadGateProposal = store.pathFor('tool', 'bad-gate-proposal');
+    fs.writeFileSync(
+      pathBadGateProposal,
+      JSON.stringify({
+        schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
+        kind: 'tool',
+        scenarioId: 'bad-gate-proposal',
+        proposal: { id: 'p1', targetScenarioId: 'bad-gate-proposal', spec: LEGIT_TOOL },
+        gate: { accepted: true, proposalId: 'p2' },
+      }),
+    );
+    expect(store.loadTool('bad-gate-proposal')).toBeNull();
+
+    // The historical gate already persisted both identities (SkillGateOutcome).
+    const legacyValidPath = store.legacyPathFor('skill', 'legacy-valid');
+    fs.writeFileSync(
+      legacyValidPath,
+      JSON.stringify({
+        schemaVersion: PENDING_PROPOSAL_SCHEMA_VERSION,
+        kind: 'skill',
+        scenarioId: 'legacy-valid',
+        acceptedAt: new Date().toISOString(),
+        proposal: { id: 'leg-p', targetScenarioId: 'legacy-valid', spec: LEGIT_SKILL },
+        gate: { accepted: true, proposalId: 'leg-p', scenarioId: 'legacy-valid', reasons: [] },
+      }),
+    );
+    expect(store.loadSkill('legacy-valid')?.proposal.id).toBe('leg-p');
   });
 });

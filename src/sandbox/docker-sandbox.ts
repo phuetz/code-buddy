@@ -10,7 +10,9 @@ import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
+import { StringDecoder } from 'node:string_decoder';
 import type { SandboxBackendInterface, SandboxExecOptions } from './sandbox-backend.js';
+import { BoundedOutput, truncateOutput } from '../utils/bounded-output.js';
 // Re-export SandboxExecResult to unify with the local SandboxResult shape
 export type { SandboxExecOptions, SandboxExecResult } from './sandbox-backend.js';
 
@@ -21,7 +23,7 @@ export type { SandboxExecOptions, SandboxExecResult } from './sandbox-backend.js
 export interface SandboxConfig {
   /** Docker image to use */
   image: string;
-  /** Host path to mount as /workspace */
+  /** Host workspace, always mounted read-only (including future metadata names). */
   workspaceMount?: string;
   /** Preserve the host's absolute workspace path inside Linux containers. */
   preserveWorkspacePath: boolean;
@@ -29,6 +31,8 @@ export interface SandboxConfig {
   workspaceReadOnly?: string[];
   /** Command timeout in ms */
   timeout: number;
+  /** Maximum captured bytes per stdout/stderr stream */
+  maxOutputSize: number;
   /** Memory limit (e.g., '512m') */
   memoryLimit: string;
   /** CPU limit (e.g., '1.0') */
@@ -77,6 +81,7 @@ export interface DockerProbeOptions {
 const DEFAULT_CONFIG: SandboxConfig = {
   image: 'node:22.13-slim',
   timeout: 30000,
+  maxOutputSize: 1024 * 1024,
   memoryLimit: '512m',
   cpuLimit: '1.0',
   networkEnabled: false,
@@ -337,9 +342,9 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
     const args = this.buildDockerArgs(containerName, merged, command);
 
     return new Promise<SandboxResult>((resolve) => {
+      const stdout = new BoundedOutput(merged.maxOutputSize);
+      const stderr = new BoundedOutput(merged.maxOutputSize);
       const proc = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-      let stdout = '';
-      let stderr = '';
       let timedOut = false;
       let aborted = false;
 
@@ -348,11 +353,11 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
       this.emit('container:started', containerName);
 
       proc.stdout.on('data', (data: Buffer) => {
-        stdout += data.toString();
+        stdout.append(data);
       });
 
       proc.stderr.on('data', (data: Buffer) => {
-        stderr += data.toString();
+        stderr.append(data);
       });
 
       const timer = setTimeout(() => {
@@ -387,11 +392,13 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
         const exitCode = code ?? 1;
         if (exitCode === 125) DockerSandbox.invalidateProbeCache(merged.image);
         const durationMs = Date.now() - startTime;
+        const capturedOutput = truncateOutput(stdout.text(), merged.maxOutputSize);
+        const capturedError = truncateOutput(stderr.text(), merged.maxOutputSize);
 
         if (aborted) {
           resolve({
             success: false,
-            output: stdout,
+            output: capturedOutput,
             error: 'Command aborted by user',
             exitCode: 130,
             durationMs,
@@ -400,7 +407,7 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
         } else if (timedOut) {
           resolve({
             success: false,
-            output: stdout,
+            output: capturedOutput,
             error: `Command timed out after ${merged.timeout}ms`,
             exitCode: exitCode,
             durationMs,
@@ -409,8 +416,8 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
         } else {
           resolve({
             success: exitCode === 0,
-            output: stdout,
-            error: stderr || undefined,
+            output: capturedOutput,
+            error: capturedError || undefined,
             exitCode,
             durationMs,
             containerId: containerName,
@@ -451,10 +458,12 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
 
     const args = this.buildDockerArgs(containerName, merged, command);
 
+    const stdout = new BoundedOutput(merged.maxOutputSize);
+    const stderr = new BoundedOutput(merged.maxOutputSize);
+    const decoder = new StringDecoder('utf8');
     const proc = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
     let timedOut = false;
+    let streamedBytes = 0;
 
     this.activeContainers.add(containerName);
     globalActiveContainers.add(containerName);
@@ -475,24 +484,33 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
     let resolveChunk: (() => void) | null = null;
     let streamDone = false;
 
-    proc.stdout.on('data', (data: Buffer) => {
-      const chunk = data.toString();
-      stdout += chunk;
-      chunks.push(chunk);
+    const enqueue = (text: string): void => {
+      const remaining = merged.maxOutputSize - streamedBytes;
+      if (remaining > 0) {
+        const chunk = truncateOutput(text, remaining);
+        streamedBytes += Buffer.byteLength(chunk);
+        if (chunk) chunks.push(chunk);
+      }
       if (resolveChunk) {
         const r = resolveChunk;
         resolveChunk = null;
         r();
       }
+    };
+
+    proc.stdout.on('data', (data: Buffer) => {
+      stdout.append(data);
+      enqueue(decoder.write(data));
     });
 
     proc.stderr.on('data', (data: Buffer) => {
-      stderr += data.toString();
+      stderr.append(data);
     });
 
     const exitPromise = new Promise<number>((resolve) => {
       proc.on('close', (code) => {
         clearTimeout(timer);
+        enqueue(decoder.end());
         streamDone = true;
         this.activeContainers.delete(containerName);
         globalActiveContainers.delete(containerName);
@@ -538,8 +556,10 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
 
     return {
       success: timedOut ? false : exitCode === 0,
-      output: stdout,
-      error: timedOut ? `Command timed out after ${merged.timeout}ms` : stderr || undefined,
+      output: truncateOutput(stdout.text(), merged.maxOutputSize),
+      error: timedOut
+        ? `Command timed out after ${merged.timeout}ms`
+        : truncateOutput(stderr.text(), merged.maxOutputSize) || undefined,
       exitCode,
       durationMs,
       containerId: containerName,
@@ -674,7 +694,10 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
       if (!workspace || !containerWorkspace) {
         throw new Error('Failed to resolve workspace mount path');
       }
-      args.push('-v', `${workspace}:${containerWorkspace}`, '-w', containerWorkspace);
+      // A list of existing read-only submounts cannot reserve .codebuddy names
+      // created/renamed during the command. Keep the host workspace read-only.
+      // The shell caller can request its existing explicit host approval.
+      args.push('-v', `${workspace}:${containerWorkspace}:ro`, '-w', containerWorkspace);
       for (const relativePath of config.workspaceReadOnly ?? []) {
         const normalizedRelative = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
         if (

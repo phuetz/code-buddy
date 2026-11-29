@@ -15,7 +15,6 @@ import {
   setProviderHealthPathForTests,
 } from '../../src/providers/provider-health.js';
 
-const QA_TMP = path.join(process.cwd(), '_qa', 'fb', 'tmp');
 
 const ENV_KEYS = [
   'CODEBUDDY_PROVIDER_FALLBACK',
@@ -118,7 +117,7 @@ describe('declared failover over loopback HTTP', () => {
   const previousEnv = new Map<string, string | undefined>();
 
   beforeEach(() => {
-    tmp = makeTmpDir('fb-http-', QA_TMP);
+    tmp = makeTmpDir('fb-http-');
     previousHome = process.env.HOME;
     process.env.HOME = tmp;
     setProviderHealthPathForTests(path.join(tmp, '.codebuddy', 'provider-health.json'));

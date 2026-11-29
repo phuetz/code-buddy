@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * GitHub Actions Integration
  *
@@ -786,7 +787,7 @@ export class GitHubActionsManager extends EventEmitter {
 
   private execGit(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      const proc = spawn('git', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const proc = spawn('git', withGitSafety(args), { stdio: ['ignore', 'pipe', 'pipe'] });
 
       let stdout = '';
       let stderr = '';

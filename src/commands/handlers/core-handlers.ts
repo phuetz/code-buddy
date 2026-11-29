@@ -3,9 +3,12 @@ import { getAutonomyManager, SAFE_MODE_PATHS, type AutonomyLevel } from "../../u
 import { getSlashCommandManager } from "../slash-commands.js";
 import { getSkillManager } from "../../skills/skill-manager.js";
 import { getConversationExporter } from "../../utils/conversation-export.js";
+import { failureFlag } from '../slash-failure.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
+  failed?: boolean;
   entry?: ChatEntry;
   passToAI?: boolean;
   prompt?: string;
@@ -14,7 +17,7 @@ export interface CommandHandlerResult {
 /**
  * Help - Show available commands (dynamically from SlashCommandManager)
  */
-export async function handleHelp(): Promise<CommandHandlerResult> {
+export async function handleHelp(args: string[] = []): Promise<CommandHandlerResult> {
   const slashManager = getSlashCommandManager();
   const allCommands = slashManager.getAllCommands();
 
@@ -40,7 +43,7 @@ export async function handleHelp(): Promise<CommandHandlerResult> {
   // Categorize commands
   for (const cmd of allCommands) {
     const name = cmd.name.toLowerCase();
-    if (['help', 'clear', 'exit', 'model', 'mode'].includes(name)) {
+    if (['help', 'clear', 'exit', 'model', 'mode', 'doctor'].includes(name)) {
       coreCmds.push(cmd);
     } else if (['review', 'test', 'lint', 'explain', 'refactor', 'debug', 'docs', 'generate-tests', 'ai-test', 'guardian'].includes(name)) {
       codeDevCmds.push(cmd);
@@ -48,13 +51,44 @@ export async function handleHelp(): Promise<CommandHandlerResult> {
       gitCmds.push(cmd);
     } else if (['memory', 'remember', 'context', 'add', 'workspace', 'scan-todos', 'address-todo'].includes(name)) {
       contextMemoryCmds.push(cmd);
-    } else if (['save', 'export', 'cache', 'cost'].includes(name)) {
+    } else if (['save', 'export', 'cache', 'cost', 'resume'].includes(name)) {
       sessionExportCmds.push(cmd);
     } else if (['theme', 'avatar', 'voice', 'speak', 'tts', 'security', 'autonomy', 'dry-run'].includes(name)) {
       settingsUiCmds.push(cmd);
     } else {
       advancedCmds.push(cmd);
     }
+  }
+
+  // Default page: one terminal screen. The full list (~250 lines with every
+  // option) was taller than the terminal, and Ink then lost the following
+  // input; it stays available under `/help all`.
+  if (args[0]?.toLowerCase() !== 'all') {
+    const byName = new Map(allCommands.map((cmd) => [cmd.name.toLowerCase(), cmd]));
+    const essentials = ['help', 'undo', 'save', 'resume', 'clear', 'model', 'mode', 'compact', 'plan', 'doctor', 'exit']
+      .map((name) => byName.get(name))
+      .filter((cmd): cmd is NonNullable<typeof cmd> => cmd !== undefined);
+    const compact: string[] = ['📚 CODE BUDDY COMMANDS — essentials', ''];
+    compact.push(`  ${'/help all'.padEnd(16)} every command with its options (${allCommands.length})`);
+    for (const cmd of essentials) {
+      if (cmd.name === 'help') continue;
+      compact.push(`  ${`/${cmd.name}`.padEnd(16)} ${cmd.description.split(/[.(]/)[0]!.trim().slice(0, 70)}`);
+    }
+    compact.push('');
+    for (const [category, cmds] of Object.entries(categories)) {
+      if (cmds.length === 0) continue;
+      const names = cmds.map((cmd) => `/${cmd.name}`).join(' ');
+      const label = `  ${category} (${cmds.length}): `;
+      compact.push(label + (label.length + names.length > 110 ? `${names.slice(0, 107 - label.length)}…` : names));
+    }
+    compact.push('');
+    compact.push('  Tip: Type naturally to chat with the AI · Ctrl+C to cancel, "exit" to quit');
+    const text = compact.join('\n');
+    return {
+      handled: true,
+      ...failureFlag(text),
+      entry: { type: 'assistant', content: text, timestamp: new Date() },
+    };
   }
 
   // Build help text
@@ -101,6 +135,7 @@ export async function handleHelp(): Promise<CommandHandlerResult> {
 
   return {
     handled: true,
+...failureFlag(lines.join('\n')),
     entry: {
       type: "assistant",
       content: lines.join('\n'),
@@ -244,6 +279,7 @@ Manual approval is now required for operations.`;
 
   return {
     handled: true,
+...failureFlag(content),
     entry: {
       type: "assistant",
       content,
@@ -272,6 +308,9 @@ export function handleAutonomy(args: string[]): CommandHandlerResult {
 
     return {
       handled: true,
+...failureFlag(`🎚️ Autonomy Level: ${level.toUpperCase()}
+
+${descriptions[level]}`),
       entry: {
         type: "assistant",
         content: `🎚️ Autonomy Level: ${level.toUpperCase()}
@@ -285,6 +324,18 @@ ${descriptions[level]}`,
   const current = autonomyManager.getLevel();
   return {
     handled: true,
+...failureFlag(`🎚️ Autonomy Settings
+
+Current: ${current.toUpperCase()}
+
+Levels:
+  suggest  - Suggests changes, you approve each
+  confirm  - Confirms important operations
+  auto     - Auto-approves safe operations
+  full     - Auto-approves everything
+  yolo     - No confirmations at all
+
+Usage: /autonomy <level>`),
     entry: {
       type: "assistant",
       content: `🎚️ Autonomy Settings
@@ -336,6 +387,7 @@ Example: /pipeline feature-dev "Add a new endpoint to the API"`;
 
     return {
       handled: true,
+...failureFlag(content),
       entry: {
         type: "assistant",
         content,
@@ -415,7 +467,8 @@ export async function handleParallel(args: string[]): Promise<CommandHandlerResu
   
   if (action === 'explore') {
     const task = args.slice(1).join(' ');
-    if (!task) return { handled: true, entry: { type: 'assistant', content: 'Usage: /parallel explore <task>', timestamp: new Date() } };
+    if (!task) return { handled: true,
+    ...failureFlag('Usage: /parallel explore <task>'), entry: { type: 'assistant', content: 'Usage: /parallel explore <task>', timestamp: new Date() } };
     
     return {
       handled: true,
@@ -430,7 +483,8 @@ Use the spawn_parallel_agents tool to launch them concurrently.`,
 
   if (action === 'research') {
     const topic = args.slice(1).join(' ');
-    if (!topic) return { handled: true, entry: { type: 'assistant', content: 'Usage: /parallel research <topic>', timestamp: new Date() } };
+    if (!topic) return { handled: true,
+    ...failureFlag('Usage: /parallel research <topic>'), entry: { type: 'assistant', content: 'Usage: /parallel research <topic>', timestamp: new Date() } };
     
     // Lazy-load wide research
     const { runWideResearch } = await import('../../agent/wide-research.js');
@@ -439,6 +493,7 @@ Use the spawn_parallel_agents tool to launch them concurrently.`,
     if (!apiKey) {
       return {
         handled: true,
+...failureFlag('❌ API key missing for research.'),
         entry: { type: 'assistant', content: '❌ API key missing for research.', timestamp: new Date() },
       };
     }
@@ -459,6 +514,14 @@ Use the spawn_parallel_agents tool to launch them concurrently.`,
   if (!task || action === 'help') {
     return {
       handled: true,
+...failureFlag(`🔀 Parallel Subagent Runner
+
+Usage:
+  /parallel <task description>   - Let AI decide how to parallelize
+  /parallel explore <task>       - Use explorer, reviewer, and documenter agents
+  /parallel research <topic>     - Multi-agent deep research (Manus AI-style)
+
+Example: /parallel analyze all TypeScript files in src/`),
       entry: {
         type: "assistant",
         content: `🔀 Parallel Subagent Runner
@@ -519,28 +582,31 @@ Use /model to change models manually.`;
       break;
 
     case "status":
-    default:
+    default: {
+      const { routerTaskModels } = fallbackData;
       content = `🔄 Model Router Status
 
 Mode: Manual (use /model-router auto to enable)
 
 Task-to-Model Mapping:
-  • search   → grok-code-fast-1
-  • planning → grok-4-latest
-  • coding   → grok-4-latest
-  • review   → grok-4-latest
-  • debug    → grok-4-latest
-  • docs     → grok-code-fast-1
-  • chat     → grok-code-fast-1
+  • search   → ${routerTaskModels.search}
+  • planning → ${routerTaskModels.planning}
+  • coding   → ${routerTaskModels.coding}
+  • review   → ${routerTaskModels.review}
+  • debug    → ${routerTaskModels.debug}
+  • docs     → ${routerTaskModels.docs}
+  • chat     → ${routerTaskModels.chat}
 
 Commands:
   /model-router auto    - Enable auto selection
   /model-router manual  - Disable auto selection`;
       break;
+    }
   }
 
   return {
     handled: true,
+...failureFlag(content),
     entry: {
       type: "assistant",
       content,
@@ -597,6 +663,7 @@ Commands:
 
   return {
     handled: true,
+...failureFlag(content),
     entry: {
       type: "assistant",
       content,
@@ -625,6 +692,11 @@ export function handleSaveConversation(
   if (result.success) {
     return {
       handled: true,
+...failureFlag(`✅ Conversation saved!
+
+📄 File: ${result.filePath}
+
+The conversation has been exported in Markdown format.`),
       entry: {
         type: "assistant",
         content: `✅ Conversation saved!
@@ -639,6 +711,7 @@ The conversation has been exported in Markdown format.`,
 
   return {
     handled: true,
+...failureFlag(`❌ Failed to save conversation: ${result.error}`),
     entry: {
       type: "assistant",
       content: `❌ Failed to save conversation: ${result.error}`,
@@ -723,6 +796,7 @@ export function handleShortcuts(): CommandHandlerResult {
 
   return {
     handled: true,
+...failureFlag(content),
     entry: {
       type: "assistant",
       content,
@@ -784,6 +858,7 @@ export async function handleToolAnalytics(args: string[]): Promise<CommandHandle
 
   return {
     handled: true,
+...failureFlag(content),
     entry: {
       type: 'assistant',
       content,

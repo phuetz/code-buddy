@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * JSON-RPC Server for code-buddy
  *
@@ -600,8 +601,8 @@ export class JsonRpcServer {
 
     const cwd = this.options.workdir || process.cwd();
 
-    const { stdout: status } = await execAsync('git status --porcelain', { cwd });
-    const { stdout: branch } = await execAsync('git branch --show-current', { cwd });
+    const { stdout: status } = await execAsync(safeGitCommand('git status --porcelain'), { cwd });
+    const { stdout: branch } = await execAsync(safeGitCommand('git branch --show-current'), { cwd });
 
     return {
       status: status.trim(),
@@ -617,7 +618,7 @@ export class JsonRpcServer {
     const cwd = this.options.workdir || process.cwd();
     const cmd = params.staged ? 'git diff --staged' : 'git diff';
 
-    const { stdout } = await execAsync(cmd, { cwd });
+    const { stdout } = await execAsync(safeGitCommand(cmd), { cwd });
     return { diff: stdout };
   }
 

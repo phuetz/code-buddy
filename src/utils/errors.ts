@@ -228,7 +228,7 @@ export interface UserFriendlyErrorOptions {
  * throw new UserFriendlyError({
  *   message: 'Model "llama3" not found',
  *   suggestion: 'Run: ollama pull llama3',
- *   docs: 'https://docs.codebuddy.dev/models',
+ *   docs: 'https://github.com/phuetz/code-buddy/blob/main/docs/providers.md',
  *   context: { availableModels: ['llama2', 'mistral'] }
  * });
  * ```
@@ -328,7 +328,7 @@ export class ModelNotFoundError extends UserFriendlyError {
     super({
       message: `Model "${options.model}" not found for ${options.provider}`,
       suggestion: suggestionText,
-      docs: 'https://docs.codebuddy.dev/local-llm/models',
+      docs: 'https://github.com/phuetz/code-buddy/blob/main/docs/providers.md',
       context: { availableModels: options.availableModels },
       code: 'MODEL_NOT_FOUND',
     });
@@ -352,7 +352,7 @@ export class ToolArgumentParseError extends UserFriendlyError {
     super({
       message: `Failed to parse arguments for tool "${options.toolName}"`,
       suggestion: 'The AI model may have provided malformed JSON. Try rephrasing your request.',
-      docs: 'https://docs.codebuddy.dev/tools/troubleshooting',
+      docs: 'https://github.com/phuetz/code-buddy/blob/main/docs/troubleshooting.md',
       context: {
         toolName: options.toolName,
         parseError: options.parseError,
@@ -386,7 +386,7 @@ export class ProviderNotAvailableError extends UserFriendlyError {
     super({
       message: `${options.provider} is not available${options.reason ? `: ${options.reason}` : ''}`,
       suggestion: suggestions.join('\n'),
-      docs: `https://docs.codebuddy.dev/providers/${options.provider.toLowerCase()}`,
+      docs: 'https://github.com/phuetz/code-buddy/blob/main/docs/providers.md',
       context: { provider: options.provider, reason: options.reason },
       code: 'PROVIDER_NOT_AVAILABLE',
     });

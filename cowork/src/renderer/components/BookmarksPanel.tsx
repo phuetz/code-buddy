@@ -9,7 +9,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Star, X, Search, Trash2, MessageCircle, User2 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { runGuardedNavigation } from '../store/navigation-guards';
 import { formatAppDateTime } from '../utils/i18n-format';
+import { ScreenHelpButton } from './ScreenHelpButton';
 
 interface Bookmark {
   id: number;
@@ -27,7 +29,7 @@ export function BookmarksPanel() {
   const showBookmarksPanel = useAppStore((s) => s.showBookmarksPanel);
   const setShowBookmarksPanel = useAppStore((s) => s.setShowBookmarksPanel);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openSession = useAppStore((s) => s.openSession);
   const toggleBookmarkedMessage = useAppStore((s) => s.toggleBookmarkedMessage);
 
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
@@ -59,13 +61,16 @@ export function BookmarksPanel() {
       : `${b.preview} ${b.note ?? ''}`.toLowerCase().includes(query.toLowerCase())
   );
 
+  // Geste confirmé une fois, avant toute mutation : refusé, la session et le panneau restent.
   const handleNavigate = (bookmark: Bookmark) => {
-    setActiveSession(bookmark.sessionId);
-    setShowBookmarksPanel(false);
-    // Scroll to message via hash after navigation settles
-    requestAnimationFrame(() => {
-      const el = document.getElementById(`message-${bookmark.messageId}`);
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    runGuardedNavigation(() => {
+      openSession(bookmark.sessionId);
+      setShowBookmarksPanel(false);
+      // Scroll to message via hash after navigation settles
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`message-${bookmark.messageId}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
     });
   };
 
@@ -89,6 +94,8 @@ export function BookmarksPanel() {
           <h2 className="text-sm font-semibold text-text-primary">{t('bookmarks.title')}</h2>
           <span className="text-xs text-text-muted">({filtered.length})</span>
         </div>
+        <div className="flex items-center gap-1">
+        <ScreenHelpButton screenId="bookmarks" />
         <button
           onClick={() => setShowBookmarksPanel(false)}
           className="p-1 rounded hover:bg-surface-hover text-text-muted hover:text-text-primary transition-colors"
@@ -96,6 +103,7 @@ export function BookmarksPanel() {
         >
           <X size={16} />
         </button>
+        </div>
       </div>
 
       {/* Filters */}

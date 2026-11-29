@@ -1,0 +1,27 @@
+import { readFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { z } from 'zod';
+import defaults from './data/telegram-widgets.json' with { type: 'json' };
+
+const schema = z.object({
+  htmlBytes: z.number().int().positive().max(32768),
+  compressedBytes: z.number().int().positive().max(4096),
+  stateBytes: z.number().int().positive().max(1024),
+  queryBytes: z.number().int().positive().max(64),
+  updateIntervalMs: z.number().int().min(1000),
+  requestTimeoutMs: z.number().int().positive().max(15000),
+  maxQueriesPerApproval: z.number().int().positive().max(1000),
+  maxApprovalRecords: z.number().int().positive().max(10000),
+  approvalRetentionMs: z.number().int().positive().max(3600000),
+  runHtml: z.string().min(1),
+  approvalHtml: z.string().min(1),
+}).strict();
+export type TelegramWidgetsConfig = z.infer<typeof schema>;
+export function widgetsEnabled(): boolean { return process.env.CODEBUDDY_TELEGRAM_WIDGETS === 'true'; }
+export function loadTelegramWidgetsConfig(): TelegramWidgetsConfig {
+  const file = process.env.CODEBUDDY_TELEGRAM_WIDGETS_CONFIG || join(homedir(), '.codebuddy', 'telegram-widgets.json');
+  const override: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const partial = schema.partial().parse(override);
+  return schema.parse({ ...defaults, ...partial });
+}

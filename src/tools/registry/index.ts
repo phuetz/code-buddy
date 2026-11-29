@@ -49,6 +49,7 @@ export {
 
 // Tool Adapters - Remind (dated reminders — the agent's proper path vs shelling `buddy remind add`)
 export { RemindTool, createRemindTools } from './remind-tools.js';
+export { FlagInconsistentTestTool, createFlagInconsistentTestTools } from './flag-inconsistent-test-tool.js';
 
 // Opt-in hierarchical context recovery
 export { ContextExpandTool, createContextExpandTools } from './context-expand-tools.js';
@@ -93,6 +94,7 @@ export { createResearchTools } from './research-tools.js';
 
 // Catalogue de design local (App Studio et génération d'interfaces)
 export { DesignSystemExecuteTool, createDesignTools } from './design-tools.js';
+export { FigmaImportExecuteTool, createFigmaTools } from './figma-tools.js';
 
 // Tool Adapters - Todo
 export {
@@ -484,9 +486,10 @@ export type {
   DelegateExecuteTool,
 } from './delegate-agent-tools.js';
 
-// Tool Adapters - Fleet (peer_delegate, list_peers, route_peer)
+// Tool Adapters - Fleet (peer_delegate, peer_tool_invoke, list_peers, route_peer)
 export {
   PeerDelegateTool,
+  PeerToolInvokeTool,
   PeerChainTool,
   ListPeersTool,
   RoutePeerTool,
@@ -547,7 +550,7 @@ export { InteractiveShellTool } from '../interactive-shell-tool.js';
 // Tool Prefix Naming Convention — Codex-inspired canonical aliases
 export {
   createAliasTools,
-  toCanonicalName,
+  toCanonicalNames,
   toLegacyName,
   TOOL_ALIASES,
   CANONICAL_NAME,
@@ -579,79 +582,43 @@ export type {
   ToolRegistryEventHandler,
 } from './types.js';
 
+export interface BuiltinToolFactoryOptions {
+  /** Include the Windows-only tools. Default: `process.platform === 'win32'`. */
+  includeWindowsTools?: boolean;
+  /** Include register_tool (self-improvement). Default: `CODEBUDDY_SELF_IMPROVE === 'true'`. */
+  includeSelfImproveTools?: boolean;
+  /** Include context_expand (context zoom). Default: `CODEBUDDY_CONTEXT_ZOOM === 'true'`. */
+  includeContextZoomTools?: boolean;
+  /** Include legacy OpenManus control tools (terminate). Default: true. */
+  includeControlTools?: boolean;
+}
+
 /**
- * Create all tool instances for registration (async for lazy loading).
- * Also registers canonical-prefix alias tools (shell_*, file_*, browser_*, etc.)
- * for Codex-style tool naming convention.
+ * Shared pure list of built-in primary `ITool` adapters (before alias wrapping
+ * and without MCP boot). Single source of truth consumed by interactive
+ * dispatch (`createInteractiveToolAdapters`), headless/cloud/Cowork
+ * (`registerBuiltinTools`), and multi-agent (`createAllToolsAsync`).
  */
-export async function createAllToolsAsync(): Promise<ITool[]> {
-  const { createTextEditorTools } = await import('./text-editor-tools.js');
-  const { createBashTools } = await import('./bash-tools.js');
-  const { createSearchTools } = await import('./search-tools.js');
-  const { createWorkspaceTools } = await import('../workspace-tools.js');
-  const { createWebTools } = await import('./web-tools.js');
-  const { createResearchTools } = await import('./research-tools.js');
-  const { createMeetingTools } = await import('./meeting-tools.js');
-  const { createComfyRecipeTools } = await import('./comfy-recipe-tools.js');
-  const { createTodoTools } = await import('./todo-tools.js');
-  const { createKanbanTools } = await import('./kanban-tools.js');
-  const { createSendMessageTools } = await import('./send-message-tools.js');
-  const { createDiscordTools } = await import('./discord-tools.js');
-  const { createYuanbaoTools } = await import('./yuanbao-tools.js');
-  const { createHomeAssistantTools } = await import('./homeassistant-tools.js');
-  const { createMixtureOfAgentsTools } = await import('./moa-tools.js');
-  const { createSpotifyTools } = await import('./spotify-tools.js');
-  const { createXSearchTools } = await import('./x-search-tools.js');
-  const { createFeishuTools } = await import('./feishu-tools.js');
-  const { createSecretsTools } = await import('./secrets-tools.js');
-  const { createCronjobTools } = await import('./cronjob-tools.js');
-  const { createDockerTools } = await import('./docker-tools.js');
-  const { createKubernetesTools } = await import('./kubernetes-tools.js');
-  const { createGitTools } = await import('./git-tools.js');
-  const { createMiscTools } = await import('./misc-tools.js');
-  const { createBrowserTools } = await import('./browser-tools.js');
-  const { createProcessTools } = await import('./process-tools.js');
-  const { createVisionTools } = await import('./vision-tools.js');
-  const { createKnowledgeTools } = await import('./knowledge-tools.js');
-  const { createRelationshipIntelligenceTools } = await import('./relationship-intelligence-tools.js');
-  const { createInternetScoutTools } = await import('./internet-scout-tools.js');
-  const { createLeadScoutTools } = await import('./lead-scout-tools.js');
-  const { createBrowserOperatorTools } = await import('./browser-operator-tools.js');
-  const { createScriptTools } = await import('./script-tools.js');
-  const { createCodeExecTools } = await import('../code-exec-tool.js');
-  const { createPlanTools } = await import('./plan-tools.js');
-  const { createAttentionTools } = await import('./attention-tools.js');
-  const { createSkillsInspectionTools } = await import('./skills-inspection-tools.js');
-  const { createAliasTools } = await import('./tool-aliases.js');
-  const { createLessonsTools } = await import('./lessons-tools.js');
-  const { createUserModelTools } = await import('./user-model-tools.js');
-  const { createMultimodalTools } = await import('./multimodal-tools.js');
-  const { createAdvancedTools } = await import('./advanced-tools.js');
-  const { createCanvasTools } = await import('./canvas-tools.js');
-  const { createMemoryTools } = await import('./memory-tools.js');
-  const { createParallelTools } = await import('./parallel-tools.js');
-  const { createControlTools } = await import('./control-tools.js');
-  const { createFirecrawlTools } = await import('./firecrawl-tools.js');
-  const { createLspTools } = await import('./lsp-tools.js');
-  const { createBugFinderTools } = await import('./bug-finder-tools.js');
-  const { createMergeConflictTools } = await import('./merge-conflict-tools.js');
-  const { createVulnScannerTools } = await import('./vuln-scanner-tools.js');
-  const { createAdvisorTools } = await import('./advisor-tools.js');
-  const { createFleetTools } = await import('./fleet-tools.js');
-  const { createAskUserQuestionTools } = await import('./ask-user-question-tools.js');
-  const { createExitPlanModeTools } = await import('./exit-plan-mode-tools.js');
-  const { createCodeExplorerTools } = await import('./code-explorer-tools.js');
-  const { createExtensionForgeTools } = await import('../extension-forge-tool.js');
-  const { createAuthoredExtraTools } = await import('./authored-extra-tools.js');
+export function createBuiltinPrimaryTools(options: BuiltinToolFactoryOptions = {}): ITool[] {
+  const includeWindows = options.includeWindowsTools ?? process.platform === 'win32';
+  const includeSelfImprove =
+    options.includeSelfImproveTools ?? process.env.CODEBUDDY_SELF_IMPROVE === 'true';
+  const includeContextZoom = options.includeContextZoomTools ?? isContextZoomEnabled();
+  const includeControl = options.includeControlTools ?? true;
 
-  // Await MCP Manager initialization before registering its tools
-  const { getMcpManager } = await import('../mcp/mcp-manager.js');
-  await getMcpManager().initialize();
-  const { createMcpTools } = await import('./mcp-tools.js');
-
-  const primaryTools: ITool[] = [
+  return [
+    new ToolSearchTool(),
+    ...createCsvTools(),
+    ...(includeContextZoom ? createContextExpandTools() : []),
+    ...createDesignTools(),
+    ...createFigmaTools(),
     ...createTextEditorTools(),
     ...createBashTools(),
+    ...createLsTools(),
+    ...createSelfDescribeTools(),
+    ...createSelfEvolutionTools(),
+    ...createRemindTools(),
+    ...createFlagInconsistentTestTools(),
     ...createSearchTools(),
     ...createWorkspaceTools(),
     ...createWebTools(),
@@ -659,16 +626,6 @@ export async function createAllToolsAsync(): Promise<ITool[]> {
     ...createMeetingTools(),
     ...createComfyRecipeTools(),
     ...createTodoTools(),
-    ...createKanbanTools(),
-    ...createSendMessageTools(),
-    ...createDiscordTools(),
-    ...createYuanbaoTools(),
-    ...createHomeAssistantTools(),
-    ...createMixtureOfAgentsTools(),
-    ...createSpotifyTools(),
-    ...createXSearchTools(),
-    ...createFeishuTools(),
-    ...createSecretsTools(),
     ...createCronjobTools(),
     ...createDockerTools(),
     ...createKubernetesTools(),
@@ -677,16 +634,17 @@ export async function createAllToolsAsync(): Promise<ITool[]> {
     ...createBrowserTools(),
     ...createProcessTools(),
     ...createVisionTools(),
+    ...createScriptTools(),
+    ...createCodeExecTools(),
+    ...createPlanTools(),
     ...createKnowledgeTools(),
     ...createRelationshipIntelligenceTools(),
     ...createInternetScoutTools(),
     ...createLeadScoutTools(),
     ...createBrowserOperatorTools(),
+    ...(includeWindows ? createWindowsTools() : []),
     ...createMemoryTools(),
     ...createParallelTools(),
-    ...createScriptTools(),
-    ...createCodeExecTools(),
-    ...createPlanTools(),
     ...createAttentionTools(),
     ...createSkillsInspectionTools(),
     ...createLessonsTools(),
@@ -694,21 +652,53 @@ export async function createAllToolsAsync(): Promise<ITool[]> {
     ...createMultimodalTools(),
     ...createAdvancedTools(),
     ...createCanvasTools(),
-    ...createControlTools(),
-    ...createFirecrawlTools(),
+    ...(includeControl ? createControlTools() : []),
     ...createLspTools(),
-    ...createBugFinderTools(),
     ...createMergeConflictTools(),
     ...createVulnScannerTools(),
+    ...createCodebaseReplaceTools(),
     ...createAdvisorTools(),
+    ...createVerifyTools(),
     ...createFleetTools(),
     ...createAskUserQuestionTools(),
     ...createExitPlanModeTools(),
+    ...createGuiTools(),
+    ...createSessionTools(),
     ...createCodeExplorerTools(),
+    ...createScreenpipeTools(),
+    ...createKanbanTools(),
+    ...createSendMessageTools(),
+    ...createDiscordTools(),
+    ...createHomeAssistantTools(),
+    ...createFeishuTools(),
+    ...createYuanbaoTools(),
+    ...createMixtureOfAgentsTools(),
+    ...createSpotifyTools(),
+    ...createXSearchTools(),
+    ...createSecretsTools(),
+    ...createFirecrawlTools(),
+    ...createBugFinderTools(),
+    ...createDocumentGeneratorTools(),
+    ...createDelegateAgentTools(),
     ...createExtensionForgeTools(),
     ...createAuthoredExtraTools(),
-    ...createDesignTools(),
-    ...createCsvTools(),
+    ...(includeSelfImprove ? [createRegisterToolTool()] : []),
+  ];
+}
+
+/**
+ * Create all tool instances for registration (async for lazy loading).
+ * Also registers canonical-prefix alias tools (shell_*, file_*, browser_*, etc.)
+ * for Codex-style tool naming convention.
+ */
+export async function createAllToolsAsync(): Promise<ITool[]> {
+  // Await MCP Manager initialization before registering its tools
+  const { getMcpManager } = await import('../mcp/mcp-manager.js');
+  await getMcpManager().initialize();
+  const { createMcpTools } = await import('./mcp-tools.js');
+
+  const primaryTools: ITool[] = [
+    ...createBuiltinPrimaryTools({ includeControlTools: true }),
     ...createMcpTools(),
   ];
 
@@ -722,88 +712,17 @@ export async function createAllToolsAsync(): Promise<ITool[]> {
 import type { ITool } from './types.js';
 
 /**
- * Register all built-in synchronous tools (text-editor, bash, search,
- * web, todo, docker, k8s, git, misc, browser, process, vision, script,
- * plan, knowledge, memory, parallel, attention, lessons, multimodal,
- * advanced, canvas, control, firecrawl, lsp, bug-finder, merge-conflict,
- * vuln-scanner, codebase-replace, advisor, fleet, ask-user-question,
- * exit-plan-mode, gui, session) plus their canonical-prefix aliases
+ * Register all built-in synchronous tools plus their canonical-prefix aliases
  * (`shell_exec`, `file_read`, `browser_search`, …).
  *
  * Counterpart of `createAllToolsAsync()` that does NOT initialize MCP —
- * for callers (e.g. Cowork's WorkflowBridge) that want a usable registry
- * without paying the MCP boot cost.
+ * for callers (e.g. CloudAgentRunner, Cowork's WorkflowBridge, Companion)
+ * that want a complete usable registry without paying the MCP boot cost.
  *
  * @returns the number of tools newly registered (skipped duplicates).
  */
 export function registerBuiltinTools(registry: FormalToolRegistry): number {
-  const allTools: ITool[] = [
-    ...createTextEditorTools(),
-    ...createBashTools(),
-    ...createLsTools(),
-    ...createSelfDescribeTools(),
-    ...createRemindTools(),
-    ...createSearchTools(),
-    ...createWorkspaceTools(),
-    ...createWebTools(),
-    ...createResearchTools(),
-    ...createMeetingTools(),
-    ...createComfyRecipeTools(),
-    ...createTodoTools(),
-    ...createKanbanTools(),
-    ...createSendMessageTools(),
-    ...createDiscordTools(),
-    ...createYuanbaoTools(),
-    ...createHomeAssistantTools(),
-    ...createMixtureOfAgentsTools(),
-    ...createSpotifyTools(),
-    ...createXSearchTools(),
-    ...createFeishuTools(),
-    ...createSecretsTools(),
-    ...createCronjobTools(),
-    ...createDockerTools(),
-    ...createKubernetesTools(),
-    ...createGitTools(),
-    ...createMiscTools(),
-    ...createBrowserTools(),
-    ...createProcessTools(),
-    ...createVisionTools(),
-    ...createScriptTools(),
-    ...createCodeExecTools(),
-    ...createPlanTools(),
-    ...createKnowledgeTools(),
-    ...createRelationshipIntelligenceTools(),
-    ...createInternetScoutTools(),
-    ...createLeadScoutTools(),
-    ...createBrowserOperatorTools(),
-    ...createMemoryTools(),
-    ...createParallelTools(),
-    ...createAttentionTools(),
-    ...createSkillsInspectionTools(),
-    ...createLessonsTools(),
-    ...createUserModelTools(),
-    ...createMultimodalTools(),
-    ...createAdvancedTools(),
-    ...createCanvasTools(),
-    ...createControlTools(),
-    ...createFirecrawlTools(),
-    ...createLspTools(),
-    ...createBugFinderTools(),
-    ...createMergeConflictTools(),
-    ...createVulnScannerTools(),
-    ...createCodebaseReplaceTools(),
-    ...createAdvisorTools(),
-    ...createFleetTools(),
-    ...createAskUserQuestionTools(),
-    ...createExitPlanModeTools(),
-    ...createGuiTools(),
-    ...createSessionTools(),
-    ...createCodeExplorerTools(),
-    ...createExtensionForgeTools(),
-    ...createAuthoredExtraTools(),
-    ...createDesignTools(),
-    ...createCsvTools(),
-  ];
+  const allTools: ITool[] = createBuiltinPrimaryTools({ includeControlTools: true });
   // Append canonical-prefix aliases (shell_exec → bash_run, etc.).
   allTools.push(...createAliasTools(allTools));
 
@@ -821,12 +740,14 @@ export function registerBuiltinTools(registry: FormalToolRegistry): number {
 import { FormalToolRegistry } from './tool-registry.js';
 import { createAuthoredExtraTools } from './authored-extra-tools.js';
 import { createDesignTools } from './design-tools.js';
+import { createFigmaTools } from './figma-tools.js';
 import { createCsvTools } from './csv-tools.js';
 import { createTextEditorTools } from './text-editor-tools.js';
 import { createBashTools } from './bash-tools.js';
 import { createLsTools } from './ls-tools.js';
 import { createSelfDescribeTools } from './self-describe-tools.js';
 import { createRemindTools } from './remind-tools.js';
+import { createFlagInconsistentTestTools } from './flag-inconsistent-test-tool.js';
 import { createSearchTools } from './search-tools.js';
 import { createWorkspaceTools } from '../workspace-tools.js';
 import { createWebTools } from './web-tools.js';
@@ -885,4 +806,14 @@ import { createSessionTools } from './session-tools.js';
 import { createAliasTools } from './tool-aliases.js';
 import { createCodeExplorerTools } from './code-explorer-tools.js';
 import { createExtensionForgeTools } from '../extension-forge-tool.js';
+import { createSelfEvolutionTools } from './self-evolution-tools.js';
+import { createContextExpandTools } from './context-expand-tools.js';
+import { createVerifyTools } from './verify-tools.js';
+import { createDelegateAgentTools } from './delegate-agent-tools.js';
+import { createScreenpipeTools } from './screenpipe-tools.js';
+import { createDocumentGeneratorTools } from './document-generator-tools.js';
+import { createWindowsTools } from './windows-tools.js';
+import { createRegisterToolTool } from '../register-tool-handler.js';
+import { ToolSearchTool } from '../tool-search.js';
+import { isContextZoomEnabled } from '../../context/segment-archive.js';
 export * from "./windows-tools.js";

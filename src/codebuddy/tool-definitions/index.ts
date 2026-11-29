@@ -281,6 +281,7 @@ export {
   REMEMBER_TOOL,
   REPLACE_MEMORY_TOOL,
   REMIND_TOOL,
+  FLAG_INCONSISTENT_TEST_TOOL,
   MEMORY_PROPOSE_TOOL,
   RECALL_TOOL,
   FORGET_TOOL,
@@ -399,6 +400,11 @@ export {
   CODE_EXPLORER_ASK_TOOL,
   CODE_EXPLORER_TOOLS,
 } from './code-explorer-tools.js';
+
+export {
+  FIGMA_IMPORT_TOOL,
+  FIGMA_TOOLS,
+} from './figma-tools.js';
 
 // Re-export CodeBuddyTool from client for convenience
 export type { CodeBuddyTool as Tool } from './types.js';

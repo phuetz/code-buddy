@@ -35,6 +35,12 @@ export interface ChatEntry {
 
   /** True when the provider stopped at the output length cap and continuations are exhausted. */
   truncated?: boolean;
+
+  /** Operator notice appended to the answer, kept separate for schema-validated output. */
+  toolRefusalSuffix?: string;
+
+  /** Provider/runtime failure; a rendered error is not successful assistant work. */
+  turnError?: string;
 }
 
 /**
@@ -50,10 +56,15 @@ export interface StreamingChunk {
    * - `token_count`: Update on token usage
    * - `done`: Stream completion signal
    */
-  type: "content" | "tool_calls" | "tool_result" | "done" | "token_count" | "reasoning" | "tool_stream" | "ask_user" | "plan_progress" | "steer" | "diff_preview" | "run_event";
+  type: "content" | "tool_calls" | "tool_result" | "done" | "token_count" | "reasoning" | "tool_stream" | "ask_user" | "plan_progress" | "steer" | "diff_preview" | "run_event" | "prompt_progress";
   
+  /** Local prompt evaluation, before any generated token. */
+  promptProgress?: { inputTokens: number };
+
   /** Text content delta (for `content` type) */
   content?: string;
+  /** Opt-in voice provenance; notices never carry this marker. */
+  origin?: 'provider';
   
   /** Tool calls made (for `tool_calls` type) */
   toolCalls?: CodeBuddyToolCall[];
@@ -81,6 +92,7 @@ export interface StreamingChunk {
   askUser?: {
     question: string;
     options: string[];
+    interactiveShell?: { initialCommand?: string };
   };
 
   /** Plan progress data (for `plan_progress` type) */

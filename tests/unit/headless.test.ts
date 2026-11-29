@@ -1,7 +1,11 @@
+import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 /**
  * Tests for Headless Mode Processing
  */
 
+import * as fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { vi } from 'vitest';
 import {
   processPromptHeadless,
@@ -90,6 +94,25 @@ describe('headless mode', () => {
         'https://api.x.ai/v1',
         'grok-code-fast-1',
         400
+      );
+    });
+
+    it('should mark an explicitly chosen model for the agent', async () => {
+      mockAgent.processUserMessage.mockResolvedValue([]);
+
+      await processPromptHeadless('test prompt', { ...defaultOptions, explicitModel: true });
+
+      expect(CodeBuddyAgent).toHaveBeenCalledWith(
+        'test-api-key',
+        'https://api.x.ai/v1',
+        'grok-code-fast-1',
+        400,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { explicitModel: true },
       );
     });
 
@@ -261,254 +284,145 @@ describe('headless mode', () => {
   });
 
   describe('handleCommitAndPushHeadless', () => {
+    let previousDirectory: string;
+    let repo: string;
+
+    function git(...args: string[]): string {
+      return execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
+    }
+
+    const push = `git ${GIT_SAFETY_ARGS.join(' ')} push`;
+    const run = () => handleCommitAndPushHeadless(defaultOptions);
+    const expectFailure = () => expect(run()).rejects.toThrow('process.exit called');
+
+    beforeEach(() => {
+      previousDirectory = process.cwd();
+      repo = makeTmpDir('headless-commit-');
+      process.chdir(repo);
+      git('init', '-q');
+      git('config', 'user.name', 'QA');
+      git('config', 'user.email', 'qa@example.invalid');
+      git('config', 'commit.gpgsign', 'false');
+      fs.writeFileSync('note.txt', 'change for the commit\n');
+      mockAgent.processUserMessage.mockReset().mockResolvedValue([{ type: 'assistant', content: 'fix: message' }]);
+      mockAgent.executeBashCommand.mockReset().mockResolvedValue({ success: true, output: 'Push success' });
+    });
+
+    afterEach(() => {
+      process.chdir(previousDirectory);
+      removeTestDir(repo);
+    });
+
     it('should create agent with provided options', async () => {
-      mockAgent.executeBashCommand.mockResolvedValue({
-        success: false,
-        output: '',
-      });
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(CodeBuddyAgent).toHaveBeenCalledWith(
-        'test-api-key',
-        'https://api.x.ai/v1',
-        'grok-code-fast-1',
-        400
-      );
+      await run();
+      expect(CodeBuddyAgent).toHaveBeenCalledWith(defaultOptions.apiKey, defaultOptions.baseURL,
+        defaultOptions.model, defaultOptions.maxToolRounds);
     });
 
     it('should configure confirmation service for auto-approve', async () => {
-      mockAgent.executeBashCommand.mockResolvedValue({
-        success: false,
-        output: '',
-      });
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
+      await run();
       expect(mockConfirmService.setSessionFlag).toHaveBeenCalledWith('allOperations', true);
     });
 
-    it('should check git status first', async () => {
-      mockAgent.executeBashCommand.mockResolvedValue({
-        success: true,
-        output: '',
-      });
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(mockAgent.executeBashCommand).toHaveBeenCalledWith('git status --porcelain');
+    it('should check git status first and report an unreadable working tree', async () => {
+      fs.writeFileSync('.git/index', 'invalid index');
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('git status:'));
+      expect(mockAgent.processUserMessage).not.toHaveBeenCalled();
+      expect(mockAgent.executeBashCommand).not.toHaveBeenCalled();
     });
 
     it('should exit when no changes to commit', async () => {
-      mockAgent.executeBashCommand.mockResolvedValue({
-        success: true,
-        output: '', // Empty output means no changes
-      });
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        'No changes to commit. Working directory is clean.'
-      );
+      fs.unlinkSync('note.txt');
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Working directory is clean.'));
       expect(processExitSpy).toHaveBeenCalledWith(1);
     });
 
     it('should stage changes with git add', async () => {
-      // First call: git status (has changes)
-      // Second call: git add
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' })
-        .mockResolvedValueOnce({ success: false, error: 'Add failed' });
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(mockAgent.executeBashCommand).toHaveBeenNthCalledWith(2, 'git add .');
+      await run();
+      expect(git('show', 'HEAD:note.txt')).toBe('change for the commit');
+      expect(git('status', '--porcelain')).toBe('');
     });
 
     it('should exit when git add fails', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' })
-        .mockResolvedValueOnce({ success: false, error: 'Staging failed' });
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(consoleLogSpy).toHaveBeenCalledWith('git add: Staging failed');
+      fs.writeFileSync('.git/index.lock', '');
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('git add:'));
       expect(processExitSpy).toHaveBeenCalledWith(1);
+      expect(mockAgent.processUserMessage).not.toHaveBeenCalled();
     });
 
-    it('should get diff for commit message generation', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' }) // status
-        .mockResolvedValueOnce({ success: true }) // add
-        .mockResolvedValueOnce({ success: true, output: 'diff output' }); // diff
-
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: '' },
-      ]);
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(mockAgent.executeBashCommand).toHaveBeenNthCalledWith(3, 'git diff --cached');
+    it('should get the staged diff for commit message generation', async () => {
+      await run();
+      expect(mockAgent.processUserMessage).toHaveBeenCalledWith(
+        expect.stringContaining('+change for the commit'), { surface: 'cli' });
     });
 
     it('should generate commit message using AI', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' }) // status
-        .mockResolvedValueOnce({ success: true }) // add
-        .mockResolvedValueOnce({ success: true, output: 'diff content' }); // diff
-
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: '' },
-      ]);
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
+      await run();
       expect(mockAgent.processUserMessage).toHaveBeenCalledWith(
-        expect.stringContaining('Generate a concise, professional git commit message'),
-        { surface: 'cli' },
-      );
+        expect.stringContaining('Generate a concise, professional git commit message'), { surface: 'cli' });
     });
 
     it('should exit when commit message generation fails', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' })
-        .mockResolvedValueOnce({ success: true })
-        .mockResolvedValueOnce({ success: true, output: 'diff' });
-
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: '' }, // Empty content
-      ]);
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(consoleLogSpy).toHaveBeenCalledWith('Failed to generate commit message');
+      mockAgent.processUserMessage.mockResolvedValue([{ type: 'assistant', content: '' }]);
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to generate commit message'));
       expect(processExitSpy).toHaveBeenCalledWith(1);
     });
 
     it('should execute commit with generated message', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' }) // status
-        .mockResolvedValueOnce({ success: true }) // add
-        .mockResolvedValueOnce({ success: true, output: 'diff' }) // diff
-        .mockResolvedValueOnce({ success: false, error: 'Commit failed' }); // commit
+      await run();
+      expect(git('log', '-1', '--format=%s')).toBe('fix: message');
+    });
 
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: 'feat: add new feature' },
-      ]);
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(mockAgent.executeBashCommand).toHaveBeenCalledWith(
-        'git commit -m "feat: add new feature"'
-      );
+    it('passes shell punctuation in a generated message to Git literally', async () => {
+      const message = 'fix: $(touch pwned) `id` $HOME \\ back';
+      mockAgent.processUserMessage.mockResolvedValue([{ type: 'assistant', content: message }]);
+      await run();
+      expect(git('log', '-1', '--format=%s')).toBe(message);
+      expect(fs.existsSync('pwned')).toBe(false);
     });
 
     it('should clean commit message by removing surrounding quotes', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' })
-        .mockResolvedValueOnce({ success: true })
-        .mockResolvedValueOnce({ success: true, output: 'diff' })
-        .mockResolvedValueOnce({ success: false, error: 'Commit failed' });
+      mockAgent.processUserMessage.mockResolvedValue([{ type: 'assistant', content: '"fix: quoted message"' }]);
+      await run();
+      expect(git('log', '-1', '--format=%s')).toBe('fix: quoted message');
+    });
 
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: '"fix: quoted message"' },
-      ]);
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(mockAgent.executeBashCommand).toHaveBeenCalledWith(
-        'git commit -m "fix: quoted message"'
-      );
+    it('should stop before pushing when git commit fails', async () => {
+      mockAgent.processUserMessage.mockImplementationOnce(async () => {
+        fs.writeFileSync('.git/index.lock', '');
+        return [{ type: 'assistant', content: 'fix: message' }];
+      });
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('git commit:'));
+      expect(mockAgent.executeBashCommand).not.toHaveBeenCalled();
     });
 
     it('should push after successful commit', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' }) // status
-        .mockResolvedValueOnce({ success: true }) // add
-        .mockResolvedValueOnce({ success: true, output: 'diff' }) // diff
-        .mockResolvedValueOnce({ success: true, output: 'Commit success' }) // commit
-        .mockResolvedValueOnce({ success: true, output: 'Push success' }); // push
-
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: 'feat: add feature' },
-      ]);
-
-      await handleCommitAndPushHeadless(defaultOptions);
-
-      expect(mockAgent.executeBashCommand).toHaveBeenCalledWith('git push');
+      await run();
+      expect(mockAgent.executeBashCommand.mock.calls).toEqual([[push]]);
     });
 
     it('should try push with upstream when regular push fails', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' }) // status
-        .mockResolvedValueOnce({ success: true }) // add
-        .mockResolvedValueOnce({ success: true, output: 'diff' }) // diff
-        .mockResolvedValueOnce({ success: true, output: 'Commit success' }) // commit
-        .mockResolvedValueOnce({ success: false, error: 'no upstream branch' }) // push fails
-        .mockResolvedValueOnce({ success: true, output: 'Push with upstream success' }); // push -u
-
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: 'feat: add feature' },
-      ]);
-
-      await handleCommitAndPushHeadless(defaultOptions);
-
-      expect(mockAgent.executeBashCommand).toHaveBeenCalledWith('git push -u origin HEAD');
+      mockAgent.executeBashCommand.mockResolvedValueOnce({ success: false, error: 'no upstream branch' });
+      await run();
+      expect(mockAgent.executeBashCommand.mock.calls).toEqual([[push], [`${push} -u origin HEAD`]]);
     });
 
     it('should exit when push fails', async () => {
-      mockAgent.executeBashCommand
-        .mockResolvedValueOnce({ success: true, output: 'M file.ts' })
-        .mockResolvedValueOnce({ success: true })
-        .mockResolvedValueOnce({ success: true, output: 'diff' })
-        .mockResolvedValueOnce({ success: true, output: 'Commit success' })
-        .mockResolvedValueOnce({ success: false, error: 'Push denied' });
-
-      mockAgent.processUserMessage.mockResolvedValue([
-        { type: 'assistant', content: 'feat: add feature' },
-      ]);
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(consoleLogSpy).toHaveBeenCalledWith('git push: Push denied');
+      mockAgent.executeBashCommand.mockResolvedValueOnce({ success: false, error: 'Push denied' });
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('git push: Push denied'));
       expect(processExitSpy).toHaveBeenCalledWith(1);
     });
 
     it('should handle exceptions during execution', async () => {
-      mockAgent.executeBashCommand.mockRejectedValue(new Error('Network error'));
-
-      await expect(
-        handleCommitAndPushHeadless(defaultOptions)
-      ).rejects.toThrow('process.exit called');
-
-      expect(loggerErrorSpy).toHaveBeenCalledWith(
-        'Error during commit and push:',
-        expect.any(Error)
-      );
+      mockAgent.executeBashCommand.mockRejectedValueOnce(new Error('Network error'));
+      await expectFailure();
+      expect(loggerErrorSpy).toHaveBeenCalledWith('Error during commit and push:', expect.any(Error));
     });
   });
 

@@ -2,15 +2,32 @@ import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'os';
 import {
   auditPackContents,
   DEFAULT_ALLOWED_PREFIXES,
   FORBIDDEN_PATTERNS,
   FORBIDDEN_PERSONAL_PATTERNS,
+  FORBIDDEN_PERSONAL_DIGESTS,
 } from '../../src/security/pack-contents-policy.js';
 
 const PROJECT_ROOT = join(__dirname, '..', '..');
+// npm pack scans thousands of files and can exceed Vitest's default 20 s under load.
+const NPM_PACK_TEST_TIMEOUT_MS = 120_000;
+
+function npmPackDryRun(cwd: string): string {
+  const onWindows = process.platform === 'win32';
+  const command = onWindows ? process.env.ComSpec || process.env.COMSPEC || 'cmd.exe' : 'npm';
+  const args = onWindows
+    ? ['/d', '/s', '/c', 'npm.cmd pack --dry-run --json --ignore-scripts']
+    : ['pack', '--dry-run', '--json', '--ignore-scripts'];
+  return execFileSync(command, args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
 
 describe('Pack Contents Policy - Unit Tests', () => {
   it('expose des constantes et règles par défaut cohérentes', () => {
@@ -18,7 +35,7 @@ describe('Pack Contents Policy - Unit Tests', () => {
     expect(DEFAULT_ALLOWED_PREFIXES).toContain('package.json');
     expect(FORBIDDEN_PATTERNS.map.test('test.js.map')).toBe(true);
     expect(FORBIDDEN_PATTERNS.env.test('.env.local')).toBe(true);
-    expect(FORBIDDEN_PERSONAL_PATTERNS.length).toBeGreaterThan(0);
+    expect(FORBIDDEN_PERSONAL_DIGESTS.length).toBeGreaterThan(0);
   });
 
   it('accepte une liste nominale de fichiers autorisés', () => {
@@ -71,6 +88,24 @@ describe('Pack Contents Policy - Unit Tests', () => {
         (v) => v.file === 'dist/.env.production' && v.rule === 'forbidden-pattern: .env*'
       )
     ).toBe(true);
+  });
+
+  it('interdit les tests historiques compilés sous dist (*.test.js, *.spec.d.ts)', () => {
+    const files = [
+      'package.json',
+      'dist/memory/memory-reviver.test.js',
+      'dist/memory/memory-reviver.test.d.ts',
+      'dist/agent/foo.spec.js',
+      'dist/agent/specialized/tester-agent.js',
+      'dist/testing/index.js',
+    ];
+    const result = auditPackContents(files);
+    expect(result.ok).toBe(false);
+    expect(result.violations.filter((v) => v.rule === 'forbidden-file: compiled test')).toEqual([
+      { file: 'dist/memory/memory-reviver.test.js', rule: 'forbidden-file: compiled test' },
+      { file: 'dist/memory/memory-reviver.test.d.ts', rule: 'forbidden-file: compiled test' },
+      { file: 'dist/agent/foo.spec.js', rule: 'forbidden-file: compiled test' },
+    ]);
   });
 
   it('détecte et interdit les répertoires sources et sensibles (src/, tests/, scripts/, etc.)', () => {
@@ -172,17 +207,73 @@ describe('Pack Contents Policy - Unit Tests', () => {
   });
 
   it('détecte et interdit les motifs de données personnelles dans les chemins', () => {
-    const samplePersonalName = ['dist/', ['france', 'travail'].join('-'), '.js'].join('');
-    const sampleMachineName = ['dist/', ['dark', 'star'].join(''), '.js'].join('');
-    const sampleIp = ['dist/', ['100', '73', '1'].join('.'), '.js'].join('');
-
-    const files = [samplePersonalName, sampleMachineName, sampleIp];
-    const result = auditPackContents(files);
+    // Témoins fictifs : les termes réels ne sont portés qu'en empreinte.
+    const temoins = ['organisme-exemple', 'machine-temoin', '100.99.'];
+    const files = ['dist/organisme-exemple.js', 'dist/machine-temoin.js', 'dist/100.99.1.js'];
+    const result = auditPackContents(files, { personalPatterns: temoins, personalDigests: [] });
     expect(result.ok).toBe(false);
     expect(result.violations.length).toBeGreaterThanOrEqual(3);
-    expect(result.violations.some((v) => v.rule.startsWith('forbidden-personal-pattern:'))).toBe(
-      true
-    );
+    expect(result.violations.every((v) => v.rule.startsWith('forbidden-personal-pattern:'))).toBe(true);
+    expect(auditPackContents(['dist/index.js'], { personalPatterns: temoins }).ok).toBe(true);
+  });
+
+  it('attrape par empreinte une phrase témoin sans la porter en clair', () => {
+    const mots = ['prestataire', 'de', 'l', 'organisme-exemple'];
+    const normalisee = mots.join(' ').replace(/[-_]/g, ' ');
+    const empreinte = {
+      label: 'empreinte-temoin',
+      length: normalisee.length,
+      sha256: createHash('sha256').update(normalisee, 'utf8').digest('hex'),
+    };
+    const attrapes = [
+      `dist/${mots.join(' ')}.js`,
+      `dist/${mots.join('-')}.js`,
+      `dist/${mots.join('_')}.js`,
+      `dist/${mots.join(' ').toUpperCase()}.md`,
+      `dist/notes/xx${mots.join('-')}yy/a.js`,
+      `dist\\${mots.join('_')}\\b.js`,
+    ];
+    for (const fichier of attrapes) {
+      const result = auditPackContents([fichier], { personalDigests: [empreinte] });
+      expect(result.violations, fichier).toEqual([
+        { file: fichier, rule: 'forbidden-personal-pattern: <empreinte-temoin>' },
+      ]);
+    }
+    for (const fichier of [
+      `dist/${mots.slice(0, 3).join('-')}-organisme.js`,
+      `dist/${mots.join('--')}.js`,
+      'dist/prestataire.js',
+    ]) {
+      expect(auditPackContents([fichier], { personalDigests: [empreinte] }).ok, fichier).toBe(true);
+    }
+  });
+
+  it('ne porte aucun terme privé en clair, seulement des empreintes', () => {
+    expect(FORBIDDEN_PERSONAL_PATTERNS).toEqual([]);
+    expect(FORBIDDEN_PERSONAL_DIGESTS.length).toBeGreaterThan(0);
+    for (const empreinte of FORBIDDEN_PERSONAL_DIGESTS) {
+      expect(empreinte.label).toMatch(/^empreinte-[a-z-]+(?:-\d+)?$/);
+      expect(empreinte.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(empreinte.length).toBeGreaterThanOrEqual(7);
+    }
+    // Les chemins nominaux du paquet ne déclenchent aucune empreinte intégrée.
+    expect(auditPackContents(['dist/index.js', 'package.json', 'README.md']).ok).toBe(true);
+  });
+
+  it('refuse tous les fichiers internes sous docs/preuves', () => {
+    const result = auditPackContents([
+      'docs/catalog/inventory.json',
+      'docs/preuves/catalogue-status-2026-09-26.json',
+      'docs/preuves/catalogue-status-2026-09-26.log',
+      'docs/preuves/p2-brut/transcription-complete.log',
+      'docs/preuves/p1.md',
+    ]);
+    expect(result.violations.map((v) => v.file).sort()).toEqual([
+      'docs/preuves/catalogue-status-2026-09-26.json',
+      'docs/preuves/catalogue-status-2026-09-26.log',
+      'docs/preuves/p1.md',
+      'docs/preuves/p2-brut/transcription-complete.log',
+    ]);
   });
 
   it('rejette tout fichier hors préfixes autorisés', () => {
@@ -200,15 +291,30 @@ describe('Pack Contents Policy - Unit Tests', () => {
       )
     ).toBe(true);
   });
+
+  it('embarque seulement le runtime Python Reachy, sans élargir les sources autorisées', () => {
+    for (const file of [
+      'scripts/reachy/run.py', 'scripts/reachy/pc_robot.py', 'scripts/reachy/s2s_local.py',
+      'scripts/reachy/tools/code_buddy.py', 'vendor/reachy-conversation/LICENSE',
+      'vendor/reachy-conversation/src/reachy_mini_conversation_app/tools/core_tools.py',
+      'vendor/reachy-conversation/profiles/default/profile.md',
+    ]) expect(auditPackContents([file]).ok, file).toBe(true);
+    for (const file of [
+      'scripts/reachy/secret.py', 'scripts/reachy/tools/secret.py',
+      'vendor/reachy-conversation/.env', 'vendor/reachy-conversation/tests/test.py',
+      'vendor/reachy-conversation/src/private.py',
+      'vendor/reachy-conversation/src/reachy_mini_conversation_app/.env.py',
+      'vendor/reachy-conversation/src/reachy_mini_conversation_app/__pycache__/main.pyc',
+      'vendor/reachy-conversation/src/reachy_mini_conversation_app/../../secret.py',
+      'vendor/reachy-conversation/src/reachy_mini_conversation_app/tests/secret.py',
+      'src/reachy.py',
+    ]) expect(auditPackContents([file]).ok, file).toBe(false);
+  });
 });
 
 describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', () => {
   it('la vraie liste npm pack du dépôt actuel respecte la politique sans aucune violation', () => {
-    const packJsonOutput = execFileSync(
-      process.platform === 'win32' ? 'npm.cmd' : 'npm',
-      ['pack', '--dry-run', '--json', '--ignore-scripts'],
-      { shell: process.platform === 'win32', cwd: PROJECT_ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }
-    );
+    const packJsonOutput = npmPackDryRun(PROJECT_ROOT);
 
     const packData = JSON.parse(packJsonOutput);
     expect(Array.isArray(packData)).toBe(true);
@@ -216,11 +322,13 @@ describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', ()
 
     const packedFiles: string[] = packData[0].files.map((f: { path: string }) => f.path);
     expect(packedFiles.length).toBeGreaterThan(0);
+    expect(packedFiles).toContain('docs/environment-variables.md');
+    expect(packedFiles).toContain('dist/sandbox/protected-create-broker.py');
 
     const audit = auditPackContents(packedFiles);
     expect(audit.violations).toEqual([]);
     expect(audit.ok).toBe(true);
-  });
+  }, NPM_PACK_TEST_TIMEOUT_MS);
 
   it('prouve que .npmignore exclut bien les .map et que leur présence fait échouer l’audit', () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'cb-npmignore-test-'));
@@ -241,11 +349,7 @@ describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', ()
       writeFileSync(join(tmpDir, 'dist', 'index.js'), 'export const hello = "world";');
       writeFileSync(join(tmpDir, 'dist', 'index.js.map'), '{"version":3,"sources":["index.ts"]}');
 
-      const outWithIgnore = execFileSync(
-        process.platform === 'win32' ? 'npm.cmd' : 'npm',
-        ['pack', '--dry-run', '--json', '--ignore-scripts'],
-        { shell: process.platform === 'win32', cwd: tmpDir, encoding: 'utf8' }
-      );
+      const outWithIgnore = npmPackDryRun(tmpDir);
       const packedWithIgnore: string[] = JSON.parse(outWithIgnore)[0].files.map(
         (f: { path: string }) => f.path
       );
@@ -261,11 +365,7 @@ describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', ()
       const modifiedNpmIgnore = realNpmIgnore.replace('**/*.js.map', '# removed map ignore');
       writeFileSync(join(tmpDir, '.npmignore'), modifiedNpmIgnore);
 
-      const outWithoutIgnore = execFileSync(
-        process.platform === 'win32' ? 'npm.cmd' : 'npm',
-        ['pack', '--dry-run', '--json', '--ignore-scripts'],
-        { shell: process.platform === 'win32', cwd: tmpDir, encoding: 'utf8' }
-      );
+      const outWithoutIgnore = npmPackDryRun(tmpDir);
       const packedWithoutIgnore: string[] = JSON.parse(outWithoutIgnore)[0].files.map(
         (f: { path: string }) => f.path
       );
@@ -280,5 +380,5 @@ describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', ()
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, NPM_PACK_TEST_TIMEOUT_MS);
 });

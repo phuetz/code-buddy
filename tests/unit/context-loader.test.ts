@@ -27,7 +27,7 @@ vi.mock('fs/promises', () => {
 });
 
 // Mock fast-glob
-vi.mock('fast-glob', () => {
+vi.mock('../../src/utils/safe-fast-glob.js', () => {
   return {
     __esModule: true,
     default: { glob: mockGlob },

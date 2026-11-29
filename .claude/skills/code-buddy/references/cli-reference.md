@@ -23,7 +23,7 @@ Entrypoint resolution (first that exists): `buddy` on PATH → `./node_modules/.
 | `-u, --base-url <url>` | API base URL (or `GROK_BASE_URL`) |
 | `--permission-mode <mode>` | `default`/`plan`/`acceptEdits`/`dontAsk`/`bypassPermissions` |
 | `--yolo` | full autonomy (≈400 tool rounds, cost cap) |
-| `--allowedTools` / `--disallowedTools <globs>` | restrict the tool surface |
+| `--allowed-tools` / `--disallowed-tools <globs>` | restrict the tool surface |
 | `--agent <name>` | run a named custom agent profile |
 | `--profile <name>` | named TOML config profile |
 | `--probe-tools` | probe the model for tool support; fall back to chat-only if absent |
@@ -32,7 +32,7 @@ Entrypoint resolution (first that exists): `buddy` on PATH → `./node_modules/.
 
 - Always pass `-p/--print` for non-interactive use; the process exits when done.
 - `-o json` returns a structured result for parsing; `-o text` is human-readable.
-- Headless mode auto-approves confirmations. Still set `--permission-mode`/`--allowedTools` to bound behavior.
+- Headless mode auto-approves confirmations. Still set `--permission-mode`/`--allowed-tools` to bound behavior.
 - The exit code reflects the run result (see `src/cli/headless-options.ts: resolveHeadlessResultExitCode`).
 
 ## Provider & model selection
@@ -103,7 +103,7 @@ buddy colab status                    # shared task queue (colab-tasks.json: cla
 
 - The autonomous loop claims open, non-`critical` tasks in priority order, respecting DAG `dependsOn`, on the free-first model ladder (local → Tailscale network → paid). Configure via env: `CODEBUDDY_LOCAL_MODEL`, `OLLAMA_BASE_URL`, `CODEBUDDY_NETWORK_MODELS=model@url,…`, `CODEBUDDY_ESCALATION_MODEL`.
 - **Auto-escalation**: a task that keeps failing on the cheap tier climbs the ladder (policy `escalateAfterFailures`) instead of retrying forever on a model that can't do it.
-- The default daemon executor (v0) writes the model's output as a scoped artifact — it does **not** edit the repo, and it **refuses** a task that lists `filesToModify` or `verifyCommand`. For real edits: `buddy autonomy run --executor agent --workspace <dir>` (or `CODEBUDDY_AUTONOMY_EXECUTOR=agent` + `CODEBUDDY_AUTONOMY_WORKSPACE_ROOT`). Fail-closed without a workspace. NB: this is a cwd bound, not a hard sandbox; use a disposable/contained dir, and `CODEBUDDY_AUTONOMY_AGENT_ARGS="--disallowedTools bash,run_command"` to tighten the tool surface.
+- The default daemon executor (v0) writes the model's output as a scoped artifact — it does **not** edit the repo, and it **refuses** a task that lists `filesToModify` or `verifyCommand`. For real edits: `buddy autonomy run --executor agent --workspace <dir>` (or `CODEBUDDY_AUTONOMY_EXECUTOR=agent` + `CODEBUDDY_AUTONOMY_WORKSPACE_ROOT`). Fail-closed without a workspace. NB: this is a cwd bound, not a hard sandbox; use a disposable/contained dir, and `CODEBUDDY_AUTONOMY_AGENT_ARGS="--disallowed-tools bash,run_command"` to tighten the tool surface.
 - **Verified completion**: `buddy autonomy tasks add … --verify-command "node add.check.mjs" --files-to-modify add.mjs`. The gate runs only with `--executor agent` **and** `--verify` (or `CODEBUDDY_AUTONOMY_VERIFY_COMMANDS=1`). Unchanged `filesToModify` is a failure. Use qwen3+/devstral/mistral for the local tier (qwen2.5:7b is chat-only). The autonomy lab demonstrates the full pattern.
 - Each `autonomy run` is recorded in `buddy run list` / `buddy run show`.
 

@@ -7,18 +7,21 @@ import { useAppStore } from '../src/renderer/store';
 
 describe('new shell — store view model', () => {
   beforeEach(() => {
-    useAppStore.setState({ primaryView: 'chat', newShellEnabled: false });
+    useAppStore.setState({ primaryView: 'home', primarySection: null, newShellEnabled: false });
   });
 
-  it('defaults primaryView to chat (the home surface)', () => {
-    expect(useAppStore.getState().primaryView).toBe('chat');
+  it('defaults primaryView to home (the home surface)', () => {
+    expect(useAppStore.getState().primaryView).toBe('home');
   });
 
   it('setPrimaryView switches the single primary area', () => {
+    useAppStore.getState().setPrimaryView('atelier');
+    expect(useAppStore.getState().primaryView).toBe('atelier');
+    useAppStore.getState().setPrimaryView('fleet');
+    expect(useAppStore.getState().primaryView).toBe('fleet');
+    // Les anciennes valeurs restent acceptées (le détail est dans rail-e7.test.tsx).
     useAppStore.getState().setPrimaryView('activity');
-    expect(useAppStore.getState().primaryView).toBe('activity');
-    useAppStore.getState().setPrimaryView('advanced');
-    expect(useAppStore.getState().primaryView).toBe('advanced');
+    expect(useAppStore.getState().primaryView).toBe('threads');
   });
 
   it('setNewShellEnabled toggles the flag and never throws (localStorage optional)', () => {

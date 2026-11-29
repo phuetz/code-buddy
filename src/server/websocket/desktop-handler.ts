@@ -41,6 +41,7 @@ import type { ServerConfig } from '../types.js';
 import type { JwtPayload } from '../types.js';
 import { isOriginAllowed } from '../origin-check.js';
 import { verifyToken } from '../auth/jwt.js';
+import { isDeviceAccessTokenActive } from '../auth/device-token.js';
 import { isDirectLoopbackRequest } from '../middleware/auth.js';
 import { logger } from '../../utils/logger.js';
 import {
@@ -333,7 +334,7 @@ function authenticateUpgrade(
   }
 
   const decoded = verifyToken(token, secret);
-  if (!decoded) {
+  if (!decoded || !isDeviceAccessTokenActive(decoded)) {
     return { ok: false, status: 401, reason: 'invalid token' };
   }
 
@@ -831,6 +832,11 @@ export async function setupDesktopWebSocket(
     logger.info(`[desktop-ws] client connected (${state.id}, user=${state.userId})`);
 
     ws.on('message', (data) => {
+      if (config.authEnabled && !isDeviceAccessTokenActive(payload)) {
+        abortActiveRuntimes(state);
+        ws.close(1008, 'Device access revoked or expired');
+        return;
+      }
       void processFrame(ws, state, data.toString());
     });
 

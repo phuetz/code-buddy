@@ -15,7 +15,7 @@ import { createRequire } from 'module';
 
 // Types for communication between main thread and worker
 export interface WorkerMessage {
-  type: 'init' | 'activate' | 'deactivate' | 'call' | 'response' | 'error' | 'log' | 'register-tool' | 'register-command';
+  type: 'init' | 'activate' | 'deactivate' | 'call' | 'response' | 'error' | 'log' | 'register-tool' | 'register-command' | 'register-hook';
   id?: string;
   payload?: unknown;
 }
@@ -217,7 +217,7 @@ function createSandboxedEnvironment(permissions: PluginPermissionsWorker, plugin
     type: 'log',
     payload: {
       level: 'debug',
-      message: `Sandbox active. Blocked modules: ${Array.from(blockedModules).join(', ')}`,
+      message: `Worker guard active (not an OS sandbox; static imports are not filtered). Blocked require modules: ${Array.from(blockedModules).join(', ')}`,
       args: [],
       pluginId
     }
@@ -268,6 +268,7 @@ function createWorkerLogger(pluginId: string) {
 
 // Local registry of tool executors (functions can't cross MessagePort boundary)
 const toolExecutors: Map<string, (input: Record<string, unknown>) => Promise<unknown>> = new Map();
+const hookHandlers: Map<string, (payload: unknown) => unknown> = new Map();
 
 /**
  * Ensure a name is prefixed with pluginId:
@@ -330,6 +331,26 @@ function createIsolatedPluginContext(initData: WorkerInitData) {
       parentPort?.postMessage({
         type: 'register-command',
         payload: { ...command, name }
+      } as WorkerMessage);
+    },
+
+    registerHook: (hook: { event?: unknown; name?: unknown; handler?: unknown }) => {
+      const event = String(hook.event ?? '');
+      if (event !== 'before_tool_call' && event !== 'after_tool_call') {
+        throw new Error(`registerHook: unknown event "${event}"`);
+      }
+      if (typeof hook.handler !== 'function') {
+        throw new Error('registerHook: handler must be a function');
+      }
+      const name = hook.name === undefined ? `hook-${hookHandlers.size + 1}` : String(hook.name);
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
+        throw new Error(`registerHook: invalid name "${name}"`);
+      }
+      // The handler stays in the worker; only its address crosses the boundary.
+      hookHandlers.set(`${event}:${name}`, hook.handler as (payload: unknown) => unknown);
+      parentPort?.postMessage({
+        type: 'register-hook',
+        payload: { event, name }
       } as WorkerMessage);
     },
 
@@ -508,6 +529,21 @@ async function handleMessage(message: WorkerMessage) {
             type: 'response',
             id,
             payload: { success: true, result: toolResult }
+          } as WorkerMessage);
+          break;
+        }
+
+        // Hook execution: observe-only, the handler's return value is dropped.
+        if (callPayload.method === 'hook-execute' && typeof callPayload.hookName === 'string') {
+          const hookHandler = hookHandlers.get(callPayload.hookName);
+          if (!hookHandler) {
+            throw new Error(`No handler registered for hook: ${callPayload.hookName}`);
+          }
+          await hookHandler(callPayload.payload);
+          parentPort?.postMessage({
+            type: 'response',
+            id,
+            payload: { success: true }
           } as WorkerMessage);
           break;
         }

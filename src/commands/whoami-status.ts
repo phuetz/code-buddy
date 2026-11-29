@@ -1,3 +1,7 @@
+import { existsSync } from 'node:fs';
+
+import { getXaiAuthFilePath } from '../providers/xai-oauth.js';
+
 export interface WhoamiChatGpt {
   email?: string;
   plan?: string;
@@ -10,6 +14,27 @@ export interface WhoamiLocal {
   provider: string;
   model?: string;
   baseURL?: string;
+}
+
+/** Printed by `buddy whoami` and `/whoami`. Presence only: the file is never read. */
+export const XAI_WHOAMI_CONNECTED = 'xAI: connected';
+export const XAI_WHOAMI_ABSENT =
+  'xAI: not connected (run `buddy login xai` to authenticate)';
+
+/**
+ * Prefixes kept when a ChatGPT refresh failed and the ChatGPT block was already
+ * printed on its own. `xAI:` must stay: that branch used to keep only `Local:`.
+ */
+export const WHOAMI_LINES_KEPT_WHEN_CHATGPT_REFRESH_FAILS = ['Local:', 'xAI:'] as const;
+
+export function formatXaiConnectionLine(): string {
+  return existsSync(getXaiAuthFilePath()) ? XAI_WHOAMI_CONNECTED : XAI_WHOAMI_ABSENT;
+}
+
+export function whoamiLinesAfterChatGptRefreshFailure(lines: readonly string[]): string[] {
+  return lines.filter((line) =>
+    WHOAMI_LINES_KEPT_WHEN_CHATGPT_REFRESH_FAILS.some((prefix) => line.startsWith(prefix)),
+  );
 }
 
 export function formatWhoamiStatus(input: {
@@ -29,6 +54,8 @@ export function formatWhoamiStatus(input: {
     if (chatgpt.model) lines.push(`  Model:      ${chatgpt.model}`);
     if (chatgpt.fallback) lines.push(`  Safe fallback: ${chatgpt.fallback}`);
   }
+
+  lines.push(formatXaiConnectionLine());
 
   const local = input.local;
   if (local && (local.provider === 'ollama' || local.provider === 'lmstudio')) {

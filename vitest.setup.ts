@@ -1,5 +1,8 @@
 import { vi } from 'vitest';
 
+// Isolation du HOME et de CODEBUDDY_HOME : voir tests/setup/home-isolation.ts, chargé AVANT ce
+// fichier (premier setupFiles) pour que HOME soit jetable avant tout import de module.
+
 // Phase-4 CKG default is rust-if-binary. Keep the Vitest suite on the in-process
 // TS path unless a test explicitly sets CODEBUDDY_CKG_ENGINE=rust|auto.
 if (process.env.CODEBUDDY_CKG_ENGINE === undefined) {

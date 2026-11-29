@@ -22,6 +22,7 @@ import {
 import { interpolatePersonaName, resolveCompanionPersona } from '../companion/personas/index.js';
 import { resolveUserName } from '../companion/user-name.js';
 import { readJsonAtomic, writeJsonAtomic, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { logger } from '../utils/logger.js';
 
 export interface Persona {
   id: string;
@@ -532,6 +533,13 @@ export class PersonaManager extends EventEmitter {
     };
     this.dataDir = this.config.customPersonasDir;
     this.initPromise = this.initialize();
+    // Some synchronous consumers never call ready(). Observe failures here so
+    // they cannot become unhandled rejections; ready() still rejects normally.
+    void this.initPromise.catch((error: unknown) => {
+      const code = typeof error === 'object' && error !== null && 'code' in error
+        && typeof error.code === 'string' ? error.code : 'UNKNOWN';
+      logger.warn('Persona initialization failed', { code });
+    });
   }
 
   ready(): Promise<void> {
@@ -630,7 +638,20 @@ export class PersonaManager extends EventEmitter {
           }
         }, 150);
       });
-      this.watcher.unref?.();
+      const watcher = this.watcher;
+      watcher.on('error', (error: NodeJS.ErrnoException) => {
+        // Windows Node 20 emits EPERM when the watched directory disappears.
+        // Hot reload is optional; keep the already-loaded personas usable.
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = null;
+        watcher.close();
+        if (this.watcher === watcher) this.watcher = null;
+        logger.warn('Persona hot reload stopped after a watcher error', {
+          code: error.code,
+          message: error.message,
+        });
+      });
+      watcher.unref?.();
     } catch {
       // Watching is best-effort — not fatal if unsupported
     }

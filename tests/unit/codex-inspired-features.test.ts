@@ -265,7 +265,8 @@ describe('Ghost Snapshot Manager', () => {
     const git = vi.fn(async (args: string[]) => {
       const command = args.join(' ');
       if (command === 'rev-parse --git-dir') return '.git\n';
-      if (command === 'status --porcelain') return '';
+      // 58c81cc1f10 : le contrôle « propre » compte aussi les non-suivis préexistants.
+      if (command === 'status --porcelain --untracked-files=normal') return '';
       if (command === 'rev-parse HEAD') return 'abc123\n';
       throw new Error(`Unexpected git command: ${command}`);
     });

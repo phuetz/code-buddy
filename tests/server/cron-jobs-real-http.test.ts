@@ -1,3 +1,4 @@
+import { removeTmpDirStrict } from '../helpers/tmp.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -26,8 +27,8 @@ describe('cron jobs HTTP routes', () => {
     } else {
       process.env.CODEBUDDY_HOME = previousHome;
     }
-    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    fs.rmSync(tmpCron, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTmpDirStrict(tmpHome);
+    removeTmpDirStrict(tmpCron);
   });
 
   it('loads persisted cron jobs before listing or triggering them over real HTTP', async () => {
@@ -90,6 +91,73 @@ describe('cron jobs HTTP routes', () => {
       expect(triggerBody.run?.jobId).toBe(job.id);
       expect(triggerBody.run?.status).toBe('success');
     } finally {
+      await stopServer(started.server);
+    }
+  });
+
+  it('CODEBUDDY_CRON_RELIABLE: trigger resolves a unique id prefix, rejects an ambiguous one (409); unset keeps 404', async () => {
+    const { CronScheduler, getCronScheduler, resetCronScheduler } = await import('../../src/scheduler/cron-scheduler.js');
+    await resetCronScheduler();
+    const cronConfig = { persistPath: path.join(tmpCron, 'jobs.json'), historyPath: path.join(tmpCron, 'runs') };
+    const witness = path.join(tmpCron, 'witness.txt');
+    const writer = new CronScheduler(cronConfig);
+    // 17 jobs over 16 hex digits: at least two ids share their first character.
+    const ids: string[] = [];
+    for (let i = 0; i < 17; i++) {
+      const job = await writer.addJob({
+        name: `prefix-${i}`, type: 'at', schedule: { at: '2035-01-01T00:00:00Z' },
+        task: {
+          type: 'script',
+          command: {
+            executable: 'node',
+            args: ['-e', `require('fs').appendFileSync(${JSON.stringify(witness)}, '${i}\\n')`],
+            timeoutMs: 20_000,
+          },
+        },
+      });
+      ids.push(job.id);
+    }
+    const byFirst = new Map<string, string[]>();
+    for (const id of ids) byFirst.set(id[0]!, [...(byFirst.get(id[0]!) ?? []), id]);
+    const ambiguous = [...byFirst.entries()].find(([, group]) => group.length > 1)![0];
+    const target = ids[0]!;
+    const uniquePrefix = target.slice(0, 8);
+    expect(ids.filter((id) => id.startsWith(uniquePrefix))).toHaveLength(1);
+
+    getCronScheduler(cronConfig);
+    const { startServer, stopServer } = await import('../../src/server/index.js');
+    const started = await startServer({
+      port: 0, host: '127.0.0.1', authEnabled: false, websocketEnabled: false,
+      logging: false, rateLimit: false, cors: false,
+    });
+    const trigger = async (id: string) => {
+      const address = started.server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/cron/jobs/${id}/trigger`, { method: 'POST' });
+      return { status: response.status, body: await response.json() as { success?: boolean; error?: string; run?: { jobId?: string; status?: string } } };
+    };
+
+    try {
+      // Unset: historical behaviour, a prefix is not found.
+      const legacy = await trigger(uniquePrefix);
+      expect(legacy.status).toBe(404);
+      expect(legacy.body.error).toBe('Job not found');
+
+      vi.stubEnv('CODEBUDDY_CRON_RELIABLE', 'true');
+      const unique = await trigger(uniquePrefix);
+      expect(unique.status).toBe(200);
+      expect(unique.body.success, unique.body.error).toBe(true);
+      expect(unique.body.run?.jobId).toBe(target);
+      expect(fs.readFileSync(witness, 'utf8')).toBe('0\n');
+
+      const conflict = await trigger(ambiguous);
+      expect(conflict.status).toBe(409);
+      expect(conflict.body.error).toMatch(new RegExp(`prefix "${ambiguous}" is ambiguous \\(\\d+ matches\\)`));
+
+      const unknown = await trigger('zzzz');
+      expect(unknown.status).toBe(404);
+      expect(fs.readFileSync(witness, 'utf8')).toBe('0\n');
+    } finally {
+      vi.unstubAllEnvs();
       await stopServer(started.server);
     }
   });

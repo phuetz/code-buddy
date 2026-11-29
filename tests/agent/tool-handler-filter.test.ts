@@ -13,7 +13,10 @@ import {
   renderRunTrajectoryExport,
 } from '../../src/observability/run-trajectory-export.js';
 import { RunStore } from '../../src/observability/run-store.js';
+import { runLearningRetrospective } from '../../src/agent/learning-agent.js';
 import { resetToolFilter, setToolFilter } from '../../src/utils/tool-filter.js';
+import { removeTestDir } from '../helpers/tmp.js';
+import { getOperatingModeManager } from '../../src/agent/operating-modes.js';
 
 function makeHandler(): {
   handler: ToolHandler;
@@ -21,7 +24,7 @@ function makeHandler(): {
   executeHooks: ReturnType<typeof vi.fn>;
 } {
   const checkpointBeforeCreate = vi.fn();
-  const executeHooks = vi.fn().mockResolvedValue(undefined);
+  const executeHooks = vi.fn().mockResolvedValue([]);
   const handler = new ToolHandler({
     checkpointManager: {
       checkpointBeforeCreate,
@@ -45,6 +48,7 @@ describe('ToolHandler active tool filter enforcement', () => {
   const tempStores: Array<{ dir: string; store: RunStore; runIds: string[] }> = [];
 
   afterEach(async () => {
+    getOperatingModeManager().setMode('balanced');
     resetToolFilter();
     for (const item of tempStores.splice(0)) {
       for (const runId of item.runIds) {
@@ -55,19 +59,31 @@ describe('ToolHandler active tool filter enforcement', () => {
         }
       }
       item.store.dispose();
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      fs.rmSync(item.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      // endRun()/dispose() return before the journal file is closed; Windows CI
+      // then failed ENOTEMPTY on the run directory (PR #226, 2026-09-24).
+      await item.store.whenStreamsClosed();
+      removeTestDir(item.dir);
     }
     (RunStore as unknown as { _instance: RunStore | null })._instance = null;
   });
 
-  function installTempRunStore(): { store: RunStore; runIds: string[] } {
+  it('blocks even read tools in ask mode before hooks or registry dispatch', async () => {
+    getOperatingModeManager().setMode('ask');
+    const { handler, executeHooks } = makeHandler();
+    const result = await handler.executeTool({ id: 'ask-read', type: 'function', function: {
+      name: 'view_file', arguments: JSON.stringify({ path: 'app.js' }),
+    } });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('ask') });
+    expect(executeHooks).not.toHaveBeenCalled();
+  });
+
+  function installTempRunStore(): { store: RunStore; runIds: string[]; dir: string } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-handler-filter-'));
     const store = new RunStore(dir);
     const runIds: string[] = [];
     tempStores.push({ dir, store, runIds });
     (RunStore as unknown as { _instance: RunStore | null })._instance = store;
-    return { store, runIds };
+    return { store, runIds, dir };
   }
 
   it('blocks hidden mutation tools before registry execution side effects', async () => {
@@ -97,6 +113,29 @@ describe('ToolHandler active tool filter enforcement', () => {
     expect(executeHooks).not.toHaveBeenCalled();
   });
 
+  it('feeds a blocked read and a successful read into the retrospective', async () => {
+    const { store, runIds, dir } = installTempRunStore();
+    fs.writeFileSync(path.join(dir, 'calcul.py'), 'print(1)');
+    const runId = store.startRun('read a file', { channel: 'test' });
+    runIds.push(runId);
+    const { handler } = makeHandler();
+    handler.setRunId(runId);
+    handler.setWorkingDirectory(dir);
+    setToolFilter({ enabledPatterns: ['search'], disabledPatterns: [] });
+    const blocked = await handler.executeTool({ id: 'bad', type: 'function', function: { name: 'view_file', arguments: JSON.stringify({ path: '/with/calcul.py' }) } });
+    resetToolFilter();
+    const good = await handler.executeTool({ id: 'good', type: 'function', function: { name: 'view_file', arguments: JSON.stringify({ path: path.join(dir, 'calcul.py') }) } });
+    expect(blocked.success).toBe(false);
+    expect(good.success).toBe(true);
+    store.endRun(runId, 'completed');
+    runIds.splice(runIds.indexOf(runId), 1);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(store.getRun(runId)?.metrics.toolCallCount).toBe(2);
+    const result = await runLearningRetrospective(store, runId, { force: true, workDir: dir, materializeSkillCandidates: false, saveArtifacts: false });
+    expect(result.retrospective?.frictionPoints.filter(p => p.toolName === 'view_file')).toHaveLength(1);
+    expect(result.retrospective?.lessonCandidates.length).toBeGreaterThan(0);
+  });
+
   it('blocks hidden streaming bash execution before command launch', async () => {
     setToolFilter({
       enabledPatterns: ['view_file'],
@@ -122,7 +161,7 @@ describe('ToolHandler active tool filter enforcement', () => {
     });
   });
 
-  it('records active filter blocks in run telemetry without marking the tool as used', async () => {
+  it('records active filter blocks as failed calls in run telemetry', async () => {
     setToolFilter({
       enabledPatterns: ['view_file'],
       disabledPatterns: [],
@@ -175,10 +214,10 @@ describe('ToolHandler active tool filter enforcement', () => {
         }),
       ]),
     );
-    expect(events.some((event) => event.type === 'tool_call')).toBe(false);
+    expect(events.some((event) => event.type === 'tool_call')).toBe(true);
 
     const trajectory = buildRunTrajectoryExport(runId, { store });
-    expect(trajectory?.toolCalls).toEqual([]);
+    expect(trajectory?.toolCalls).toEqual([expect.objectContaining({ toolName: 'create_file' })]);
     expect(trajectory?.toolResults).toEqual([
       expect.objectContaining({
         error: expect.stringContaining('disabled by the active tool filter'),

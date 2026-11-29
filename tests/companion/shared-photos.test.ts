@@ -196,12 +196,9 @@ describe('shared album — configuration', () => {
   });
 
   it('stores outside the repository by default', () => {
-    const resolved = resolveSharedPhotosDir({} as NodeJS.ProcessEnv);
-    expect(resolved).toContain(path.join('.codebuddy', 'companion', 'shared-photos'));
-    // Under the user's home, never under the tracked source tree.
-    expect(resolved.startsWith(homedir())).toBe(true);
-    expect(resolved).not.toContain(`${path.sep}src${path.sep}`);
-    expect(resolved).not.toContain(`${path.sep}tests${path.sep}`);
+    const resolved = resolveSharedPhotosDir(process.env);
+    expect(process.env.CODEBUDDY_HOME).toBeTruthy();
+    expect(resolved).toBe(path.join(process.env.CODEBUDDY_HOME!, 'companion', 'shared-photos'));
   });
 
   it('maps MIME types to extensions', () => {

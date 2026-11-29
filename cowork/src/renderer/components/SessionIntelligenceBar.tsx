@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Brain, Cloud, Gauge, Layers3, MapPin, Zap } from 'lucide-react';
 import { useAppStore } from '../store';
 import { useCurrentSession } from '../store/selectors';
@@ -30,6 +31,8 @@ export { chooseLowLatencyRuntime } from '../../shared/low-latency-routing';
 
 /** Session-scoped model/runtime controls. No control mutates another tab. */
 export function SessionIntelligenceBar() {
+  const { t } = useTranslation();
+  const newShellEnabled = useAppStore((state) => state.newShellEnabled);
   const session = useCurrentSession();
   const appConfig = useAppStore((state) => state.appConfig);
   const sessions = useAppStore((state) => state.sessions);
@@ -80,7 +83,7 @@ export function SessionIntelligenceBar() {
 
   return (
     <div className="flex items-center gap-1 rounded-lg border border-border-muted bg-surface/65 p-1" data-testid="session-intelligence-bar">
-      <label className="relative flex items-center gap-1 text-[10px] text-text-muted" title="Runtime isolé de cette session">
+      <label className="relative flex items-center gap-1 text-[10px] text-text-muted" title={t('sessionIntelligence.runtimeTitle')}>
         <Layers3 size={12} />
         <select
           value={configSet?.id ?? ''}
@@ -96,10 +99,10 @@ export function SessionIntelligenceBar() {
             }, selectedProfile?.model || model);
           }}
           className="max-w-28 bg-transparent py-1 text-[10px] font-medium text-text-secondary outline-none"
-          aria-label="Profil runtime de la session"
+          aria-label={t('sessionIntelligence.runtimeLabel')}
           data-testid="session-runtime-profile"
         >
-          {appConfig.configSets.map((set) => <option key={set.id} value={set.id}>{set.name}</option>)}
+          {appConfig.configSets.map((set) => <option key={set.id} value={set.id}>{set.isSystem && set.name === 'Default' ? t('sessionIntelligence.defaultProfile') : set.name}</option>)}
         </select>
       </label>
 
@@ -108,16 +111,23 @@ export function SessionIntelligenceBar() {
         value={intelligence.thinkingLevel}
         onChange={(event) => persist({ thinkingLevel: event.target.value as SessionThinkingLevel, cacheState: 'invalidated' })}
         className="bg-transparent py-1 text-[10px] font-medium text-text-secondary outline-none"
-        aria-label="Effort de raisonnement de la session"
+        aria-label={t('sessionIntelligence.thinkingLabel')}
         data-testid="session-thinking-level"
       >
-        {THINKING_LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+        {THINKING_LEVELS.map((level) => <option key={level} value={level}>{t(`sessionIntelligence.thinking.${level}`)}</option>)}
       </select>
 
       <GuidedTooltip
-        title={fastRecommendation?.source === 'measured' ? 'FAST apprend de tes sessions' : 'FAST démarre par heuristique'}
-        description={fastRecommendation ? `${fastRecommendation.model} est recommandé${fastRecommendation.p50Ms !== undefined ? ` avec une latence p50 mesurée de ${formatLatency(fastRecommendation.p50Ms)} sur ${fastRecommendation.sampleCount} tours` : ' d’après sa taille et sa proximité locale'}. Le changement reste limité à cette conversation.` : 'Ajoute un runtime configuré pour activer le routage basse latence.'}
-        kicker="Routage adaptatif"
+        title={t(fastRecommendation?.source === 'measured' ? 'sessionIntelligence.fastMeasured' : 'sessionIntelligence.fastHeuristic')}
+        description={fastRecommendation
+          ? t('sessionIntelligence.recommendation', {
+              model: fastRecommendation.model,
+              basis: fastRecommendation.p50Ms !== undefined
+                ? t('sessionIntelligence.measuredBasis', { latency: formatLatency(fastRecommendation.p50Ms), count: fastRecommendation.sampleCount })
+                : t('sessionIntelligence.heuristicBasis'),
+            })
+          : t('sessionIntelligence.addRuntime')}
+        kicker={t('sessionIntelligence.routing')}
         side="bottom"
       >
         <button
@@ -141,14 +151,23 @@ export function SessionIntelligenceBar() {
           aria-pressed={intelligence.fastMode}
           data-testid="session-fast-mode"
         >
-          <Zap size={11} /> FAST
+          <Zap size={11} /> {t('sessionIntelligence.fast')}
         </button>
       </GuidedTooltip>
 
       <GuidedTooltip
-        title={withinBudget ? 'Latence dans le budget' : 'Budget de latence dépassé'}
-        description={`Premier signal ${formatLatency(intelligence.lastLatency?.firstTokenMs)}, total ${formatLatency(intelligence.lastLatency?.totalMs)}. Sur ${latencySummary.samples} mesure(s) : p50 ${formatLatency(latencySummary.p50Ms)}, p95 ${formatLatency(latencySummary.p95Ms)}. ${latencySummary.consecutiveBudgetBreaches >= 2 ? 'Plusieurs dépassements consécutifs : active FAST pour rerouter cette session vers le runtime le plus rapide.' : 'Le budget de cette session est de ' + intelligence.latencyBudgetMs + ' ms.'}`}
-        kicker="Gouverneur temps réel"
+        title={t(withinBudget ? 'sessionIntelligence.withinBudget' : 'sessionIntelligence.overBudget')}
+        description={t('sessionIntelligence.latencyDescription', {
+          first: formatLatency(intelligence.lastLatency?.firstTokenMs),
+          total: formatLatency(intelligence.lastLatency?.totalMs),
+          count: latencySummary.samples,
+          p50: formatLatency(latencySummary.p50Ms),
+          p95: formatLatency(latencySummary.p95Ms),
+          advice: latencySummary.consecutiveBudgetBreaches >= 2
+            ? t('sessionIntelligence.breachAdvice')
+            : t('sessionIntelligence.budget', { budget: intelligence.latencyBudgetMs }),
+        })}
+        kicker={t('sessionIntelligence.governor')}
         side="bottom"
       >
         <div
@@ -161,15 +180,15 @@ export function SessionIntelligenceBar() {
         </div>
       </GuidedTooltip>
 
-      <span className="inline-flex items-center gap-1 px-1 text-[10px] text-text-muted" title={`Exécution ${intelligence.executionLocation}`}>
+      <span className="inline-flex items-center gap-1 px-1 text-[10px] text-text-muted" title={t('sessionIntelligence.execution', { location: t(`sessionIntelligence.locations.${intelligence.executionLocation}`) })}>
         {intelligence.executionLocation === 'cloud' ? <Cloud size={11} /> : intelligence.executionLocation === 'lan' ? <MapPin size={11} /> : <MapPin size={11} />}
-        {intelligence.executionLocation}
+        {t(`sessionIntelligence.locations.${intelligence.executionLocation}`)}
       </span>
 
-      <ModelSwitcher
+      {!newShellEnabled && <ModelSwitcher
         currentModel={model}
         onModelChange={(nextModel) => persist({ cacheState: 'invalidated' }, nextModel)}
-      />
+      />}
     </div>
   );
 }

@@ -111,6 +111,12 @@ describe('DockerSandbox', () => {
   });
 
   describe('execute', () => {
+    it.each([0, -1, 1.5, NaN, Infinity])('rejects an invalid capture budget before buffered spawn: %s', async (maxOutputSize) => {
+      const sandbox = new DockerSandbox({ maxOutputSize });
+      await expect(sandbox.execute('echo output')).rejects.toThrow('positive integer');
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(sandbox.getActive()).toEqual([]);
+    });
     it('should build correct docker command args', async () => {
       const proc = createMockProcess();
       mockSpawn.mockReturnValue(proc);
@@ -194,7 +200,7 @@ describe('DockerSandbox', () => {
       const args = mockSpawn.mock.calls[0][1] as string[];
       expect(args).toContain('-v');
       // The host side is path.resolve()d (drive letter + backslashes on Windows).
-      expect(args).toContain(`${path.resolve('/home/user/project')}:/workspace`);
+      expect(args).toContain(`${path.resolve('/home/user/project')}:/workspace:ro`);
       expect(args).toContain('-w');
       expect(args).toContain('/workspace');
     });
@@ -286,9 +292,9 @@ describe('DockerSandbox', () => {
 
       const args = mockSpawn.mock.calls[0][1] as string[];
       if (process.platform === 'win32') {
-        expect(args).toContain(`${path.resolve('/home/user/project')}:/workspace`);
+        expect(args).toContain(`${path.resolve('/home/user/project')}:/workspace:ro`);
       } else {
-        expect(args).toContain('/home/user/project:/home/user/project');
+        expect(args).toContain('/home/user/project:/home/user/project:ro');
         expect(args).toContain('/home/user/project');
       }
     });
@@ -311,22 +317,44 @@ describe('DockerSandbox', () => {
     });
 
     it('should handle timeout by killing container', async () => {
+      vi.useFakeTimers();
+      try {
+        const proc = createMockProcess();
+        mockSpawn.mockReturnValue(proc);
+
+        const sandbox = new DockerSandbox({ timeout: 100 });
+        const promise = sandbox.execute('sleep 999');
+
+        vi.advanceTimersByTime(101);
+        expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
+        proc.emit('close', 137);
+
+        const result = await promise;
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/timed out/i);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('should preserve abort semantics with bounded capture enabled', async () => {
       const proc = createMockProcess();
       mockSpawn.mockReturnValue(proc);
-      mockExecSync.mockReturnValue(Buffer.from(''));
+      const controller = new AbortController();
 
-      const sandbox = new DockerSandbox({ timeout: 100 });
-      const promise = sandbox.execute('sleep 999');
+      const sandbox = new DockerSandbox({ maxOutputSize: 100 });
+      const promise = sandbox.execute('sleep 999', { signal: controller.signal });
+      proc.stdout.emit('data', Buffer.from('partial output'));
+      controller.abort();
+      expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
+      proc.emit('close', 143);
 
-      // Wait for timeout to trigger
-      await new Promise((r) => setTimeout(r, 150));
-
-      proc.emit('close', 137);
-
-      const result = await promise;
-
-      expect(result.success).toBe(false);
-      expect(result.error).toMatch(/timed out/i);
+      await expect(promise).resolves.toMatchObject({
+        success: false,
+        output: 'partial output',
+        error: 'Command aborted by user',
+        exitCode: 130,
+      });
     });
 
     it('should handle spawn errors', async () => {
@@ -362,6 +390,38 @@ describe('DockerSandbox', () => {
       expect(result.exitCode).toBe(127);
     });
 
+    it('should capture stdout independently from process success', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+
+      const sandbox = new DockerSandbox();
+      const promise = sandbox.execute('echo output');
+      proc.stdout.emit('data', Buffer.from('output'));
+      proc.emit('close', 0);
+
+      await expect(promise).resolves.toMatchObject({
+        success: true,
+        output: 'output',
+        exitCode: 0,
+      });
+    });
+
+    it('should bound captured output while preserving useful stderr', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+
+      const sandbox = new DockerSandbox({ maxOutputSize: 100 });
+      const promise = sandbox.execute('cat large-file');
+      proc.stdout.emit('data', Buffer.from('head-' + 'x'.repeat(200) + '-tail'));
+      proc.stderr.emit('data', Buffer.from('warning: truncated fixture'));
+      proc.emit('close', 0);
+
+      const result = await promise;
+      expect(Buffer.byteLength(result.output, 'utf8')).toBeLessThanOrEqual(100);
+      expect(result.output).toContain('bytes omitted');
+      expect(result.error).toBe('warning: truncated fixture');
+    });
+
     it('should allow per-call config overrides', async () => {
       const proc = createMockProcess();
       mockSpawn.mockReturnValue(proc);
@@ -375,6 +435,68 @@ describe('DockerSandbox', () => {
       const args = mockSpawn.mock.calls[0][1] as string[];
       expect(args).toContain('python:3.12-slim');
       expect(args).not.toContain('node:22-slim');
+    });
+
+    it('should execute an empty command without changing its argument', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+
+      const sandbox = new DockerSandbox();
+      const promise = sandbox.execute('');
+      proc.emit('close', 0);
+
+      const result = await promise;
+      const args = mockSpawn.mock.calls[0][1] as string[];
+      expect(args.slice(-3)).toEqual(['sh', '-c', '']);
+      expect(result.success).toBe(true);
+    });
+
+    it('should preserve special characters as one container command argument', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+
+      const command = 'echo "hello $USER"';
+      const sandbox = new DockerSandbox();
+      const promise = sandbox.execute(command);
+      proc.stdout.emit('data', Buffer.from('hello user'));
+      proc.emit('close', 0);
+
+      const result = await promise;
+      const args = mockSpawn.mock.calls[0][1] as string[];
+      expect(args.at(-1)).toBe(command);
+      expect(result.output).toBe('hello user');
+    });
+
+    it('should treat a null process exit code as failure', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+
+      const sandbox = new DockerSandbox();
+      const promise = sandbox.execute('echo test');
+      proc.emit('close', null);
+
+      await expect(promise).resolves.toMatchObject({ success: false, exitCode: 1 });
+    });
+
+    it('should keep concurrent command output isolated', async () => {
+      const firstProcess = createMockProcess();
+      const secondProcess = createMockProcess();
+      mockSpawn.mockReturnValueOnce(firstProcess).mockReturnValueOnce(secondProcess);
+
+      const sandbox = new DockerSandbox();
+      const first = sandbox.execute('echo first');
+      const second = sandbox.execute('echo second');
+
+      firstProcess.stdout.emit('data', Buffer.from('first'));
+      secondProcess.stdout.emit('data', Buffer.from('second'));
+      secondProcess.emit('close', 0);
+      firstProcess.emit('close', 0);
+
+      await expect(Promise.all([first, second])).resolves.toMatchObject([
+        { success: true, output: 'first' },
+        { success: true, output: 'second' },
+      ]);
+      expect(sandbox.getActive()).toEqual([]);
     });
   });
 
@@ -395,6 +517,64 @@ describe('DockerSandbox', () => {
 
       // Container should be removed after completion
       expect(sandbox.getActive()).toEqual([]);
+    });
+  });
+
+  describe('executeStreaming', () => {
+    it.each([0, -1, 1.5, NaN, Infinity])('rejects an invalid capture budget before streaming spawn: %s', async (maxOutputSize) => {
+      const sandbox = new DockerSandbox({ maxOutputSize });
+      await expect(sandbox.executeStreaming('echo output').next()).rejects.toThrow('positive integer');
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(sandbox.getActive()).toEqual([]);
+    });
+
+    it('preserves UTF-8 characters split across stdout events', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+      const sandbox = new DockerSandbox({ maxOutputSize: 100 });
+      const iterator = sandbox.executeStreaming('echo unicode');
+      const firstStep = iterator.next();
+      await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledOnce());
+      const bytes = Buffer.from('déjà 🙂 fin');
+      proc.stdout.emit('data', bytes.subarray(0, 2));
+      proc.stdout.emit('data', bytes.subarray(2, 9));
+      proc.stdout.emit('data', bytes.subarray(9));
+      proc.emit('close', 0);
+
+      let streamed = '';
+      let step = await firstStep;
+      while (!step.done) {
+        streamed += step.value;
+        step = await iterator.next();
+      }
+      expect(streamed).toBe('déjà 🙂 fin');
+      expect(step.value.output).toBe(streamed);
+    });
+
+    it('should bound streamed and returned output consistently', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+
+      const sandbox = new DockerSandbox({ maxOutputSize: 100 });
+      const iterator = sandbox.executeStreaming('cat large-file');
+      const firstStep = iterator.next();
+      await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledOnce());
+
+      proc.stdout.emit('data', Buffer.from('head-' + 'x'.repeat(200) + '-tail'));
+      proc.stderr.emit('data', Buffer.from('warning: streaming fixture'));
+      proc.emit('close', 0);
+
+      const chunks: string[] = [];
+      let step = await firstStep;
+      while (!step.done) {
+        chunks.push(step.value);
+        step = await iterator.next();
+      }
+
+      expect(Buffer.byteLength(chunks.join(''), 'utf8')).toBeLessThanOrEqual(100);
+      expect(Buffer.byteLength(step.value.output, 'utf8')).toBeLessThanOrEqual(100);
+      expect(step.value.output).toContain('bytes omitted');
+      expect(step.value.error).toBe('warning: streaming fixture');
     });
   });
 

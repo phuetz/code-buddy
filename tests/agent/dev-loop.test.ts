@@ -61,6 +61,18 @@ afterEach(() => {
 });
 
 describe('runDevLoop — Verifier gate', () => {
+  it('stops on a rendered provider failure before judging or retrying', async () => {
+    const agent = fakeAgent(['unused']);
+    const turn = vi.fn().mockResolvedValue([{ type: 'assistant', content: 'provider failed', turnError: 'fetch failed', timestamp: new Date() }]);
+    agent.processUserMessage = turn;
+    const verify = vi.fn();
+    const result = await runDevLoop(agent, 'short goal', { maxTurns: 20, noPlan: true, verify, currentCostUsd: zeroCost });
+    expect(result.status).toBe('paused');
+    expect(turn).toHaveBeenCalledTimes(1);
+    expect(judgeMock).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
   it('records verification and final decision as proof-carrying loop events', async () => {
     judgeMock.mockResolvedValue({ verdict: 'done', reason: 'verified', parseFailed: false });
     const append = vi.fn(() => null);
@@ -105,6 +117,20 @@ describe('runDevLoop — Verifier gate', () => {
     expect(result.status).toBe('done');
     expect(result.turnsUsed).toBe(2);
     expect(result.lastVerifierVerdict).toBe('CONFIRMED');
+  });
+
+  it.each([false, true])('pauses before judging an empty second turn (noVerify=%s)', async (noVerify) => {
+    judgeMock.mockResolvedValueOnce({ verdict: 'continue', reason: 'more work', parseFailed: false })
+      .mockResolvedValueOnce({ verdict: 'done', reason: 'looks done', parseFailed: false });
+    const verify = vi.fn(async () => ({ verdict: 'CONFIRMED' as const, evidence: 'first turn proof' }));
+    const result = await runDevLoop(fakeAgent(['work', '  ']), 'court objectif', {
+      maxTurns: 4, noPlan: true, noVerify, verify, currentCostUsd: zeroCost,
+    });
+    expect(result.status).toBe('paused');
+    expect(result.pausedReason).toBe('empty response (nothing to evaluate)');
+    expect(result.lastVerifierVerdict).toBe('unverified');
+    expect(judgeMock).toHaveBeenCalledTimes(1);
+    expect(verify).toHaveBeenCalledTimes(noVerify ? 0 : 1);
   });
 
   it('never accepts "done" if the Verifier never CONFIRMS (pauses on turn budget)', async () => {
@@ -161,7 +187,7 @@ describe('runDevLoop — Verifier gate', () => {
 
 describe('makeShellVerifier — deterministic shell gate', () => {
   it('maps exit 0 to CONFIRMED and a non-zero exit to NEEDS REVIEW', async () => {
-    const ok = await makeShellVerifier('true')({ agent: fakeAgent(['x']), goal: 'g', evidence: 'e' });
+    const ok = await makeShellVerifier('node -e "process.exit(0)"')({ agent: fakeAgent(['x']), goal: 'g', evidence: 'e' });
     const bad = await makeShellVerifier('exit 3')({ agent: fakeAgent(['x']), goal: 'g', evidence: 'e' });
     expect(ok.verdict).toBe('CONFIRMED');
     expect(bad.verdict).toBe('NEEDS REVIEW');
@@ -285,5 +311,45 @@ describe('runDevLoop — structural gate (zero-LLM layer)', () => {
 
     expect(prompts.length).toBeGreaterThan(1);
     expect(prompts[1]).toContain('tests still failing: X should equal 2');
+  });
+});
+
+describe('runDevLoop — porte de preuve du juge', () => {
+  it('sans option, le juge reçoit verifyGated comme sur la base (comportement inchangé)', async () => {
+    judgeMock.mockResolvedValue({ verdict: 'done', reason: 'ok', parseFailed: false });
+    await runDevLoop(fakeAgent(['work']), 'court objectif', {
+      maxTurns: 2,
+      verify: async () => ({ verdict: 'CONFIRMED', evidence: 'exit 0' }),
+      currentCostUsd: zeroCost,
+      noPlan: true,
+    });
+    expect(judgeMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ verifyGated: true }));
+  });
+
+  it('verifierOwnsDone (Memento) laisse le seul vérificateur décider du « done »', async () => {
+    // Un petit juge qui dit « done » sans champ evidence était rétrogradé par
+    // applyEvidenceGate MÊME après un vérificateur CONFIRMED. Même décision que
+    // goal-loop.ts pour /loop, réservée ici aux générations Memento.
+    judgeMock.mockResolvedValue({ verdict: 'done', reason: 'ok', parseFailed: false });
+    await runDevLoop(fakeAgent(['work']), 'court objectif', {
+      maxTurns: 2,
+      verify: async () => ({ verdict: 'CONFIRMED', evidence: 'exit 0' }),
+      currentCostUsd: zeroCost,
+      noPlan: true,
+      verifierOwnsDone: true,
+    });
+    expect(judgeMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ verifyGated: false }));
+  });
+
+  it('sous --no-verify, verifierOwnsDone ne retire rien', async () => {
+    judgeMock.mockResolvedValue({ verdict: 'done', reason: 'ok', parseFailed: false });
+    await runDevLoop(fakeAgent(['work']), 'court objectif', {
+      maxTurns: 2,
+      noVerify: true,
+      verifierOwnsDone: true,
+      currentCostUsd: zeroCost,
+      noPlan: true,
+    });
+    expect(judgeMock.mock.calls[0]?.[1]).not.toHaveProperty('verifyGated', false);
   });
 });

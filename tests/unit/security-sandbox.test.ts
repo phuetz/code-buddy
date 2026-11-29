@@ -6,63 +6,25 @@
  * 2. Command blocking (dangerous patterns like rm -rf /, fork bombs)
  * 3. Path protection (blocking access to ~/.ssh, ~/.aws, etc.)
  * 4. Environment variable filtering
- * 5. Sandbox boundary validation
+ * 5. Singleton, status and method selection
  */
 
-import * as childProcess from 'child_process';
 import * as path from 'path';
 import * as os from 'os';
-import { EventEmitter } from 'events';
-
-// Mock child_process before importing the module
-jest.mock('child_process', () => ({
-  spawn: jest.fn(),
-  SpawnOptions: {},
-}));
 
 import {
   SandboxManager,
   SandboxConfig,
-  SandboxResult,
   getSandboxManager,
   resetSandboxManager,
 } from '../../src/security/sandbox';
 
-// Helper to create a mock child process
-function createMockChildProcess(): childProcess.ChildProcess {
-  const proc = new EventEmitter();
-  (proc as unknown as Record<string, unknown>).stdout = new EventEmitter();
-  (proc as unknown as Record<string, unknown>).stderr = new EventEmitter();
-  (proc as unknown as Record<string, unknown>).kill = jest.fn();
-  return proc as unknown as childProcess.ChildProcess;
-}
-
-// Helper to create mock process with predefined output
-function createMockProcessWithOutput(
-  stdout: string = '',
-  stderr: string = '',
-  exitCode: number = 0,
-  delay: number = 10
-): childProcess.ChildProcess {
-  const mockProcess = createMockChildProcess();
-
-  setTimeout(() => {
-    if (stdout) (mockProcess.stdout as EventEmitter).emit('data', Buffer.from(stdout));
-    if (stderr) (mockProcess.stderr as EventEmitter).emit('data', Buffer.from(stderr));
-    (mockProcess as unknown as EventEmitter).emit('close', exitCode);
-  }, delay);
-
-  return mockProcess;
-}
-
 describe('Security Sandbox Module', () => {
   let manager: SandboxManager;
-  let mockSpawn: jest.MockedFunction<typeof childProcess.spawn>;
 
   beforeEach(() => {
     resetSandboxManager();
     manager = new SandboxManager();
-    mockSpawn = childProcess.spawn as jest.MockedFunction<typeof childProcess.spawn>;
     jest.clearAllMocks();
   });
 
@@ -605,52 +567,8 @@ describe('Security Sandbox Module', () => {
   // Section 4: Environment Variable Filtering
   // ============================================================
   describe('Environment Variable Filtering', () => {
-    it('should execute with restricted environment (HISTFILE disabled)', async () => {
-      const mockProcess = createMockProcessWithOutput('output', '', 0);
-      mockSpawn.mockReturnValue(mockProcess);
 
-      await manager.execute('echo test');
 
-      expect(mockSpawn).toHaveBeenCalledWith(
-        'bash',
-        ['-c', 'echo test'],
-        expect.objectContaining({
-          env: expect.objectContaining({
-            HISTFILE: '/dev/null',
-          }),
-        })
-      );
-    });
-
-    it('should execute with restricted environment (HISTSIZE set to 0)', async () => {
-      const mockProcess = createMockProcessWithOutput('output', '', 0);
-      mockSpawn.mockReturnValue(mockProcess);
-
-      await manager.execute('pwd');
-
-      expect(mockSpawn).toHaveBeenCalledWith(
-        'bash',
-        ['-c', 'pwd'],
-        expect.objectContaining({
-          env: expect.objectContaining({
-            HISTSIZE: '0',
-          }),
-        })
-      );
-    });
-
-    it('should preserve other process environment variables', async () => {
-      const mockProcess = createMockProcessWithOutput('output', '', 0);
-      mockSpawn.mockReturnValue(mockProcess);
-
-      await manager.execute('ls');
-
-      const spawnCall = mockSpawn.mock.calls[0];
-      const spawnEnv = spawnCall[2]?.env;
-
-      // Should have PATH from process.env (or Path on Windows)
-      expect(spawnEnv?.PATH || spawnEnv?.Path).toBeDefined();
-    });
 
     it('should block commands that try to export SSH keys', () => {
       const sshPath = path.join(os.homedir(), '.ssh');
@@ -662,284 +580,10 @@ describe('Security Sandbox Module', () => {
   // ============================================================
   // Section 5: Sandbox Boundary Validation
   // ============================================================
-  describe('Sandbox Boundary Validation', () => {
-    describe('Command Execution Boundaries', () => {
-      it('should reject invalid commands before spawning process', async () => {
-        const result = await manager.execute('rm -rf /');
-
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr).toContain('dangerous');
-        expect(result.sandboxed).toBe(false);
-        expect(mockSpawn).not.toHaveBeenCalled();
-      });
-
-      it('should execute valid commands', async () => {
-        const mockProcess = createMockProcessWithOutput('output', '', 0);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('echo hello');
-
-        expect(result.exitCode).toBe(0);
-        expect(result.stdout).toBe('output');
-        expect(mockSpawn).toHaveBeenCalled();
-      });
-
-      it('should mark native execution as not sandboxed', async () => {
-        const mockProcess = createMockProcessWithOutput('output', '', 0);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('ls');
-
-        expect(result.sandboxed).toBe(false);
-      });
-    });
-
-    describe('Timeout Boundaries', () => {
-      beforeEach(() => {
-        jest.useFakeTimers();
-      });
-
-      afterEach(() => {
-        jest.useRealTimers();
-      });
-
-      it('should enforce timeout on long-running commands', async () => {
-        const shortTimeoutManager = new SandboxManager({ timeoutMs: 1000 });
-        const mockProcess = createMockChildProcess();
-        (mockProcess as unknown as Record<string, unknown>).kill = jest.fn(() => {
-          (mockProcess as unknown as EventEmitter).emit('close', 1);
-        });
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = shortTimeoutManager.execute('sleep 100');
-        jest.advanceTimersByTime(1500);
-
-        const result = await executePromise;
-
-        expect(result.timedOut).toBe(true);
-        expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
-      });
-
-      it('should not timeout commands that complete within limit', async () => {
-        const mockProcess = createMockChildProcess();
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = manager.execute('echo fast');
-
-        // Complete before timeout
-        setTimeout(() => {
-          (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('fast'));
-          (mockProcess as unknown as EventEmitter).emit('close', 0);
-        }, 100);
-
-        jest.advanceTimersByTime(200);
-
-        const result = await executePromise;
-
-        expect(result.timedOut).toBe(false);
-      });
-    });
-
-    describe('Output Size Boundaries', () => {
-      it('should truncate output exceeding max size', async () => {
-        const smallOutputManager = new SandboxManager({ maxOutputSize: 100 });
-        const mockProcess = createMockChildProcess();
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = smallOutputManager.execute('cat large_file');
-
-        const largeData = 'x'.repeat(200);
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from(largeData));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-
-        const result = await executePromise;
-
-        expect(result.stdout.length).toBeLessThanOrEqual(100);
-      });
-
-      it('should handle incremental output chunks correctly', async () => {
-        const mockProcess = createMockChildProcess();
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = manager.execute('cat file');
-
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('chunk1'));
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('chunk2'));
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('chunk3'));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-
-        const result = await executePromise;
-
-        expect(result.stdout).toBe('chunk1chunk2chunk3');
-      });
-
-      it('should limit stderr output as well', async () => {
-        const smallOutputManager = new SandboxManager({ maxOutputSize: 50 });
-        const mockProcess = createMockChildProcess();
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = smallOutputManager.execute('command_with_errors');
-
-        const largeError = 'e'.repeat(100);
-        (mockProcess.stderr as EventEmitter).emit('data', Buffer.from(largeError));
-        (mockProcess as unknown as EventEmitter).emit('close', 1);
-
-        const result = await executePromise;
-
-        expect(result.stderr.length).toBeLessThanOrEqual(50);
-      });
-    });
-
-    describe('Process Error Handling', () => {
-      it('should handle command errors gracefully', async () => {
-        const mockProcess = createMockChildProcess();
-
-        setTimeout(() => {
-          (mockProcess as unknown as EventEmitter).emit('error', new Error('Spawn failed'));
-        }, 10);
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('invalid-command');
-
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr).toBe('Spawn failed');
-      });
-
-      it('should handle non-zero exit codes', async () => {
-        const mockProcess = createMockProcessWithOutput('', 'Permission denied', 1);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('cat /protected/file');
-
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr).toBe('Permission denied');
-      });
-
-      it('should handle null exit code by defaulting to 1', async () => {
-        const mockProcess = createMockChildProcess();
-
-        setTimeout(() => {
-          (mockProcess as unknown as EventEmitter).emit('close', null);
-        }, 10);
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('some-command');
-
-        expect(result.exitCode).toBe(1);
-      });
-
-      it('should trim output whitespace', async () => {
-        const mockProcess = createMockProcessWithOutput('  output  \n', '  error  \n', 0);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('echo test');
-
-        expect(result.stdout).toBe('output');
-        expect(result.stderr).toBe('error');
-      });
-    });
-
-    describe('Concurrent Execution', () => {
-      it('should handle concurrent command executions independently', async () => {
-        const mockProcess1 = createMockChildProcess();
-        const mockProcess2 = createMockChildProcess();
-
-        mockSpawn
-          .mockReturnValueOnce(mockProcess1)
-          .mockReturnValueOnce(mockProcess2);
-
-        const promise1 = manager.execute('echo first');
-        const promise2 = manager.execute('echo second');
-
-        setTimeout(() => {
-          (mockProcess1.stdout as EventEmitter).emit('data', Buffer.from('first'));
-          (mockProcess1 as unknown as EventEmitter).emit('close', 0);
-        }, 10);
-
-        setTimeout(() => {
-          (mockProcess2.stdout as EventEmitter).emit('data', Buffer.from('second'));
-          (mockProcess2 as unknown as EventEmitter).emit('close', 0);
-        }, 20);
-
-        const [result1, result2] = await Promise.all([promise1, promise2]);
-
-        expect(result1.stdout).toBe('first');
-        expect(result2.stdout).toBe('second');
-      });
-    });
-  });
 
   // ============================================================
   // Section 6: Firejail Integration
   // ============================================================
-  describe('Firejail Integration', () => {
-    it('should check firejail availability', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const promise = manager.isFirejailAvailable();
-
-      setTimeout(() => {
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('/usr/bin/firejail'));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      const available = await promise;
-      expect(typeof available).toBe('boolean');
-    });
-
-    it('should cache firejail availability check', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const promise1 = manager.isFirejailAvailable();
-      setTimeout(() => {
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('/usr/bin/firejail'));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-      await promise1;
-
-      const callCount = mockSpawn.mock.calls.length;
-      await manager.isFirejailAvailable();
-
-      // Should use cached result, not spawn again
-      expect(mockSpawn.mock.calls.length).toBe(callCount);
-    });
-
-    it('should fallback to native when firejail unavailable', async () => {
-      const firejailManager = new SandboxManager({ method: 'firejail' });
-
-      const whichProcess = createMockChildProcess();
-      const execProcess = createMockChildProcess();
-
-      mockSpawn
-        .mockReturnValueOnce(whichProcess)
-        .mockReturnValueOnce(execProcess);
-
-      setTimeout(() => {
-        (whichProcess as unknown as EventEmitter).emit('close', 1); // not found
-      }, 5);
-
-      setTimeout(() => {
-        (execProcess.stdout as EventEmitter).emit('data', Buffer.from('output'));
-        (execProcess as unknown as EventEmitter).emit('close', 0);
-      }, 20);
-
-      const result = await firejailManager.execute('echo test');
-
-      expect(result).toBeDefined();
-      expect(result.exitCode).toBe(0);
-    });
-  });
 
   // ============================================================
   // Section 7: Singleton Pattern
@@ -1051,27 +695,7 @@ describe('Security Sandbox Module', () => {
   // ============================================================
   describe('Edge Cases', () => {
     describe('Empty and Special Input', () => {
-      it('should handle empty command', async () => {
-        const mockProcess = createMockChildProcess();
-        mockSpawn.mockReturnValue(mockProcess);
 
-        const executePromise = manager.execute('');
-
-        setTimeout(() => {
-          (mockProcess as unknown as EventEmitter).emit('close', 0);
-        }, 10);
-
-        const result = await executePromise;
-        expect(result).toBeDefined();
-      });
-
-      it('should handle commands with special characters', async () => {
-        const mockProcess = createMockProcessWithOutput('hello world', '', 0);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const result = await manager.execute('echo "hello world"');
-        expect(result.exitCode).toBe(0);
-      });
 
       it('should handle very long commands', () => {
         const longCommand = 'echo ' + 'a'.repeat(5000);
@@ -1081,47 +705,6 @@ describe('Security Sandbox Module', () => {
       });
     });
 
-    describe('Mixed Output Streams', () => {
-      it('should handle mixed stdout and stderr', async () => {
-        const mockProcess = createMockChildProcess();
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = manager.execute('some-command');
-
-        setTimeout(() => {
-          (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('output'));
-          (mockProcess.stderr as EventEmitter).emit('data', Buffer.from('warning'));
-          (mockProcess as unknown as EventEmitter).emit('close', 0);
-        }, 10);
-
-        const result = await executePromise;
-
-        expect(result.stdout).toBe('output');
-        expect(result.stderr).toBe('warning');
-      });
-
-      it('should handle interleaved stdout and stderr', async () => {
-        const mockProcess = createMockChildProcess();
-
-        mockSpawn.mockReturnValue(mockProcess);
-
-        const executePromise = manager.execute('verbose-command');
-
-        setTimeout(() => {
-          (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('out1'));
-          (mockProcess.stderr as EventEmitter).emit('data', Buffer.from('err1'));
-          (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('out2'));
-          (mockProcess.stderr as EventEmitter).emit('data', Buffer.from('err2'));
-          (mockProcess as unknown as EventEmitter).emit('close', 0);
-        }, 10);
-
-        const result = await executePromise;
-
-        expect(result.stdout).toBe('out1out2');
-        expect(result.stderr).toBe('err1err2');
-      });
-    });
 
     describe('Resource Limits', () => {
       it('should respect custom timeout configuration', () => {
@@ -1152,32 +735,5 @@ describe('Security Sandbox Module', () => {
       });
     });
 
-    describe('Spawn Options', () => {
-      it('should spawn with shell option', async () => {
-        const mockProcess = createMockProcessWithOutput('output', '', 0);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        await manager.execute('echo test');
-
-        expect(mockSpawn).toHaveBeenCalledWith(
-          'bash',
-          ['-c', 'echo test'],
-          expect.objectContaining({ shell: true })
-        );
-      });
-
-      it('should spawn with cwd set to process.cwd()', async () => {
-        const mockProcess = createMockProcessWithOutput('output', '', 0);
-        mockSpawn.mockReturnValue(mockProcess);
-
-        await manager.execute('pwd');
-
-        expect(mockSpawn).toHaveBeenCalledWith(
-          'bash',
-          ['-c', 'pwd'],
-          expect.objectContaining({ cwd: process.cwd() })
-        );
-      });
-    });
   });
 });

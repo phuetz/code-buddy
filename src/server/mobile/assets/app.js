@@ -63,6 +63,7 @@
     streamEl: null,
     streamId: null,
     pingTimer: 0,
+    handshakeTimer: 0,
     reconnectTimer: 0,
     reconnectAttempt: 0,
     manualClose: false,
@@ -114,6 +115,10 @@
     theme: 'dark',
     font: '2',
     wallpaper: '0',
+    resumeSessionId: '',
+    resumeTitle: '',
+    resumeList: [],
+    resumeLoading: false,
   };
 
   try {
@@ -236,7 +241,8 @@
   }
 
   function reconnectDelayMs() {
-    return Math.min(30000, 1000 * Math.pow(2, Math.min(state.reconnectAttempt, 5)));
+    // Keep a recovering local server reachable promptly after failed handshakes.
+    return Math.min(5000, 1000 * Math.pow(2, Math.min(state.reconnectAttempt, 5)));
   }
 
   function scheduleReconnect() {
@@ -406,6 +412,7 @@
   }
 
   function persistHistory() {
+    if (state.resumeSessionId) return;
     var images = 0;
     var slim = state.messages.slice(-MAX_HISTORY).map(function (msg) {
       var copy = {
@@ -1141,6 +1148,7 @@
     if (extras && extras.editOf) payload.editOf = extras.editOf;
     if (extras && typeof extras.durationMs === 'number') payload.durationMs = extras.durationMs;
     if (state.voiceReply) payload.voiceReply = true;
+    if (state.resumeSessionId) payload.sessionId = state.resumeSessionId;
     return payload;
   }
 
@@ -1943,6 +1951,8 @@
     if (type === 'connected') return;
     if (type === 'authenticated') {
       state.connected = true;
+      clearTimeout(state.handshakeTimer);
+      state.handshakeTimer = 0;
       state.reconnectAttempt = 0;
       if (state.reconnectTimer) {
         clearTimeout(state.reconnectTimer);
@@ -1963,7 +1973,9 @@
     if (type === 'error') {
       var code = data.error && data.error.code;
       var msg = (data.error && data.error.message) || 'Erreur';
-      if (code === 'AUTH_FAILED' || code === 'UNAUTHORIZED') {
+      if (!state.connected || code === 'AUTH_FAILED' || code === 'UNAUTHORIZED') {
+        logout();
+        el('token-input').value = '';
         setError(msg);
         return;
       }
@@ -2052,20 +2064,36 @@
     if (type === 'confirmation_required') {
       queueConfirmation(data.payload || {});
     }
+    if (type === 'confirmation_resolved' && data.payload) {
+      removeSharedConfirmation(data.payload.id);
+    }
   }
 
   function connectWs() {
     state.manualClose = false;
+    clearTimeout(state.handshakeTimer);
+    state.handshakeTimer = 0;
     if (state.ws && state.ws.close) {
       state.ws.onclose = null;
       try { state.ws.close(); } catch (_e) { /* ignore */ }
     }
     var ws = new WebSocket(wsUrl());
     state.ws = ws;
+    state.connected = false;
+    // A WebSocket may stay open (or connecting) without an auth reply. Without
+    // this deadline, neither close nor the reconnect backoff can make progress.
+    state.handshakeTimer = setTimeout(function () {
+      if (state.ws !== ws || state.connected || state.manualClose) return;
+      state.handshakeTimer = 0;
+      try { ws.close(); } catch (_e) { /* ignore */ }
+      scheduleReconnect();
+    }, 5000);
     ws.addEventListener('open', function () {
-      send('authenticate', { token: state.token, approvalCapable: true });
+      if (state.ws !== ws || state.manualClose) return;
+      ws.send(JSON.stringify({ type: 'authenticate', payload: { token: state.token, approvalCapable: true } }));
     });
     ws.addEventListener('message', function (ev) {
+      if (state.ws !== ws) return;
       try {
         handleFrame(JSON.parse(ev.data));
       } catch (_err) {
@@ -2074,6 +2102,8 @@
     });
     ws.addEventListener('close', function () {
       if (state.ws !== ws) return; // socket remplacé, on l'ignore
+      clearTimeout(state.handshakeTimer);
+      state.handshakeTimer = 0;
       state.connected = false;
       setStreaming(false);
       setPresence('offline');
@@ -2128,11 +2158,14 @@
     try { sessionStorage.removeItem(TOKEN_KEY); } catch (_err) { /* ignore */ }
     state.token = '';
     state.manualClose = true;
+    state.connected = false;
     state.outbox = [];
     if (state.reconnectTimer) {
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = 0;
     }
+    clearTimeout(state.handshakeTimer);
+    state.handshakeTimer = 0;
     if (state.ws) state.ws.close();
     show('main-screen', false);
     show('login-screen', true);
@@ -2159,6 +2192,121 @@
     if (id === 'runs-section') loadRuns();
     if (id === 'status-section') loadStatus();
     if (id === 'album-section') loadAlbum();
+    if (id === 'resume-section') loadResumeSessions();
+  }
+
+  function originLabel(origin) {
+    if (origin === 'cowork') return 'Cowork';
+    if (origin === 'mobile') return 'Mobile';
+    return 'CLI';
+  }
+
+  function formatResumeDate(iso) {
+    var ts = Date.parse(iso);
+    if (!ts) return '';
+    return new Date(ts).toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function renderResumeBanner() {
+    var banner = el('resume-banner');
+    var text = el('resume-banner-text');
+    if (!banner) return;
+    if (!state.resumeSessionId) {
+      banner.classList.add('hidden');
+      return;
+    }
+    banner.classList.remove('hidden');
+    if (text) text.textContent = 'Session · ' + (state.resumeTitle || state.resumeSessionId);
+  }
+
+  function leaveResumeSession() {
+    state.resumeSessionId = '';
+    state.resumeTitle = '';
+    state.assistant = 'companion';
+    state.assistantLabel = 'Lisa';
+    var name = el('current-assistant');
+    if (name) name.textContent = 'Lisa';
+    renderResumeBanner();
+    restoreHistory();
+    renderMessages();
+  }
+
+  function renderResumeList() {
+    var list = el('resume-list');
+    var empty = el('resume-empty');
+    if (!list) return;
+    list.innerHTML = '';
+    if (empty) empty.classList.toggle('hidden', state.resumeList.length > 0);
+    state.resumeList.forEach(function (session) {
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'resume-row touch';
+      row.setAttribute('data-session-id', session.id);
+      var title = document.createElement('span');
+      title.className = 'resume-row-title';
+      title.textContent = session.title || session.id;
+      var meta = document.createElement('span');
+      meta.className = 'resume-row-meta';
+      var origin = document.createElement('span');
+      origin.className = 'resume-origin';
+      origin.textContent = originLabel(session.origin);
+      meta.appendChild(origin);
+      meta.appendChild(document.createTextNode(
+        ' · ' + (session.messageCount || 0) + ' messages · ' + formatResumeDate(session.updatedAt)
+      ));
+      row.appendChild(title);
+      row.appendChild(meta);
+      row.addEventListener('click', function () { openResumeSession(session.id); });
+      list.appendChild(row);
+    });
+  }
+
+  function loadResumeSessions() {
+    if (state.resumeLoading) return Promise.resolve(state.resumeList);
+    state.resumeLoading = true;
+    return fetchJson(BASE + '/sessions').then(function (data) {
+      state.resumeList = (data && data.sessions) ? data.sessions : [];
+      state.resumeLoading = false;
+      renderResumeList();
+      return state.resumeList;
+    }).catch(function () {
+      state.resumeLoading = false;
+      state.resumeList = [];
+      renderResumeList();
+      return state.resumeList;
+    });
+  }
+
+  function openResumeSession(id) {
+    if (!id) return Promise.resolve(false);
+    return fetchJson(BASE + '/sessions/' + encodeURIComponent(id)).then(function (session) {
+      if (!session || !session.id) return false;
+      state.resumeSessionId = session.id;
+      state.resumeTitle = session.title || session.id;
+      state.assistant = 'agent';
+      state.assistantLabel = 'Agent';
+      var name = el('current-assistant');
+      if (name) name.textContent = 'Agent';
+      state.messages = (session.messages || []).map(function (row, index) {
+        return {
+          id: 'resume-' + session.id + '-' + index,
+          role: row.role === 'assistant' ? 'assistant' : 'user',
+          text: row.content || '',
+          ts: Date.parse(row.timestamp) || Date.now(),
+        };
+      });
+      renderResumeBanner();
+      renderMessages();
+      switchSection('chat-section');
+      return true;
+    }).catch(function () {
+      return false;
+    });
   }
 
   // --- Album: the photos of the two of them, in one grid ---------------------
@@ -2465,6 +2613,13 @@
       risk: payload.risk || 'medium',
     };
     if (!item.id) return;
+    if (payload.classe) {
+      item.choix = payload.choix;
+      item.expiresAt = payload.expiresAt;
+      if (item.expiresAt <= Date.now()) return;
+      state.confirmations = state.confirmations.filter(function (q) { return q.id !== item.id; });
+      setTimeout(function () { removeSharedConfirmation(item.id); }, Math.max(0, item.expiresAt - Date.now()));
+    }
     state.confirmations.push(item);
     refreshConfirmationBadge();
     openConfirmation(item);
@@ -2477,8 +2632,36 @@
     body.innerHTML = '<p class="risk-' + escapeHtml(item.risk) + '">' + escapeHtml(item.risk) + '</p>'
       + '<p>' + escapeHtml(item.tool || '') + '</p>'
       + '<p>' + escapeHtml(item.summary || '') + '</p>';
+    var shared = Array.isArray(item.choix) && item.choix.length > 0;
+    ['confirm-deny', 'confirm-approve'].forEach(function (id) {
+      var button = el(id);
+      if (button) button.hidden = shared;
+    });
+    if (shared) item.choix.forEach(function (choice) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn primary';
+      button.textContent = choice.texte;
+      button.addEventListener('click', function () {
+        send('confirmation_response', { id: item.id, choix: choice.id });
+        removeSharedConfirmation(item.id);
+      });
+      body.appendChild(button);
+    });
     var dialog = el('confirmation-modal');
+    var title = dialog && dialog.querySelector('h2');
+    if (title) title.textContent = item.choix ? 'Question de Lisa' : 'Confirmation requise';
     if (dialog && typeof dialog.showModal === 'function') dialog.showModal();
+  }
+
+  function removeSharedConfirmation(id) {
+    state.confirmations = state.confirmations.filter(function (item) { return item.id !== id; });
+    refreshConfirmationBadge();
+    if (state.activeConfirmationId === id) {
+      state.activeConfirmationId = null;
+      var dialog = el('confirmation-modal');
+      if (dialog && dialog.open) dialog.close();
+    }
   }
 
   function answerConfirmation(approved) {
@@ -2660,6 +2843,8 @@
       });
     }
     if (el('refresh-runs')) el('refresh-runs').addEventListener('click', loadRuns);
+    if (el('refresh-resume')) el('refresh-resume').addEventListener('click', loadResumeSessions);
+    if (el('resume-banner-close')) el('resume-banner-close').addEventListener('click', leaveResumeSession);
     document.querySelectorAll('.nav-item').forEach(function (btn) {
       btn.addEventListener('click', function () {
         switchSection(btn.getAttribute('data-section'));
@@ -2870,6 +3055,7 @@
     root.removeEventListener('online', onVisibilityOrOnline);
     clearTimeout(state.longPressTimer);
     clearInterval(state.pingTimer);
+    clearTimeout(state.handshakeTimer);
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = 0;
     state.bound = false;
@@ -2996,6 +3182,10 @@
     renderAttachPreview: renderAttachPreview,
     currentChatPayload: currentChatPayload,
     loadAlbum: loadAlbum,
+    loadResumeSessions: loadResumeSessions,
+    openResumeSession: openResumeSession,
+    leaveResumeSession: leaveResumeSession,
+    renderResumeList: renderResumeList,
     renderAlbum: renderAlbum,
     openAlbumEntry: openAlbumEntry,
     toggleAlbumFavorite: toggleAlbumFavorite,

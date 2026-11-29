@@ -276,7 +276,7 @@ function formatDuration(value: number | undefined): string {
 
 /** Render privacy-safe latency percentiles from the turn journal. */
 export function formatLatencyReport(aggregates: readonly TurnMetricsAggregate[]): string {
-  if (aggregates.length === 0) return 'Aucune mesure de latence LLM enregistrée.';
+  if (aggregates.length === 0) return 'No LLM latency measurements recorded.';
   const rows = [...aggregates]
     .sort(
       (left, right) =>
@@ -293,10 +293,10 @@ export function formatLatencyReport(aggregates: readonly TurnMetricsAggregate[])
       formatInteger(aggregate.totalTokens),
     ]);
   return [
-    'Code Buddy — Latence LLM mesurée',
+    'Code Buddy — measured LLM latency',
     '='.repeat(34),
     renderTable(
-      ['Provider', 'Modèle', 'Tours', 'TTFT p50', 'TTFT p95', 'TTFM p50', 'TTFM p95', 'Tokens'],
+      ['Provider', 'Model', 'Turns', 'TTFT p50', 'TTFT p95', 'TTFM p50', 'TTFM p95', 'Tokens'],
       rows,
       new Set([2, 3, 4, 5, 6, 7]),
     ),
@@ -328,6 +328,10 @@ export function formatCostReport(report: CostReport, groupBy: CostGroupBy = 'mod
     `Tokens        : ${formatInteger(report.tokens.input)} in / ${formatInteger(report.tokens.output)} out`,
     `Coût moyen    : ${formatUsd(report.averageCostPerTurn)} / tour`,
   ];
+
+  if (report.advisorCosts) {
+    lines.push(`Exécutant     : ${formatUsd(report.advisorCosts.executor)}`, `Conseiller    : ${formatUsd(report.advisorCosts.advisor)}`);
+  }
 
   if (report.tokens.unattributed > 0) {
     lines.push(`Tokens non ventilés : ${formatInteger(report.tokens.unattributed)}`);
@@ -389,14 +393,14 @@ function normalizeLoadedSessions(
 }
 
 export function createCostCommand(dependencies: CostCommandDependencies = {}): Command {
-  return new Command('cost')
-    .description('Afficher les dépenses agrégées depuis les sessions sauvegardées (read-only)')
-    .option('--last', 'Limiter le rapport à la session la plus récente', false)
-    .option('--session <id>', 'Limiter le rapport à un ID de session')
-    .option('--since <7d|YYYY-MM-DD>', 'Limiter les tours à une période', validateSince)
-    .option('--by <model|provider|day>', 'Ventilation du tableau', parseGroupBy, 'model')
-    .option('--latency', 'Afficher les p50/p95 TTFT et TTFM mesurés par modèle', false)
-    .option('--json', 'Produire un JSON lisible par machine', false)
+  const command = new Command('cost')
+    .description('Show aggregate spending from saved sessions (read-only)')
+    .option('--last', 'Limit the report to the most recent session', false)
+    .option('--session <id>', 'Limit the report to a session ID')
+    .option('--since <7d|YYYY-MM-DD>', 'Limit turns to a time period', validateSince)
+    .option('--by <model|provider|day>', 'Group the table', parseGroupBy, 'model')
+    .option('--latency', 'Show measured TTFT and TTFM p50/p95 by model', false)
+    .option('--json', 'Produce machine-readable JSON', false)
     .action(async (options: CostCommandOptions) => {
       const write =
         dependencies.stdout ?? ((message: string) => process.stdout.write(`${message}\n`));
@@ -445,4 +449,10 @@ export function createCostCommand(dependencies: CostCommandDependencies = {}): C
       }
       write(formatCostReport(report, options.by));
     });
+  command.command('economizer').description('Repository economizer costs and measured activity').action(async () => {
+    const { economizerReport } = await import('../agent/economizer/runtime.js');
+    const write = dependencies.stdout ?? ((message: string) => process.stdout.write(`${message}\n`));
+    write(JSON.stringify(economizerReport(), null, 2));
+  });
+  return command;
 }

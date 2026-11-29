@@ -5,7 +5,10 @@
  * Part of the Phase 7: Connection Profiles System.
  */
 
+import { getAnthropicModel } from './model-defaults.js';
+import { MODEL_DEFAULTS } from './model-fallbacks.js';
 import { AIProvider } from '../utils/config-validator.js';
+import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 
 // ============================================================================
 // Provider Types
@@ -180,7 +183,7 @@ export const DEFAULT_PROFILES: ConnectionProfile[] = [
     name: 'Grok API (xAI)',
     provider: 'grok',
     baseURL: 'https://api.x.ai/v1',
-    model: 'grok-code-fast-1',
+    model: MODEL_DEFAULTS.xai,
     isDefault: true,
     icon: '🤖',
     description: 'xAI Grok API - production-ready AI inference',
@@ -205,7 +208,7 @@ export const DEFAULT_PROFILES: ConnectionProfile[] = [
     id: 'ollama',
     name: 'Ollama Local',
     provider: 'ollama',
-    baseURL: 'http://localhost:11434/v1',
+    baseURL: getOllamaV1BaseUrl(),
     apiKey: 'ollama',
     icon: '🦙',
     description: 'Ollama local inference server',
@@ -221,7 +224,7 @@ export const DEFAULT_PROFILES: ConnectionProfile[] = [
     name: 'OpenAI API',
     provider: 'openai',
     baseURL: 'https://api.openai.com/v1',
-    model: 'gpt-4o',
+    model: MODEL_DEFAULTS.openai,
     icon: '🧠',
     description: 'OpenAI GPT models',
     enabled: true,
@@ -231,7 +234,7 @@ export const DEFAULT_PROFILES: ConnectionProfile[] = [
     name: 'Anthropic Claude',
     provider: 'claude',
     baseURL: 'https://api.anthropic.com/v1',
-    model: 'claude-sonnet-4-20250514',
+    model: getAnthropicModel(),
     icon: '🎭',
     description: 'Anthropic Claude models',
     enabled: true,
@@ -241,7 +244,7 @@ export const DEFAULT_PROFILES: ConnectionProfile[] = [
     name: 'Google Gemini',
     provider: 'gemini',
     baseURL: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
+    model: MODEL_DEFAULTS.google,
     icon: '💎',
     description: 'Google Gemini models',
     enabled: true,

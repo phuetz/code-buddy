@@ -20,7 +20,7 @@ const mockedLoadCoreModule = vi.mocked(loadCoreModule);
 
 const roots: string[] = [];
 
-type PrivateTestRunnerBridge = TestRunnerBridge & {
+type PrivateTestRunnerBridge = {
   runCommand(item: {
     command: string;
     args: string[];
@@ -30,6 +30,9 @@ type PrivateTestRunnerBridge = TestRunnerBridge & {
     timeoutMs?: number;
   }): Promise<{
     success: boolean;
+    passed: number;
+    skipped: number;
+    total: number;
     failed: number;
     tests: Array<{ name: string; status: string; error?: string }>;
   }>;
@@ -1515,7 +1518,7 @@ describe('TestRunnerBridge catalog', () => {
     const scriptPath = path.join(workspace, 'timeout-proof.js');
     writeFileSync(scriptPath, `console.log('${marker}');\nsetInterval(() => {}, 1000);\n`);
 
-    const result = await (bridge as PrivateTestRunnerBridge).runCommand({
+    const result = await (bridge as unknown as PrivateTestRunnerBridge).runCommand({
       command: 'node',
       args: [scriptPath],
       cwd: workspace,
@@ -1542,7 +1545,7 @@ describe('TestRunnerBridge catalog', () => {
       scriptPath,
       "console.log('\\u001b[2m Test Files \\u001b[22m \\u001b[1m\\u001b[32m1 passed\\u001b[39m\\u001b[22m \\u001b[2m      Tests \\u001b[22m \\u001b[1m\\u001b[32m8 passed\\u001b[39m\\u001b[22m \\u001b[2m   Start at \\u001b[22m 03:32:49');\n"
     );
-    const result = await (bridge as PrivateTestRunnerBridge).runCommand({
+    const result = await (bridge as unknown as PrivateTestRunnerBridge).runCommand({
       command: 'node',
       args: [scriptPath],
       cwd: workspace,
@@ -1568,7 +1571,7 @@ describe('TestRunnerBridge catalog', () => {
         "console.log('\\u001b[2m Test Files \\u001b[22m \\u001b[1m\\u001b[32m21 passed\\u001b[39m\\u001b[22m\\u001b[90m (21)\\u001b[39m \\u001b[2m      Tests \\u001b[22m \\u001b[1m\\u001b[32m701 passed\\u001b[39m\\u001b[22m\\u001b[2m | \\u001b[22m\\u001b[33m39 skipped\\u001b[39m\\u001b[90m (740)\\u001b[39m \\u001b[2m   Start at \\u001b[22m 06:43:49');",
       ].join('\n')
     );
-    const result = await (bridge as PrivateTestRunnerBridge).runCommand({
+    const result = await (bridge as unknown as PrivateTestRunnerBridge).runCommand({
       command: 'node',
       args: [scriptPath],
       cwd: workspace,

@@ -45,6 +45,7 @@ import {
   writeAgenticCodingWorkflowEventsSnapshot,
   writeAgenticCodingWorkflowProgressSnapshot,
 } from '../../../src/agent/autonomous/agentic-coding-runner.js';
+import { removeTestDirAsync } from '../../helpers/tmp.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -109,7 +110,7 @@ describe('runAgenticCodingCell', () => {
       process.env.GROK_API_KEY = oldGrokKey;
     }
     // Retry: Windows may still hold a handle on just-closed files (AV/indexer).
-    await fs.rm(tempRoot, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+    await removeTestDirAsync(tempRoot);
   });
 
   it('returns ready after contract validation and clean git preflight', async () => {
@@ -516,7 +517,7 @@ describe('runAgenticCodingCell', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Preview reviewed in Cowork.',
     });
 
@@ -530,7 +531,7 @@ describe('runAgenticCodingCell', () => {
 
     expect(report.status).toBe('edited');
     expect(report.approval).toEqual({
-      reason: 'Scoped edit preview approved by patrice: Preview reviewed in Cowork.',
+      reason: 'Scoped edit preview approved by Auteur: Preview reviewed in Cowork.',
       requiredBeforeApply: true,
       state: 'approved',
     });
@@ -538,7 +539,7 @@ describe('runAgenticCodingCell', () => {
       decision: 'approved',
       file: approvalDecisionFile,
       reason: 'Preview reviewed in Cowork.',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
     });
     expect(report.editPreviews).toEqual([
       expect.objectContaining({ path: 'docs/note.md', status: 'previewed' }),

@@ -14,6 +14,7 @@
  */
 
 import axios from 'axios';
+import { weatherResultForContext, type WeatherPresentationContext } from './weather-presentation.js';
 import type { ToolResult } from '../types/index.js';
 import type { WeatherData, WeatherForecast } from '../renderers/types.js';
 import { wmoToCondition, CONDITION_EMOJI, CONDITION_LABEL_FR } from '../renderers/weather-conditions.js';
@@ -60,7 +61,12 @@ export class WeatherTool {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async getWeather(location: string, days = 1, units: 'metric' | 'imperial' = 'metric'): Promise<ToolResult> {
+  async getWeather(
+    location: string,
+    days = 1,
+    units: 'metric' | 'imperial' = 'metric',
+    presentation: WeatherPresentationContext = {},
+  ): Promise<ToolResult> {
     const query = (location ?? '').trim();
     if (!query) {
       return { success: false, error: 'Aucun lieu fourni. Exemple : weather({ location: "Paris" }).' };
@@ -166,7 +172,10 @@ export class WeatherTool {
       );
     }
 
-    return { success: true, output: parts.join('\n'), data };
+    const written: ToolResult = { success: true, output: parts.join('\n'), data };
+    const spoken = weatherResultForContext(written, { ...presentation,
+      env: { ...(presentation.env ?? process.env), CODEBUDDY_WEATHER_FORMAT: 'spoken' } });
+    return weatherResultForContext({ ...written, spokenOutput: spoken.output }, presentation);
   }
 
   private async geocode(query: string, count: number): Promise<GeocodeHit[]> {

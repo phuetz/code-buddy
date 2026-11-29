@@ -27,6 +27,7 @@ import * as path from 'path';
 import os from 'os';
 import { app } from 'electron';
 import { log, logWarn } from '../utils/logger';
+import { assessDiscoverUrl } from './discover-url-policy';
 import type { ServerEvent, A2ATask, A2ATaskStatus } from '../../renderer/types';
 
 export interface AgentSkill {
@@ -163,11 +164,15 @@ export class A2ABridge {
 
   async discover(url: string): Promise<{ success: boolean; card?: AgentCard; error?: string }> {
     try {
-      const base = url.replace(/\/$/, '');
-      const cardUrl = `${base}/.well-known/agent.json`;
+      const verdict = await assessDiscoverUrl(url);
+      if (!verdict.ok || !verdict.cardUrl) {
+        return { success: false, error: verdict.error ?? 'URL refused' };
+      }
+      const cardUrl = verdict.cardUrl;
       const res = await fetch(cardUrl, {
         method: 'GET',
         headers: { accept: 'application/json' },
+        redirect: 'error',
       });
       if (!res.ok) {
         return { success: false, error: `HTTP ${res.status} ${res.statusText}` };

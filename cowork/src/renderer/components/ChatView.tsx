@@ -18,6 +18,8 @@ import { SessionSearch } from './SessionSearch';
 import { ChatList } from './ChatList';
 import { TurnArtifactsCard } from './message/TurnArtifactsCard';
 import { MessageComposer } from './MessageComposer';
+import { ModelChip } from './composer/ModelChip';
+import { SessionModeSegment } from './composer/ModeSegment';
 import type { MentionItem } from './MentionAutocomplete';
 import type { SlashCommandItem } from './SlashCommandPalette';
 import { ChatHeader } from './ChatHeader';
@@ -47,13 +49,16 @@ import {
 } from '../utils/file-attachment-helpers';
 import {
   CHAT_COMPOSER_INSERT_EVENT,
+  CHAT_COMPOSER_SUBMIT_EVENT,
   type ChatComposerInsertDetail,
+  type ChatComposerSubmitDetail,
 } from '../utils/chat-composer-events';
 import { condenseForSpeech, extractCompleteSpeechChunks } from '../utils/speech-text';
 import { Eye } from 'lucide-react';
 import { StudioPreviewPane } from './studio-iterate/StudioPreviewPane';
 import { createStudioApis } from './studio/studio-api-bridge';
 import { UniversalPreviewRail } from './UniversalPreviewRail';
+import { ResultPanel } from './result/ResultPanel';
 
 function toScheduleCreateInput(
   input: {
@@ -107,6 +112,8 @@ export function ChatView() {
   const setShowMemoryEditor = useAppStore((s) => s.setShowMemoryEditor);
   const sessions = useAppStore((s) => s.sessions);
   const workingDir = useAppStore((s) => s.workingDir);
+  // E8: Fils (new shell) shows the thread's Result panel; the old shell keeps the universal rail (E13).
+  const newShellEnabled = useAppStore((s) => s.newShellEnabled);
   // Project directory of the active session (App Studio generates into it) →
   // drives the live bolt.new-style preview pane. Falls back to the global cwd.
   const projectCwd = useMemo(
@@ -148,11 +155,8 @@ export function ChatView() {
   const isUserAtBottomRef = useRef(true);
   const isComposingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const prevMessageCountRef = useRef(0);
-  const prevPartialLengthRef = useRef(0);
   const scrollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRequestRef = useRef<number | null>(null);
-  const isScrollingRef = useRef(false);
 
   const hasActiveTurn = Boolean(activeTurn);
   const pendingCount = pendingTurns.length;
@@ -268,20 +272,9 @@ export function ChatView() {
     }
 
     const performScroll = () => {
-      if (!isUserAtBottomRef.current) return;
+      if (!isUserAtBottomRef.current || !messagesEndRef.current) return;
 
-      // Mark as scrolling to prevent concurrent scrolls
-      isScrollingRef.current = true;
-
-      messagesEndRef.current?.scrollIntoView({ behavior });
-
-      // Reset scrolling flag after a short delay
-      setTimeout(
-        () => {
-          isScrollingRef.current = false;
-        },
-        behavior === 'smooth' ? 300 : 50
-      );
+      messagesEndRef.current.scrollIntoView({ behavior });
     };
 
     if (immediate) {
@@ -297,44 +290,26 @@ export function ChatView() {
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
+    // A conversation may mount after the empty view, or replace another one.
+    // Start at its latest message, then follow only while the reader stays there.
+    isUserAtBottomRef.current = true;
+    scrollToBottom('auto', false);
     const updateScrollState = () => {
       const distanceToBottom =
         container.scrollHeight - container.scrollTop - container.clientHeight;
       isUserAtBottomRef.current = distanceToBottom <= 80;
     };
-    updateScrollState();
     // 用户阅读旧消息时，阻止新消息自动滚动打断视线
     const onScroll = () => updateScrollState();
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => container.removeEventListener('scroll', onScroll);
-  }, []);
+  }, [activeSession?.id, scrollToBottom]);
 
   useEffect(() => {
-    const messageCount = messages.length;
-    const partialLength = partialMessage.length + partialThinking.length;
-    const hasNewMessage = messageCount !== prevMessageCountRef.current;
-    const isStreamingTick = partialLength !== prevPartialLengthRef.current && !hasNewMessage;
-
-    // Skip scroll if already scrolling (prevent conflicts)
-    if (isScrollingRef.current) {
-      prevMessageCountRef.current = messageCount;
-      prevPartialLengthRef.current = partialLength;
-      return;
-    }
-
     if (isUserAtBottomRef.current) {
-      if (!isStreamingTick) {
-        // New message - use smooth scroll but with debounce
-        const behavior: ScrollBehavior = hasNewMessage ? 'smooth' : 'auto';
-        scrollToBottom(behavior, false);
-      } else {
-        // Streaming tick - use instant scroll with debounce
-        scrollToBottom('auto', false);
-      }
+      // Instant scrolling keeps the bottom-state calculation stable during streaming.
+      scrollToBottom('auto', false);
     }
-
-    prevMessageCountRef.current = messageCount;
-    prevPartialLengthRef.current = partialLength;
   }, [messages.length, partialMessage.length, partialThinking.length, scrollToBottom]);
 
   // Phase 2 step 11: speak the latest assistant message when TTS is enabled.
@@ -423,8 +398,7 @@ export function ChatView() {
     if (!container || !messagesContainer) return;
 
     const resizeObserver = new ResizeObserver(() => {
-      // Don't interfere with ongoing scrolls
-      if (!isScrollingRef.current && isUserAtBottomRef.current) {
+      if (isUserAtBottomRef.current) {
         // Scroll to bottom when content height changes
         scrollToBottom('auto', false);
       }
@@ -435,7 +409,7 @@ export function ChatView() {
     return () => {
       resizeObserver.disconnect();
     };
-  }, [scrollToBottom]);
+  }, [activeSession?.id, scrollToBottom]);
 
   // Cleanup scroll timeouts on unmount
   useEffect(() => {
@@ -510,6 +484,22 @@ export function ChatView() {
       window.removeEventListener(CHAT_COMPOSER_INSERT_EVENT, composerHandler as EventListener);
     };
   }, []);
+
+  useEffect(() => {
+    const onSubmit = (ev: Event) => {
+      const custom = ev as CustomEvent<ChatComposerSubmitDetail>;
+      const body = custom.detail?.body ?? '';
+      const images = custom.detail?.images ?? [];
+      if (!activeSessionId) return;
+      if (!body.trim() && images.length === 0) return;
+      void (async () => {
+        const contentBlocks = buildComposerContentBlocks(body, [], images);
+        await continueSession(activeSessionId, contentBlocks);
+      })();
+    };
+    window.addEventListener(CHAT_COMPOSER_SUBMIT_EVENT, onSubmit as EventListener);
+    return () => window.removeEventListener(CHAT_COMPOSER_SUBMIT_EVENT, onSubmit as EventListener);
+  }, [activeSessionId, continueSession]);
 
   // Handle paste event for images
   const handlePaste = async (e: React.ClipboardEvent) => {
@@ -911,7 +901,10 @@ export function ChatView() {
       }
 
       // Build content blocks
-      const contentBlocks = buildComposerContentBlocks(currentPrompt, attachedFiles, pastedImages);
+      const composerMode = activeSession?.permissionMode === 'plan'
+        ? activeSession?.tags?.includes('composer:discuss') ? 'discuss' : 'plan' : 'act';
+      const request = composerMode === 'act' ? currentPrompt : `${t(`composer.${composerMode}Prompt`)}\n\n${currentPrompt}`;
+      const contentBlocks = buildComposerContentBlocks(request, attachedFiles, pastedImages);
 
       // Send message with content blocks
       await continueSession(activeSessionId, contentBlocks);
@@ -985,9 +978,10 @@ export function ChatView() {
   }
 
   return (
-    <div className="h-full flex-1 min-h-0 flex overflow-hidden bg-background">
-      {/* Chat column (left) — vertical stack of header, messages and composer. */}
-      <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+    <div className="relative h-full flex-1 min-h-0 flex overflow-hidden bg-background">
+      {/* Chat column (left) — vertical stack of header, messages and composer.
+          `min-w-0` lets it shrink below its content's min width instead of overflowing the pane. */}
+      <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
       <ChatHeader />
       <GoalBanner />
 
@@ -1031,25 +1025,31 @@ export function ChatView() {
           grows unbounded and gets clipped by the dock pane, leaving long
           conversations un-scrollable). */}
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto">
-        <ChatList
-          displayedMessages={displayedMessages}
-          searchMatches={searchMatches}
-          activeSearchMatchId={activeSearchMatchId}
-          hasActiveTurn={hasActiveTurn}
-          partialMessage={partialMessage}
-          partialThinking={partialThinking}
-          executionClock={executionClock}
-          messagesEndRef={messagesEndRef}
-          onEditMessage={handleEditMessage}
-          onRegenerateMessage={handleRegenerateMessage}
-        />
-        {/* Genspark-style task result: surface the produced files once the
+        <div ref={messagesContainerRef}>
+          <ChatList
+            displayedMessages={displayedMessages}
+            searchMatches={searchMatches}
+            activeSearchMatchId={activeSearchMatchId}
+            hasActiveTurn={hasActiveTurn}
+            partialMessage={partialMessage}
+            partialThinking={partialThinking}
+            executionClock={executionClock}
+            messagesEndRef={messagesEndRef}
+            onEditMessage={handleEditMessage}
+            onRegenerateMessage={handleRegenerateMessage}
+          />
+          {/* Genspark-style task result: surface the produced files once the
             turn settles (component renders nothing while a turn is live). */}
-        {activeSessionId ? <TurnArtifactsCard sessionId={activeSessionId} /> : null}
+          {activeSessionId ? <TurnArtifactsCard sessionId={activeSessionId} /> : null}
+        </div>
       </div>
 
             {/* Input */}
       <MessageComposer
+        controls={<div className="mb-2 flex flex-wrap items-start gap-2" data-testid="chat-composer-controls">
+          <ModelChip hasImage={pastedImages.length > 0 || attachedFiles.some((file) => file.type.startsWith('image/'))} disabled={canStop || isSubmitting} />
+          <SessionModeSegment disabled={canStop || isSubmitting} />
+        </div>}
         prompt={prompt}
         setPrompt={setPrompt}
         isSubmitting={isSubmitting}
@@ -1168,10 +1168,19 @@ export function ChatView() {
       />
       </div>
 
-      <UniversalPreviewRail
-        appAvailable={Boolean(projectCwd)}
-        appPreview={projectCwd ? <StudioPreviewPane apis={studioApis} cwd={projectCwd} className="h-full p-2" /> : null}
-      />
+      {newShellEnabled && activeSessionId ? (
+        <ResultPanel
+          sessionId={activeSessionId}
+          cwd={activeSession.cwd}
+          appAvailable={Boolean(projectCwd)}
+          appPreview={projectCwd ? <StudioPreviewPane apis={studioApis} cwd={projectCwd} className="h-full p-2" /> : null}
+        />
+      ) : (
+        <UniversalPreviewRail
+          appAvailable={Boolean(projectCwd)}
+          appPreview={projectCwd ? <StudioPreviewPane apis={studioApis} cwd={projectCwd} className="h-full p-2" /> : null}
+        />
+      )}
     </div>
   );
 }

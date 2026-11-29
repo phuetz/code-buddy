@@ -161,12 +161,12 @@ describe('BrowserOperatorRuntimeBridge', () => {
       runtimeId: 'runtime-1',
       ownerSessionId: 'chat-42',
       expectedDraftHash: 'a'.repeat(64),
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     });
     expect(started).toMatchObject({ ok: true, runtime: { state: 'running' } });
     expect(calls.starts[0]).toMatchObject({
       ownerSessionId: 'cowork:7:chat-42',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     });
     expect(events).toEqual([
       expect.objectContaining({

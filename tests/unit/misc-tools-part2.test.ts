@@ -2,12 +2,13 @@
 import { OCRTool } from '../../src/tools/ocr-tool.js';
 import { QRTool } from '../../src/tools/qr-tool.js';
 import { OperationHistory } from '../../src/tools/advanced/operation-history.js';
-import { recordAudio, transcribeWithWhisperAPI, getVoiceInput } from '../../src/tools/voice-input.js';
+import { getVoiceInput } from '../../src/tools/voice-input.js';
 import { BatchProcessor } from '../../src/tools/batch-processor.js';
 import { ClipboardTool } from '../../src/tools/clipboard-tool.js';
 import { BrowserTool } from '../../src/tools/browser-tool.js';
 import { VideoTool } from '../../src/tools/video-tool.js';
-import { UnifiedVfsRouter } from '../../src/services/vfs/unified-vfs-router.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import nodePath from 'path';
 
 // Mock UnifiedVfsRouter
@@ -39,6 +40,13 @@ jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
   },
 }));
 
+// Cloud Vision is the last OCR engine: never let a developer's provider key reach it from a unit test.
+const mockResolveActiveProviderApiKey = vi.fn();
+vi.mock('../../src/config/env-schema.js', async () => ({
+  ...(await vi.importActual<typeof import('../../src/config/env-schema.js')>('../../src/config/env-schema.js')),
+  resolveActiveProviderApiKey: (...args: unknown[]) => mockResolveActiveProviderApiKey(...args),
+}));
+
 describe('Miscellaneous Tools VFS Migration Part 2', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -46,21 +54,26 @@ describe('Miscellaneous Tools VFS Migration Part 2', () => {
 
   describe('OCRTool', () => {
     it('should use VFS for extracting text', async () => {
-      const tool = new OCRTool();
-      
+      // Unit scope: the VFS contract before any engine runs. Engines are injected
+      // so nothing is downloaded (tesseract.js language data), no host binary is
+      // consulted and no cloud key is used. Real OCR lives in ocr-tool.real.test.ts.
+      const tesseractJs = jest.fn().mockRejectedValue(new Error('tesseract.js disabled in unit test'));
+      const execSync = jest.fn(() => { throw new Error('tesseract CLI disabled in unit test'); });
+      const tool = new OCRTool({ platform: 'linux', loadTesseractJs: tesseractJs, execSync: execSync as never });
+      mockResolveActiveProviderApiKey.mockReturnValue(undefined);
+
       mockExists.mockResolvedValue(true);
       mockStat.mockResolvedValue({ size: 1024 });
-      
-      // We assume tesseract check will pass or fail gracefully
-      // This test mainly verifies VFS calls before tesseract execution
-      try {
-        await tool.extractText('test.png');
-      } catch {
-        // Expected if tesseract not found or similar
-      }
-      
-      expect(mockExists).toHaveBeenCalled();
-      expect(mockStat).toHaveBeenCalled();
+
+      const result = await tool.extractText('test.png');
+
+      expect(mockExists).toHaveBeenCalledWith(nodePath.resolve(process.cwd(), 'test.png'));
+      expect(mockStat).toHaveBeenCalledWith(nodePath.resolve(process.cwd(), 'test.png'));
+      expect(tesseractJs).toHaveBeenCalledTimes(1);
+      expect(execSync).toHaveBeenCalledWith('tesseract --version', { stdio: 'ignore' });
+      expect(mockResolveActiveProviderApiKey).toHaveBeenCalled();
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('All OCR engines failed or were unavailable');
     });
   });
 
@@ -76,25 +89,28 @@ describe('Miscellaneous Tools VFS Migration Part 2', () => {
   });
 
   describe('OperationHistory', () => {
-    it('should use VFS for history operations', async () => {
-      const history = new OperationHistory();
-      
-      // Initialize calls ensureDir and readFile (if exists)
-      await history.initialize();
-      expect(mockEnsureDir).toHaveBeenCalled();
-      
-      // Record calls save which calls writeFile
-      mockExists.mockResolvedValue(true);
-      mockStat.mockResolvedValue({ size: 100, mtime: new Date() });
-      mockReadFile.mockResolvedValue('content');
-      
-      await history.record('test op', [{ 
-        type: 'create', 
-        filePath: 'test.txt', 
-        id: '1', 
-        timestamp: Date.now() 
-      }], []);
-      expect(mockWriteFile).toHaveBeenCalled();
+    it('keeps application history in internal storage, outside the agent VFS', async () => {
+      const root = mkdtempSync(nodePath.join(tmpdir(), 'operation-history-'));
+      const persistPath = nodePath.join(root, 'state', 'history.json');
+      try {
+        const history = new OperationHistory({ persistPath });
+        await history.initialize();
+        await history.record('test op', [{
+          type: 'create',
+          filePath: 'test.txt',
+          id: '1',
+          timestamp: Date.now(),
+        }], []);
+
+        const persisted = JSON.parse(readFileSync(persistPath, 'utf8')) as {
+          history: Array<{ description: string }>;
+        };
+        expect(persisted.history[0]?.description).toBe('test op');
+        expect(mockEnsureDir).not.toHaveBeenCalled();
+        expect(mockWriteFile).not.toHaveBeenCalled();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 

@@ -1,3 +1,4 @@
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { execFile } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -58,12 +59,14 @@ async function exists(filePath: string): Promise<boolean> {
 // see local-binary-launch.ts.
 const ESLINT_JS_ENTRIES = ['node_modules/eslint/bin/eslint.js'];
 
-function runLocalBinary(root: string, file: string, args: string[], cwd: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; timedOut: boolean }> {
+function runLocalBinary(root: string, file: string, args: string[], cwd: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; timedOut: boolean; exitCode: number | null }> {
   const launch = resolveLocalBinaryLaunch(root, file, ESLINT_JS_ENTRIES, args);
   return new Promise((resolve) => {
     execFile(launch.file, launch.args, { cwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, windowsVerbatimArguments: launch.windowsVerbatimArguments }, (error, stdout, stderr) => {
       const timedOut = Boolean(error && 'killed' in error && error.killed);
-      resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), timedOut });
+      const code = error && 'code' in error ? error.code : undefined;
+      const exitCode = !error ? 0 : typeof code === 'number' ? code : null;
+      resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), timedOut, exitCode });
     });
   });
 }
@@ -98,14 +101,16 @@ export class LintProjectTool {
       if (!isRecord(input)) return { success: false, error: 'Input must be an object' };
       if (typeof input.root !== 'string' || input.root.trim() === '') return { success: false, error: 'root must be a non-empty absolute path' };
       const root = await safeRoot(input.root);
+      const refusal = await refuseTrackedSecretExecution(root);
+      if (refusal) return refusal;
       const eslintPath = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint');
       if (!(await exists(eslintPath))) {
         const data: LintProjectData = { root, missing: true, errorCount: 0, warningCount: 0, files: [], timedOut: false };
-        return { success: true, output: 'ESLint not found at node_modules/.bin/eslint; no-op.', data };
+        return { success: false, error: 'ESLint not found at node_modules/.bin/eslint; no-op.', data };
       }
 
       const timeoutMs = Math.min(Math.max(Number(input.timeoutMs) || DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
-      const { stdout, stderr, timedOut } = await runLocalBinary(root, eslintPath, ['.', '--format', 'json'], root, timeoutMs);
+      const { stdout, stderr, timedOut, exitCode } = await runLocalBinary(root, eslintPath, ['.', '--format', 'json'], root, timeoutMs);
       // ESLint reports absolute paths derived from its (canonical) cwd; when the
       // root was given lexically through a symlink (macOS /var → /private/var),
       // relativize against the canonical root too so summaries stay project-relative.
@@ -138,6 +143,12 @@ export class LintProjectTool {
       const errorCount = files.reduce((sum, file) => sum + file.errors, 0);
       const warningCount = files.reduce((sum, file) => sum + file.warnings, 0);
       const data: LintProjectData = { root, eslintPath, missing: false, errorCount, warningCount, files, timedOut };
+      // ESLint exits 1 with a JSON report when it finds problems; any other
+      // failure without a report (exit 2: missing config, crash) analysed nothing.
+      if (!timedOut && exitCode !== 0 && reports.length === 0) {
+        const detail = stderr.trim() || stdout.trim() || `exit code ${exitCode ?? 'unknown'}`;
+        return { success: false, error: `ESLint failed without a report: ${detail.slice(0, 500)}`, data };
+      }
       const suffix = timedOut ? ' (timed out)' : stderr.trim() ? ` (${stderr.trim().slice(0, 120)})` : '';
       return { success: !timedOut && errorCount === 0, output: `ESLint: ${errorCount} error(s), ${warningCount} warning(s) in ${files.length} file(s)${suffix}`, data };
     } catch (error) {

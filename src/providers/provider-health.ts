@@ -246,6 +246,8 @@ export function recordProviderFailure(
 }
 
 export function recordProviderSuccess(providerId: string): void {
+  // A successful call without prior outage must not create an opt-in store.
+  if (!getProviderHealthEntry(providerId)) return;
   persistMutation((snapshot) => {
     if (!snapshot.providers[providerId]) return;
     delete snapshot.providers[providerId];

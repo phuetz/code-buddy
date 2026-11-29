@@ -1,3 +1,4 @@
+import { renderOutput } from '../../conversation/output-presentation.js';
 /**
  * Telegram Channel Client
  *
@@ -5,6 +6,10 @@
  * Supports both polling and webhook modes.
  */
 
+import { deflateSync } from 'node:zlib';
+import { loadTelegramWidgetsConfig, widgetsEnabled } from '../../config/telegram-widgets.js';
+import { WidgetApprovals } from './widget-approval.js';
+import type { TelegramWidgetOptions, TelegramWidgetQuery } from './types.js';
 import { EventEmitter } from 'events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,6 +42,7 @@ import {
   checkDMPairing,
   getDMPairing,
   resolveInboundSenderAccess,
+  type InboundSenderAccess,
   UNPAIRED_SENDER_REPLY,
 } from '../core.js';
 import { logger } from '../../utils/logger.js';
@@ -76,6 +82,7 @@ export class TelegramChannel extends BaseChannel {
   private pollingTimeout: NodeJS.Timeout | null = null;
   private pollingWatchdog: NodeJS.Timeout | null = null;
   private activePollController: AbortController | null = null;
+  private activePollPromise: Promise<void> | null = null;
   private pollingGeneration = 0;
   private watchdogBaselineAt = 0;
   private lastUpdateId = 0;
@@ -88,9 +95,30 @@ export class TelegramChannel extends BaseChannel {
 
   // Lazy-loaded pro features bundle
   private _pro?: ProFeatures;
+  private _widgetApprovals?: WidgetApprovals;
+  private widgetWarning = false;
+  private get widgetApprovals(): WidgetApprovals {
+    return this._widgetApprovals ??= new WidgetApprovals(this.scopedAuth);
+  }
+
+  warnWidgetFallback(): void {
+    if (this.widgetWarning) return;
+    this.widgetWarning = true;
+    logger.warn('Telegram widgets unavailable; using text and buttons');
+  }
 
   constructor(config: TelegramConfig) {
     super('telegram', config);
+    if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true') {
+      const commands = [...(config.commands ?? [])];
+      for (const command of ['stop', 'new']) {
+        if (!commands.some((item) => item.command.replace(/^\//, '') === command)) {
+          commands.push({ command, description: command === 'stop' ? 'Stop current turn' : 'Start a new conversation' });
+        }
+      }
+      const runtimeConfig: TelegramConfig = { ...config, commands };
+      this.config = runtimeConfig;
+    }
     if (!config.token) {
       throw new Error('Telegram bot token is required');
     }
@@ -204,6 +232,93 @@ export class TelegramChannel extends BaseChannel {
     }
 
     return data.result as T;
+  }
+
+  private widgetState(data: Record<string, string | undefined>): void {
+    if (!widgetsEnabled()) throw new Error('Telegram widgets disabled');
+    const config = loadTelegramWidgetsConfig();
+    for (const [key, value] of Object.entries(data)) {
+      if (value !== undefined && Buffer.byteLength(value, 'utf8') > config.stateBytes) {
+        throw new Error(`Telegram widget ${key} exceeds ${config.stateBytes} bytes`);
+      }
+    }
+  }
+
+  async sendWidget(chatId: string, options: TelegramWidgetOptions): Promise<TelegramMessage> {
+    this.widgetState({ chat_data: options.chat_data, public_data: options.public_data });
+    const config = loadTelegramWidgetsConfig();
+    const size = Buffer.byteLength(options.html, 'utf8');
+    if (!size || size > config.htmlBytes) throw new Error(`Telegram widget HTML exceeds ${config.htmlBytes} bytes`);
+    if (deflateSync(options.html, { level: 9 }).length > config.compressedBytes) {
+      throw new Error(`Telegram widget zlib9 exceeds ${config.compressedBytes} bytes`);
+    }
+    return this.apiRequest('sendWidget', { chat_id: chatId, ...options }, AbortSignal.timeout(config.requestTimeoutMs));
+  }
+
+  async editMessageWidgetData(chatId: string, messageId: number, data: { chat_data?: string; public_data?: string }): Promise<boolean> {
+    this.widgetState(data);
+    return this.apiRequest('editMessageWidgetData', { chat_id: chatId, message_id: messageId, ...data }, AbortSignal.timeout(loadTelegramWidgetsConfig().requestTimeoutMs));
+  }
+
+  async answerWidgetQuery(queryId: string, data?: string): Promise<boolean> {
+    this.widgetState({ data });
+    return this.apiRequest('answerWidgetQuery', { widget_query_id: queryId, ...(data === undefined ? {} : { data }) }, AbortSignal.timeout(loadTelegramWidgetsConfig().requestTimeoutMs));
+  }
+
+  async sendWidgetApproval(chatId: string, userId: string, expiresAt: number,
+    decide: (approved: boolean) => Promise<boolean>, view?: () => Promise<void>, operation?: import('./widget-approval.js').WidgetOperation): Promise<boolean> {
+    if (!widgetsEnabled() || !/^[1-9]\d*$/.test(chatId) || chatId !== userId) return false;
+    let id: string | undefined;
+    try {
+      const config = loadTelegramWidgetsConfig();
+      id = this.widgetApprovals.create(chatId, userId, expiresAt, decide, view, operation);
+      const result = await this.sendWidget(chatId, {
+        html: config.approvalHtml, chat_data: JSON.stringify(this.widgetApprovals.state(id, userId, chatId)),
+        allow_queries: true, caption: 'Confirmation Code Buddy — les boutons ci-dessous fonctionnent aussi sans widgets.',
+        reply_markup: { inline_keyboard: [[
+          { text: 'Approuver', callback_data: `w:${id}:approve` },
+          { text: 'Refuser', callback_data: `w:${id}:deny` },
+          ...(view ? [{ text: 'Voir le diff', callback_data: `w:${id}:diff` }] : []),
+          ...(operation ? [{ text: 'Voir l’opération', callback_data: `w:${id}:details` }] : []),
+        ]] },
+      });
+      this.widgetApprovals.bind(id, result.message_id);
+      return true;
+    } catch {
+      if (id) this.widgetApprovals.remove(id);
+      this.warnWidgetFallback();
+      return false;
+    }
+  }
+
+  private async handleWidgetQuery(query: TelegramWidgetQuery): Promise<void> {
+    let answer = 'Requête refusée';
+    let answered = false;
+    if (query.type.type === 'data' && !query.from.is_bot && query.chat?.type === 'private' && query.message_id !== undefined &&
+        Buffer.byteLength(query.data, 'utf8') <= loadTelegramWidgetsConfig().queryBytes) {
+      answer = await this.widgetApprovals.handle(query.data, String(query.from.id), String(query.chat.id), query.message_id, query.id, async () => {
+        await this.answerWidgetQuery(query.id, 'Requête acceptée');
+        answered = true;
+      });
+    }
+    if (!answered) await this.answerWidgetQuery(query.id, answer);
+    if (!query.from.is_bot && query.chat?.type === 'private' && query.message_id !== undefined) {
+      await this.refreshWidgetApproval(query.data, String(query.from.id), String(query.chat.id), query.message_id, answer);
+    }
+  }
+
+  private widgetRefreshes = new Map<string, Promise<void>>();
+  private async refreshWidgetApproval(data: string, user: string, chat: string, message: number, answer: string): Promise<void> {
+    const id = data.split(':')[0]!;
+    const previous = this.widgetRefreshes.get(id) || Promise.resolve();
+    const refresh = previous.catch(() => {}).then(async () => {
+      // Private operation details must never be copied into shared widget data.
+      const notice = data.split(':')[1] === 'details' ? undefined : answer;
+      const state = this.widgetApprovals.state(id, user, chat, message, notice);
+      if (state) await this.editMessageWidgetData(chat, message, { chat_data: JSON.stringify(state) });
+    });
+    this.widgetRefreshes.set(id, refresh);
+    try { await refresh; } finally { if (this.widgetRefreshes.get(id) === refresh) this.widgetRefreshes.delete(id); }
   }
 
   private async apiMultipartRequest<T>(
@@ -326,6 +441,10 @@ export class TelegramChannel extends BaseChannel {
     this.consecutiveErrors = 0;
     this.activePollController?.abort(new Error('Telegram polling stopped'));
     this.activePollController = null;
+    if (this.activePollPromise) {
+      await this.activePollPromise.catch(() => {});
+      this.activePollPromise = null;
+    }
 
     // Clean up pro features
     if (this._pro) this._pro.destroy();
@@ -527,7 +646,7 @@ export class TelegramChannel extends BaseChannel {
   private async setWebhook(): Promise<void> {
     const params: Record<string, unknown> = {
       url: this.telegramConfig.webhookUrl,
-      allowed_updates: ['message', 'edited_message', 'callback_query'],
+      allowed_updates: ['message', 'edited_message', 'callback_query', ...(widgetsEnabled() ? ['widget_query'] : [])],
     };
 
     if (this.telegramConfig.webhookSecret) {
@@ -638,7 +757,7 @@ export class TelegramChannel extends BaseChannel {
         this.apiRequest<TelegramUpdate[]>('getUpdates', {
           offset: this.lastUpdateId + 1,
           timeout: this.longPollTimeoutSeconds,
-          allowed_updates: ['message', 'edited_message', 'callback_query'],
+          allowed_updates: ['message', 'edited_message', 'callback_query', ...(widgetsEnabled() ? ['widget_query'] : [])],
         }, controller.signal),
         aborted,
       ]);
@@ -650,9 +769,13 @@ export class TelegramChannel extends BaseChannel {
   }
 
   private launchPoll(generation: number): void {
-    void this.poll(generation).catch((error) => {
+    this.activePollPromise = this.poll(generation).catch((error) => {
       if (!this.isCurrentPoll(generation)) return;
       this.handlePollingFailure(error, generation);
+    }).finally(() => {
+      if (this.isCurrentPoll(generation)) {
+        this.activePollPromise = null;
+      }
     });
   }
 
@@ -766,7 +889,9 @@ export class TelegramChannel extends BaseChannel {
     // Guard the whole dispatch: a throw here used to be swallowed by the poll
     // loop's catch, silently dropping the message with no trace.
     try {
-      if (update.message) {
+      if (widgetsEnabled() && update.widget_query) {
+        await this.handleWidgetQuery(update.widget_query);
+      } else if (update.message) {
         await this.handleMessage(update.message);
       } else if (update.edited_message) {
         // Could emit 'message-edited' event
@@ -787,16 +912,17 @@ export class TelegramChannel extends BaseChannel {
   private inboundIdentities(msg: TelegramMessage): string[] {
     const userId = msg.from?.id?.toString() ?? '';
     const username = msg.from?.username;
-    return [userId, username, username ? `@${username}` : undefined].filter(
-      (value): value is string => Boolean(value),
-    );
+    return [userId, ...(username ? [username, `@${username}`] : [])];
   }
 
-  private inboundAccess(msg: TelegramMessage): 'allow' | 'pair' | 'refuse' {
+  private inboundAccess(msg: TelegramMessage): InboundSenderAccess {
     return resolveInboundSenderAccess({
       allowedUsers: this.config.allowedUsers,
       identities: this.inboundIdentities(msg),
       pairingRequired: getDMPairing().requiresPairing('telegram'),
+      pairingApproved: getDMPairing().isApproved('telegram', msg.from?.id?.toString() ?? '')
+        && !getDMPairing().isBlocked(`telegram:${msg.from?.id?.toString() ?? ''}`),
+      isDirect: msg.chat.type === 'private',
     });
   }
 
@@ -815,6 +941,7 @@ export class TelegramChannel extends BaseChannel {
     }
 
     const access = this.inboundAccess(msg);
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       await this.refuseUnpairedSender(chatId);
       return;
@@ -859,6 +986,7 @@ export class TelegramChannel extends BaseChannel {
     const userId = representative.from?.id?.toString() ?? '';
     const chatId = representative.chat.id.toString();
     const access = gate.skipPairing ? 'allow' : this.inboundAccess(representative);
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       await this.refuseUnpairedSender(chatId);
       return;
@@ -879,7 +1007,7 @@ export class TelegramChannel extends BaseChannel {
     // DM pairing check: gate unapproved DM senders before any user-visible side effect.
     // Static allowlist members skip pairing (they are already trusted).
     if (access !== 'allow') {
-      const pairingStatus = await checkDMPairing(gated);
+      const pairingStatus = await checkDMPairing(gated, this.getAllowedUsers());
       if (!pairingStatus.approved) {
         const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);
         if (pairingMessage) {
@@ -887,7 +1015,7 @@ export class TelegramChannel extends BaseChannel {
             channelId: chatId,
             content: pairingMessage,
           });
-        } else {
+        } else if (!pairingStatus.silent) {
           await this.refuseUnpairedSender(chatId);
         }
         return;
@@ -915,10 +1043,16 @@ export class TelegramChannel extends BaseChannel {
     const parsed = this.parseCommand(message);
     parsed.sessionKey = this.scopeSessionKey(getSessionKey(parsed));
 
+    // Apply group policy before enhanced commands, which may never emit an
+    // inbound event. ChannelManager reuses this decision for the same object.
+    if (!this.acceptsInboundMessage(parsed)) return;
+
     // Route enhanced commands — but let `council`/`conseil` fall through to the
     // normal message path so the channel AI handler can convene the multi-LLM
     // council (the pro command router doesn't own these).
-    const passthroughCommands = new Set(['council', 'conseil']);
+    // stop/new always reach the AI handler; with CODEBUDDY_INBOUND_AUTONOMY the
+    // handler applies its owner-only inbound controls to them.
+    const passthroughCommands = new Set(['council', 'conseil', 'new', 'stop', 'goal', 'approve', 'deny']);
     if (
       parsed.isCommand &&
       this.telegramConfig.enhancedCommands !== false &&
@@ -948,6 +1082,13 @@ export class TelegramChannel extends BaseChannel {
       // Ignore errors
     }
 
+    if (widgetsEnabled() && query.data?.startsWith('w:') && query.message) {
+      const answer = query.from.is_bot || query.message.chat.type !== 'private' ? 'Requête refusée' :
+        await this.widgetApprovals.handle(query.data.slice(2), String(query.from.id), String(query.message.chat.id), query.message.message_id, query.id);
+      if (!query.from.is_bot && query.message.chat.type === 'private') await this.refreshWidgetApproval(query.data.slice(2), String(query.from.id), String(query.message.chat.id), query.message.message_id, answer);
+      await this.send({ channelId: String(query.message.chat.id), content: answer });
+      return;
+    }
     if (query.data && query.message) {
       const userId = query.from.id.toString();
       const chatId = query.message.chat.id.toString();
@@ -973,6 +1114,7 @@ export class TelegramChannel extends BaseChannel {
       // Attach session key for session isolation
       message.sessionKey = this.scopeSessionKey(getSessionKey(message));
 
+      if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
     }
   }
@@ -1066,6 +1208,12 @@ export class TelegramChannel extends BaseChannel {
     fullDiff?: string
   ): Promise<void> {
     const pending = this.pro.diffFirst.createPendingDiff(chatId, userId, turnId, diffs, plan, fullDiff);
+    if (widgetsEnabled() && await this.sendWidgetApproval(chatId, userId, pending.expiresAt,
+      async (approved) => approved
+        ? (await this.diffFirst.handleApply(pending.id, userId)).success
+        : (await this.diffFirst.handleCancel(pending.id, userId)).success,
+      async () => { await this.send({ channelId: chatId, content: this.diffFirst.handleViewFull(pending.id) || 'Diff indisponible' }); },
+    )) return;
     const formatted = this.pro.formatter.formatDiffMessage(pending);
 
     await this.send({
@@ -1078,6 +1226,20 @@ export class TelegramChannel extends BaseChannel {
         data: b.data,
       })),
     });
+  }
+
+  /**
+   * A reply to one of this bot's own messages addresses the bot without an
+   * `@username`. In a forum topic, Telegram sets `reply_to_message` to the
+   * topic's creation message on every post: that implicit link is not a reply.
+   */
+  protected override isNativelyAddressed(message: InboundMessage): boolean {
+    const botId = this.botInfo?.id;
+    const raw = message.raw as TelegramMessage | undefined;
+    const replied = raw?.reply_to_message;
+    if (botId === undefined || !replied) return false;
+    if (raw.is_topic_message && replied.message_id === raw.message_thread_id) return false;
+    return replied.from?.id === botId;
   }
 
   /**
@@ -1334,7 +1496,7 @@ export class TelegramChannel extends BaseChannel {
       const tmp = path.join(os.tmpdir(), `cb-tg-voice-${message.id}.ogg`);
       await fs.writeFile(tmp, bytes);
       try {
-        const text = await transcribeFile(tmp, { language: process.env.CODEBUDDY_VOICE_LANG || 'fr' });
+        const text = await transcribeFile(tmp, process.env.CODEBUDDY_VOICE_CONTRACT === 'true' ? {} : { language: process.env.CODEBUDDY_VOICE_LANG || 'fr' });
         if (text && text.trim()) {
           message.content = text.trim();
           message.contentType = 'text';
@@ -1363,7 +1525,8 @@ export class TelegramChannel extends BaseChannel {
     const { localTtsAvailable, synthesizeToOgg } = await import('../../voice/local-tts.js');
     if (!localTtsAvailable()) throw new Error('local TTS (Piper) unavailable');
     // Cap spoken length — a short reply is fine, avoid minutes of audio.
-    const spoken = text.length > 800 ? `${text.slice(0, 800)}…` : text;
+    const rendered = renderOutput(text, 'spoken');
+    const spoken = rendered.length > 800 ? `${rendered.slice(0, 800)}…` : rendered;
     const ogg = await synthesizeToOgg(spoken);
     const fs = await import('node:fs/promises');
     try {

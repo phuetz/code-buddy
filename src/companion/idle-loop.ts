@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Idle loop — what the companion usefully does when it's ALONE.
  *
@@ -29,6 +30,7 @@ import { spawn } from 'node:child_process';
 import { logger } from '../utils/logger.js';
 import { isCanonicalDialogueHearingPercept } from './dialogue-percepts.js';
 import type { CompanionPercept } from './percepts.js';
+import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 
 /** The closed allowlist of operations the idle loop may perform WITHOUT review (printable). */
 export const IDLE_ACT_ALLOWLIST = [
@@ -84,7 +86,7 @@ export interface IdleDeps {
 // ── delivery: the "while you were away" log ───────────────────────────
 
 function idleLogFile(): string {
-  return process.env.CODEBUDDY_IDLE_LOG_FILE || join(homedir(), '.codebuddy', 'companion', 'idle-log.jsonl');
+  return process.env.CODEBUDDY_IDLE_LOG_FILE || getCodeBuddyPath('companion', 'idle-log.jsonl');
 }
 
 async function defaultRecord(item: IdleArtifact, now: Date): Promise<void> {
@@ -144,7 +146,7 @@ export function selectIdleJournalSummaries(percepts: CompanionPercept[]): string
 async function defaultRepoStatus(): Promise<string[]> {
   return new Promise((resolve) => {
     try {
-      const child = spawn('git', ['status', '--porcelain=v1', '-b'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
+      const child = spawn('git', withGitSafety(['status', '--porcelain=v1', '-b'], process.cwd()), { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
       const t = setTimeout(() => child.kill(), 5000);
       child.stdout.on('data', (d) => (out += String(d)));

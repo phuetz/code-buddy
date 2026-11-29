@@ -1,4 +1,5 @@
 import { KeyboardEvent, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { navigate } from './terminal-input-model';
 
 export interface TerminalInputProps {
@@ -8,6 +9,7 @@ export interface TerminalInputProps {
 }
 
 export function TerminalInput({ onRun, busy = false, history }: TerminalInputProps) {
+  const { t } = useTranslation();
   const [value, setValue] = useState('');
   const [cursor, setCursor] = useState(history.length);
 
@@ -50,8 +52,8 @@ export function TerminalInput({ onRun, busy = false, history }: TerminalInputPro
         }}
         onKeyDown={handleKeyDown}
         className="min-w-0 flex-1 border-0 bg-surface font-mono text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
-        placeholder={busy ? 'Command running…' : 'Type a command'}
-        aria-label="Terminal command"
+        placeholder={busy ? t('studio.terminalInput.running', 'Command running…') : t('studio.terminalInput.placeholder', 'Type a command')}
+        aria-label={t('studio.terminalInput.label', 'Terminal command')}
       />
     </label>
   );

@@ -16,6 +16,7 @@ import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
 import { RunStore } from '../observability/run-store.js';
 import { shouldIsolateCloudTask, runCloudTaskSubprocess } from './cloud-task-subprocess.js';
+import { hasCloudTaskEnvironment, resolveCloudContextFile } from './cloud-task-inputs.js';
 
 // ──────────────────────────────────────────────────────────────────
 // Types
@@ -409,7 +410,13 @@ export class CloudAgentRunner extends EventEmitter {
       if (config.contextFiles && config.contextFiles.length > 0) {
         for (const filePath of config.contextFiles) {
           try {
-            const absPath = path.resolve(filePath);
+            // Same confinement as the HTTP route (workspace root, no credential file).
+            const verdict = resolveCloudContextFile(filePath);
+            if (!verdict.ok) {
+              logger.warn(`Cloud task context file refused (${verdict.reason}): ${String(filePath)}`);
+              continue;
+            }
+            const absPath = verdict.path;
             if (fs.existsSync(absPath)) {
               const content = fs.readFileSync(absPath, 'utf-8');
               const truncated = content.length > 50000 ? content.slice(0, 50000) + '\n... (truncated)' : content;
@@ -440,14 +447,11 @@ export class CloudAgentRunner extends EventEmitter {
       const client = new CodeBuddyClient(apiKey, model);
       const maxRounds = config.maxToolRounds ?? MAX_TOOL_ROUNDS_DEFAULT;
 
-      // Set environment overrides
-      if (config.environment) {
-        for (const [key, value] of Object.entries(config.environment)) {
-          // Only allow safe env var names
-          if (/^[A-Z_][A-Z0-9_]*$/.test(key) && !['PATH', 'HOME', 'USER', 'SHELL'].includes(key)) {
-            process.env[key] = value;
-          }
-        }
+      // `environment` is never written into the server's process.env (audit
+      // 2026-10-21, finding 2): it would outlive the task and reroute the
+      // provider or replace JWT_SECRET for every later request.
+      if (hasCloudTaskEnvironment(config.environment)) {
+        throw new Error('Cloud task environment is not supported');
       }
 
       // Agent loop — simplified headless version

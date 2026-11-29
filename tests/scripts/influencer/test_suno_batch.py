@@ -72,7 +72,7 @@ class JobValidationTest(unittest.TestCase):
         )
         self.assertIsNotNone(err)
 
-    def test_jade_vocals_allowed(self) -> None:
+    def test_vocals_allowed_with_flag(self) -> None:
         self.assertIsNone(sb.validate_job(
             {'name': 'quiet', 'style': 'folk 76 BPM', 'instrumental': False,
              'title': 'If You Stay Quiet', 'lyrics': '[Verse]\nYou don\'t have to fill it'},

@@ -10,16 +10,71 @@
 
 import { BaseTool, ParameterDefinition } from './base-tool.js';
 import { ToolResult } from '../types/index.js';
-import { resolveToolEffect } from './metadata.js';
+import { resolveToolEffect } from './tool-effect.js';
+import type { IToolExecutionContext } from './registry/types.js';
 
 // ============================================================================
 // BM25 Implementation
 // ============================================================================
 
+const QUERY_EQUIVALENTS: Record<string, readonly string[]> = {
+  lire: ['read', 'view'],
+  voir: ['view', 'read'],
+  contenu: ['content', 'contents'],
+  contenus: ['content', 'contents'],
+  consulter: ['view', 'read'],
+  ouvrir: ['open', 'read', 'view'],
+  afficher: ['show', 'display', 'view', 'list'],
+  fichier: ['file'],
+  fichiers: ['file', 'files'],
+  dossier: ['directory', 'folder'],
+  dossiers: ['directory', 'directories', 'folder', 'folders'],
+  repertoire: ['directory', 'folder'],
+  repertoires: ['directory', 'directories', 'folder', 'folders'],
+  chercher: ['search', 'find'],
+  rechercher: ['search', 'find'],
+  trouver: ['find', 'search'],
+  modifier: ['edit', 'replace'],
+  remplacer: ['replace', 'edit'],
+  creer: ['create'],
+  supprimer: ['delete', 'remove'],
+  memoire: ['memory'],
+  executer: ['execute', 'run'],
+  lancer: ['run', 'execute'],
+  commande: ['command'],
+  terminal: ['terminal', 'bash', 'shell'],
+  lister: ['list', 'directory'],
+  symbole: ['symbol', 'symbols'],
+  symboles: ['symbol', 'symbols'],
+  fonction: ['function', 'symbol', 'symbols'],
+  fonctions: ['function', 'functions', 'symbol', 'symbols'],
+  texte: ['text'],
+};
+
+/**
+ * Words that carry no intent. Dropped from the QUERY only: a French request
+ * ("voir le contenu du fichier") otherwise spends half its weight on "le",
+ * "du", which match whatever description happens to contain them.
+ */
+const QUERY_STOPWORDS = new Set([
+  'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'd', 'l',
+  'dans', 'sur', 'pour', 'avec', 'par', 'ce', 'cet', 'cette', 'ces',
+  'mon', 'ton', 'son', 'notre', 'votre', 'leur', 'en', 'au', 'aux',
+  'et', 'ou', 'qui', 'que', 'quoi', 'dont', 'est', 'sont',
+  'the', 'an', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are',
+]);
+
 /** BM25 parameters */
 const K1 = 1.2;   // Term frequency saturation
 const B = 0.75;    // Length normalization
 
+export interface SearchableTool {
+  name: string;
+  description: string;
+  keywords?: string[];
+  parameters?: unknown;
+}
+
 interface ToolDocument {
   name: string;
   description: string;
@@ -32,166 +87,16 @@ interface ToolDocument {
   length: number;
 }
 
-/** French stopwords to filter during tokenization */
-const FRENCH_STOPWORDS = new Set([
-  'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'd', 'l',
-  'dans', 'sur', 'pour', 'avec', 'par', 'ce', 'cet', 'cette', 'ces',
-  'mon', 'ton', 'son', 'notre', 'votre', 'leur', 'en', 'au', 'aux',
-  'et', 'ou', 'qui', 'que', 'quoi', 'dont', 'est', 'sont', 'a',
-]);
-
-/** English stopwords to filter during tokenization */
-const ENGLISH_STOPWORDS = new Set([
-  'the', 'a', 'an', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are',
-]);
-
-const SYNONYM_MAP: Record<string, string[]> = {
-  // Viewing / reading
-  voir: ['view', 'show', 'display', 'see'],
-  vue: ['view', 'show', 'display'],
-  regarder: ['view', 'look', 'see', 'watch'],
-  lire: ['read', 'view', 'display'],
-  lecture: ['read', 'view'],
-  afficher: ['display', 'show', 'view'],
-  affiche: ['display', 'show', 'view'],
-  montrer: ['show', 'display', 'view'],
-  montre: ['show', 'display', 'view'],
-  consulter: ['view', 'read', 'check'],
-  examiner: ['view', 'inspect', 'examine'],
-  ouvrir: ['open', 'read', 'view'],
-
-  // Content / File / Directory
-  contenu: ['content', 'contents', 'text', 'file'],
-  contenus: ['contents', 'content'],
-  fichier: ['file', 'files', 'document'],
-  fichiers: ['files', 'file'],
-  dossier: ['directory', 'folder', 'dir'],
-  dossiers: ['directories', 'folders', 'directory'],
-  repertoire: ['directory', 'folder', 'dir'],
-  repertoires: ['directories', 'folders', 'directory'],
-  lister: ['list', 'directory', 'ls', 'dir'],
-  liste: ['list', 'directory', 'dir'],
-  arborescence: ['tree', 'directory', 'structure'],
-
-  // Searching / finding
-  chercher: ['search', 'find', 'locate', 'grep'],
-  cherche: ['search', 'find', 'grep'],
-  rechercher: ['search', 'find', 'locate', 'grep'],
-  recherche: ['search', 'find', 'locate', 'grep'],
-  trouver: ['find', 'search', 'locate'],
-  trouve: ['find', 'search', 'locate'],
-  localiser: ['locate', 'find', 'search'],
-  symbole: ['symbol', 'symbols'],
-  symboles: ['symbols', 'symbol'],
-  fonction: ['function', 'functions', 'symbol', 'symbols'],
-  fonctions: ['functions', 'function', 'symbols', 'symbol'],
-  reference: ['reference', 'references'],
-  references: ['references', 'usages'],
-
-  // Editing / writing / creating
-  creer: ['create', 'new', 'make', 'write', 'touch'],
-  creation: ['create', 'new'],
-  ecrire: ['write', 'create', 'edit'],
-  ecriture: ['write', 'creation'],
-  nouveau: ['new', 'create'],
-  nouvelle: ['new', 'create'],
-  ajouter: ['add', 'create', 'append'],
-  modifier: ['edit', 'modify', 'change', 'update', 'replace', 'patch'],
-  modifie: ['edit', 'modify', 'change', 'update'],
-  modification: ['edit', 'modify', 'change'],
-  editer: ['edit', 'modify', 'editor'],
-  edition: ['edit', 'editor'],
-  remplacer: ['replace', 'edit', 'patch', 'substitute'],
-  remplace: ['replace', 'edit', 'patch'],
-  remplacement: ['replacement', 'replace'],
-  corriger: ['fix', 'repair', 'correct', 'edit'],
-  changer: ['change', 'modify', 'edit'],
-  supprimer: ['delete', 'remove'],
-  effacer: ['erase', 'clear', 'delete'],
-
-  // Execution / Terminal / Command
-  executer: ['execute', 'run', 'exec', 'bash', 'command'],
-  execute: ['execute', 'run', 'exec'],
-  lancer: ['run', 'launch', 'execute', 'start'],
-  lance: ['run', 'launch', 'execute'],
-  commande: ['command', 'bash', 'terminal', 'cmd', 'cli'],
-  terminal: ['terminal', 'bash', 'shell', 'console'],
-
-  // Git / VCS
-  historique: ['history', 'log', 'commits'],
-  version: ['version', 'diff', 'revision'],
-  branche: ['branch', 'git'],
-
-  // Web / Browser
-  navigateur: ['browser', 'web', 'page'],
-  naviguer: ['browse', 'navigate'],
-  page: ['page', 'web', 'url', 'fetch'],
-  telecharger: ['download', 'fetch'],
-
-  // Self / Introspection
-  soi: ['self', 'introspection', 'myself'],
-  introspecter: ['introspection', 'self', 'describe'],
-  introspecte: ['introspection', 'self'],
-  composants: ['components', 'bricks', 'architecture'],
-  briques: ['bricks', 'components'],
-  memoire: ['memory', 'recall', 'remember'],
-  souvenir: ['remember', 'memory'],
-  rappeler: ['recall', 'remember'],
-};
-
-// Build reverse synonym map (English -> French)
-const REVERSE_SYNONYM_MAP: Record<string, string[]> = {};
-for (const [fr, engList] of Object.entries(SYNONYM_MAP)) {
-  for (const eng of engList) {
-    if (!REVERSE_SYNONYM_MAP[eng]) {
-      REVERSE_SYNONYM_MAP[eng] = [];
-    }
-    REVERSE_SYNONYM_MAP[eng].push(fr);
-  }
-}
-
 /**
- * Tokenize text into searchable terms with accent normalization.
+ * Tokenize text into searchable terms.
  */
 function tokenize(text: string): string[] {
   return text
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .normalize('NFKD').replace(/\p{M}/gu, '')
     .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length > 1 && !FRENCH_STOPWORDS.has(t) && !ENGLISH_STOPWORDS.has(t));
-}
-
-/**
- * Expand tokens with synonyms (French <-> English).
- */
-function expandTokens(tokens: string[]): string[] {
-  const result = new Set<string>(tokens);
-  for (const token of tokens) {
-    const frSynonyms = SYNONYM_MAP[token];
-    if (frSynonyms) {
-      for (const s of frSynonyms) result.add(s);
-    }
-    const enSynonyms = REVERSE_SYNONYM_MAP[token];
-    if (enSynonyms) {
-      for (const s of enSynonyms) result.add(s);
-    }
-  }
-  return Array.from(result);
-}
-
-interface ToolDocument {
-  name: string;
-  nameTokens: string[];
-  description: string;
-  keywords: string[];
-  /** Tokenized words (lowercased) */
-  tokens: string[];
-  /** Token frequency map */
-  tf: Map<string, number>;
-  /** Total token count */
-  length: number;
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
 }
 
 /**
@@ -200,58 +105,34 @@ interface ToolDocument {
 export class BM25Index {
   private documents: ToolDocument[] = [];
   private avgDL = 0;
+  private catalog = new Map<string, SearchableTool>();
+
+  getTool(name: string): SearchableTool | undefined { return this.catalog.get(name); }
   private idf = new Map<string, number>();
 
   /**
    * Add tool definitions to the index.
    */
-  index(tools: Array<{ name: string; description: string; keywords?: string[]; priority?: number }>): void {
-    this.documents = tools.map((t) => {
-      const baseNameTokens = tokenize(t.name);
-      const nameTokens = expandTokens(baseNameTokens);
-      const baseTokens = [
-        ...baseNameTokens,
+  index(tools: SearchableTool[]): void {
+    this.idf.clear();
+    this.catalog = new Map(tools.map(tool => [tool.name, tool]));
+    this.documents = [...this.catalog.values()].map(t => {
+      const tokens = [
+        ...Array.from({ length: 3 }, () => tokenize(t.name)).flat(),
         ...tokenize(t.description),
-        ...(t.keywords ?? []).flatMap((k) => tokenize(k)),
+        ...(t.keywords ?? []).flatMap(k => tokenize(k)),
       ];
-
       const tf = new Map<string, number>();
-      for (const token of baseNameTokens) {
-        tf.set(token, (tf.get(token) ?? 0) + 5);
+      for (const token of tokens) {
+        tf.set(token, (tf.get(token) ?? 0) + 1);
       }
-      for (const token of tokenize(t.description)) {
-        tf.set(token, (tf.get(token) ?? 0) + 2);
-      }
-      for (const kw of t.keywords ?? []) {
-        for (const token of tokenize(kw)) {
-          tf.set(token, (tf.get(token) ?? 0) + 2);
-        }
-      }
-
-      // Propagate synonyms into TF map with discount
-      for (const [token, count] of Array.from(tf.entries())) {
-        const frSynonyms = SYNONYM_MAP[token];
-        if (frSynonyms) {
-          for (const s of frSynonyms) {
-            tf.set(s, Math.max(tf.get(s) ?? 0, Math.ceil(count * 0.8)));
-          }
-        }
-        const enSynonyms = REVERSE_SYNONYM_MAP[token];
-        if (enSynonyms) {
-          for (const s of enSynonyms) {
-            tf.set(s, Math.max(tf.get(s) ?? 0, Math.ceil(count * 0.8)));
-          }
-        }
-      }
-
       return {
         name: t.name,
-        nameTokens,
         description: t.description,
         keywords: t.keywords ?? [],
-        tokens: Array.from(tf.keys()),
+        tokens,
         tf,
-        length: baseTokens.length,
+        length: tokens.length,
       };
     });
 
@@ -260,15 +141,14 @@ export class BM25Index {
 
     // Compute IDF for all terms
     const N = this.documents.length;
-    const allTerms = new Set<string>();
+    const frequencies = new Map<string, number>();
     for (const doc of this.documents) {
       for (const token of doc.tf.keys()) {
-        allTerms.add(token);
+        frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
       }
     }
 
-    for (const term of allTerms) {
-      const df = this.documents.filter((d) => d.tf.has(term)).length;
+    for (const [term, df] of frequencies) {
       this.idf.set(term, Math.log((N - df + 0.5) / (df + 0.5) + 1));
     }
   }
@@ -278,13 +158,12 @@ export class BM25Index {
    * Returns results sorted by BM25 score (highest first).
    */
   search(query: string, maxResults: number = 10): Array<{ name: string; description: string; score: number }> {
-    const rawTokens = tokenize(query);
-    const queryTokens = expandTokens(rawTokens);
+    const queryTokens = [...new Set(tokenize(query).filter(term => !QUERY_STOPWORDS.has(term)).flatMap(term => [term, ...(QUERY_EQUIVALENTS[term] ?? [])]))];
+    const limit = Number.isFinite(maxResults) ? Math.max(1, Math.min(50, Math.floor(maxResults))) : 10;
     if (queryTokens.length === 0) return [];
 
-    const scored = this.documents.map((doc) => {
-      let score = 0;
-      let nameMatches = 0;
+    const scored = this.documents.map(doc => {
+      let score = doc.name.toLowerCase() === query.trim().toLowerCase() ? 100 : 0;
       for (const qToken of queryTokens) {
         const tf = doc.tf.get(qToken) ?? 0;
         const idf = this.idf.get(qToken) ?? 0;
@@ -293,24 +172,16 @@ export class BM25Index {
         const numerator = tf * (K1 + 1);
         const denominator = tf + K1 * (1 - B + B * (doc.length / this.avgDL));
         score += idf * (numerator / denominator);
-
-        if (doc.nameTokens.includes(qToken)) {
-          nameMatches += 1;
-        }
       }
-
-      // Bonus for name matches
-      if (nameMatches > 0) {
-        score += nameMatches * 5.0;
-      }
-
+      const nameTerms = new Set(tokenize(doc.name));
+      if (queryTokens.every(term => nameTerms.has(term))) score += 5;
       return { name: doc.name, description: doc.description, score };
     });
 
     return scored
-      .filter((s) => s.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, maxResults);
+      .filter(s => s.score > 0)
+      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+      .slice(0, limit);
   }
 }
 
@@ -324,7 +195,7 @@ let _index: BM25Index | null = null;
 /**
  * Initialize the BM25 index with available tools.
  */
-export function initToolSearchIndex(tools: Array<{ name: string; description: string; keywords?: string[] }>): void {
+export function initToolSearchIndex(tools: SearchableTool[]): void {
   _index = new BM25Index();
   _index.index(tools);
 }
@@ -357,12 +228,15 @@ export class ToolSearchTool extends BaseTool {
     };
   }
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
-    const query = input.query as string;
-    if (!query) return this.error('query is required');
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const query = input.query;
+    if (typeof query !== 'string' || !query.trim() || query.length > 2000) return this.error('query must be a nonempty string of at most 2000 characters');
+    if (input.max_results !== undefined && (typeof input.max_results !== 'number' || !Number.isInteger(input.max_results) || input.max_results < 1 || input.max_results > 50)) return this.error('max_results must be an integer between 1 and 50');
 
     const maxResults = typeof input.max_results === 'number' ? input.max_results : 10;
-    const index = getToolSearchIndex();
+    const catalog = context?.extra?.toolSearchCatalog;
+    const index = Array.isArray(catalog) ? new BM25Index() : getToolSearchIndex();
+    if (Array.isArray(catalog)) index.index(catalog as SearchableTool[]);
     const results = index.search(query, maxResults);
 
     if (results.length === 0) {
@@ -380,17 +254,19 @@ export class ToolSearchTool extends BaseTool {
       // tools.js not available — skip deferred schema resolution
     }
 
-    const lines = results.map((r, i) => {
+    const tools = results.map(result => ({
+      ...result,
+      effect: resolveToolEffect(result.name),
+      // Assembly indexes stubs with {} parameters. Prefer the archived full
+      // schema: nullish fallback after the stub would silently keep {}.
+      parameters: (deferredSchemas?.get(result.name) as { function?: { parameters?: unknown } } | undefined)?.function?.parameters
+        ?? index.getTool(result.name)?.parameters,
+    }));
+    const lines = tools.map((r, i) => {
       const effect = resolveToolEffect(r.name);
       let line = `${i + 1}. **${r.name}** (score: ${r.score.toFixed(2)})\n   effect: ${effect}\n   ${r.description}`;
 
-      // If deferred, include the full schema so the LLM can call it
-      if (deferredSchemas?.has(r.name)) {
-        const fullTool = deferredSchemas.get(r.name) as { function: { parameters: unknown } };
-        if (fullTool?.function?.parameters) {
-          line += `\n   Schema: ${JSON.stringify(fullTool.function.parameters)}`;
-        }
-      }
+      if (r.parameters) line += `\n   Schema: ${JSON.stringify(r.parameters)}`;
 
       return line;
     });
@@ -399,6 +275,7 @@ export class ToolSearchTool extends BaseTool {
     // with what was discovered — finding a tool must make it invocable on the
     // next round (true progressive disclosure), not just describe it.
     return this.success(`Found ${results.length} tools:\n\n${lines.join('\n\n')}`, {
+      tools,
       names: results.map((r) => r.name),
       effects: Object.fromEntries(results.map((r) => [r.name, resolveToolEffect(r.name)])),
     });

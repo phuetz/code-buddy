@@ -3,6 +3,8 @@
  * building). No LLM: detect what a description is missing (stack, styling,
  * concrete features) and propose short additions + an enriched prompt.
  */
+import type { TFunction } from 'i18next';
+
 export interface PromptEnhancement {
   suggestions: string[];
   enriched: string;
@@ -20,7 +22,12 @@ export function isVague(prompt: string): boolean {
   return !FEATURE_RE.test(prompt);
 }
 
-export function enhancePrompt(prompt: string): PromptEnhancement {
+/**
+ * `t` (optionnel) traduit les suggestions affichées ET les ajouts insérés dans la zone de saisie
+ * de l'utilisateur ; sans `t`, textes anglais d'origine (tests, appels hors interface).
+ */
+export function enhancePrompt(prompt: string, t?: TFunction): PromptEnhancement {
+  const tr = (key: string, fallback: string): string => (t ? t(key, fallback) : fallback);
   const base = prompt.trim();
   const suggestions: string[] = [];
   const additions: string[] = [];
@@ -28,28 +35,28 @@ export function enhancePrompt(prompt: string): PromptEnhancement {
   if (!base) {
     return {
       suggestions: [
-        'Describe a concrete app (e.g. "a todo app")',
-        'Specify the style (e.g. dark theme, responsive)',
-        'Name the key features',
+        tr('studio.promptEnhancer.empty.concrete', 'Describe a concrete app (e.g. "a todo app")'),
+        tr('studio.promptEnhancer.empty.style', 'Specify the style (e.g. dark theme, responsive)'),
+        tr('studio.promptEnhancer.empty.features', 'Name the key features'),
       ],
       enriched: '',
     };
   }
 
   if (!STACK_RE.test(base)) {
-    suggestions.push('Specify the stack (React + Vite)');
-    additions.push('in React + Vite');
+    suggestions.push(tr('studio.promptEnhancer.suggestion.stack', 'Specify the stack (React + Vite)'));
+    additions.push(tr('studio.promptEnhancer.addition.stack', 'in React + Vite'));
   }
   if (!STYLE_RE.test(base)) {
-    suggestions.push('Add a style (polished dark theme, responsive)');
-    additions.push('with a polished dark theme and a responsive layout');
+    suggestions.push(tr('studio.promptEnhancer.suggestion.style', 'Add a style (polished dark theme, responsive)'));
+    additions.push(tr('studio.promptEnhancer.addition.style', 'with a polished dark theme and a responsive layout'));
   }
   if (!FEATURE_RE.test(base)) {
-    suggestions.push('Detail the main features');
-    additions.push('with the main features clearly separated into components');
+    suggestions.push(tr('studio.promptEnhancer.suggestion.features', 'Detail the main features'));
+    additions.push(tr('studio.promptEnhancer.addition.features', 'with the main features clearly separated into components'));
   }
   if (suggestions.length === 0) {
-    suggestions.push('The prompt is already precise — you can generate.');
+    suggestions.push(tr('studio.promptEnhancer.suggestion.precise', 'The prompt is already precise — you can generate.'));
   }
 
   const enriched = additions.length > 0 ? `${base}, ${additions.join(', ')}.` : base;

@@ -15,12 +15,16 @@ vi.mock('../../src/memory/index.js', () => {
   const mockEnhancedMemory = {
     store: vi.fn().mockResolvedValue({ id: '1' }),
     recall: vi.fn().mockResolvedValue([]),
+    recallCommandKey: vi.fn().mockResolvedValue([]),
     forget: vi.fn().mockResolvedValue(true),
+    forgetCommandKey: vi.fn().mockResolvedValue({ removed: 0, legacy: 0 }),
     formatStatus: vi.fn().mockReturnValue('Memory Status OK'),
     buildContext: vi.fn().mockResolvedValue('Memory Context'),
     isEnabled: vi.fn().mockReturnValue(true),
   };
   const mockPersistentMemory = {
+    refreshUserMemory: vi.fn().mockResolvedValue(undefined),
+    initialize: vi.fn().mockResolvedValue(undefined),
     remember: vi.fn().mockResolvedValue(undefined),
     replace: vi.fn().mockResolvedValue({
       status: 'replaced',
@@ -58,7 +62,9 @@ describe('Memory Commands', () => {
   type MockEnhancedMemory = {
     store: ReturnType<typeof vi.fn>;
     recall: ReturnType<typeof vi.fn>;
+    recallCommandKey: ReturnType<typeof vi.fn>;
     forget: ReturnType<typeof vi.fn>;
+    forgetCommandKey: ReturnType<typeof vi.fn>;
     buildContext: ReturnType<typeof vi.fn>;
   };
   type MockPersistentMemory = {
@@ -134,20 +140,18 @@ describe('Memory Commands', () => {
     });
 
     it('should handle recall command with results', async () => {
-      mockEnhancedMem.recall.mockResolvedValueOnce([
+      mockEnhancedMem.recallCommandKey.mockResolvedValueOnce([
         { type: 'fact', content: 'test content', importance: 0.8, createdAt: new Date() }
       ]);
       const result = await handleMemory(['recall', 'query']);
       expect(result.handled).toBe(true);
       // The handler shows results from enhanced memory as "Enhanced Memory (Semantic)"
       expect(result.entry?.content).toContain('Enhanced Memory');
-      expect(mockEnhancedMem.recall).toHaveBeenCalledWith(expect.objectContaining({
-        query: 'query'
-      }));
+      expect(mockEnhancedMem.recallCommandKey).toHaveBeenCalledWith('query', expect.any(String), expect.any(String), undefined);
     });
 
     it('should handle recall command with no results', async () => {
-        mockEnhancedMem.recall.mockResolvedValueOnce([]);
+        mockEnhancedMem.recallCommandKey.mockResolvedValueOnce([]);
         mockPersistentMem.recall.mockReturnValue(null);
         const result = await handleMemory(['recall', 'query']);
         expect(result.handled).toBe(true);
@@ -162,26 +166,14 @@ describe('Memory Commands', () => {
       expect(mockPersistentMem.getContextForPrompt).toHaveBeenCalled();
     });
 
-    it('should handle forget command', async () => {
-      // The new implementation uses persistentMemory.forget first, then falls back to enhanced
-      mockPersistentMem.forget.mockResolvedValue(true);
+    it('purges the semantic key even when persistent deletion succeeds', async () => {
+      mockPersistentMem.forget.mockResolvedValueOnce(true);
+      mockEnhancedMem.forgetCommandKey.mockResolvedValueOnce({ removed: 1, legacy: 0 });
       const result = await handleMemory(['forget', 'tag']);
-      expect(result.handled).toBe(true);
-      expect(result.entry?.content).toContain('Forgot');
+      expect(result.entry?.content).toContain('semantic entries: 1');
       expect(mockPersistentMem.forget).toHaveBeenCalledWith('tag', 'project');
-    });
-
-    it('should handle forget via enhanced memory fallback', async () => {
-      mockPersistentMem.forget.mockResolvedValue(false);
-      mockEnhancedMem.recall.mockResolvedValueOnce([
-        { id: '2', content: 'api key for service', tags: [] },
-      ]);
-      mockEnhancedMem.forget.mockResolvedValue(true);
-
-      const result = await handleMemory(['forget', 'api']);
-      expect(result.handled).toBe(true);
-      expect(result.entry?.content).toContain('Forgot');
-      expect(mockEnhancedMem.forget).toHaveBeenCalledWith('2');
+      expect(mockEnhancedMem.forgetCommandKey).toHaveBeenCalledWith('tag', 'project', expect.any(String));
+      expect(mockEnhancedMem.recall).not.toHaveBeenCalled();
     });
 
     describe('recent', () => {

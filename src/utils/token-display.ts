@@ -5,6 +5,11 @@
  * after each LLM response in the agent loop.
  */
 
+import { LOCAL_NO_COST_MODEL_IDS, UNKNOWN_MODEL_PRICE } from '../config/model-price-data.js';
+import { getPricingPer1k } from '../config/model-pricing.js';
+import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
+import type { CostBillingContext } from './cost-tracker.js';
+
 export interface TokenUsageInfo {
   inputTokens: number;
   outputTokens: number;
@@ -16,7 +21,7 @@ export interface TokenUsageInfo {
  *
  * @example
  * formatTokenUsage({ inputTokens: 1234, outputTokens: 567, cost: 0.003 })
- * // => "[tokens: 1,234 in / 567 out | cost: $0.0030]"
+ * // => "[tokens: 1,234 in / 567 out | cost: $0.003]"
  */
 export function formatTokenUsage(usage: TokenUsageInfo): string {
   const inStr = formatNumber(usage.inputTokens);
@@ -35,65 +40,54 @@ function formatNumber(n: number): string {
 
 /**
  * Format a cost value as a dollar amount.
- * Uses 4 decimal places for small amounts, 2 for larger ones.
+ * Retains precision for small amounts and uses dollars throughout.
  */
-function formatCost(cost: number): string {
-  if (!Number.isFinite(cost) || cost < 0) return '$0.0000';
-  if (cost < 0.01) {
-    return `$${cost.toFixed(4)}`;
-  }
+export function formatCost(cost: number): string {
+  if (!Number.isFinite(cost) || cost <= 0) return '$0.00';
+  if (cost < 0.00000001) return '$<0.00000001';
+  if (cost < 0.01) return `$${cost.toFixed(8).replace(/0+$/, '')}`;
+  if (cost < 1) return `$${cost.toFixed(3)}`;
   return `$${cost.toFixed(2)}`;
 }
 
 /**
  * Estimate cost from token counts using approximate model pricing.
- * Uses a simple heuristic; for accurate cost tracking use CostTracker.
+ * Uses the shared model price; for accurate cost tracking use CostTracker.
  *
- * Special-case: returns 0 when `model` indicates a ChatGPT subscription
- * call (`gpt-5.2`, `gpt-5.5*`, `*-codex*`, `codex-1`) or a local Ollama /
- * LM Studio model. Those are not billed per token through Code Buddy, so
- * reporting USD spend would be misleading.
+ * Subscription and local models report zero USD spend.
  */
 export function estimateCost(
   inputTokens: number,
   outputTokens: number,
-  inputPricePer1k: number = 0.003,
-  outputPricePer1k: number = 0.015,
+  inputPricePer1k?: number,
+  outputPricePer1k?: number,
   model?: string,
+  context?: CostBillingContext,
 ): number {
-  if (model && (isChatGptSubscriptionModel(model) || isLocalNoCostModel(model))) return 0;
-  return (inputTokens / 1000) * inputPricePer1k + (outputTokens / 1000) * outputPricePer1k;
-}
-
-function isChatGptSubscriptionModel(model: string): boolean {
-  const m = model.toLowerCase();
-  return (
-    m === 'gpt-5.2' ||
-    m === 'gpt-5.5' ||
-    m.startsWith('gpt-5.5-') ||
-    m.includes('-codex') ||
-    m === 'codex-1' ||
-    m.startsWith('codex-mini')
-  );
+  // Provider context is authoritative when present: a paid aggregator model
+  // (e.g. `deepseek/…` on OpenRouter) must not be zeroed out just because its
+  // slug matches a local-runtime prefix. The converse also holds: a loopback
+  // URL is not a tariff, so `localTarget` zeroes only a local-runtime slug.
+  // A priced model (`grok-3-latest`) keeps its table price and the session
+  // cost limit can still stop the loop.
+  const zeroCost = context
+    ? Boolean(
+      context.subscriptionAuth
+      || (context.localTarget && model && isLocalNoCostModel(model)),
+    )
+    : Boolean(model && (isChatGptSubscriptionModel(model) || isLocalNoCostModel(model)));
+  if (zeroCost) return 0;
+  const price = model ? getPricingPer1k(model) : {
+    inputPer1k: UNKNOWN_MODEL_PRICE.inputPerMillion / 1000,
+    outputPer1k: UNKNOWN_MODEL_PRICE.outputPerMillion / 1000,
+  };
+  return (inputTokens / 1000) * (inputPricePer1k ?? price.inputPer1k)
+    + (outputTokens / 1000) * (outputPricePer1k ?? price.outputPer1k);
 }
 
 function isLocalNoCostModel(model: string): boolean {
   const m = model.toLowerCase();
-  return (
-    m === 'ollama' ||
-    m.startsWith('ollama/') ||
-    m === 'lmstudio' ||
-    m === 'local-model' ||
-    m.startsWith('llama') ||
-    m.startsWith('qwen') ||
-    m.startsWith('gemma') ||
-    m.startsWith('phi') ||
-    m.startsWith('codellama') ||
-    m.startsWith('deepseek') ||
-    m.startsWith('command-r') ||
-    m === 'mistral' ||
-    m.startsWith('mistral:') ||
-    m === 'mixtral' ||
-    m.startsWith('mixtral:')
-  );
+  if (m.includes('/') && !m.startsWith('ollama/')) return false;
+  return LOCAL_NO_COST_MODEL_IDS.exact.includes(m)
+    || LOCAL_NO_COST_MODEL_IDS.prefixes.some(prefix => m.startsWith(prefix));
 }

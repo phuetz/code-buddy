@@ -58,8 +58,8 @@ describe('buddy improve digest CLI', () => {
     await program().parseAsync(['node', 'buddy', 'improve', 'digest']);
 
     expect(logSpy).toHaveBeenCalledOnce();
-    expect(String(logSpy.mock.calls[0]![0])).toContain('# Digest d’auto-amélioration');
-    expect(String(logSpy.mock.calls[0]![0])).toContain('Rien à rapporter');
+    expect(String(logSpy.mock.calls[0]![0])).toContain('# Self-improvement digest');
+    expect(String(logSpy.mock.calls[0]![0])).toContain('Nothing to report');
     expect(process.exitCode).toBe(0);
   });
 
@@ -99,6 +99,7 @@ describe('buddy improve digest CLI', () => {
     expect(payload.skills.imported.names).toEqual(['imported-review']);
     const html = await readFile(output, 'utf8');
     expect(html).toContain('<!doctype html>');
+    expect(html).toContain('<html lang="en">');
     expect(html).not.toMatch(/https?:\/\//i);
   });
 
@@ -106,7 +107,23 @@ describe('buddy improve digest CLI', () => {
     await program().parseAsync(['node', 'buddy', 'improve', 'digest', '--since', 'later']);
 
     expect(process.exitCode).toBe(1);
-    expect(loggerError).toHaveBeenCalledWith(expect.stringContaining('Période invalide'));
+    expect(loggerError).toHaveBeenCalledWith(expect.stringContaining('Invalid period'));
     expect(readSources).not.toHaveBeenCalled();
+  });
+
+  it('announces the HTML card path in English', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'improve-digest-english-'));
+    tempDirs.push(dir);
+    const output = join(dir, 'weekly.html');
+    readSources.mockResolvedValue({});
+    await program().parseAsync(['node', 'buddy', 'improve', 'digest', '--html', output]);
+    expect(String(logSpy.mock.calls[0]![0])).toContain(`HTML card written: ${output}`);
+  });
+
+  it('reports source failures in English', async () => {
+    readSources.mockRejectedValue(new Error('fixture source failure'));
+    await program().parseAsync(['node', 'buddy', 'improve', 'digest']);
+    expect(process.exitCode).toBe(1);
+    expect(loggerError).toHaveBeenCalledWith('Could not generate the self-improvement digest: fixture source failure');
   });
 });

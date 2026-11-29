@@ -67,7 +67,7 @@ describe('MemoryCandidateQueue', () => {
     await expect(queue.accept(candidate.id, { reviewedBy: '   ' })).rejects.toThrow(/human approval/i);
     expect(manager.recall('runtime', 'project')).toBeNull();
 
-    const accepted = await queue.accept(candidate.id, { reviewedBy: 'Patrice' });
+    const accepted = await queue.accept(candidate.id, { reviewedBy: 'Auteur' });
 
     expect(accepted.candidate.status).toBe('accepted');
     expect(accepted.write.status).toBe('stored');

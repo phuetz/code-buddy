@@ -93,6 +93,35 @@ describe('FaultLocalizer', () => {
   });
 
   describe('Error Pattern Parsing', () => {
+    it('locates Node ESM syntax errors in the project header instead of runtime frames', async () => {
+      const output = '# /project/app.test.js:1\n# import { test } from "node:test";\n# SyntaxError: Cannot use import statement outside a module\n#     at internalCompileFunction (node:internal/vm:73:18)\n#     at wrapSafe (node:internal/modules/cjs/loader:1274:20)';
+      const result = await localizer.localize(output);
+      expect(result.faults[0]?.location).toMatchObject({ file: '/project/app.test.js', startLine: 1 });
+      expect(result.faults.some(fault => fault.location.file.includes('node:'))).toBe(false);
+      expect(localizer.analyzeSingleError('at internalCompileFunction (node:internal/vm:73:18)')).toBeNull();
+    });
+    it.each(['README.md:4', '# README.md:4'])(
+      'does not promote an unrelated citation %s ahead of the project stack',
+      async citation => {
+        const result = await localizer.localize(`${citation}\nError: boom\n    at foo (/proj/app.js:10:5)`);
+        expect(result.faults).toHaveLength(1);
+        expect(result.faults[0]?.location).toMatchObject({ file: '/proj/app.js', startLine: 10 });
+        expect(localizer.analyzeSingleError(citation)).toBeNull();
+      },
+    );
+
+    it('requires a syntax diagnostic for a bare Node source header', async () => {
+      const result = await localizer.localize('/project/app.js:1\nconst = ;\n      ^\n\nSyntaxError: Unexpected token =\n    at internalCompileFunction (node:internal/vm:73:18)');
+      expect(result.faults[0]?.location).toMatchObject({ file: '/project/app.js', startLine: 1 });
+      expect(result.faults[0]?.type).toBe('syntax_error');
+    });
+
+    it('keeps a citation separate from a following Node syntax diagnostic', async () => {
+      const result = await localizer.localize('README.md:4\n/project/app.js:1\nconst = ;\nSyntaxError: Unexpected token =');
+      expect(result.faults).toHaveLength(1);
+      expect(result.faults[0]?.location.file).toBe('/project/app.js');
+    });
+
     describe('TypeScript Errors', () => {
       it('should parse TypeScript error format', async () => {
         const errorOutput = 'src/index.ts(42,15): error TS2339: Property "foo" does not exist on type "Bar".';

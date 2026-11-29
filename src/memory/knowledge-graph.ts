@@ -38,7 +38,7 @@ export type EntityType =
   // Collective Knowledge Graph (CKG) vocabulary — the agent collective's shared memory.
   | 'agent' | 'task' | 'lesson' | 'decision' | 'fact'
   // Scientific-discovery memory: a finding ingested from a publication, auto-linked to its
-  // nearest neighbours (Patrice's vision — "relier les découvertes aux plus proches").
+  // nearest neighbours (the intended behavior — "relier les découvertes aux plus proches").
   | 'discovery';
 
 export type RelationType =
@@ -1101,6 +1101,8 @@ export class KnowledgeGraph {
   }
 
   private markDirty(): void {
+    // A deferred save can run after the headless CLI restores its environment.
+    if (!shouldWriteProjectRuntimeFiles()) return;
     this.dirty = true;
     // Debounced auto-save (5 seconds)
     if (this.saveTimer) clearTimeout(this.saveTimer);

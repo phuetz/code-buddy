@@ -11,7 +11,7 @@ declare module 'd3-node' {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type D3Selection = d3.Selection<any, any, any, any>;
 
-  class D3Node {
+  export class D3Node {
     constructor(options?: D3NodeOptions);
     d3: typeof d3;
     document: Document;
@@ -22,5 +22,4 @@ declare module 'd3-node' {
     createSVG(width?: number, height?: number): D3Selection;
   }
 
-  export = D3Node;
 }

@@ -5,6 +5,13 @@ pub mod ann;
 pub mod ann_f16;
 #[cfg(feature = "embeddings")]
 pub mod embed;
+
+/// Literal scanned by the TypeScript resolver. Present only in an embeddings build,
+/// and referenced from `Store::ensure_embedder` so the linker keeps the bytes.
+#[cfg(feature = "embeddings")]
+pub fn embeddings_build_marker() -> &'static str {
+    "buddy-memory-embeddings-onnx"
+}
 pub mod model;
 pub mod store;
 pub mod vindex;

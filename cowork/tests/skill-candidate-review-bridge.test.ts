@@ -205,7 +205,7 @@ describe('skill candidate review bridge', () => {
     const installResearchScriptSkillCandidate = vi.fn(async () => ({
       absoluteInstalledPath: 'D:/workspace/.codebuddy/skills/research-ready/SKILL.md',
       approvedAt: '2026-05-30T17:45:00.000Z',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       candidateId: 'candidate-ready',
       installedPath: '.codebuddy/skills/research-ready/SKILL.md',
       skillName: 'research-ready',
@@ -230,7 +230,7 @@ describe('skill candidate review bridge', () => {
 
     const rootDir = path.resolve('workspace');
     const result = await installSkillCandidateForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       candidatePath: '.codebuddy/skill-candidates/research-ready',
       overwrite: true,
       rootDir,
@@ -241,7 +241,7 @@ describe('skill candidate review bridge', () => {
       { rootDir },
     );
     expect(installResearchScriptSkillCandidate).toHaveBeenCalledWith(candidate, {
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       overwrite: true,
       rootDir,
       workspaceSkillRoot: undefined,
@@ -259,7 +259,7 @@ describe('skill candidate review bridge', () => {
         skillName: 'research-ready',
       },
       installed: {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         skillName: 'research-ready',
       },
     });
@@ -299,7 +299,7 @@ describe('skill candidate review bridge', () => {
     });
 
     await expect(installSkillCandidateForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       candidatePath: '.codebuddy/skill-candidates/danger-skill',
       rootDir: path.resolve('workspace'),
     })).rejects.toThrow('Skill Firewall quarantine required for danger-skill');

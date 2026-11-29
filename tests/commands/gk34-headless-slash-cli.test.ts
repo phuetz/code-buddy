@@ -1,8 +1,10 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
+import { CLI_DEADLINE_MS, CLI_TEST_TIMEOUT_MS, inOwnProcessGroup, killCliGroup } from '../helpers/cli-process.js';
 
 interface ProviderProbe {
   server: http.Server;
@@ -16,7 +18,7 @@ interface CliResult {
   stderr: string;
 }
 
-const qaRoot = path.resolve('_qa', 'verifix1', 'headless-slash');
+let qaRoot = '';
 let provider: ProviderProbe;
 
 async function startProvider(): Promise<ProviderProbe> {
@@ -80,7 +82,7 @@ async function runCli(prompt: string, homeDir: string): Promise<CliResult> {
     '*',
     '--output-format',
     'text',
-  ], {
+  ], inOwnProcessGroup({
     cwd: process.cwd(),
     env: {
       ...cleanEnv,
@@ -96,15 +98,15 @@ async function runCli(prompt: string, homeDir: string): Promise<CliResult> {
       NO_COLOR: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  }));
 
   return new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
     const timeout = setTimeout(() => {
-      child.kill();
+      killCliGroup(child);
       reject(new Error(`CLI timed out\nstdout:\n${stdout}\nstderr:\n${stderr}`));
-    }, 30_000);
+    }, CLI_DEADLINE_MS);
     child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
     child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
     child.once('error', (error) => {
@@ -120,13 +122,13 @@ async function runCli(prompt: string, homeDir: string): Promise<CliResult> {
 
 describe('VERIFIX1: CLI headless slash routing', () => {
   beforeAll(async () => {
-    await mkdir(qaRoot, { recursive: true });
+    qaRoot = makeTmpDir('verifix1-', repoScratchRoot(process.cwd()));
     provider = await startProvider();
   });
 
   afterAll(async () => {
     await new Promise<void>((resolve) => provider.server.close(() => resolve()));
-    await rm(qaRoot, { recursive: true, force: true });
+    removeTestDir(qaRoot);
   });
 
   it('routes buddy -p "/batch" through the slash dispatcher', async () => {
@@ -138,11 +140,12 @@ describe('VERIFIX1: CLI headless slash routing', () => {
       .slice(requestsBefore)
       .filter((body) => body.includes('/batch'));
 
-    expect(result.exitCode).toBe(0);
+    // /batch sans instruction est une erreur d'usage : le dispatcher répond, code 1.
+    expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain('Usage: /batch');
     expect(result.stdout).not.toContain('CLI_ROUTE_LLM_SENTINEL');
     expect(promptRequests).toEqual([]);
-  }, 60_000);
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('routes buddy -p "/swarm help" through the slash dispatcher', async () => {
     const homeDir = await mkdtemp(path.join(qaRoot, 'swarm-home-'));
@@ -157,5 +160,5 @@ describe('VERIFIX1: CLI headless slash routing', () => {
     expect(result.stdout).toContain('Usage: /swarm');
     expect(result.stdout).not.toContain('CLI_ROUTE_LLM_SENTINEL');
     expect(promptRequests).toEqual([]);
-  }, 60_000);
+  }, CLI_TEST_TIMEOUT_MS);
 });

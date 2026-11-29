@@ -1,3 +1,6 @@
+import { fallbackData } from '../config/model-fallbacks.js';
+import { getPricingPer1M } from '../config/model-pricing.js';
+
 /**
  * Grok Provider (xAI)
  *
@@ -24,7 +27,7 @@ import type {
 export class GrokProvider extends BaseProvider {
   readonly type: ProviderType = 'grok';
   readonly name = 'Grok (xAI)';
-  readonly defaultModel = 'grok-3-latest';
+  readonly defaultModel = fallbackData.offlineGrokDefault;
 
   private client: unknown = null;
 
@@ -157,12 +160,11 @@ export class GrokProvider extends BaseProvider {
   }
 
   async getModels(): Promise<string[]> {
-    return ['grok-4.6', 'grok-4-1-fast', 'grok-4-latest', 'grok-4-fast', 'grok-code-fast-1', 'grok-3-latest', 'grok-3-fast', 'grok-3-mini'];
+    return [...fallbackData.offlineProviderModels.grok];
   }
 
   getPricing(): { input: number; output: number } {
-    // Grok pricing per 1M tokens
-    return { input: 3, output: 15 };
+    return getPricingPer1M(this.config?.model ?? this.defaultModel);
   }
 
   supports(feature: ProviderFeature): boolean {

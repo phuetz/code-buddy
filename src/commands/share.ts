@@ -59,11 +59,11 @@ function resolveSessionId(
 
 export function createShareCommand(dependencies: ShareCommandDependencies = {}): Command {
   return new Command('share')
-    .description('Exporter une session en replay HTML autonome et partageable')
-    .argument('[sessionId]', 'ID de session; la plus récente par défaut')
-    .option('--out <fichier.html>', 'Chemin du fichier HTML de sortie')
-    .option('--last', 'Exporter explicitement la session la plus récente', false)
-    .option('--open', 'Ouvrir le fichier dans le navigateur (best-effort)', false)
+    .description('Export a session as a standalone, shareable HTML replay')
+    .argument('[sessionId]', 'Session ID; defaults to the most recent')
+    .option('--out <file.html>', 'Output HTML file path')
+    .option('--last', 'Explicitly export the latest session', false)
+    .option('--open', 'Open the file in a browser (best effort)', false)
     .action(async (requestedId: string | undefined, options: ShareOptions) => {
       const sessionFacade = dependencies.sessionFacade ?? createDefaultSessionFacade();
       const sessionId = resolveSessionId(requestedId, options, sessionFacade);

@@ -67,7 +67,15 @@ import {
   type StructuredFact,
 } from './ckg-fact-reconciliation.js';
 import { redactRememberInput } from './ckg-redaction.js';
-import { chooseCkgEngine, isCkgSnapshotLoadable, snapshotPathFor } from './ckg-engine-policy.js';
+import { breakCollectiveKnowledgeCloser } from '../fleet/peer-text-sanitizer.js';
+import {
+  buddyMemorySemanticReady,
+  chooseCkgEngine,
+  engineHybridResponseIsSemantic,
+  engineHybridResults,
+  isCkgSnapshotLoadable,
+  snapshotPathFor,
+} from './ckg-engine-policy.js';
 
 /** Multilingual embeddings — all-MiniLM (the global default) is English-leaning and misses
  *  French synonyms (measured: it failed paraphrase recall); this model discriminates French
@@ -109,6 +117,8 @@ export interface CkgRecallResult {
   source?: string;
   /** Semantic similarity to the query (recallHybrid only). */
   similarity?: number;
+  /** False when this hit is a keyword-only degradation. Absent on a real hybrid hit. */
+  semantic?: boolean;
   /** Set on superseded (no-longer-current) versions returned by getSuperseded(). */
   validTo?: string | null;
   relations: Array<{ predicate: RelationType; target: string; reason?: string }>;
@@ -298,16 +308,19 @@ export class CollectiveKnowledgeGraph {
 
   /** The Rust engine client when selected and available, else null.
    *  Lazy + cached; any failure → null so callers use the in-process TS implementation.
-   *  Default (unset/`auto`): rust only if the binary exists on disk and the snapshot is loadable. */
+   *  Default (unset/`auto`): rust only if the binary exists, the snapshot is loadable,
+   *  and the binary declares embeddings with a model file on disk. */
   private async engineClient(): Promise<import('./buddy-memory-client.js').BuddyMemoryClient | null> {
     if (this.engineTried) return this.engine;
     this.engineTried = true;
     try {
       const { BuddyMemoryClient, resolveBuddyMemoryBin } = await import('./buddy-memory-client.js');
+      const binaryPath = resolveBuddyMemoryBin();
       const preference = chooseCkgEngine({
         env: process.env.CODEBUDDY_CKG_ENGINE,
-        binaryPath: resolveBuddyMemoryBin(),
+        binaryPath,
         snapshotLoadable: isCkgSnapshotLoadable(snapshotPathFor(this.ledgerPath)),
+        semanticReady: buddyMemorySemanticReady(binaryPath),
       });
       if (preference !== 'rust') {
         this.engine = null;
@@ -325,6 +338,19 @@ export class CollectiveKnowledgeGraph {
       this.engine = null;
     }
     return this.engine;
+  }
+
+  /** Ferme le sidecar Rust (idempotent, ne lève jamais). Le moteur est ré-ouvert à la demande
+   *  au prochain appel : sûr pour une commande CLI qui termine, sans effet sur le moteur TS. */
+  close(): void {
+    const eng = this.engine;
+    this.engine = null;
+    this.engineTried = false;
+    try {
+      eng?.close();
+    } catch {
+      /* ignore */
+    }
   }
 
   /** Dedicated multilingual embedder (lazy; isolated from EnhancedMemory's all-MiniLM singleton). */
@@ -417,8 +443,17 @@ export class CollectiveKnowledgeGraph {
     }
   }
 
+  /** Exact-prefix lookup for durable experiment keys; avoids top-k recall omissions. */
+  getCurrentEntitiesByNamePrefix(type: EntityType, prefix: string): CkgRecallResult[] {
+    this.load();
+    const normalized = normalizeName(prefix);
+    return [...this.current.values()]
+      .filter((entity) => entity.type === type && normalizeName(entity.name).startsWith(normalized))
+      .map((entity) => this.toResult(entity));
+  }
+
   /**
-   * Ingest a DISCOVERY and auto-link it to its nearest existing discoveries — Patrice's
+   * Ingest a DISCOVERY and auto-link it to its nearest existing discoveries — the owner's
    * vision: "à chaque découverte, l'enregistrer et relier les découvertes aux plus proches"
    * (Zettelkasten / A-MEM). Uses the multilingual embeddings to find semantic neighbours and
    * adds `related_to` edges. Async (embeds); best-effort linking (a failure still stores the
@@ -435,21 +470,53 @@ export class CollectiveKnowledgeGraph {
     },
   ): Promise<CkgRecallResult | null> {
     const eng = await this.engineClient();
+    let stored: CkgRecallResult | null = null;
+    let engineStored = false;
     if (eng) {
       try {
-        // Phase 1 engine: stores the discovery (auto-link/embeddings arrive in Phase 2).
         const { relationClassifier: _rc, autoLinkK: _k, autoLinkThreshold: _t, ...rest } = input;
-        return ((await eng.call('ingest', { type: 'discovery', ...rest })) as CkgRecallResult) ?? null;
+        stored = ((await eng.call('ingest', { type: 'discovery', ...rest })) as CkgRecallResult) ?? null;
+        engineStored = true;
+        // The sidecar stores the node and returns no edges. Keep a TypeScript
+        // endpoint when the shared ledger does not already have this id, so the
+        // neighbour link below runs exactly as on the in-process path.
+        if (stored) {
+          this.load();
+          if (!this.current.has(stored.id)) {
+            this.remember({
+              type: 'discovery',
+              name: stored.name || rest.name,
+              text: stored.text || rest.text,
+              ...(rest.agentId ? { agentId: rest.agentId } : {}),
+              ...(rest.source ? { source: rest.source } : {}),
+              ...(typeof rest.confidence === 'number' ? { confidence: rest.confidence } : {}),
+            });
+          }
+        }
       } catch (err) {
         logger.warn(`[ckg] engine ingest failed, TS fallback: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    const stored = this.remember({ type: 'discovery', ...input });
+    if (!engineStored) stored = this.remember({ type: 'discovery', ...input });
     if (!stored) return null;
+    await this.autoLinkDiscovery(stored.id, input);
+    const current = this.current.get(stored.id);
+    return current ? this.toResult(current) : stored;
+  }
+
+  /** Neighbour edges (`related_to` / `supports` / `contradicts`) after a discovery is stored. */
+  private async autoLinkDiscovery(
+    id: string,
+    input: {
+      autoLinkK?: number;
+      autoLinkThreshold?: number;
+      relationClassifier?: RelationClassifier;
+    },
+  ): Promise<void> {
     try {
-      this.load(); // see other agents' discoveries too
-      const self = this.current.get(stored.id);
-      if (!self) return stored;
+      this.load();
+      const self = this.current.get(id);
+      if (!self) return;
       const provider = this.getEmbedder();
       this.loadEmbeddingCache();
       const selfVec = await this.embedEntity(provider, self);
@@ -472,12 +539,11 @@ export class CollectiveKnowledgeGraph {
             relType = 'related_to';
           }
         }
-        this.linkRelated(self.id, e.id, sim, stored.agentId, relType);
+        this.linkRelated(self.id, e.id, sim, self.agentId, relType);
       }
     } catch (err) {
       logger.debug(`[ckg] auto-link skipped: ${err instanceof Error ? err.message : String(err)}`);
     }
-    return this.toResult(this.current.get(stored.id)!);
   }
 
   /** Ingest a scientific publication as an auto-linked discovery (title + abstract).
@@ -541,20 +607,34 @@ export class CollectiveKnowledgeGraph {
    * Hybrid recall (Phase 1) — fuses local embeddings (semantic, $0) + keyword + salience,
    * with NO LLM at retrieval (Zep). A paraphrased query with no shared keywords still finds
    * the right knowledge. Embeddings are cached by contentHash across reloads.
+   * `inProcess` forces this implementation. Older sidecars and sidecars without a
+   * working semantic embedder automatically fall back to it.
    */
   async recallHybrid(
     query: string,
-    opts: { limit?: number; types?: EntityType[]; semanticWeight?: number; mmrLambda?: number } = {},
+    opts: { limit?: number; types?: EntityType[]; semanticWeight?: number; mmrLambda?: number; inProcess?: boolean } = {},
   ): Promise<CkgRecallResult[]> {
-    const eng = await this.engineClient();
+    const eng = opts.inProcess ? null : await this.engineClient();
     if (eng) {
       try {
-        // Phase 1 engine: keyword recall over the shared ledger (semantic+MMR arrive in Phase 2).
-        return ((await eng.call('recallHybrid', {
-          query,
-          limit: opts.limit ?? 5,
-          ...(opts.types ? { types: opts.types } : {}),
-        })) as CkgRecallResult[]) ?? [];
+        // Older sidecars and builds without a working embedder cannot provide hybrid recall.
+        // Treat a missing capability as unavailable and use the in-process semantic path.
+        const capabilities = await eng.call('capabilities') as { semanticRecall?: boolean } | null;
+        if (capabilities?.semanticRecall === true) {
+          const payload = await eng.call('recallHybrid', {
+            query,
+            limit: opts.limit ?? 5,
+            ...(opts.types ? { types: opts.types } : {}),
+            ...(opts.semanticWeight !== undefined ? { semanticWeight: opts.semanticWeight } : {}),
+            ...(opts.mmrLambda !== undefined ? { mmrLambda: opts.mmrLambda } : {}),
+          });
+          // A bare array (or semantic:false) is keyword-only. Do not return it:
+          // a paraphrase with no shared word would come back empty.
+          if (engineHybridResponseIsSemantic(payload)) {
+            return engineHybridResults<CkgRecallResult>(payload);
+          }
+          logger.warn('[ckg] engine recallHybrid has no semantic leg (semantic: false); TS hybrid fallback');
+        }
       } catch (err) {
         logger.warn(`[ckg] engine recallHybrid failed, TS fallback: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -579,7 +659,10 @@ export class CollectiveKnowledgeGraph {
         '[ckg] semantic recall unavailable; retrieval is explicitly degraded to keyword-only',
         { error: err instanceof Error ? err.message : String(err) },
       );
-      return this.recall(query, { limit, ...(opts.types ? { types: opts.types } : {}) });
+      return this.recall(query, { limit, ...(opts.types ? { types: opts.types } : {}) }).map((hit) => ({
+        ...hit,
+        semantic: false as const,
+      }));
     }
 
     // The unfiltered hot path reuses the in-memory BM25 index built during
@@ -1388,8 +1471,8 @@ export function packCollectiveContext(hits: CkgRecallResult[], maxChars: number)
   let used = 0;
   const perLine = Math.min(280, Math.max(120, Math.floor(maxChars / 2)));
   for (const h of hits) {
-    const who = h.agentId ? ` (par ${h.agentId})` : '';
-    let body = h.text.replace(/\s+/g, ' ').trim();
+    const who = h.agentId ? ` (par ${breakCollectiveKnowledgeCloser(h.agentId)})` : '';
+    let body = breakCollectiveKnowledgeCloser(h.text.replace(/\s+/g, ' ').trim());
     if (body.length > perLine) body = `${body.slice(0, perLine - 1)}…`;
     const line = `- [${h.type}] ${body}${who}`;
     if (used + line.length + 1 > maxChars) {
@@ -1441,6 +1524,11 @@ let singleton: CollectiveKnowledgeGraph | null = null;
 export function getCollectiveKnowledgeGraph(): CollectiveKnowledgeGraph {
   if (!singleton) singleton = new CollectiveKnowledgeGraph();
   return singleton;
+}
+
+/** Ferme le sidecar du singleton s'il existe (sans le créer). Idempotent, ne lève jamais. */
+export function closeCollectiveKnowledgeGraph(): void {
+  singleton?.close();
 }
 
 /** Test seam — reset the singleton. */

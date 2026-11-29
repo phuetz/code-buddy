@@ -114,7 +114,7 @@ const CAPABILITIES: HermesProtocolGatewayCapability[] = [
   },
   {
     id: 'a2a-http',
-    label: 'A2A HTTP gateway',
+    label: 'A2A REST gateway (legacy)',
     officialSurface: 'AgentCard discovery, agent listing, task send/status/cancel, remote agent registration',
     status: 'available',
     evidence: [
@@ -136,6 +136,13 @@ const CAPABILITIES: HermesProtocolGatewayCapability[] = [
     notes: [
       'The inbound Code Buddy A2A card intentionally advertises read-only skills by default.',
     ],
+  },
+  {
+    id: 'a2a-jsonrpc-v1', label: 'A2A 1.0 JSON-RPC text subset',
+    officialSurface: 'Authenticated SendMessage/GetTask; no streaming or cancellation', status: 'available',
+    evidence: ['src/server/routes/a2a-jsonrpc.ts', 'src/protocols/a2a/jsonrpc-v1.ts', 'src/tools/a2a-call-tool.ts'],
+    endpoints: ['POST /a2a/v1', 'GET /.well-known/agent-card.json'], commands: [],
+    notes: ['Opt-in CODEBUDDY_A2A_PEERS; operator token references, read-only workspace-scoped inbound tools. Existing REST surface unchanged.'],
   },
   {
     id: 'acp-http',
@@ -193,8 +200,12 @@ const CAPABILITIES: HermesProtocolGatewayCapability[] = [
     status: 'partial',
     evidence: [
       'src/protocols/acp/acp-stdio-server.ts',
+      'src/protocols/acp/acp-engine-runner.ts',
+      'src/protocols/acp/acp-permission-bridge.ts',
       'src/commands/cli/acp-command.ts',
-      'tests/protocols/acp-stdio-server-real.test.ts',
+      'tests/protocols/acp-stdio-server.test.ts',
+      'tests/protocols/acp/acp-cli-binary.test.ts',
+      'docs/acp-editor-integration.md',
       'src/server/routes/acp.ts',
       'src/protocols/acp/acp-server.ts',
       'docs/commands.md',
@@ -204,12 +215,13 @@ const CAPABILITIES: HermesProtocolGatewayCapability[] = [
       '/api/acp/*',
     ],
     commands: [
-      'npm test -- tests/protocols/acp-stdio-server-real.test.ts --run',
+      'npm test -- tests/protocols/acp-stdio-server.test.ts tests/protocols/acp --run',
       'npx tsx src/index.ts hermes protocols status --json',
     ],
     notes: [
-      'The stdio ACP transport supports initialize, session/new, in-process session/list, session/load replay, session/prompt, session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.',
-      'Exact upstream Hermes editor packaging and live editor validation are not yet claimed.',
+      'The stdio ACP transport supports initialize (version negotiation), session/new, session/list, session/load (replay + restored engine context), session/set_mode, session/prompt (text, resource_link, embedded resource), session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.',
+      'buddy acp runs the full CodeBuddyAgent turn loop: streamed messages, thoughts and tool calls; engine confirmations are relayed to session/request_permission through ConfirmationService (tested on the spawned binary).',
+      'Validated once in a live Zed 1.22.0 (isolated profile, private Xvfb, local Ollama): agent listed, thread opened, permission prompt answered, edit applied through the editor buffer. JetBrains and Neovim are not validated.',
     ],
   },
 ];

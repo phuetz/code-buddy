@@ -16,7 +16,7 @@ describe('mobile supervision pairing state', () => {
     const shell = buildMobileSupervisionGatewayListenerShell(contract);
 
     const state = buildMobileSupervisionPairingState(shell, {
-      deviceLabel: 'Patrice phone',
+      deviceLabel: 'Auteur phone',
       now: '2026-05-18T23:30:00.000Z',
       previewCode: '123-456',
       ttlSeconds: 120,
@@ -27,7 +27,7 @@ describe('mobile supervision pairing state', () => {
       mode: 'local_pairing_plan',
       pairing: {
         acceptedByListener: false,
-        deviceLabel: 'Patrice phone',
+        deviceLabel: 'Auteur phone',
         deviceLabelMaxChars: MOBILE_SUPERVISION_DEVICE_LABEL_MAX_CHARS,
         expiresAt: '2026-05-18T23:32:00.000Z',
         persisted: false,

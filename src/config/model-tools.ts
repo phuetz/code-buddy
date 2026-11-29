@@ -8,9 +8,19 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { loadModelCapabilityData } from './model-capability-data.js';
+import { installCataloguePriceOverlays } from './model-pricing.js';
 import type { ModelStrength } from './model-strengths.js';
 
-export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+
+/** Native Messages capabilities, documented 2026-10-16. Unknown models fail closed. */
+export function getAnthropicCapabilities(model: string): { midConversationSystem: boolean; adaptiveThinking: boolean } {
+  const name = bareModelName(model).toLowerCase();
+  const midConversationSystem = /^claude-(?:(?:fable|mythos)-5(?:-1)?|opus-(?:5(?:-5)?|4-8)|(?:sonnet|haiku)-5-5)(?:-latest|-\d{8})?$/.test(name);
+  const adaptiveThinking = midConversationSystem || /^claude-(?:opus|sonnet)-(?:4-[678]|5)(?:-latest|-\d{8})?$/.test(name);
+  return { midConversationSystem, adaptiveThinking };
+}
 
 export interface ModelToolConfig {
   /** Model name pattern (glob-like matching) */
@@ -37,12 +47,16 @@ export interface ModelToolConfig {
   supportsToolCalls?: boolean;
   /** Whether this model supports vision/images */
   supportsVision?: boolean;
+  /** False when the model API rejects the temperature parameter. Absent preserves the default. */
+  acceptsTemperature?: boolean;
   /** System prompt template override */
   systemPromptTemplate?: string;
   /** Max output tokens for this model */
   maxOutputTokens?: number;
   /** Context window size */
   contextWindow?: number;
+  /** Offline context advertised by the ChatGPT subscription route when it differs from the API. */
+  chatGptContextWindow?: number;
   /** Preferred patch format: 'unified' | 'search_replace' | 'full_file' */
   patchFormat?: 'unified' | 'search_replace' | 'full_file';
   /**
@@ -58,1051 +72,33 @@ export interface ModelToolConfig {
    *     full instruction set.
    */
   promptProfile?: 'lite' | 'standard' | 'rich';
+  /**
+   * Programmatic tool calling policy (P5, `src/config/code-exec-policy.ts`).
+   * Absent = `offer` (historical behaviour). `prefer` requires `codeExecEvidence`.
+   */
+  codeExec?: 'off' | 'offer' | 'prefer';
+  /** Path of the Buddy recette report (ADV01–ADV09) that justifies `codeExec: 'prefer'`. */
+  codeExecEvidence?: string;
 }
 
 /**
- * Default per-model configurations.
- * Models are matched by prefix — first match wins.
+ * Default per-model configurations, loaded from `data/model-capabilities.json`
+ * (plus the per-user overlay, see `model-capability-data.ts`) on first use.
+ * Models are matched in order — first match wins.
  */
-const DEFAULT_MODEL_CONFIGS: ModelToolConfig[] = [
-  // OpenRouter free pool — full provider-qualified IDs. These must precede
-  // local bare-name globs such as qwen3* / gemma4*. The output caps are
-  // intentionally below provider maxima to keep free councils responsive.
-  {
-    model: 'openrouter/free',
-    strengths: ['cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 4096,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'openai/gpt-oss-*:free',
-    strengths: ['thinking', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 4096,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'cohere/north-mini-code:free',
-    strengths: ['code', 'fast', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 256000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  // MiniMax (OpenRouter). Relevé le 25/08/2026 sur /api/v1/models : m3 accepte
-  // 1 048 576 tokens de contexte — texte, image ET vidéo.
-  //
-  // Le palier `m3:free` a vécu deux heures ce jour-là : disponible à 05h, retiré à 07h
-  // (« This model is unavailable for free »). Les entrées `:free` restent utiles quand
-  // le palier revient, mais rien ne doit en dépendre. `m2.7:free` tenait encore.
-  // Sans ces entrées, un modèle inconnu retombe sur 32 768 de contexte et son prompt
-  // système est tronqué à 14 336 tokens : le million annoncé reste inutilisé.
-  // Le palier gratuit borne les requêtes par jour, pas la taille du contexte.
-  // GMI Cloud sert MiniMax sous d'autres identifiants (MiniMaxAI/MiniMax-M3, insensible
-  // à la casse ici). Mêmes capacités que chez OpenRouter — c'est le même modèle.
-  {
-    model: 'MiniMaxAI/MiniMax-M3',
-    strengths: ['reasoning', 'code', 'long-context', 'cheap', 'vision'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1048576,
-    maxOutputTokens: 65536,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'MiniMaxAI/MiniMax-M2*',
-    strengths: ['reasoning', 'code', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 204800,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'minimax/minimax-m3:batch',
-    strengths: ['reasoning', 'code', 'long-context', 'cheap', 'vision'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 524288,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    // maxOutputTokens volontairement bas : OpenRouter n'en déclare aucun pour le palier
-    // gratuit, et c'est ce qui réserve la place au prompt — ici ~491 K tokens.
-    model: 'minimax/minimax-m3*',
-    strengths: ['reasoning', 'code', 'long-context', 'cheap', 'vision'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1048576,
-    maxOutputTokens: 65536,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'minimax/minimax-m2.7:free',
-    strengths: ['reasoning', 'code', 'long-context', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 196608,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'minimax/minimax-m1',
-    strengths: ['reasoning', 'long-context', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 1000000,
-    maxOutputTokens: 40000,
-    patchFormat: 'search_replace',
-  },
-  {
-    // minimax-01 n'expose PAS d'appel d'outils : à réserver à la lecture, pas à l'agent.
-    model: 'minimax/minimax-01',
-    strengths: ['long-context', 'cheap', 'vision'],
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: true,
-    contextWindow: 1000192,
-    maxOutputTokens: 65536,
-    patchFormat: 'search_replace',
-  },
-  {
-    // m2, m2.1, m2.5, m2.7 et m2-her : tous à 204 800 de contexte.
-    model: 'minimax/minimax-m2*',
-    strengths: ['reasoning', 'code', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 204800,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'qwen/qwen3-coder:free',
-    strengths: ['code', 'french', 'cheap'],
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 1048576,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'qwen/qwen3-next-80b-a3b-instruct:free',
-    strengths: ['french', 'fast', 'cheap'],
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 262144,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'google/gemma-4-*:free',
-    strengths: ['french', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 262144,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'nvidia/nemotron-3-*:free',
-    strengths: ['thinking', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 1000000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'meta-llama/llama-3.3-70b-instruct:free',
-    strengths: ['cheap'],
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 4096,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'poolside/laguna-*:free',
-    strengths: ['code', 'fast', 'cheap'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 262144,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  // ─── Poids ouverts servis par des passerelles (NVIDIA Build, OpenRouter, GMI Cloud, Together…) ───
-  //
-  // Motifs sur le nom NU (voir `bareModelName`) : `moonshotai/kimi-k3` → `kimi-k3`,
-  // `nvidia/nemotron-3-super-120b-a12b` → `nemotron-3-super-120b-a12b`. Une passerelle qui ne
-  // publie aucune fenêtre dans son catalogue (NVIDIA Build ne rend que `id`/`owned_by`) laissait
-  // ces modèles sur le repli de 32 768 : prompt système tronqué à 14 336 tokens pour un modèle
-  // qui en tient un million. Fenêtres = valeurs publiées par les catalogues OpenRouter
-  // (`context_length` / `top_provider.context_length`) et GMI, relevées le 02/09/2026, en prenant
-  // le plus petit des fournisseurs quand ils divergent. Un catalogue qui publie moins l'emporte
-  // pour une estimation de famille ; une déclaration nominative reste prioritaire
-  // (découverte `/v1/models`, voir local-runtime-context.ts).
-  {
-    model: 'kimi-k3*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 1048576,
-    maxOutputTokens: 65536,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'french'],
-  },
-  {
-    model: 'kimi-k2',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'french'],
-  },
-  {
-    model: 'kimi-k2*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 262144,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'french'],
-  },
-  {
-    model: 'minimax-m3*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1048576,
-    maxOutputTokens: 65536,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'minimax-m2*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 204800,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'nemotron-3*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 256000,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'glm-5*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 196608,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'glm-4.7*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 196608,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'gemma-4-*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 262144,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-    strengths: ['french'],
-  },
-  {
-    model: 'deepseek-v4*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 1024000,
-    maxOutputTokens: 65536,
-    patchFormat: 'search_replace',
-    strengths: ['code'],
-  },
-  {
-    model: 'deepseek-v3*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code'],
-  },
-  {
-    model: 'llama-4*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 128000,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'gpt-oss-*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'compound*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 128000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  {
-    // Mistral Medium 3.x (`mistral-medium-latest` = 3.5 au 04/09/2026) : 128k de contexte
-    // documentés ; le motif famille `mistral*` (32k) tronquait le prompt système à 14k jetons.
-    model: 'mistral-medium*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 128000,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['french'],
-  },
-  {
-    // Codestral 25.08 : 256k de contexte documentés.
-    model: 'codestral*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 256000,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'long-context'],
-  },
-  {
-    model: 'mistral-large*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 128000,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['french'],
-  },
-  // Qwen 3.5 → 3.7 hébergés (262 144 chez tous les fournisseurs OpenRouter). Un runtime local
-  // qui en sert moins abaisse la valeur via la découverte Ollama/LM Studio.
-  {
-    model: 'qwen3.5*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 262144,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'french'],
-  },
-  {
-    model: 'qwen3.6*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 262144,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'french'],
-  },
-  {
-    model: 'qwen3.7*',
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 262144,
-    maxOutputTokens: 32768,
-    patchFormat: 'search_replace',
-    strengths: ['code', 'french'],
-  },
-  // GPT-4.1 (1M context)
-  {
-    model: 'gpt-4.1*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 32768,
-    patchFormat: 'unified',
-  },
-  // o4 / o4-mini (2026 reasoning models)
-  {
-    model: 'o4*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 100000,
-    patchFormat: 'unified',
-  },
-  // o3-mini (reasoning model)
-  {
-    model: 'o3-mini*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 200000,
-    maxOutputTokens: 100000,
-    patchFormat: 'unified',
-  },
-  // o1 / o1-mini (reasoning models)
-  {
-    model: 'o1*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 200000,
-    maxOutputTokens: 100000,
-    patchFormat: 'unified',
-  },
-  // GPT-4o
-  {
-    model: 'gpt-4o*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 128000,
-    maxOutputTokens: 16384,
-    patchFormat: 'unified',
-  },
-  // GPT-4 (other)
-  {
-    model: 'gpt-4*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 128000,
-    maxOutputTokens: 16384,
-    patchFormat: 'unified',
-  },
-  // Claude 5 family (Fable/Mythos tier + Opus 5 + Sonnet 5). Specs conservatrices
-  // alignées sur Opus 4.6 en attendant les fiches officielles — à ajuster si besoin.
-  {
-    model: 'claude-fable-5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 128000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'claude-mythos-5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 128000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'claude-opus-5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 128000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'claude-sonnet-5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Claude Opus 4.6 (200K context, 128K output)
-  {
-    model: 'claude-opus-4-6*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 128000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Claude Sonnet 4.5 (200K context, 64K output)
-  {
-    model: 'claude-sonnet-4-5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Claude Haiku 4.5 (200K context, 64K output)
-  {
-    model: 'claude-haiku-4-5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-  },
-  // Claude Opus 4/4.1/4.5 (200K context, 32K-64K output)
-  {
-    model: 'claude-opus-4*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 32000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Claude Sonnet 4 (200K context, 64K output)
-  {
-    model: 'claude-sonnet-4*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-  },
-  // Claude 3.x legacy
-  {
-    model: 'claude-3*',
-    strengths: ['code'],
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  // Claude catch-all
-  {
-    model: 'claude-*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-  },
+let defaultModelConfigs: ModelToolConfig[] | undefined;
 
-  // GPT-5.6 Sol — public OpenAI API capabilities. Keep the official `gpt-5.6`
-  // alias exact so it cannot absorb sibling ChatGPT subscription slugs such as
-  // `gpt-5.6-terra` or `gpt-5.6-luna`. Versioned Sol snapshots may still use
-  // the canonical glob.
-  {
-    model: 'gpt-5.6-sol*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportedReasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1_050_000,
-    maxOutputTokens: 128_000,
-    patchFormat: 'unified',
-    promptProfile: 'rich',
-  },
-  // GPT-5.6 Luna — the fast, low-cost sibling served $0 via the ChatGPT/Codex
-  // OAuth backend. Same context/reasoning envelope as Sol, tuned for speed:
-  // used as the low-latency everyday model (see `luna` alias + fast-model routing).
-  {
-    model: 'gpt-5.6-luna*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportedReasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1_050_000,
-    maxOutputTokens: 128_000,
-    patchFormat: 'unified',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'gpt-5.6',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportedReasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1_050_000,
-    maxOutputTokens: 128_000,
-    patchFormat: 'unified',
-    promptProfile: 'rich',
-  },
+function getDefaultModelConfigs(): ModelToolConfig[] {
+  defaultModelConfigs ??= loadModelCapabilityData();
+  return defaultModelConfigs;
+}
 
-  // ChatGPT Codex backend (Phase d.23) — exposed via OAuth subscription.
-  // GPT-5.5 remains the historical fallback for older accounts/backends.
-  {
-    model: 'gpt-5.5*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'gpt-5.1-codex*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'gpt-5-codex*',
-    strengths: ['code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'gpt-5.1*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 200000,
-    maxOutputTokens: 64000,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // GPT-5 (400K context, 128K output)
-  {
-    model: 'gpt-5*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 400000,
-    maxOutputTokens: 128000,
-    patchFormat: 'unified',
-  },
-  // Grok 4.1 Fast (2M context)
-  {
-    model: 'grok-4*fast*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 2000000,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Grok 4.6 (500K context, agents longue durée — sorti 2026-08-12)
-  {
-    model: 'grok-4.6*',
-    strengths: ['thinking', 'code'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 500000,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Grok 4 (256K context)
-  {
-    model: 'grok-4*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 256000,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Grok Code Fast (256K context)
-  {
-    model: 'grok-code*',
-    strengths: ['code'],
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 256000,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-  },
-  // Grok 3
-  {
-    model: 'grok-3*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  // Grok 2
-  {
-    model: 'grok-2*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 32768,
-    maxOutputTokens: 4096,
-    patchFormat: 'full_file',
-  },
-
-  // Gemini 3.1 Flash-Lite (1M context, 64K output, thinkingLevel support)
-  {
-    model: 'gemini-3.1-flash-lite*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 64000,
-    patchFormat: 'unified',
-  },
-  // Gemini 3.7 Flash (1M context, 64K output, multimodal ; gros bond coding/agent — sorti 2026-08-13,
-  // id API gemini-3.7-flash, ~$0.75/$3.75 par 1M). Entrée dédiée avant le glob gemini-3* pour marquer
-  // la force 'code'. Accès : clé API Gemini (AI Studio) — l'ancien Gemini CLI OAuth free-tier est coupé.
-  {
-    model: 'gemini-3.7-flash*',
-    strengths: ['thinking', 'code'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 64000,
-    patchFormat: 'unified',
-  },
-  // Gemini 3.x (1M context, 64K output)
-  {
-    model: 'gemini-3*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 64000,
-    patchFormat: 'unified',
-  },
-  // Gemini 2.5 (1M context, 65K output)
-  {
-    model: 'gemini-2.5*',
-    strengths: ['thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 65536,
-    patchFormat: 'unified',
-  },
-  // Gemini 2.0
-  {
-    model: 'gemini-2*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  // Gemini 1.5 Pro (2M context)
-  {
-    model: 'gemini-1.5-pro*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 2000000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-  // Gemini 1.5 Flash
-  {
-    model: 'gemini-1.5*',
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 1000000,
-    maxOutputTokens: 8192,
-    patchFormat: 'search_replace',
-  },
-
-  // Mistral / Devstral
-  {
-    model: 'devstral*',
-    strengths: ['code', 'french'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-  },
-  {
-    model: 'mistral*',
-    strengths: ['french'],
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 32768,
-    maxOutputTokens: 4096,
-    patchFormat: 'full_file',
-  },
-
-  // Ollama / Local models — conservative defaults.
-  //
-  // The local-model match is tricky because the OpenAI-compat path
-  // (used when OLLAMA_HOST is set + we route through the openai
-  // strategy) sends the BARE model id like `qwen2.5-coder:7b`, not
-  // `ollama/qwen2.5-coder:7b`. So `ollama/*` alone misses it. We list
-  // the common Ollama-shipped families directly so the conservative
-  // config is picked up regardless of how the request was routed.
-  // Moondream2 profile verified against the local Ollama manifest on
-  // 2026-07-14: Phi-2 + CLIP, 2,048-token context, completion + vision only.
-  {
-    model: 'moondream*',
-    strengths: ['fast', 'cheap'],
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: true,
-    contextWindow: 2048,
-    maxOutputTokens: 512,
-    maxToolRounds: 0,
-    enabledTools: [],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  {
-    model: 'ollama/*',
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 8192,
-    maxOutputTokens: 2048,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  {
-    model: 'qwen2.5*',
-    strengths: ['french'],
-    supportsReasoning: false,
-    // Conservative: qwen2.5:7b emits tool calls as TEXT (not structured OpenAI
-    // tool_calls) via Ollama, so the agent can't execute them — it stays
-    // chat-only. Verified flaky against scripts/autonomy-lab/ (unlike qwen3,
-    // which does emit structured calls). Use qwen3+ for autonomous editing.
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 32768,
-    maxOutputTokens: 2048,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  // Qwen3.8-27B — dense multimodal, 262k native context, Apache 2.0 (released
-  // 2026-08 ; Patrice rates it near Opus 5). Served LOCALLY (gpuNode 2×RTX3090:
-  // FP8 ~28 GB tensor-parallel, or Q4 ~16 GB on a single 3090). Full-capability
-  // entry placed BEFORE the conservative `qwen3*` glob (first-match-wins, l.65) —
-  // unlike the small local qwen3 builds, the 27B drives the agent loop, does
-  // structured tool calls, vision, and search/replace patches. Cap the served KV
-  // cache below 262k on 48 GB VRAM.
-  {
-    model: 'qwen3.8*',
-    strengths: ['french', 'code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 262144,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  // Ornith 1.5 35B — Qwen3.5 MoE lineage served on GPU node. Ollama
-  // `/api/show` reports `qwen35moe.context_length: 262144` and the runtime
-  // advertises completion, vision, tools and thinking (measured 2026-08-26).
-  {
-    model: 'ornith-1.5*',
-    strengths: ['french', 'code', 'thinking'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 262144,
-    maxOutputTokens: 16384,
-    patchFormat: 'search_replace',
-    promptProfile: 'rich',
-  },
-  {
-    model: 'qwen3*',
-    strengths: ['french'],
-    supportsReasoning: true,
-    // qwen3 (incl. the 2026 MoE builds) reliably emits OpenAI tool calls via
-    // Ollama, so it can drive the agent loop — unlike the older small models
-    // this table conservatively gates to chat-only. Verified against the
-    // autonomy lab (scripts/autonomy-lab/).
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: 32768,
-    maxOutputTokens: 4096,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  {
-    model: 'llama3*',
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 8192,
-    maxOutputTokens: 2048,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  {
-    model: 'deepseek*',
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 32768,
-    maxOutputTokens: 2048,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  // Gemma 4 (Ollama) — local multimodal model with thinking and tool support.
-  // Keep the lite prompt/tool profile, but expose the capabilities reported by
-  // current Ollama builds so Cowork can accept images and enable reasoning UI.
-  // Real `buddy goal` smoke with gemma4:12b only succeeds when the selected
-  // tools are preserved. Use a conservative 32K working context on local RAM
-  // even though the model advertises a substantially larger maximum.
-  {
-    model: 'gemma4*',
-    strengths: ['french'],
-    supportsReasoning: true,
-    supportsToolCalls: true,
-    supportsVision: true,
-    contextWindow: 32768,
-    maxOutputTokens: 4096,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  // Gemma 2/3 (legacy lineage) — same conservative defaults.
-  {
-    model: 'gemma*',
-    strengths: ['french'],
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 8192,
-    maxOutputTokens: 2048,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-
-  // LM Studio (same as Ollama)
-  {
-    model: 'meta-llama-3.1-8b-instruct',
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 131072,
-    maxOutputTokens: 4096,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-    promptProfile: 'lite',
-  },
-  {
-    model: 'lmstudio/*',
-    supportsReasoning: false,
-    supportsToolCalls: false,
-    supportsVision: false,
-    contextWindow: 8192,
-    maxOutputTokens: 2048,
-    maxToolRounds: 10,
-    disabledTools: ['apply_patch', 'browser', 'computer_control'],
-    patchFormat: 'full_file',
-  },
-];
+/** Test seam: reload the capability table (and its overlay) on next use. */
+export function resetModelToolConfigData(): void {
+  defaultModelConfigs = undefined;
+  _configCache.clear();
+  resetModelStrengthsCache();
+}
 
 /**
  * Match a model name against a pattern with glob-like wildcards.
@@ -1244,6 +240,49 @@ export function resetRuntimeModelContextCache(): void {
   resetModelStrengthsCache();
 }
 
+/** Champs qu'une surcharge de catalogue peut poser sur la fiche intégrée. */
+export interface ModelCatalogueCapabilityOverlay {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  supportsReasoning?: boolean;
+  supportsVision?: boolean;
+  supportsToolCalls?: boolean;
+}
+
+const _catalogueOverlays = new Map<string, ModelCatalogueCapabilityOverlay>();
+
+function applyCatalogueOverlay(modelName: string, config: ModelToolConfig): ModelToolConfig {
+  const extra = _catalogueOverlays.get(modelCacheKey(modelName));
+  if (!extra) return config;
+  const next: ModelToolConfig = { ...config };
+  if (extra.contextWindow !== undefined) next.contextWindow = extra.contextWindow;
+  if (extra.maxOutputTokens !== undefined) next.maxOutputTokens = extra.maxOutputTokens;
+  if (extra.supportsReasoning !== undefined) next.supportsReasoning = extra.supportsReasoning;
+  if (extra.supportsVision !== undefined) next.supportsVision = extra.supportsVision;
+  if (extra.supportsToolCalls !== undefined) next.supportsToolCalls = extra.supportsToolCalls;
+  return next;
+}
+
+/** Pose les surcharges utilisateur. `null` retire tout. N'affecte pas le catalogue intégré. */
+export function installModelCatalogueOverlays(
+  entries: Record<string, ModelCatalogueCapabilityOverlay> | null,
+): void {
+  _catalogueOverlays.clear();
+  if (entries) {
+    for (const [modelName, overlay] of Object.entries(entries)) {
+      if (!modelName.trim()) continue;
+      _catalogueOverlays.set(modelCacheKey(modelName), overlay);
+    }
+  }
+  _configCache.clear();
+  resetModelStrengthsCache();
+}
+
+export function resetModelCatalogueOverlays(): void {
+  installModelCatalogueOverlays(null);
+  installCataloguePriceOverlays(null);
+}
+
 /**
  * Le motif qui couvre ce modèle, ou `null` s'il n'en existe aucun.
  *
@@ -1256,7 +295,12 @@ export function findModelToolConfig(
   modelName: string,
   customConfigs?: ModelToolConfig[],
 ): ModelToolConfig | null {
-  return findConfigMatch(modelName, [...(customConfigs || []), ...DEFAULT_MODEL_CONFIGS])?.config ?? null;
+  return findConfigMatch(modelName, [...(customConfigs || []), ...getDefaultModelConfigs()])?.config ?? null;
+}
+
+/** Read-only view of the built-in table (consistency tests, e.g. P5 `codeExecEvidence`). */
+export function listDefaultModelToolConfigs(): readonly Readonly<ModelToolConfig>[] {
+  return getDefaultModelConfigs().map((config) => Object.freeze({ ...config }));
 }
 
 export function getModelToolConfig(
@@ -1265,10 +309,10 @@ export function getModelToolConfig(
 ): ModelToolConfig {
   // Use cache for default config lookups (hot path)
   if (!customConfigs && _configCache.has(modelName)) {
-    return applyEnvContextOverride(_configCache.get(modelName)!);
+    return applyEnvContextOverride(applyCatalogueOverlay(modelName, _configCache.get(modelName)!));
   }
 
-  const configs = [...(customConfigs || []), ...DEFAULT_MODEL_CONFIGS];
+  const configs = [...(customConfigs || []), ...getDefaultModelConfigs()];
   const match = findConfigMatch(modelName, configs);
   if (match) {
     logger.debug('Model tool config matched', {
@@ -1278,7 +322,7 @@ export function getModelToolConfig(
     });
     const resolved = applyRuntimeContextWindow(modelName, match.config, match.byFamily);
     if (!customConfigs) _configCache.set(modelName, resolved);
-    return applyEnvContextOverride(resolved);
+    return applyEnvContextOverride(applyCatalogueOverlay(modelName, resolved));
   }
 
   // Permissive fallback
@@ -1293,7 +337,7 @@ export function getModelToolConfig(
     patchFormat: 'search_replace',
   };
   if (!customConfigs) _configCache.set(modelName, fallback);
-  return applyEnvContextOverride(fallback);
+  return applyEnvContextOverride(applyCatalogueOverlay(modelName, fallback));
 }
 
 // ─── Model strengths (single source of truth) ───────────────────────
@@ -1316,8 +360,8 @@ const NAME_VISION_FALLBACK = /vision|gpt-4o|gpt-5|gemini/i;
 const NAME_LONG_CONTEXT_FALLBACK = /gemini|pro|opus|sonnet|long|1m|200k|128k/i;
 
 function matchModelConfig(modelName: string): { cfg: ModelToolConfig; matched: boolean } {
-  const match = findConfigMatch(modelName, DEFAULT_MODEL_CONFIGS);
-  if (match) return { cfg: match.config, matched: true };
+  const match = findConfigMatch(modelName, getDefaultModelConfigs());
+  if (match) return { cfg: getModelToolConfig(modelName), matched: true };
   return { cfg: getModelToolConfig(modelName), matched: false };
 }
 
@@ -1344,10 +388,11 @@ export function resetModelStrengthsCache(): void {
  *    (which include tool-calling).
  */
 export function getModelStrengths(modelName: string): ModelStrength[] {
-  const cached = _strengthsCache.get(modelName);
+  const { cfg, matched } = matchModelConfig(modelName);
+  const cacheKey = `${modelName}\0${cfg.contextWindow}`;
+  const cached = _strengthsCache.get(cacheKey);
   if (cached) return [...cached];
 
-  const { cfg, matched } = matchModelConfig(modelName);
   const out = new Set<ModelStrength>();
 
   if (cfg.supportsReasoning) out.add('reasoning');
@@ -1376,7 +421,7 @@ export function getModelStrengths(modelName: string): ModelStrength[] {
   }
 
   const arr = [...out];
-  _strengthsCache.set(modelName, arr);
+  _strengthsCache.set(cacheKey, arr);
   return [...arr];
 }
 

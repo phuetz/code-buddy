@@ -1,5 +1,6 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 /**
  * Canonical form of a path, for both sides of an assertion.
@@ -17,9 +18,25 @@ export function canonicalPath(target: string): string {
   }
 }
 
-/** Probe Bash itself: a Windows bash.exe may be an unusable WSL launcher. */
+export function bashExecutable(): string {
+  if (process.platform === 'win32') {
+    const gitPaths = spawnSync('where.exe', ['git'], {
+      encoding: 'utf8', timeout: 5_000, windowsHide: true,
+    }).stdout?.trim().split(/\r?\n/).filter(Boolean) ?? [];
+    for (const git of gitPaths) {
+      const candidate = resolve(dirname(git), '..', 'bin', 'bash.exe');
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return 'bash';
+}
+
+/** WSL may run `exit 0` while being unable to open a native Windows script path. */
 export function hasBash(): boolean {
-  return spawnSync('bash', ['-c', 'exit 0'], { timeout: 5_000 }).status === 0;
+  const probe = process.platform === 'win32'
+    ? 'case "$OSTYPE" in msys*|cygwin*) exit 0 ;; *) exit 1 ;; esac'
+    : 'exit 0';
+  return spawnSync(bashExecutable(), ['-c', probe], { timeout: 5_000, windowsHide: true }).status === 0;
 }
 
 /** Never execute a .sh directly: Windows does not interpret its shebang. */
@@ -28,8 +45,8 @@ export function spawnBashScript(
   args: string[],
   options: SpawnSyncOptionsWithStringEncoding,
 ) {
-  return spawnSync('bash', [script.replace(/\\/g, '/'), ...args.map((arg) =>
-    /^[A-Za-z]:[\\/]/.test(arg) ? arg.replace(/\\/g, '/') : arg)], options);
+  return spawnSync(bashExecutable(), [script.replace(/\\/g, '/'), ...args.map((arg) =>
+    /^[A-Za-z]:[\\/]/.test(arg) ? arg.replace(/\\/g, '/') : arg)], { ...options, windowsHide: true });
 }
 
 /** DISPLAY is a Linux contract; select that backend even on desktop CI hosts. */

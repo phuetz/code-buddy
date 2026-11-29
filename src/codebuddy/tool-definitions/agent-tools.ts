@@ -343,7 +343,7 @@ export const SKILLS_LIST_TOOL: CodeBuddyTool = {
   type: 'function',
   function: {
     name: 'skills_list',
-    description: 'List installed SKILL.md packages from the local SkillsHub lockfile. Read-only; use to inspect available skills without searching the remote hub.',
+    description: 'List local skills: bundled, built-in, workspace and hub-installed. Use availableSkills for usable skills; unavailableSkills gives disabled/missing/modified records. Read-only; no remote search.',
     parameters: {
       type: 'object',
       properties: {
@@ -365,7 +365,7 @@ export const SKILL_VIEW_TOOL: CodeBuddyTool = {
   type: 'function',
   function: {
     name: 'skill_view',
-    description: 'Read one installed SKILL.md package from the local SkillsHub, including lockfile metadata, integrity status, and optionally the SKILL.md content.',
+    description: 'Read one local skill from the hub, bundled package, built-in specializations or workspace, with metadata and optional instructions.',
     parameters: {
       type: 'object',
       properties: {
@@ -714,6 +714,33 @@ export const REMIND_TOOL: CodeBuddyTool = {
         },
       },
       required: ['label', 'time'],
+    },
+  },
+};
+
+export const FLAG_INCONSISTENT_TEST_TOOL: CodeBuddyTool = {
+  type: 'function',
+  function: {
+    name: 'flag_inconsistent_test',
+    description:
+      'Report that an existing test looks wrong or contradictory WITHOUT editing it. Use this during buddy loop / /loop when existing tests are read-only. The report is journaled and shown to the Verifier and in the end-of-loop report. Creating a new test file remains allowed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        file: {
+          type: 'string',
+          description: 'Path of the existing test file. Do not modify it.',
+        },
+        test: {
+          type: 'string',
+          description: 'Name of the test or suite that looks wrong',
+        },
+        reason: {
+          type: 'string',
+          description: 'Why the test looks contradictory or wrong',
+        },
+      },
+      required: ['file', 'test', 'reason'],
     },
   },
 };
@@ -1506,6 +1533,7 @@ export const AGENT_TOOLS: CodeBuddyTool[] = [
   REMEMBER_TOOL,
   REPLACE_MEMORY_TOOL,
   REMIND_TOOL,
+  FLAG_INCONSISTENT_TEST_TOOL,
   MEMORY_PROPOSE_TOOL,
   RECALL_TOOL,
   FORGET_TOOL,

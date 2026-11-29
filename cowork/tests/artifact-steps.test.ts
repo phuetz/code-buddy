@@ -421,11 +421,11 @@ describe('getArtifactSteps', () => {
   });
 
   it('formats label from full path', () => {
-    expect(getArtifactLabel('/Users/haoqing/tmp/simple.md')).toBe('simple.md');
+    expect(getArtifactLabel('/Users/example/tmp/simple.md')).toBe('simple.md');
   });
 
   it('uses basename when path exists even if name provided', () => {
-    expect(getArtifactLabel('/Users/haoqing/tmp/simple.md', '自定义名称')).toBe('simple.md');
+    expect(getArtifactLabel('/Users/example/tmp/simple.md', '自定义名称')).toBe('simple.md');
   });
 
   it('uses name when path is empty', () => {
@@ -433,7 +433,7 @@ describe('getArtifactSteps', () => {
   });
 
   it('prefers basename over translated name', () => {
-    expect(getArtifactLabel('/Users/haoqing/tmp/simple.pptx', '简单PPT演示文稿')).toBe('simple.pptx');
+    expect(getArtifactLabel('/Users/example/tmp/simple.pptx', '简单PPT演示文稿')).toBe('simple.pptx');
   });
 
   it('orders generated deliverables before extracted and recent evidence', () => {

@@ -36,6 +36,16 @@ describe('DaemonManager', () => {
     expect(pid).toBe(12345);
   });
 
+  it('removes its own PID without removing another process PID', async () => {
+    const pidFile = manager.getConfig().pidFile;
+    await fs.writeFile(pidFile, String(process.pid));
+    await manager.releaseCurrentPid();
+    expect(await manager.readPid()).toBeNull();
+    await fs.writeFile(pidFile, '123456789');
+    await manager.releaseCurrentPid();
+    expect(await manager.readPid()).toBe(123456789);
+  });
+
   it('should return null for invalid PID file', async () => {
     await fs.mkdir(path.dirname(manager.getConfig().pidFile), { recursive: true });
     await fs.writeFile(manager.getConfig().pidFile, 'notanumber');
@@ -81,5 +91,30 @@ describe('DaemonManager', () => {
     await fs.writeFile(manager.getConfig().pidFile, String(process.pid));
 
     await expect(manager.start(false)).rejects.toThrow(/already running/);
+  });
+
+  it('adopts the PID written by the parent when the detached child starts', async () => {
+    await fs.mkdir(path.dirname(manager.getConfig().pidFile), { recursive: true });
+    await fs.writeFile(manager.getConfig().pidFile, String(process.pid));
+    const previous = process.env.CODEBUDDY_DAEMON;
+    process.env.CODEBUDDY_DAEMON = 'true';
+    try {
+      await expect(manager.start(false)).resolves.toBeUndefined();
+      expect((await manager.status()).running).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.CODEBUDDY_DAEMON;
+      else process.env.CODEBUDDY_DAEMON = previous;
+    }
+  });
+
+  it('releases the PID file only while it still names this process', async () => {
+    const pidFile = manager.getConfig().pidFile;
+    await fs.writeFile(pidFile, '12345');
+    expect(await manager.releaseOwnPid(process.pid)).toBe(false);
+    expect(await manager.readPid()).toBe(12345);
+    await fs.writeFile(pidFile, String(process.pid));
+    expect(await manager.releaseOwnPid(process.pid)).toBe(true);
+    expect(await manager.readPid()).toBeNull();
+    expect(await manager.releaseOwnPid(process.pid)).toBe(false);
   });
 });

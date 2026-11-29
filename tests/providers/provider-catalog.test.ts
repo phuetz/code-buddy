@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   findRuntimeProvider,
   getDirectRuntimeProviderCatalog,
@@ -8,6 +8,7 @@ import {
   resolveProviderFromCatalog,
 } from '../../src/providers/provider-catalog.js';
 import { AI_PROVIDERS } from '../../src/utils/config-validation/schema.js';
+import { isChatGptSubscriptionModel } from '../../src/providers/chatgpt-subscription-model.js';
 
 const OMNIROUTE_IMPORTED_FREE_PROVIDER_IDS = [
   'ai21',
@@ -158,27 +159,36 @@ describe('runtime provider catalog', () => {
     const resolved = resolveProviderFromCatalog({
       hasChatGptOAuth: true,
       env: {
-        OLLAMA_HOST: 'http://localhost:11434',
+        OLLAMA_HOST: 'http://127.0.0.1:11434',
       },
     });
 
     expect(resolved).toMatchObject({
       provider: 'chatgpt',
       apiKey: 'oauth-chatgpt',
-      defaultModel: 'gpt-5.6-sol',
+      defaultModel: 'gpt-6-sol',
       source: 'oauth',
     });
     expect(findRuntimeProvider('chatgpt')?.models).toEqual([
+      'gpt-6-sol',
+      'gpt-6-astra',
+      'gpt-6-luna',
       'gpt-5.6-sol',
       'gpt-5.6-terra',
       'gpt-5.6-luna',
       'gpt-5.5',
-      'gpt-5.4',
-      'gpt-5.4-mini',
     ]);
     expect(findRuntimeProvider('chatgpt')?.models).not.toContain('terra');
     expect(findRuntimeProvider('chatgpt')?.models).not.toContain('luna');
     expect(findRuntimeProvider('chatgpt')?.models).not.toContain('gpt-5.1-codex');
+  });
+
+  it('does not publish gpt-5.4 or gpt-5.4-mini, refused by the 2026-11-08 subscription policy', () => {
+    const models = findRuntimeProvider('chatgpt')?.models ?? [];
+    expect(models).not.toContain('gpt-5.4');
+    expect(models).not.toContain('gpt-5.4-mini');
+    expect(isChatGptSubscriptionModel('gpt-5.4')).toBe(false);
+    expect(isChatGptSubscriptionModel('gpt-5.4-mini')).toBe(false);
   });
 
   it('adds canonical GPT-5.6 Sol to the direct OpenAI catalog', () => {
@@ -195,9 +205,32 @@ describe('runtime provider catalog', () => {
     expect(resolved).toMatchObject({
       provider: 'ollama',
       apiKey: 'ollama',
-      baseURL: 'http://localhost:11434/v1',
+      baseURL: 'http://127.0.0.1:11434/v1',
       source: 'override',
     });
+  });
+
+  it.each(['OLLAMA_HOST', 'OLLAMA_BASE_URL'])('does not capture ambient %s as an explicit context default', async key => {
+    vi.stubEnv('OLLAMA_HOST', '');
+    vi.stubEnv('OLLAMA_BASE_URL', '');
+    vi.stubEnv(key, 'http://runtime.example.test:11434');
+    vi.resetModules();
+    try {
+      const [catalog, tiers, wizard] = await Promise.all([
+        import('../../src/providers/provider-catalog.js'),
+        import('../../src/agent/model-tier.js'),
+        import('../../src/wizard/environment-detection.js'),
+      ]);
+      expect.soft(catalog.resolveProviderFromCatalog({ providerOverride: 'ollama', env: {} })?.baseURL)
+        .toBe('http://127.0.0.1:11434/v1');
+      expect.soft(tiers.resolveModelTierConfig({}).localBaseUrl).toBe('http://127.0.0.1:11434/v1');
+      expect.soft(wizard.resolveOllamaProbeHost({})).toBe('http://127.0.0.1:11434');
+      expect(catalog.resolveProviderFromCatalog({ providerOverride: 'ollama', env: { [key]: 'http://chosen.example.test:11434' } })?.baseURL)
+        .toBe('http://chosen.example.test:11434/v1');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 
   it('resolves OpenRouter from its API key', () => {

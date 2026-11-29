@@ -1,8 +1,6 @@
 import { Command } from 'commander';
-import fs from 'fs';
-import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fileURLToPath } from 'url';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 import { registerRunCommands } from '../../src/commands/run-cli/index.js';
 import { RunStore } from '../../src/observability/run-store.js';
@@ -11,9 +9,6 @@ import {
   renderTrajectory,
   unlogged,
 } from '../../src/observability/run-trajectory.js';
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const QA_TMP = path.resolve(HERE, '../../_qa/traj/tmp');
 
 let consoleLogSpy: ReturnType<typeof vi.spyOn>;
 let tempDir: string;
@@ -181,8 +176,7 @@ describe('buildTrajectory (pure)', () => {
 
 describe('buddy run trajectory CLI', () => {
   beforeEach(() => {
-    fs.mkdirSync(QA_TMP, { recursive: true });
-    tempDir = fs.mkdtempSync(path.join(QA_TMP, 'run-traj-'));
+    tempDir = makeTmpDir('run-traj-');
     store = new RunStore(tempDir);
     activeRunIds = [];
     (RunStore as unknown as { _instance: RunStore | null })._instance = store;
@@ -201,7 +195,7 @@ describe('buddy run trajectory CLI', () => {
     consoleLogSpy.mockRestore();
     store.dispose();
     (RunStore as unknown as { _instance: RunStore | null })._instance = null;
-    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(tempDir);
   });
 
   it('prints versioned JSON for an existing run', async () => {

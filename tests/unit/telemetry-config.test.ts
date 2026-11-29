@@ -4,7 +4,7 @@
  * Telemetry opt-in/opt-out configuration.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'path';
 
 const { mockTelemetryStore, mockReadJsonAtomicSync, mockWriteJsonAtomicSync } = vi.hoisted(() => {
@@ -55,15 +55,29 @@ describe('telemetry-config', () => {
   const settingsPath = () => path.join(process.cwd(), '.codebuddy', 'settings.json');
 
   beforeEach(() => {
+    vi.stubEnv('DO_NOT_TRACK', undefined);
     mockTelemetryStore.data = {};
     resetTelemetryCache();
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('honors DO_NOT_TRACK even when the persisted settings opt in', () => {
+    setTelemetryEnabled(true);
+    vi.stubEnv('DO_NOT_TRACK', '1');
+    resetTelemetryCache();
+
+    expect(getTelemetryConfig().enabled).toBe(true);
+    expect(isTelemetryEnabled()).toBe(false);
+  });
+
   it('returns default config when no settings file exists', () => {
     const config = getTelemetryConfig();
-    expect(config.enabled).toBe(true);
-    expect(config.level).toBe('full');
+    expect(config.enabled).toBe(false);
+    expect(config.level).toBe('none');
   });
 
   it('setTelemetryEnabled(false) disables telemetry', () => {

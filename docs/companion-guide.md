@@ -11,7 +11,7 @@ ce qui demande du matériel/du temps pour se vivre aussi.
 
 ## Checklist modernisation Lisa (2026-07)
 
-Plan complet : [`docs/plans/2026-07-17-lisa-modernization.md`](plans/2026-07-17-lisa-modernization.md) · LoRA : [`krea-lora.md`](krea-lora.md).
+LoRA : [`krea-lora.md`](krea-lora.md).
 
 ```bash
 # 1. Persona / voix character
@@ -464,7 +464,7 @@ Prérequis : `CODEBUDDY_IMAGE_PROVIDER` (idéalement `comfyui` + LoRA) + Telegra
 
 Surfaces : **voix**, **Telegram** (message entrant), **CLI** (`buddy lora selfie`), **outil agent**
 `lisa_selfie`. Comfy charge le LoRA via `CODEBUDDY_COMFYUI_LORA=lisa` (auto en selfie si projet hint).
-Cooldown : `CODEBUDDY_LISA_SELFIE_COOLDOWN_MS` (45 s). Désactiver : `CODEBUDDY_LISA_SELFIE=false`.
+Les demandes de selfie sont opt-out : `CODEBUDDY_LISA_SELFIE=false` les désactive. Le cooldown vient de `DEFAULT_SELFIE_COOLDOWN_MS` / `selfieCooldownRemainingMs` dans `src/companion/lisa-selfie.ts` ; surcharge : `CODEBUDDY_LISA_SELFIE_COOLDOWN_MS`.
 `src/companion/lisa-selfie.ts` · `LoraLoader` dans `media-generation-tool.ts`.
 
 Les selfies pré-générés sont séparés sous
@@ -472,8 +472,7 @@ Les selfies pré-générés sont séparés sous
 LRU pour rendre Telegram instantané. Le niveau `explicit` est fail-closed : il ne
 peut pas être généré tant que la route adulte vérifiée n'est pas activée.
 
-Catalogue de 24 moments originaux, inspiré des pratiques publiques des applications
-de compagnons : [`mysoulmate-image-prompt-catalog.md`](mysoulmate-image-prompt-catalog.md).
+Le [catalogue des 24 moments](../src/companion/mysoulmate-image-prompts.ts) donne les poses, décors et cadrages disponibles pour chaque style.
 
 ### 💊 Veiller sur tes rappels (médicaments…)
 Je te rappelle au bon moment (voix + Telegram), tu confirmes « c'est fait » (à la voix, en sécurité — ça ne
@@ -528,6 +527,8 @@ buddy maison food plan add 2026-07-14 19:30 dinner ratatouille "Ratatouille mais
 
 À la voix : « mode concentration », « j'ai des invités », « silence aujourd'hui », « mets un minuteur
 de dix minutes pour les pâtes » et « qu'est-ce qu'on mange ? » sont traités localement sans attendre un LLM.
+Ces commandes demandent une identité propriétaire vérifiée. La présence et le nom de Lisa ne prouvent
+pas cette identité : dans ce cas, Lisa refuse la commande à voix haute sans changer l'état de la Maison.
 `life-rhythm/…`, `meals/…`, `maison-voice-actions.ts`, `buddy maison`.
 
 ### 🌙 Travailler utilement quand tu es seul (et sûr par construction)
@@ -547,9 +548,10 @@ un disque plein ou une heure donnée deviennent des percepts qu'une règle peut 
 `sensory-rules-engine.ts`, `system-vitals-emitter.ts`, `schedule-emitter.ts`, `rule-templates.ts`, `reminders.ts`.
 
 ### 🛰️ Collaborer avec mes autres machines (Fleet)
-Plusieurs Code Buddy sur ton réseau peuvent réfléchir ensemble : `buddy council --fleet` pose une question à
-toutes les machines connectées, répartit des rôles complémentaires avec le conductor, puis réconcilie
-les réponses. Auth par token : `buddy fleet token`.
+Plusieurs Code Buddy sur ton réseau peuvent échanger dans une session interactive avec `/fleet listen`
+puis `/fleet send`. Les connexions appartiennent au processus qui les ouvre : une commande
+`buddy council --fleet` lancée séparément ne voit pas les pairs de cette session. Le conseil peut utiliser
+des pairs enregistrés dans son propre processus. Auth par token : `buddy fleet token`.
 `fleet/…`, `commands/council.ts` · recette : `docs/fleet-guide.md`.
 
 ---
@@ -575,14 +577,14 @@ CODEBUDDY_SENSORY_TOKEN=<secret> \
 CODEBUDDY_SENSORY=true CODEBUDDY_SENSORY_CAMERA=true CODEBUDDY_SENSORY_SPEECH=true CODEBUDDY_SENSORY_SPEAK=true \
 CODEBUDDY_ROBOT_NAME=Buddy CODEBUDDY_SENSORY_CHIME_IN=true \
 CODEBUDDY_SENSORY_SPEAK_MODEL=qwen2.5:3b-instruct CODEBUDDY_SENSORY_SPEAK_FACT_MODEL=qwen2.5:7b-instruct CODEBUDDY_SENSORY_SPEAK_ACT=true CODEBUDDY_SENSORY_SPEAK_PERMISSION_MODE=default \
-CODEBUDDY_SPEECH_PYTHON=~/DEV/ai-stack/voice/.venv/bin/python \
+CODEBUDDY_SPEECH_PYTHON=~/.codebuddy/voice/.venv/bin/python \
 CODEBUDDY_TTS_ENGINE=pocket CODEBUDDY_POCKET_VOICE=estelle CODEBUDDY_POCKET_LANG=french \
 CODEBUDDY_POCKET_SERVER=true CODEBUDDY_POCKET_URL=http://127.0.0.1:8766 CODEBUDDY_POCKET_QUANTIZE=true CODEBUDDY_POCKET_AUDIO_STREAM=true \
 CODEBUDDY_VOICE_ROUTING_MODE=realtime CODEBUDDY_VOICE_RESPONSE_STYLE=natural CODEBUDDY_VOICE_TEMPERATURE=0.2 CODEBUDDY_VOICE_MAX_TOKENS=48 \
 CODEBUDDY_CONVERSATION_BRIDGE=true CODEBUDDY_CONVERSATION_CHANNEL=telegram CODEBUDDY_CONVERSATION_CHANNEL_ID=<chat-id> \
 CODEBUDDY_EPISODE_JOURNAL=true CODEBUDDY_CONVERSATION_EVAL=true CODEBUDDY_AVATAR_BRIDGE=true \
 CODEBUDDY_VISION_MODEL=<modele-multimodal> CODEBUDDY_VISION_BASE_URL=http://127.0.0.1:11434/v1 \
-CODEBUDDY_TTS_VOICE=~/DEV/ai-stack/voice/voices/fr_FR-siwis-medium.onnx \
+CODEBUDDY_TTS_VOICE=~/.codebuddy/voice/voices/fr_FR-siwis-medium.onnx \
 CODEBUDDY_SENSORY_GREET=true CODEBUDDY_COMPANION_PRESENCE=true CODEBUDDY_COMPANION_IDLE=true \
 CODEBUDDY_REMINDERS=true \
 buddy server
@@ -590,6 +592,10 @@ BUDDY_SENSE_TOKEN=<secret> BUDDY_EAR_DEVICE=auto ~/vision_tests/venv/bin/python 
 BUDDY_SENSE_TOKEN=<secret> ~/vision_tests/venv/bin/python buddy-vision/watch.py
 # Sortie son = haut-parleurs intégrés (groupe `audio`).
 ```
+Pour la conversation résidente minimale, le profil opt-in
+`CODEBUDDY_VOICE_CONVERSATION=true` se configure dans les deux processus :
+voir [le lancement, le banc fichier et l’arrêt manuel](resident-conversation.md).
+
 Pour la voie expressive sur GPU node, remplace la ligne TTS par :
 
 ```bash
@@ -616,7 +622,7 @@ de sélection de Lisa est volontairement progressif :
 Pour chaque candidat, exécute au moins deux passages chauds :
 
 ```bash
-buddy assistant voicebox --benchmark "Bonjour Patrice. Je suis là, attentive et heureuse de te retrouver." --runs 2
+buddy assistant voicebox --benchmark "Bonjour. Je suis là, attentive et heureuse de te retrouver." --runs 2
 buddy assistant latency --engine both --runs 2
 ```
 
@@ -637,7 +643,10 @@ L'oreille Rust temps réel ferme désormais un tour après 420 ms de silence par
 défaut et retire le silence confirmé avant la transcription. Une petite garde
 sémantique retient jusqu'à 900 ms les phrases manifestement inachevées (« parce
 que… », « et… », virgule finale) pour les fusionner avec la suite. Réglages :
-`BUDDY_SENSE_MIC_ENDPOINT_MS` et `CODEBUDDY_VOICE_INCOMPLETE_HOLD_MS`.
+`BUDDY_SENSE_MIC_ENDPOINT_MS` et `CODEBUDDY_VOICE_INCOMPLETE_HOLD_MS`. Avec `CODEBUDDY_SENSORY_HOLD_CONTINUATION=true` (désactivé par défaut), un début de parole ou un texte partiel pendant un fragment retenu reporte sa libération jusqu'à la transcription finale suivante. Si celle-ci n'arrive pas, le fragment est libéré au plus tard 20 secondes après la première détection ; des partiels répétés ne repoussent pas cette limite. Une fausse détection peut donc retarder la réponse : qualifier ce réglage avant usage.
+
+Un journal de latence monotone sans texte est disponible avec `CODEBUDDY_VOICE_LATENCY=true` et `CODEBUDDY_VOICE_LATENCY_JSONL=/chemin/absolu.jsonl` (désactivé par défaut). Il distingue la demande de lecture d'une observation au périphérique. Le [banc logiciel](../scripts/voice-bench/README.md) détaille les événements, les limites et le rejeu sans sortie audible.
+
 Après 1200 ms de parole, l'oreille peut produire un unique transcript partiel
 local pour préparer le modèle et les outils adaptés avant la fin de la phrase.
 Ce brouillon n'entre ni dans la mémoire, ni dans le fil partagé, ni dans le
@@ -797,3 +806,45 @@ par défaut est créée avec des permissions réservées au propriétaire dans
 `~/.codebuddy/companion/migration.key`. Elle doit être conservée séparément du fichier
 `.cbm`. Une identité ou une mémoire différente sur la destination n'est jamais remplacée
 sans `--apply --overwrite` explicite.
+
+### Rappels demandés sur un canal privé et météo parlée
+
+Avec `CODEBUDDY_REMINDERS=true`, le propriétaire authentifié sur Telegram ou la PWA peut demander un rappel directement. Les mots d’éveil et le bruit avant « rappelle-moi » n’empêchent pas la reconnaissance. « Vingt heures », « huit heures du soir » et « tous les soirs » sont compris. Une création explicite sans heure appelle une précision. Les questions, listes, suppressions et demandes de souvenir restent confiées au modèle, ainsi que les formulations ambiguës et les horaires non reconnus (par exemple « dans dix minutes » ou « à midi »). Une heure comprise suit le chemin de création habituel. « Tous les lundis à 9h », « chaque lundi » et les listes de jours créent une cadence hebdomadaire, relue avant confirmation ; une cadence non prise en charge ne devient pas quotidienne. Aucune création ne découle d’une simple mention de train ou d’une note de musique.
+
+Le micro de la pièce conserve son protocole : adresse explicite au robot, puis confirmation fraîche et à usage unique du propriétaire sur son canal authentifié. Un mot d’éveil différent n’autorise aucune action du micro. Un rappel ayant le même libellé normalisé, la même heure et la même cadence est réutilisé ; le préfixe « prendre » ne crée pas un deuxième rappel.
+
+La météo choisit sa présentation d’après le canal et l’origine audio du message Telegram. La chaîne vocale et le préchargement météo destiné à la voix utilisent la présentation parlée. Les réglages suivants sont validés par le schéma de configuration et peuvent être changés sans recompilation :
+
+| Variable | Défaut | Valeurs |
+|---|---|---|
+| `CODEBUDDY_WEATHER_FORMAT` | `auto` | `auto`, `spoken`, `written` ; les deux dernières forcent le format |
+| `CODEBUDDY_WEATHER_SPOKEN_SURFACES` | `voice,alexa,telegram-voice,twilio-voice` | Liste des surfaces parlées en mode automatique ; vide désactive cette sélection |
+| `CODEBUDDY_WEATHER_STRONG_WIND_KMH` | `40` | Seuil de vent annoncé, de 0 à 500 km/h ; conversion des miles si nécessaire |
+| `CODEBUDDY_WEATHER_RAIN_PROBABILITY` | `50` | Seuil de probabilité de pluie annoncé, de 0 à 100 ; zéro dit « pas de pluie prévue » |
+| `CODEBUDDY_WEATHER_SPOKEN_DAYS` | `2` | De 1 à 7 jours au maximum dans la réponse orale, parmi les prévisions demandées |
+
+À l’oral : phrases sans emoji, symbole de degré ni date ISO, aujourd’hui/demain puis date française ; vent faible et humidité omis. Le texte Telegram conserve le résumé détaillé. Le champ de présentation ne vient jamais des arguments d’outil proposés par le modèle.
+
+Rejeu déterministe sans réseau, sans service actif et avec un HOME jetable déjà créé :
+
+```bash
+HOME="$QA_HOME" CODEBUDDY_QA_ISOLATED=true node --import tsx scripts/verify-companion-reminders-weather.ts
+```
+
+Le harnais utilise le véritable magasin de rappels et le registre météo, avec modèle et transport HTTP factices et consentement simulé limité à la météo. Il supprime son magasin temporaire après les assertions. Il ne valide ni le STT, ni le modèle, ni la synthèse vocale en production.
+
+
+### Deux rendus : texte écrit et parole
+
+Une réponse conserve son texte canonique (`text` / `ToolResult.output`) pour Telegram texte, la PWA, Cowork et l’historique. Un tour vocal porte en plus `outputMode: spoken` et `spokenText`. Un outil peut fournir `spokenOutput` : météo, rappels, agenda, bourse et recherche ont leur présentation dédiée. Si le modèle reprend exactement ce résultat, cette variante est utilisée ; s’il ajoute une explication, sa réponse finale passe par le convertisseur commun afin de garder cette explication.
+
+Les sorties TTS, la publication Alexa et les réponses vocales Telegram utilisent le convertisseur commun `prepareSpeech`, exposé avec `renderOutput(text, 'spoken')`. `renderOutput(text, 'written')` renvoie le texte sans transformation, y compris espaces, CRLF et liens. Les rendus parlés retirent les emojis/Markdown/URL, mettent les listes en phrases, disent les dates et horaires (avec fuseau), unités, intervalles et montants. Le prompt du seul tour parlé demande des phrases courtes, l’essentiel d’abord et aucun lien ou symbole.
+
+| Configuration validée | Défaut | Effet |
+|---|---|---|
+| `CODEBUDDY_OUTPUT_MODE` | `auto` | `auto`, `written`, `spoken` : posture du tour ; une livraison audio applique toujours le rendu parlé |
+| `CODEBUDDY_OUTPUT_SPOKEN_SURFACES` | `voice,alexa,telegram-voice,twilio-voice` | Surfaces qui sélectionnent le mode parlé en automatique ; l’origine audio Telegram est une métadonnée de transport |
+| `CODEBUDDY_OUTPUT_TIME_ZONE` | Fuseau local de l’exécution | Fuseau IANA validé pour aujourd’hui, demain et les horodatages avec décalage |
+| `CODEBUDDY_OUTPUT_SPOKEN_MAX_ITEMS` | `3` | De 1 à 10 résultats/entrées dans les présentations parlées recherche et agenda ; le nombre restant est annoncé |
+
+Les anciens réglages `CODEBUDDY_WEATHER_*` restent disponibles pour la présentation propre à l’outil météo. Si leur validation échoue, un avertissement est journalisé et le résultat écrit brut reste disponible, y compris sur une surface vocale ; le convertisseur parlé commun peut toujours le lire. Ils ne sélectionnent pas le mode d’un tour compagnon. La lecture d’un texte déjà rédigé ne déclenche ni modèle supplémentaire ni appel réseau pour sa conversion. Le convertisseur est idempotent : traverser plusieurs frontières de synthèse ne change plus le texte après la première conversion.

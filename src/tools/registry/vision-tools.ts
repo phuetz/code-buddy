@@ -4,11 +4,14 @@
  * ITool-compliant adapters for OCR and Image Processing operations.
  */
 
+import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
+import { ROLE_COMPATIBILITY_FALLBACKS } from '../../config/model-fallbacks.js';
 import type { ToolResult } from '../../types/index.js';
 import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType, IToolExecutionContext } from './types.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { OcrTool } from '../vision/ocr-tool.js';
+import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secret-files.js';
 import { ImageProcessorTool } from '../vision/image-processor.js';
 import {
   analyzeVisionImage,
@@ -19,7 +22,8 @@ import {
   detectObjectsInImage,
   type ObjectDetectionRuntime,
 } from '../vision/object-detection.js';
-import { captureCameraSnapshot } from '../../companion/camera.js';
+import { captureCameraSnapshot, getDefaultCameraOutputPath } from '../../companion/camera.js';
+import { validateWorkspacePath } from '../../workspace/workspace-isolation.js';
 import { BrowserExecuteTool } from './misc-tools.js';
 import {
   DARK_SCENE_LUMA_THRESHOLD,
@@ -30,6 +34,18 @@ import {
 // VisionAnalyzeTool (Hermes vision_analyze parity)
 // ============================================================================
 
+/**
+ * Image tools read a file from disk and hand its bytes to a model or OCR
+ * engine: the same credential deny list as view_file applies
+ * (src/security/secret-files.ts).
+ */
+function secretImagePathError(input: Record<string, unknown>, cwd?: string): ToolResult | null {
+  const raw = input.image_path;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const verdict = checkSecretFileAccess(raw, 'read', { baseDir: cwd ?? process.cwd() });
+  return verdict.secret ? { success: false, error: formatSecretRefusal(raw, verdict) } : null;
+}
+
 export class VisionAnalyzeTool implements ITool {
   readonly name = 'vision_analyze';
   readonly description = 'Analyze a local image with real metadata, color, and optional local OCR evidence.';
@@ -37,6 +53,8 @@ export class VisionAnalyzeTool implements ITool {
   constructor(private readonly options: VisionAnalysisOptions = {}) {}
 
   async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const secretError = secretImagePathError(input, context?.cwd);
+    if (secretError) return secretError;
     try {
       const result = await analyzeVisionImage(requiredString(input, 'image_path'), {
         ...this.options,
@@ -317,6 +335,8 @@ export class OcrExtractTool implements ITool {
   readonly description = 'Extract text from an image file using Tesseract OCR.';
 
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
+    const secretError = secretImagePathError(input);
+    if (secretError) return secretError;
     const imagePath = input.image_path as string;
     const language = input.language as string || 'eng';
 
@@ -382,6 +402,8 @@ export class ImageAnalyzeTool implements ITool {
   readonly description = 'Analyze an image to get dimensions, format, and metadata.';
 
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
+    const secretError = secretImagePathError(input);
+    if (secretError) return secretError;
     const imagePath = input.image_path as string;
 
     try {
@@ -446,6 +468,8 @@ export class ObjectDetectTool implements ITool {
   ) {}
 
   async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const secretError = secretImagePathError(input, context?.cwd);
+    if (secretError) return secretError;
     try {
       const result = await detectObjectsInImage({
         imagePath: requiredString(input, 'image_path'),
@@ -598,9 +622,15 @@ export class CameraSnapshotTool implements ITool {
   readonly description = 'Capture one local webcam frame to an image file for Buddy companion vision. Requires ffmpeg and OS camera permission.';
 
   async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const cwd = context?.cwd ?? process.cwd();
+    const outputPath = path.resolve(cwd, input.output_path as string || getDefaultCameraOutputPath(cwd));
+    const checked = validateWorkspacePath(outputPath, this.name, 'write');
+    if (!checked.valid) {
+      return { success: false, error: `Camera output refused: ${checked.error ?? 'invalid output path'}` };
+    }
     const result = await captureCameraSnapshot({
-      cwd: context?.cwd,
-      outputPath: input.output_path as string | undefined,
+      cwd,
+      outputPath,
       device: input.device as string | undefined,
       timeoutMs: input.timeout_ms as number | undefined,
     });
@@ -696,7 +726,7 @@ export interface CameraAnalyzeRuntime {
   env?: NodeJS.ProcessEnv;
 }
 
-const DEFAULT_CAMERA_VISION_MODEL = 'moondream';
+const DEFAULT_CAMERA_VISION_MODEL = ROLE_COMPATIBILITY_FALLBACKS.vision.model;
 const CAMERA_VISION_TIMEOUT_MS = 180_000;
 
 export function resolveCameraVisionModel(
@@ -729,7 +759,7 @@ function mimeTypeForImage(filePath: string, bytes: Buffer): string {
 
 export class CameraAnalyzeTool implements ITool {
   readonly name = 'camera_analyze';
-  readonly description = 'Describe a still image with a local multimodal vision model (default Ollama moondream, or CODEBUDDY_VISION_MODEL). Pass image_path to analyze an existing file without touching the webcam. Omitting image_path captures one local webcam frame (ffmpeg). Dark frames (mean luma < 12) are refused — the SENSE1 darkness door.';
+  readonly description = `Describe a still image with a local multimodal vision model (default Ollama ${DEFAULT_CAMERA_VISION_MODEL}, or CODEBUDDY_VISION_MODEL). Pass image_path to analyze an existing file without touching the webcam. Omitting image_path captures one local webcam frame (ffmpeg). Dark frames (mean luma < 12) are refused — the SENSE1 darkness door.`;
 
   constructor(
     private readonly options: VisionAnalysisOptions = {},
@@ -750,6 +780,8 @@ export class CameraAnalyzeTool implements ITool {
 
     let imagePath: string;
     if (providedPath) {
+      const secretError = secretImagePathError(input, cwd);
+      if (secretError) return secretError;
       imagePath = path.isAbsolute(providedPath)
         ? path.resolve(providedPath)
         : path.resolve(cwd ?? process.cwd(), providedPath);
@@ -763,10 +795,15 @@ export class CameraAnalyzeTool implements ITool {
       }
     } else {
       // Capture a frame from the local webcam only when no file was given.
+      const destination = path.resolve(cwd ?? process.cwd(), outputPath || getDefaultCameraOutputPath(cwd ?? process.cwd()));
+      const checked = validateWorkspacePath(destination, this.name, 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Camera output refused: ${checked.error ?? 'invalid output path'}` };
+      }
       const captureSnapshot = this.runtime.captureSnapshot ?? captureCameraSnapshot;
       const snapshot = await captureSnapshot({
         cwd,
-        ...(outputPath ? { outputPath } : {}),
+        outputPath: destination,
         ...(device ? { device } : {}),
         timeoutMs: typeof input.timeout_ms === 'number' ? input.timeout_ms : undefined,
       });
@@ -939,7 +976,7 @@ export class CameraAnalyzeTool implements ITool {
           },
           model: {
             type: 'string',
-            description: 'Local multimodal model id served by Ollama. Default moondream (or CODEBUDDY_VISION_MODEL). gemma* is text-only and will invent.',
+            description: `Local multimodal model id served by Ollama. Default ${DEFAULT_CAMERA_VISION_MODEL} (or CODEBUDDY_VISION_MODEL). gemma* is text-only and will invent.`,
           },
           include_ocr: {
             type: 'boolean',
@@ -1027,11 +1064,7 @@ export function createVisionTools(options: VisionAnalysisOptions = {}): ITool[] 
  * OLLAMA_HOST is typically `host:port` with no scheme and no /v1 path.
  */
 export function resolveOllamaChatEndpoint(env: NodeJS.ProcessEnv): string {
-  const raw = (env.OLLAMA_HOST ?? '').trim();
-  if (!raw) return 'http://localhost:11434/v1/chat/completions';
-  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
-  const base = withScheme.replace(/\/+$/, '').replace(/\/v1$/i, '');
-  return `${base}/v1/chat/completions`;
+  return `${getOllamaV1BaseUrl(env)}/chat/completions`;
 }
 
 /**

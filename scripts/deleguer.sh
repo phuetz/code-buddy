@@ -69,7 +69,7 @@ if [ -z "${DELEGUER_SELF_COPY:-}" ] && [ -z "${DELEGUER_NO_SELF_COPY:-}" ]; then
   DELEGUER_COPIE=$(mktemp "${TMPDIR:-/tmp}/deleguer-self-XXXXXX.sh")
   cp "$0" "$DELEGUER_COPIE" && chmod +x "$DELEGUER_COPIE"
   export DELEGUER_SELF_COPY="$DELEGUER_COPIE" DELEGUER_ORIGINE="$0"
-  # Borne mémoire (11/09/2026) : NexusFile.App.Tests a été tué par le noyau à 65 Go (10/09
+  # Borne mémoire (11/09/2026) : ExampleApp.Tests a été tué par le noyau à 65 Go (10/09
   # 14 h 55) puis 54 Go (11/09 08 h 21), swap à zéro, machine injoignable. Chaque lane tourne
   # donc dans un scope systemd utilisateur : un dépassement tue la lane, pas la machine.
   # DELEGUER_MEMMAX=64G ajuste la borne ; DELEGUER_MEMMAX=0 désactive. Repli sans scope si
@@ -115,13 +115,13 @@ trap 'rm -f "$CONSIGNE" ${DELEGUER_SELF_COPY:+"$DELEGUER_SELF_COPY"}' EXIT  # + 
 {
   cat "$MISSION"
   # Préambule d'outillage commun (Code Explorer d'abord, lm-resizer sur les commandes
-  # bruyantes, compte rendu chiffré) — demandé par Patrice le 07/09/2026 ; ignoré si absent.
+  # bruyantes, compte rendu chiffré) — décision du pilote le 07/09/2026 ; ignoré si absent.
   PREAMBULE_OUTILLAGE="${PREAMBULE_OUTILLAGE:-$HOME/DEV/missions-livres/PREAMBULE-OUTILLAGE.md}"
   # Moteurs EXTERNES (API tierces qui voient les prompts : OpenRouter et consorts) : préambule sans
-  # référence aux documents personnels de ~/DEV/claude-et-patrice (Patrice, 09/09/2026 : « on n'envoie
-  # pas de documents privés sur moi »). Le préambule normal renvoyait au guide de méthodologie.
+  # référence aux documents personnels (décision du 09/09/2026 : aucun document privé vers une API
+  # tierce). Le préambule normal renvoyait au guide de méthodologie.
   case "$MOTEUR" in openrouter|qwenflash|omniroute|nvidia|groq|cerebras|minimax|gmi)
-    PREAMBULE_OUTILLAGE="${PREAMBULE_OUTILLAGE_EXTERNE:-$HOME/DEV/missions-livres/PREAMBULE-OUTILLAGE-EXTERNE.md}";; esac
+    PREAMBULE_OUTILLAGE="${PREAMBULE_OUTILLAGE_EXTERNE:-$(dirname "$PREAMBULE_OUTILLAGE")/PREAMBULE-OUTILLAGE-EXTERNE.md}";; esac
   # Pas de second préambule quand un moteur ré-exécute deleguer.sh sur une consigne déjà assemblée
   # (qwenflash → openrouter : le préambule et les garde-fous étaient injectés deux fois, 08/09).
   if [ -f "$PREAMBULE_OUTILLAGE" ] && ! grep -q "Outillage obligatoire (préambule commun" "$MISSION"; then printf '\n---\n'; cat "$PREAMBULE_OUTILLAGE"; fi
@@ -206,7 +206,7 @@ case "$MOTEUR" in
     [ -n "$_SID" ] && echo "$(date '+%d/%m %H:%M') $_SID $DEPOT $(basename "$MISSION")" >> "$JOURNAUX/sessions-codex.log"
     ;;
   luna|sol)
-    # 07/09/2026 — décision Patrice « mets tout en astra low » (tweet de Tibo/OpenAI, Codex, 06/09 :
+    # 07/09/2026 — décision du pilote « mets tout en astra low » (tweet de Tibo/OpenAI, Codex, 06/09 :
     # « GPT-6 Astra on low performs better than GPT-5.6 Sol on high »). luna et sol sont donc
     # réacheminés vers gpt-6-astra en low (0,2-0,3 % de quota par lane contre ~1 % et plus à xhigh).
     # CODEX_VRAI_MOTEUR=1 rend l'ancien comportement (gpt-5.6-luna/sol, effort de config.toml ou CODEX_EFFORT).
@@ -404,7 +404,7 @@ case "$MOTEUR" in
     # l'illusion d'un problème de facturation. `opencode models` liste les
     # identifiants réels avec leur préfixe : s'y fier plutôt qu'au catalogue
     # HTTP, qui ne le montre pas.
-    MODELE=${OC_MODELE:-qwen3.8-flash}  # 09/09 (Patrice) : Qwen 3.8 Flash = compromis puissance/prix, maximise l'abonnement Go ; Kimi K3 explicitement pour les audits/lectures, Muse pour les lots courts
+    MODELE=${OC_MODELE:-qwen3.8-flash}  # 09/09 : Qwen 3.8 Flash = compromis puissance/prix, maximise l'abonnement Go ; Kimi K3 explicitement pour les audits/lectures, Muse pour les lots courts
     (cd "$DEPOT" && opencode run --dir "$DEPOT" -m "opencode-go/$MODELE" \
        "$(cat "$CONSIGNE")") 2>&1 | tee "$LOG"
     ;;

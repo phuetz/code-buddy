@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { makeTmpDir, removeTestDir } from '../../../helpers/tmp.js';
 import { checkAstNovelty } from '../../../../src/agent/self-improvement/evolution/ast-novelty.js';
 import { runEvolutionCycle } from '../../../../src/agent/self-improvement/evolution/evolution-engine.js';
 import { CodeVariantStore } from '../../../../src/agent/self-improvement/evolution/code-variant-store.js';
@@ -11,15 +12,12 @@ import type { AuthoredToolSpec } from '../../../../src/agent/self-improvement/au
 import type { ToolBenchmarkScenario } from '../../../../src/agent/self-improvement/tool-types.js';
 import type { VariantRecord } from '../../../../src/agent/self-improvement/evolution/code-variant-store.js';
 
-const QA_ROOT = join(process.cwd(), '_qa', 'dgm4');
-
 function git(dir: string, args: string[]): void {
   execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
 }
 
 function initRepo(): string {
-  mkdirSync(QA_ROOT, { recursive: true });
-  const dir = mkdtempSync(join(QA_ROOT, 'ast-cycle-'));
+  const dir = makeTmpDir('ast-cycle-');
   git(dir, ['init', '-q']);
   git(dir, ['config', 'user.name', 'DGM4 test']);
   git(dir, ['config', 'user.email', 'dgm4@example.invalid']);
@@ -69,7 +67,7 @@ describe('G0 in the evolution engine', () => {
 
   afterEach(() => {
     process.chdir(originalCwd);
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(dir);
   });
 
   it('rejects a comment-only mutation before a fitness component can run', async () => {
@@ -228,5 +226,21 @@ describe('G0 in the tool gate', () => {
     expect(result.rejectionReason).toBe('ast-identical');
     expect(result.visiblePassed).toBe(0);
     expect(result.heldOutPassed).toBe(0);
+  });
+});
+
+describe('checkAstNovelty without the typescript package (published install)', () => {
+  it('still rejects text-identical code and accepts a real change, without throwing', async () => {
+    const mod = await import('../../../../src/agent/self-improvement/evolution/ast-novelty.js');
+    mod.__setTypeScriptApiForTests(null);
+    try {
+      const same = mod.checkAstNovelty('const a = 1; // x', '/* y */ const a = 1;');
+      expect(same.isNovel).toBe(false);
+      expect(same.reason).toContain('typescript unavailable');
+      const changed = mod.checkAstNovelty('const a = 2;', 'const a = 1;');
+      expect(changed.isNovel).toBe(true);
+    } finally {
+      mod.__setTypeScriptApiForTests(undefined);
+    }
   });
 });

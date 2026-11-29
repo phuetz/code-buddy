@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Git Merge Conflict Resolver Tool
  *
@@ -5,9 +6,11 @@
  * (ours, theirs, both, ai), and exposes a tool for the agent to use.
  */
 
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
+import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 import type { ToolResult } from '../types/index.js';
 
 // ============================================================================
@@ -134,6 +137,7 @@ export async function resolveAllConflicts(
   llmCall?: (prompt: string) => Promise<string>,
 ): Promise<{ resolved: number; content: string }> {
   const absolutePath = path.resolve(filePath);
+  assertNotSecretConflictFile(absolutePath);
   const fileContent = fs.readFileSync(absolutePath, 'utf-8');
   const conflicts = parseConflicts(fileContent, absolutePath);
 
@@ -195,6 +199,11 @@ export async function resolveAllConflicts(
   return { resolved: conflicts.length, content: resolvedContent };
 }
 
+function assertNotSecretConflictFile(filePath: string): void {
+  const verdict = checkSecretFileAccess(filePath, 'read');
+  if (verdict.secret) throw new Error(formatSecretRefusal(filePath, verdict));
+}
+
 // ============================================================================
 // Tool Entry Point
 // ============================================================================
@@ -216,6 +225,7 @@ export async function executeResolveConflicts(args: {
     }
 
     const filePath = path.resolve(cwd, args.file_path);
+    assertNotSecretConflictFile(filePath);
 
     if (!fs.existsSync(filePath)) {
       return { success: false, error: `File not found: ${filePath}` };
@@ -248,6 +258,7 @@ export async function executeResolveConflicts(args: {
     }
 
     const result = await resolveAllConflicts(filePath, strategy);
+    assertNotSecretConflictFile(filePath);
     fs.writeFileSync(filePath, result.content, 'utf-8');
 
     return {
@@ -272,38 +283,66 @@ function indent(text: string, prefix = '    '): string {
 /**
  * Scan the project for files containing merge conflict markers.
  */
-function scanForConflicts(cwd: string): ToolResult {
-  try {
-    const { execSync } = require('child_process');
-    const output = execSync(
-      'git diff --name-only --diff-filter=U',
-      { cwd, encoding: 'utf-8', timeout: 10000 },
-    ).trim();
-
-    if (!output) {
-      return { success: true, output: 'No files with merge conflicts found.' };
-    }
-
-    const files = output.split('\n').filter(Boolean);
-    const summaries: string[] = [];
-
-    for (const file of files) {
-      const fullPath = path.join(cwd, file);
-      try {
-        const content = fs.readFileSync(fullPath, 'utf-8');
-        const conflicts = parseConflicts(content, fullPath);
-        summaries.push(`  ${file}: ${conflicts.length} conflict(s)`);
-      } catch {
-        summaries.push(`  ${file}: (unable to read)`);
-      }
-    }
-
-    return {
-      success: true,
-      output: `Files with merge conflicts:\n${summaries.join('\n')}`,
-    };
-  } catch {
-    // Fallback: not in a git repo or git not available
-    return { success: true, output: 'Unable to scan for conflicts (git not available or not in a repository).' };
+function runGit(args: string[], cwd: string): { ok: true; stdout: string } | { ok: false; reason: string } {
+  const result = spawnSync('git', withGitSafety(args, cwd), {
+    cwd,
+    encoding: 'utf-8',
+    timeout: 10000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (result.error) {
+    const code = (result.error as NodeJS.ErrnoException).code;
+    return { ok: false, reason: code === 'ENOENT' ? 'git is not installed or not on PATH' : result.error.message };
   }
+  if (result.status !== 0) {
+    return { ok: false, reason: (result.stderr || '').trim() || `git ${args.join(' ')} exited with status ${result.status}` };
+  }
+  return { ok: true, stdout: result.stdout || '' };
+}
+
+function scanForConflicts(cwd: string): ToolResult {
+  // Distinguish "not a repository" and "git unavailable" from "no conflicts":
+  // the former used to be reported for every scan because the ESM module
+  // called an undefined `require` and the catch-all blamed git.
+  const inside = runGit(['rev-parse', '--is-inside-work-tree'], cwd);
+  if (!inside.ok) {
+    return { success: false, error: `Unable to scan for conflicts: ${inside.reason}` };
+  }
+  if (inside.stdout.trim() !== 'true') {
+    return { success: false, error: 'Unable to scan for conflicts: not inside a Git work tree.' };
+  }
+
+  const diff = runGit(['diff', '--name-only', '--diff-filter=U'], cwd);
+  if (!diff.ok) {
+    return { success: false, error: `Unable to scan for conflicts: ${diff.reason}` };
+  }
+
+  const output = diff.stdout.trim();
+  if (!output) {
+    return { success: true, output: 'No files with merge conflicts found.' };
+  }
+
+  // `git diff --name-only` paths are relative to the repository root.
+  const topLevel = runGit(['rev-parse', '--show-toplevel'], cwd);
+  const root = topLevel.ok ? topLevel.stdout.trim() : cwd;
+  const files = output.split('\n').filter(Boolean);
+  const summaries: string[] = [];
+
+  for (const file of files) {
+    const fullPath = path.join(root, file);
+    if (checkSecretFileAccess(fullPath, 'read').secret) continue;
+    try {
+      const content = fs.readFileSync(fullPath, 'utf-8');
+      const conflicts = parseConflicts(content, fullPath);
+      summaries.push(`  ${file}: ${conflicts.length} conflict(s)`);
+    } catch {
+      summaries.push(`  ${file}: (unable to read)`);
+    }
+  }
+
+  return {
+    success: true,
+    output: `Files with merge conflicts:\n${summaries.join('\n')}`,
+  };
 }

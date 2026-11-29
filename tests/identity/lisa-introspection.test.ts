@@ -284,3 +284,41 @@ describe('Lisa introspection intent classifier', () => {
     expect(negated).toContain('Rapport mémoire vérifié');
   });
 });
+
+// Live developer smoke: mentioning "tes outils" must not hijack an action.
+describe('developer tool-use requests', () => {
+  it.each([
+    'Utilise tes outils pour lister les skills avec skills_list puis inspecte le skill qa-developer avec skill_view.',
+    'Utilise tes outils pour inspecter l état Git via git status --short, git diff et git log -1.',
+    "Utilise tes outils pour inspecter l'etat Git via git status --short, git diff et git log -1. Ne fais aucune modification et ne cree aucun commit. Rapporte les observations de facon factuelle et courte sans presumer du contenu.",
+    'Utilise vos outils pour rechercher calculateTotal dans les fichiers.',
+  ])('keeps the normal execution path: %s', request => {
+    expect(classifyLisaIntrospection(request)).toBeNull();
+  });
+});
+
+// Live Ink capture 2026-11-21: "avec ton outil bash … sans la modifier" was read
+// as a read-only self-inspection, so the turn offered only self_describe and
+// refused the shell command. The tool is the instrument, not the target.
+describe('singular or instrumental tool mentions', () => {
+  it.each([
+    'Exécute avec ton outil bash exactement cette commande, sans la modifier : npm --version . Puis rapporte sa sortie.',
+    'Lance npm --version avec ton outil bash, sans modifier la commande.',
+    'Utilise ton outil bash pour lancer npm test sans modifier les fichiers.',
+    'Via ton outil search, trouve calculateTotal sans rien modifier.',
+    'Run npm --version with your bash tool, without changing it.',
+  ])('keeps the normal execution path: %s', request => {
+    expect(classifyLisaIntrospection(request)).toBeNull();
+  });
+
+  it.each([
+    'Inspecte ton outil bash sans le modifier.',
+    'Avec ton outil view_file, lis ton propre code sans le modifier.',
+  ])('still inspects an explicit self target: %s', request => {
+    expect(classifyLisaIntrospection(request)).toBe('inspect');
+  });
+});
+
+it('preserves an explicit self-code target after the tool-use preamble', () => {
+  expect(classifyLisaIntrospection('Utilise tes outils pour inspecter ton propre code sans le modifier')).toBe('inspect');
+});

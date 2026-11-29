@@ -206,7 +206,7 @@ export function broadcastCompactionComplete(
  * only — no system prompt, no model output.
  */
 export function broadcastChatSessionStart(payload: {
-  sessionId: string;
+  activityId: string;
   model?: string;
   dispatchProfile?: string;
 }): void {
@@ -220,7 +220,7 @@ export function broadcastChatSessionStart(payload: {
  */
 export function broadcastChatSessionTurn(
   payload: {
-    sessionId: string;
+    activityId: string;
     turnCount: number;
     elapsedMs?: number;
     usage?: unknown;
@@ -235,7 +235,7 @@ export function broadcastChatSessionTurn(
  * idle session).
  */
 export function broadcastChatSessionEnd(
-  payload: { sessionId: string; reason?: 'end' | 'expired' },
+  payload: { activityId: string; reason?: 'end' | 'expired' },
 ): void {
   broadcastFleetEvent('fleet:chat-session:end', { ...payload });
 }
@@ -247,7 +247,7 @@ export function broadcastChatSessionEnd(
  */
 export function broadcastChatSessionGoal(
   payload: {
-    sessionId: string;
+    activityId: string;
     status: string;
     verdict?: string;
     turnsUsed?: number;

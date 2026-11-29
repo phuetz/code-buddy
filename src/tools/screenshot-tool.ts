@@ -1,5 +1,6 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
+import { resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { spawn, execSync, exec } from 'child_process';
 import { promisify } from 'util';
 import { ToolResult, getErrorMessage } from '../types/index.js';
@@ -35,11 +36,29 @@ export interface ScreenshotResult {
 }
 
 /**
+ * Screen grabber used by {@link ScreenshotTool.capture}. Production leaves this
+ * unset and uses the platform tool. Tests replace the grabber only — not the
+ * tool — so a headless run can still prove where the PNG is written.
+ */
+export type ScreenshotSensor = (
+  outputPath: string,
+  options: ScreenshotOptions,
+) => Promise<ScreenshotResult>;
+
+let screenshotSensor: ScreenshotSensor | null = null;
+
+export function setScreenshotSensor(sensor: ScreenshotSensor | null): void {
+  screenshotSensor = sensor;
+}
+
+/**
  * Screenshot Tool for capturing screen, windows, and regions
  * Works on Linux (with scrot/gnome-screenshot), macOS (screencapture), and Windows (PowerShell)
  */
 export class ScreenshotTool {
-  private readonly defaultOutputDir = path.join(process.cwd(), '.codebuddy', 'screenshots');
+  private get defaultOutputDir(): string {
+    return resolveWorkspaceOutputPath('.codebuddy', 'screenshots');
+  }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -47,19 +66,23 @@ export class ScreenshotTool {
    */
   async capture(options: ScreenshotOptions = {}): Promise<ToolResult> {
     try {
-      // Ensure output directory exists
-      await this.vfs.ensureDir(this.defaultOutputDir);
-
       const format = options.format || 'png';
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const filename = `screenshot_${timestamp}.${format}`;
       const outputPath = options.outputPath || path.join(this.defaultOutputDir, filename);
+      const checked = validateWorkspacePath(path.resolve(outputPath), 'screenshot', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Screenshot refused: ${checked.error ?? 'invalid output path'}` };
+      }
+      await this.vfs.ensureDir(path.dirname(outputPath));
 
       const platform = process.platform;
 
       let result: ScreenshotResult;
 
-      if (platform === 'darwin') {
+      if (screenshotSensor) {
+        result = await screenshotSensor(outputPath, options);
+      } else if (platform === 'darwin') {
         result = await this.captureMacOS(outputPath, options);
       } else if (platform === 'linux') {
         // On WSL2, scrot captures a black X11 root window.

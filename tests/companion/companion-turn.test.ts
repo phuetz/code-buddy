@@ -10,6 +10,7 @@ import {
   type CompanionHistoryTurn,
 } from '../../src/companion/companion-turn.js';
 import type { CodeBuddyMessage } from '../../src/codebuddy/client.js';
+import type { ConfirmationService } from '../../src/utils/confirmation-service.js';
 
 const ENV_KEYS = [
   'CODEBUDDY_COMPANION_PERSONA',
@@ -45,6 +46,20 @@ function captureChat(reply = 'Coucou toi.') {
 }
 
 describe('runCompanionTurn — one path for every companion surface', () => {
+  it('guards a cached selfie caption before sending it when enabled', async () => {
+    const result = await runCompanionTurn('photo', {
+      surface: 'mobile',
+      env: { CODEBUDDY_COMPANION_PERSONA: 'copine', CODEBUDDY_LISA_FUTURE_COMMITMENTS: 'true' },
+      resolveProvider: () => null,
+      serveSelfie: async () => ({
+        handled: true, caption: 'Je te préviens quand la prochaine photo est prête.',
+        imagePath: '/nowhere/a.png', mimeType: 'image/png', imageBase64: 'AAAA',
+        refused: false, reason: 'ok', contentTier: 'safe',
+      }),
+    });
+    expect(result.text).toBe("Je n'ai pas de suivi programmé pour te prévenir plus tard.");
+  });
+
   it('serves a cached selfie without ever calling the LLM', async () => {
     const { chat } = captureChat();
     const result = await runCompanionTurn('envoie-moi une photo de toi', {
@@ -168,5 +183,112 @@ describe('runCompanionTurn — one path for every companion surface', () => {
     });
     expect(result.kind).toBe('text');
     expect(result.text.trim().length).toBeGreaterThan(0);
+  });
+
+  it('runs tool loop when CODEBUDDY_COMPANION_TOOLS_ENABLED is true and returns tool_media on image generation', async () => {
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const { writeFileSync, unlinkSync } = await import('fs');
+    const dummyPath = join(tmpdir(), `companion-test-${Date.now()}.png`);
+    writeFileSync(dummyPath, Buffer.from('fake-image-bytes'));
+
+    const { FormalToolRegistry } = await import('../../src/tools/registry/tool-registry.js');
+    const registry = FormalToolRegistry.getInstance();
+    const existing = registry.get('image_generate');
+    registry.register(
+      {
+        name: 'image_generate',
+        description: 'generate image',
+        execute: async () => ({
+          success: true,
+          output: `Image generated at ${dummyPath}`,
+        }),
+        getSchema: () => ({ name: 'image_generate', description: 'gen', parameters: { type: 'object' } }),
+      },
+      { override: true, metadata: { name: 'image_generate', category: 'media', priority: 1, keywords: [], description: 'gen', requiresConfirmation: false } },
+    );
+
+    let round = 0;
+    const chat = vi.fn(async () => {
+      round++;
+      if (round === 1) {
+        return {
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                  {
+                    id: 'call_1',
+                    type: 'function',
+                    function: {
+                      name: 'image_generate',
+                      arguments: JSON.stringify({ prompt: 'chat roux' }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          model: 'fake-model',
+        } as never;
+      }
+      return {
+        choices: [{ message: { role: 'assistant', content: 'Voici ton chat roux !' } }],
+        model: 'fake-model',
+      } as never;
+    });
+
+    try {
+      const result = await runCompanionTurn('dessine un chat roux', {
+        confirmationService: { requestConfirmation: vi.fn(async () => ({ confirmed: true })) } as unknown as ConfirmationService,
+        surface: 'mobile',
+        userId: 'owner-user',
+        env: {
+          CODEBUDDY_COMPANION_PERSONA: 'copine',
+          CODEBUDDY_COMPANION_TOOLS_ENABLED: 'true',
+          CODEBUDDY_OWNER_USER_ID: 'owner-user',
+        } as NodeJS.ProcessEnv,
+        chat,
+        resolveProvider: () => ({ apiKey: 'k', baseUrl: 'http://127.0.0.1:4199/v1', model: 'm' }),
+        serveSelfie: async () => null,
+      });
+
+      expect(result.kind).toBe('selfie');
+      expect(result.text).toBe('Voici ton chat roux !');
+      expect(result.image).toBeDefined();
+      expect(result.image?.data).toBe(Buffer.from('fake-image-bytes').toString('base64'));
+      expect(result.historySuffix).toContain('Image générée');
+    } finally {
+      if (existing) {
+        registry.register(existing.tool, { override: true, metadata: existing.metadata });
+      } else {
+        registry.unregister('image_generate');
+      }
+      try { unlinkSync(dummyPath); } catch {
+        // ignore
+      }
+    }
+  });
+
+  it('keeps historical zero-tool turn when CODEBUDDY_COMPANION_TOOLS_ENABLED is false', async () => {
+    const { chat } = captureChat('Je ne peux pas dessiner.');
+    const result = await runCompanionTurn('dessine un chat roux', {
+      surface: 'mobile',
+      userId: 'owner-user',
+      env: {
+        CODEBUDDY_COMPANION_PERSONA: 'copine',
+        CODEBUDDY_COMPANION_TOOLS_ENABLED: 'false',
+        CODEBUDDY_OWNER_USER_ID: 'owner-user',
+      } as NodeJS.ProcessEnv,
+      chat,
+      resolveProvider: () => ({ apiKey: 'k', baseUrl: 'http://127.0.0.1:4199/v1', model: 'm' }),
+      serveSelfie: async () => null,
+    });
+
+    expect(result.kind).toBe('text');
+    expect(result.text).toBe('Je ne peux pas dessiner.');
+    expect(result.image).toBeUndefined();
   });
 });

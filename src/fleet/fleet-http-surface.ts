@@ -74,3 +74,49 @@ export function fleetHttpDescribeEnvelope(description: Record<string, unknown>):
     wsOnlyHttpPaths: fleetWsOnlyHttpPaths(),
   };
 }
+
+/** Scopes that may read the full peer.describe catalogue over HTTP. */
+export const FLEET_DESCRIBE_FULL_SCOPES = ['peer:invoke', 'admin'] as const;
+
+/**
+ * Fields withheld from a caller who lacks {@link FLEET_DESCRIBE_FULL_SCOPES}.
+ * A new describe field stays hidden until it is deliberately left off this list.
+ */
+export const FLEET_DESCRIBE_WITHHELD_FIELDS = [
+  'hostname',
+  'pid',
+  'methods',
+  'apiVersion',
+  'role',
+  'maxDepth',
+  'peerChatProvider',
+  'capabilities',
+  'httpMethods',
+  'wsOnlyMethods',
+  'wsOnlyHttpPaths',
+] as const;
+
+export function fleetDescribeAllowsFullCatalogue(scopes: readonly string[] | undefined): boolean {
+  if (!scopes || scopes.length === 0) return false;
+  const allowed = new Set<string>(FLEET_DESCRIBE_FULL_SCOPES);
+  return scopes.some((scope) => allowed.has(scope));
+}
+
+/**
+ * Full envelope for peer:invoke / admin. Everyone else gets a marker plus
+ * only the envelope fields that are not on the withheld list.
+ */
+export function fleetHttpDescribeForScopes(
+  description: Record<string, unknown>,
+  scopes: readonly string[] | undefined,
+): Record<string, unknown> {
+  const full = fleetHttpDescribeEnvelope(description);
+  if (fleetDescribeAllowsFullCatalogue(scopes)) return full;
+  const withheld = new Set<string>(FLEET_DESCRIBE_WITHHELD_FIELDS);
+  const reduced: Record<string, unknown> = { restricted: true };
+  for (const [key, value] of Object.entries(full)) {
+    if (withheld.has(key)) continue;
+    reduced[key] = value;
+  }
+  return reduced;
+}

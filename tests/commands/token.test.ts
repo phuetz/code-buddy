@@ -1,11 +1,12 @@
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 import { registerFleetCommands } from '../../src/commands/cli/fleet-commands.js';
+import { APPROVAL_SCOPE } from '../../src/server/auth/approval-scope.js';
 import {
   TOKEN_ROLE_SCOPES,
   buildMobileOpenUrl,
@@ -17,9 +18,10 @@ import {
 import { verifyToken } from '../../src/server/auth/jwt.js';
 
 const SECRET = 'test-only-jwt-secret-not-real-32b!!';
-const QA_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../_qa/tok');
-const QA_HOME = path.join(QA_ROOT, 'home');
-const QA_WORK = path.join(QA_ROOT, 'work');
+// Racine unique par test (beforeEach), supprimée en afterEach.
+let QA_ROOT = '';
+let QA_HOME = '';
+let QA_WORK = '';
 
 function captured(spy: ReturnType<typeof vi.spyOn>): string {
   return spy.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
@@ -46,6 +48,9 @@ describe('buddy token (PWA / API JWT)', () => {
   let previousExit: string | number | undefined;
 
   beforeEach(() => {
+    QA_ROOT = makeTmpDir('tok-');
+    QA_HOME = path.join(QA_ROOT, 'home');
+    QA_WORK = path.join(QA_ROOT, 'work');
     mkdirSync(QA_HOME, { recursive: true });
     mkdirSync(QA_WORK, { recursive: true });
     previousSecret = process.env.JWT_SECRET;
@@ -84,6 +89,7 @@ describe('buddy token (PWA / API JWT)', () => {
     errorSpy.mockRestore();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    removeTestDir(QA_ROOT);
   });
 
   it('refuses clearly when JWT_SECRET is absent (exit 2) and never prints a secret', async () => {
@@ -108,6 +114,29 @@ describe('buddy token (PWA / API JWT)', () => {
     expect(payload.url).toContain('/__codebuddy__/mobile/#token=');
   });
 
+  it('buddy fleet token grants fleet:listen and peer:invoke by default, buddy token does not', async () => {
+    process.env.JWT_SECRET = SECRET;
+    const fleetProgram = createProgram({ homedir: () => QA_HOME });
+    await fleetProgram.parseAsync(['node', 'buddy', 'fleet', 'token', '--user', 'peer-b', '--json']);
+    const fleetPayload = JSON.parse(captured(logSpy)) as { token: string };
+    const fleetScopes = verifyToken(fleetPayload.token, SECRET)?.scopes ?? [];
+    expect(fleetScopes).toEqual([...TOKEN_ROLE_SCOPES.user, 'fleet:listen', 'peer:invoke']);
+    expect(fleetScopes).not.toContain(APPROVAL_SCOPE);
+    logSpy.mockClear();
+    const mobileProgram = createProgram({ homedir: () => QA_HOME });
+    await mobileProgram.parseAsync(['node', 'buddy', 'token', '--user', 'phone', '--json']);
+    const mobilePayload = JSON.parse(captured(logSpy)) as { token: string };
+    expect(verifyToken(mobilePayload.token, SECRET)?.scopes).toEqual([...TOKEN_ROLE_SCOPES.user, APPROVAL_SCOPE]);
+  });
+
+  it('buddy fleet token keeps an explicit --scopes untouched', async () => {
+    process.env.JWT_SECRET = SECRET;
+    const program = createProgram({ homedir: () => QA_HOME });
+    await program.parseAsync(['node', 'buddy', 'fleet', 'token', '--user', 'peer-c', '--scopes', 'chat', '--json']);
+    const payload = JSON.parse(captured(logSpy)) as { token: string };
+    expect(verifyToken(payload.token, SECRET)?.scopes).toEqual(['chat']);
+  });
+
   it('defaults user to mobile, role user, 30 days, role scopes, and prints expiry + PWA URL', async () => {
     process.env.JWT_SECRET = SECRET;
     const program = createProgram({ homedir: () => QA_HOME });
@@ -118,7 +147,7 @@ describe('buddy token (PWA / API JWT)', () => {
     expect(verified?.sub).toBe('mobile');
     expect(verified?.userId).toBe('mobile');
     expect(verified?.role).toBe('user');
-    expect(verified?.scopes).toEqual([...TOKEN_ROLE_SCOPES.user]);
+    expect(verified?.scopes).toEqual([...TOKEN_ROLE_SCOPES.user, APPROVAL_SCOPE]);
     const ttl = (verified?.exp ?? 0) - (verified?.iat ?? 0);
     expect(ttl).toBe(30 * 24 * 60 * 60);
     const out = captured(logSpy);

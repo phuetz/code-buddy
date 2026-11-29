@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Git Platform Integration
  *
@@ -284,7 +285,7 @@ export class GitPlatformIntegration extends EventEmitter {
    */
   private async detectPlatform(): Promise<'github' | 'gitlab' | null> {
     try {
-      const remoteUrl = execSync('git remote get-url origin', { encoding: 'utf-8' }).trim();
+      const remoteUrl = execSync(safeGitCommand('git remote get-url origin'), { encoding: 'utf-8' }).trim();
 
       if (remoteUrl.includes('github.com') || remoteUrl.includes('github.')) {
         return 'github';
@@ -302,7 +303,7 @@ export class GitPlatformIntegration extends EventEmitter {
    */
   private async detectRepoInfo(): Promise<{ owner: string; repo: string } | null> {
     try {
-      const remoteUrl = execSync('git remote get-url origin', { encoding: 'utf-8' }).trim();
+      const remoteUrl = execSync(safeGitCommand('git remote get-url origin'), { encoding: 'utf-8' }).trim();
 
       // Parse SSH URL: git@github.com:owner/repo.git
       const sshMatch = remoteUrl.match(/@[^:]+:([^/]+)\/([^.]+)/);

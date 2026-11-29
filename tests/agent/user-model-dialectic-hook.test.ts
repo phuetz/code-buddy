@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 
 const { runUserDialecticInferenceMock, isFeatureEnabledMock, runSessionEndFlushMock } = vi.hoisted(() => ({
   runUserDialecticInferenceMock: vi.fn<any[], Promise<any>>(),
@@ -19,6 +19,30 @@ vi.mock('../../src/config/feature-flags.js', () => ({
 }));
 
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent.js';
+import { createIsolatedHome } from '../helpers/isolated-home.js';
+
+// CodeBuddyAgent starts memory and persona initialization asynchronously.
+// Keep their isolated HOME until both have finished and the persona watcher is closed.
+const isolatedHome = createIsolatedHome('dialectic-hook-home-');
+beforeAll(async () => {
+  isolatedHome.enter();
+  // The headless case calls resetPersonaManager() synchronously from dispose().
+  // Finish startup before that reset can orphan an in-flight readdir().
+  const { getPersonaManager } = await import('../../src/personas/persona-manager.js');
+  await getPersonaManager().ready();
+});
+afterAll(async () => {
+  const { getMemoryManager, resetMemoryManagerForTests } = await import('../../src/memory/persistent-memory.js');
+  const { getPersonaManager, resetPersonaManager } = await import('../../src/personas/persona-manager.js');
+  try {
+    await getMemoryManager().initialize().catch(() => undefined);
+    await getPersonaManager().ready();
+  } finally {
+    resetMemoryManagerForTests();
+    resetPersonaManager();
+    isolatedHome.leave();
+  }
+});
 
 describe('User Model Dialectic Hook on Session End (GAP-11)', () => {
   let previousHeadless: string | undefined;

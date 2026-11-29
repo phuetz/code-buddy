@@ -6,7 +6,7 @@
 import { SecurityReviewAgent, getSecurityReviewAgent, resetSecurityReviewAgent } from '../../src/agent/specialized/security-review-agent';
 import * as fs from 'fs';
 import * as path from 'path';
-import fg from 'fast-glob';
+import fg from '../../src/utils/safe-fast-glob.js';
 
 // Mock fs module
 jest.mock('fs', () => {
@@ -19,7 +19,7 @@ jest.mock('fs', () => {
 });
 
 // Mock fast-glob
-jest.mock('fast-glob');
+jest.mock('../../src/utils/safe-fast-glob.js');
 
 describe('SecurityReviewAgent', () => {
   let agent: SecurityReviewAgent;

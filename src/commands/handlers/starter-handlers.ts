@@ -1,7 +1,7 @@
 /**
  * Starter Pack Slash Command Handler
  *
- * /starter              - List all starter packs grouped by language
+ * /starter, /starter list - List all starter packs grouped by language
  * /starter <name>       - Activate a specific starter pack (name or alias)
  * /starter search <q>   - Search starters by keyword
  */
@@ -9,6 +9,7 @@
 import type { CommandHandlerResult } from './extra-handlers.js';
 import { getStarterPacks, resolveStarterAlias, findStarterPack } from '../../skills/starter-packs.js';
 import { getSkillRegistry } from '../../skills/registry.js';
+import { failureFlag } from '../slash-failure.js';
 
 /** Language family grouping for display */
 const LANGUAGE_FAMILIES: Record<string, string[]> = {
@@ -29,7 +30,16 @@ const LANGUAGE_FAMILIES: Record<string, string[]> = {
 function formatStarterList(): string {
   const starters = getStarterPacks();
   if (starters.length === 0) {
-    return 'No starter packs found. Ensure bundled skills are loaded.';
+    // No starter pack ships with the package today: say where packs are found
+    // instead of implying a loading failure.
+    return [
+      'No starter packs are installed.',
+      '',
+      'Starter packs are SKILL.md skills tagged "starter", discovered in:',
+      '  .codebuddy/skills/        (this project)',
+      '  ~/.codebuddy/skills/      (user)',
+      '  the bundled skills directory shipped with Code Buddy',
+    ].join('\n');
   }
 
   const lines: string[] = [
@@ -76,6 +86,7 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
   if (args.length === 0) {
     return {
       handled: true,
+...failureFlag(formatStarterList()),
       entry: {
         type: 'assistant',
         content: formatStarterList(),
@@ -88,6 +99,7 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
   if (first === undefined) {
     return {
       handled: true,
+...failureFlag(formatStarterList()),
       entry: {
         type: 'assistant',
         content: formatStarterList(),
@@ -97,6 +109,31 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
   }
   const action = first.toLowerCase();
 
+  // /starter list — documented alias of the bare command
+  if (action === 'list' && args.length === 1) {
+    return {
+      handled: true,
+...failureFlag(formatStarterList()),
+      entry: {
+        type: 'assistant',
+        content: formatStarterList(),
+        timestamp: new Date(),
+      },
+    };
+  }
+
+  if (action === 'search' && args.length === 1) {
+    return {
+      handled: true,
+...failureFlag('Usage: /starter search <query>'),
+      entry: {
+        type: 'assistant',
+        content: 'Usage: /starter search <query>',
+        timestamp: new Date(),
+      },
+    };
+  }
+
   // /starter search <query>
   if (action === 'search' && args.length > 1) {
     const query = args.slice(1).join(' ');
@@ -104,6 +141,7 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
     if (!match) {
       return {
         handled: true,
+...failureFlag(`No starter pack found for "${query}". Try /starter to see all available packs.`),
         entry: {
           type: 'assistant',
           content: `No starter pack found for "${query}". Try /starter to see all available packs.`,
@@ -113,6 +151,7 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
     }
     return {
       handled: true,
+...failureFlag(`Best match: **${match.skill.metadata.name}** (${(match.confidence * 100).toFixed(0)}% confidence)\n${match.skill.metadata.description}\n\nActivate with: /starter ${match.skill.metadata.name}`),
       entry: {
         type: 'assistant',
         content: `Best match: **${match.skill.metadata.name}** (${(match.confidence * 100).toFixed(0)}% confidence)\n${match.skill.metadata.description}\n\nActivate with: /starter ${match.skill.metadata.name}`,
@@ -148,6 +187,7 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
   if (!skill) {
     return {
       handled: true,
+...failureFlag(`Starter pack "${args.join(' ')}" not found. Try /starter to see all available packs.`),
       entry: {
         type: 'assistant',
         content: `Starter pack "${args.join(' ')}" not found. Try /starter to see all available packs.`,
@@ -160,6 +200,7 @@ export async function handleStarter(args: string[]): Promise<CommandHandlerResul
   const prompt = skill.content.rawMarkdown;
   return {
     handled: true,
+...failureFlag(`Activated starter pack: **${skill.metadata.name}**\n${skill.metadata.description}\n\nI'll use this as guidance for setting up your project.`),
     passToAI: true,
     prompt: `[Starter Pack: ${skill.metadata.name}]\n\nThe user wants to scaffold a new project. Use the following starter pack as guidance:\n\n${prompt}`,
     entry: {

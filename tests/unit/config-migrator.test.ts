@@ -720,16 +720,17 @@ describe('ConfigMigrator', () => {
       uninitMigrator.dispose();
     });
 
-    it('should update version when no transforms', async () => {
+    it('should leave the file and its version untouched when no transform applies', async () => {
       mockPathExists.mockResolvedValue(true);
       mockReadJson.mockResolvedValue({ _version: '1.0.0' });
 
-      // No transforms registered
+      // No transforms registered: stamping 2.0.0 would hide any later 1.x→2.0 transform.
       const result = await migrator.migrate('2.0.0');
 
       expect(result.success).toBe(true);
-      expect(result.toVersion).toBe('2.0.0');
-      expect(mockWriteJson).toHaveBeenCalled();
+      expect(result.toVersion).toBe('1.0.0');
+      expect(mockWriteJson).not.toHaveBeenCalled();
+      expect(mockCopy).not.toHaveBeenCalled();
     });
   });
 

@@ -53,7 +53,17 @@ function sessionLastAccessed(session: CliSessionSummary): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function printSessionSummary(session: CliSessionSummary): void {
+/**
+ * Identifier shown to the user. SessionStore ids are `session_<time>_<rand>`
+ * (about 23 characters): their first 8 characters are the constant prefix,
+ * so `id.slice(0, 8)` printed `session_` for every session. Other ids
+ * (UUIDs from other surfaces) keep a short prefix.
+ */
+export function displaySessionId(id: string): string {
+  return id.startsWith('session_') ? id : id.slice(0, 8);
+}
+
+function printSessionSummary(session: CliSessionSummary, origin?: string): void {
   const lastAccessed = sessionLastAccessed(session);
   const date = lastAccessed?.toLocaleDateString() ?? '(no date)';
   const time = lastAccessed?.toLocaleTimeString() ?? '';
@@ -65,11 +75,18 @@ function printSessionSummary(session: CliSessionSummary): void {
   const role = typeof metadata?.searchRole === 'string'
     ? metadata.searchRole
     : undefined;
+  const surface = origin
+    ?? (typeof metadata?.handoffSource === 'string' ? metadata.handoffSource : undefined)
+    ?? (typeof metadata?.origin === 'string' ? metadata.origin : undefined)
+    ?? (typeof metadata?.surface === 'string' ? metadata.surface : undefined);
 
-  console.log(`  ${sessionId(session).slice(0, 8)} - ${sessionName(session)}`);
+  console.log(`  ${displaySessionId(sessionId(session))} - ${sessionName(session)}`);
   console.log(`    ${messageCount(session)} messages | ${date} ${time}`.trimEnd());
+  if (surface) {
+    console.log(`    origin: ${surface}`);
+  }
   if (parent) {
-    console.log(`    parent: ${parent.slice(0, 8)}`);
+    console.log(`    parent: ${displaySessionId(parent)}`);
   }
   if (snippet) {
     const roleText = role ? ` (${role})` : '';
@@ -100,6 +117,7 @@ function parsePositiveInteger(value: string): number {
 export function registerSessionCommands(program: Command): void {
   const session = program
     .command('session')
+    .alias('sessions')
     .description('Manage saved sessions');
 
   session
@@ -122,24 +140,34 @@ export function registerSessionCommands(program: Command): void {
 
   session
     .command('resume')
-    .description('Resume a saved session by ID or partial ID')
-    .argument('<sessionId>', 'session ID or unique prefix')
-    .action(async (sessionId: string) => {
-      await resumeSessionById(sessionId);
+    .description('Open a saved session in the interactive chat by ID or partial ID; without an ID, pick a recent session')
+    .argument('[sessionId]', 'session ID or unique prefix (omit to pick interactively)')
+    .option('--limit <count>', 'recent sessions offered by the picker', parsePositiveInteger, 20)
+    .action(async (sessionId: string | undefined, options: { limit: number }) => {
+      if (sessionId) {
+        const resolvedId = await resumeSessionById(sessionId);
+        await program.parseAsync(['--resume', resolvedId], { from: 'user' });
+        return;
+      }
+      const picked = await pickRecentSession(options.limit);
+      if (!picked) return;
+      const resolvedId = await resumeSessionById(picked);
+      await program.parseAsync(['--resume', resolvedId], { from: 'user' });
     });
 
   session
     .command('last')
-    .description('Resume the most recently used session')
+    .description('Open the most recently used session in the interactive chat')
     .action(async () => {
-      await resumeLastSession();
+      const resolvedId = await resumeLastSession();
+      await program.parseAsync(['--resume', resolvedId], { from: 'user' });
     });
 }
 
 /**
  * Resume the last session (--continue flag)
  */
-export async function resumeLastSession(): Promise<void> {
+export async function resumeLastSession(): Promise<string> {
   const { getSessionStore } = await import('../persistence/session-store.js');
   const sessionStore = getSessionStore();
   const lastSession = await sessionStore.getLastSession();
@@ -150,41 +178,142 @@ export async function resumeLastSession(): Promise<void> {
   }
 
   await sessionStore.resumeSession(lastSession.id);
-  console.log(`Resuming session: ${lastSession.name} (${lastSession.id.slice(0, 8)})`);
+  console.log(`Resuming session: ${lastSession.name} (${displaySessionId(lastSession.id)})`);
   console.log(
-    `   ${lastSession.messages.length} messages, last accessed: ${lastSession.lastAccessedAt.toLocaleString()}\n`
+    `   ${lastSession.messages.length} messages, last accessed: ${lastSession.lastAccessedAt.toLocaleString()}`
   );
+  return lastSession.id;
+}
+
+export type SessionIdMatch<T extends { id: string }> =
+  | { kind: 'found'; session: T }
+  | { kind: 'ambiguous'; matches: T[] }
+  | { kind: 'none' };
+
+/**
+ * Resolve a user-typed session id. An exact id always wins; otherwise a
+ * prefix (then, for backward compatibility, a substring) must designate
+ * exactly one session. Several candidates is an ambiguity, never "the first".
+ */
+export function resolveSessionIdMatch<T extends { id: string }>(sessions: readonly T[], id: string): SessionIdMatch<T> {
+  const exact = sessions.find((s) => s.id === id);
+  if (exact) return { kind: 'found', session: exact };
+  for (const predicate of [(s: T) => s.id.startsWith(id), (s: T) => s.id.includes(id)]) {
+    const matches = sessions.filter(predicate);
+    if (matches.length === 1) return { kind: 'found', session: matches[0]! };
+    if (matches.length > 1) return { kind: 'ambiguous', matches };
+  }
+  return { kind: 'none' };
+}
+
+export function reportAmbiguousSessionId(
+  typedId: string,
+  matches: ReadonlyArray<{ id: string; name: string; messages: readonly unknown[] }>,
+): void {
+  logger.error(`Ambiguous session id: ${typedId} matches ${matches.length} sessions.`);
+  console.log('\nPaste more of the id (or the full id from `buddy session list`):');
+  matches.slice(0, 10).forEach((s) => {
+    console.log(`   ${s.id} - ${s.name} (${s.messages.length} messages)`);
+  });
 }
 
 /**
  * Resume a specific session by ID (--resume flag)
  */
-export async function resumeSessionById(sessionId: string): Promise<void> {
+export async function resumeSessionById(sessionId: string): Promise<string> {
   const { getSessionStore } = await import('../persistence/session-store.js');
   const sessionStore = getSessionStore();
-  const session = await sessionStore.getSessionByPartialId(sessionId);
+  let resolvedId = sessionId;
+  try {
+    const { materializeUnifiedSession } = await import('../persistence/unified-session-index.js');
+    const materialized = await materializeUnifiedSession(sessionId);
+    if (materialized?.id) resolvedId = materialized.id;
+  } catch {
+    // Index is advisory: a missing Cowork DB must not block a SessionStore resume.
+  }
+  // Refuse an ambiguous abbreviated id instead of resuming the first loose
+  // match (same rule as materializeUnifiedSession).
+  const match = resolveSessionIdMatch(await sessionStore.listSessions(), resolvedId);
+  if (match.kind === 'ambiguous') {
+    reportAmbiguousSessionId(sessionId, match.matches);
+    process.exit(1);
+  }
+  const session = match.kind === 'found' ? match.session : null;
 
   if (!session) {
     logger.error(`Session not found: ${sessionId}`);
     console.log('\nRecent sessions:');
     const recent = await sessionStore.getRecentSessions(5);
     recent.forEach((s) => {
-      console.log(`   ${s.id.slice(0, 8)} - ${s.name} (${s.messages.length} messages)`);
+      console.log(`   ${displaySessionId(s.id)} - ${s.name} (${s.messages.length} messages)`);
     });
     process.exit(1);
   }
 
   await sessionStore.resumeSession(session.id);
-  console.log(`Resuming session: ${session.name} (${session.id.slice(0, 8)})`);
+  console.log(`Resuming session: ${session.name} (${displaySessionId(session.id)})`);
   console.log(
-    `   ${session.messages.length} messages, last accessed: ${session.lastAccessedAt.toLocaleString()}\n`
+    `   ${session.messages.length} messages, last accessed: ${session.lastAccessedAt.toLocaleString()}`
   );
+  const { buildSessionRecap, formatSessionRecap } = await import('./session-picker.js');
+  console.log(`${formatSessionRecap(buildSessionRecap(session)).join('\n')}\n`);
+  return session.id;
+}
+
+/**
+ * Offer recent sessions without requiring an ID (P6). Non-interactive stdio:
+ * print the list and set exit code 1 (never waits for input). Returns the
+ * chosen session id, or null.
+ */
+export async function pickRecentSession(
+  limit = 20,
+  streams: { input: NodeJS.ReadStream; output: NodeJS.WriteStream } = { input: process.stdin, output: process.stdout },
+): Promise<string | null> {
+  const { getSessionStore } = await import('../persistence/session-store.js');
+  const sessions = await getSessionStore().getRecentSessions(limit);
+  if (sessions.length === 0) {
+    console.log('No sessions found.');
+    process.exitCode = 1;
+    return null;
+  }
+  if (!streams.input.isTTY || !streams.output.isTTY) {
+    console.log(`Recent sessions (${sessions.length}):\n`);
+    sessions.forEach((session) => printSessionSummary(session));
+    console.log('\nNo interactive terminal: pass an ID, e.g. `buddy session resume <id>` or `buddy --resume <id>`.');
+    process.exitCode = 1;
+    return null;
+  }
+  const { pickSession } = await import('./session-picker.js');
+  const picked = await pickSession(sessions, streams);
+  if (!picked) {
+    console.log('Cancelled.');
+    process.exitCode = 1;
+    return null;
+  }
+  return picked.id;
 }
 
 /**
  * List recent sessions
  */
 export async function listSessions(count: number = 10): Promise<void> {
+  try {
+    const { listUnifiedSessions } = await import('../persistence/unified-session-index.js');
+    const unified = listUnifiedSessions({ limit: count });
+    if (unified.length > 0) {
+      console.log(`Recent sessions (${unified.length}):\n`);
+      for (const row of unified) {
+        console.log(`  ${displaySessionId(row.id)} - ${row.title}`);
+        console.log(`    ${row.messageCount} messages | ${new Date(row.updatedAt).toLocaleDateString()} ${new Date(row.updatedAt).toLocaleTimeString()}`.trimEnd());
+        console.log(`    origin: ${row.origin}`);
+      }
+      console.log('\nUse `buddy sessions resume <id>` to resume a session');
+      return;
+    }
+  } catch {
+    // Fall back to SessionStore-only listing.
+  }
+
   const { getSessionStore } = await import('../persistence/session-store.js');
   const sessionStore = getSessionStore();
   const sessions = await sessionStore.getRecentSessions(count);

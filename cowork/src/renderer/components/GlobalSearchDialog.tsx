@@ -22,6 +22,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { runGuardedNavigation } from '../store/navigation-guards';
+import { ScreenHelpButton } from './ScreenHelpButton';
 import {
   SOURCE_ORDER,
   buildGlobalSearchFocusedMessageTarget,
@@ -53,7 +55,7 @@ export const GlobalSearchDialog: React.FC<GlobalSearchDialogProps> = ({ open, on
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openSession = useAppStore((s) => s.openSession);
   const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
   const setPreviewFilePath = useAppStore((s) => s.setPreviewFilePath);
   const setFocusedMessageTarget = useAppStore((s) => s.setFocusedMessageTarget);
@@ -114,23 +116,29 @@ export const GlobalSearchDialog: React.FC<GlobalSearchDialogProps> = ({ open, on
 
   const navigateToHit = useCallback(
     (hit: GlobalSearchHit) => {
-      if (hit.context.projectId) {
-        setActiveProjectId(hit.context.projectId);
-      }
-      if (hit.context.sessionId) {
-        setActiveSession(hit.context.sessionId);
-      }
-      const focusedTarget = buildGlobalSearchFocusedMessageTarget(hit);
-      if (focusedTarget) {
-        setFocusedMessageTarget(focusedTarget);
-      }
-      if (hit.source === 'file' && hit.context.path) {
-        // Phase 2 step 9: open the file preview pane on file hits.
-        setPreviewFilePath(hit.context.path);
-      }
-      onClose();
+      const apply = () => {
+        if (hit.context.projectId) {
+          setActiveProjectId(hit.context.projectId);
+        }
+        if (hit.context.sessionId) {
+          openSession(hit.context.sessionId);
+        }
+        const focusedTarget = buildGlobalSearchFocusedMessageTarget(hit);
+        if (focusedTarget) {
+          setFocusedMessageTarget(focusedTarget);
+        }
+        if (hit.source === 'file' && hit.context.path) {
+          // Phase 2 step 9: open the file preview pane on file hits.
+          setPreviewFilePath(hit.context.path);
+        }
+        onClose();
+      };
+      // Un résultat qui ouvre une session navigue : confirmé une fois, avant toute mutation ; refusé,
+      // ni le projet, ni la session, ni la cible ne changent et la recherche reste ouverte.
+      if (hit.context.sessionId) runGuardedNavigation(apply);
+      else apply();
     },
-    [setActiveProjectId, setActiveSession, setFocusedMessageTarget, setPreviewFilePath, onClose]
+    [setActiveProjectId, openSession, setFocusedMessageTarget, setPreviewFilePath, onClose]
   );
 
   const handleKeyDown = useCallback(
@@ -183,6 +191,7 @@ export const GlobalSearchDialog: React.FC<GlobalSearchDialogProps> = ({ open, on
             className="flex-1 bg-transparent border-none outline-none text-sm text-text-primary placeholder:text-text-muted"
           />
           {loading && <Loader2 size={14} className="animate-spin text-text-muted" />}
+          <ScreenHelpButton screenId="global-search" />
           <button
             onClick={onClose}
             className="p-1 text-text-muted hover:text-text-primary transition-colors"

@@ -215,11 +215,17 @@ describe('Kyutai local voice provider', () => {
       });
       const output = join(home, `${failure}.wav`);
       const phrase = 'La phrase entière doit survivre au repli.';
+      // G3 (24/11/2026) : le serveur factice partage la boucle d'événements du client. À
+      // 25 ms, une boucle retardée (suite chargée ; banc de gel 0,15 s/0,03 s : 3 rouges
+      // sur 6) déclenchait le délai avant que le serveur ait lu la phrase, et localBodies
+      // restait vide. La coupure ne dépend pas du délai : garde large. Le délai, lui, doit
+      // laisser au serveur le temps de lire la requête : 1 s.
+      const timeoutMs = failure === 'cut' ? '10000' : '1000';
 
       await expect(synthesizeKyutaiWithFallbackWav(phrase, output, {
         CODEBUDDY_HOME: home,
         CODEBUDDY_TTS_LOCAL_URL: url,
-        CODEBUDDY_TTS_LOCAL_TIMEOUT_MS: '25',
+        CODEBUDDY_TTS_LOCAL_TIMEOUT_MS: timeoutMs,
         CODEBUDDY_TTS_VOICE: 'elevenlabs:test-voice',
         ELEVENLABS_API_KEY: 'test-key',
       }, {

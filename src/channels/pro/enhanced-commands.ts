@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * Enhanced Commands
  *
@@ -30,11 +31,11 @@ export class EnhancedCommands {
     try {
       const cwd = process.cwd();
 
-      const remote = this.execGit('git remote get-url origin', cwd);
-      const branch = this.execGit('git branch --show-current', cwd);
-      const commitCount = this.execGit('git rev-list --count HEAD', cwd);
-      const lastCommit = this.execGit('git log -1 --format="%h %s"', cwd);
-      const recentCommits = this.execGit('git log -5 --format="%h %s (%ar)"', cwd);
+      const remote = this.execGit(safeGitCommand('git remote get-url origin'), cwd);
+      const branch = this.execGit(safeGitCommand('git branch --show-current'), cwd);
+      const commitCount = this.execGit(safeGitCommand('git rev-list --count HEAD'), cwd);
+      const lastCommit = this.execGit(safeGitCommand('git log -1 --format="%h %s"'), cwd);
+      const recentCommits = this.execGit(safeGitCommand('git log -5 --format="%h %s (%ar)"'), cwd);
 
       let openPRs: string | undefined;
       try {
@@ -67,7 +68,7 @@ export class EnhancedCommands {
   ): { success: true; data: BranchInfo } | { success: false; error: string } {
     try {
       const cwd = process.cwd();
-      const branch = branchName || this.execGit('git branch --show-current', cwd);
+      const branch = branchName || this.execGit(safeGitCommand('git branch --show-current'), cwd);
       const mainBranch = this.getMainBranch(cwd);
 
       let diffStat: string | undefined;
@@ -75,9 +76,9 @@ export class EnhancedCommands {
       let commitsBehind = '0';
 
       try {
-        diffStat = this.execGit(`git diff ${mainBranch}...${branch} --stat`, cwd);
-        commitsBehind = this.execGit(`git rev-list --count ${branch}..${mainBranch}`, cwd).trim();
-        commitsAhead = this.execGit(`git rev-list --count ${mainBranch}..${branch}`, cwd).trim();
+        diffStat = this.execGit(safeGitCommand(`git diff ${mainBranch}...${branch} --stat`), cwd);
+        commitsBehind = this.execGit(safeGitCommand(`git rev-list --count ${branch}..${mainBranch}`), cwd).trim();
+        commitsAhead = this.execGit(safeGitCommand(`git rev-list --count ${mainBranch}..${branch}`), cwd).trim();
       } catch {
         // Could not compare with main branch
       }
@@ -255,11 +256,11 @@ export class EnhancedCommands {
 
   private getMainBranch(cwd: string): string {
     try {
-      this.execGit('git rev-parse --verify main', cwd);
+      this.execGit(safeGitCommand('git rev-parse --verify main'), cwd);
       return 'main';
     } catch {
       try {
-        this.execGit('git rev-parse --verify master', cwd);
+        this.execGit(safeGitCommand('git rev-parse --verify master'), cwd);
         return 'master';
       } catch {
         return 'main';

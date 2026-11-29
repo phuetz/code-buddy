@@ -15,6 +15,7 @@
  *   - the legacy path found no key.
  */
 
+import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 import { getSettingsManager } from '../utils/settings-manager.js';
 import { detectProviderFromEnv } from '../utils/provider-detector.js';
 import { inferProvider } from '../config/resolve-model.js';
@@ -24,7 +25,7 @@ import {
   isChatGptSubscriptionModel,
   normalizeChatGptOAuthModel,
 } from '../providers/chatgpt-models.js';
-import { resolveProviderFromCatalog } from '../providers/provider-catalog.js';
+import { findRuntimeProvider, resolveProviderFromCatalog } from '../providers/provider-catalog.js';
 import { PROVIDERS, resolveProviderCommandKey } from './provider.js';
 
 export interface ResolvedCommandProvider {
@@ -40,10 +41,15 @@ export function resolveCommandProvider(
 ): ResolvedCommandProvider | null {
   const settingsManager = getSettingsManager();
   const settings = settingsManager.loadUserSettings();
+  const hasExplicitModel = Boolean(options.explicitModel?.trim());
   const configuredModel = options.explicitModel || settingsManager.getCurrentModel();
   const detectFirst = Boolean(process.env.CODEBUDDY_PROVIDER);
   if (detectFirst) {
-    const detected = fromEnvDetection(options.explicitModel);
+    const detected = fromEnvDetection(
+      options.explicitModel,
+      hasExplicitModel,
+      savedModelFor(settings.provider, settingsManager.getCurrentModel()),
+    );
     if (detected) return detected;
   }
 
@@ -72,6 +78,7 @@ export function resolveCommandProvider(
           configuredModel || configuredProvider.defaultModel,
           configuredProvider.baseURL,
           configuredProvider.defaultModel,
+          hasExplicitModel,
         ),
         providerLabel: configuredProvider.provider,
       };
@@ -90,6 +97,7 @@ export function resolveCommandProvider(
         configuredModel || ambientProvider.defaultModel,
         ambientProvider.baseURL,
         ambientProvider.defaultModel,
+        hasExplicitModel,
       ),
       providerLabel: ambientProvider.provider,
     };
@@ -97,7 +105,7 @@ export function resolveCommandProvider(
 
   // Legacy path found nothing — fall back to env detection (local
   // Ollama, ChatGPT OAuth, …) so a $0 local machine can still run.
-  return fromEnvDetection(configuredModel);
+  return fromEnvDetection(configuredModel, hasExplicitModel);
 }
 
 /**
@@ -152,16 +160,49 @@ export async function resolveCommandProviderWithOAuth(
   return resolveCommandProvider(options);
 }
 
-function fromEnvDetection(explicitModel?: string): ResolvedCommandProvider | null {
+/**
+ * The model saved in user settings, tagged with the provider it was saved for
+ * (e.g. `provider: ollama`, `model: qwen3:4b-instruct` written by onboarding).
+ */
+interface SavedModel {
+  provider: string;
+  model: string;
+}
+
+function savedModelFor(provider: string | undefined, model: string | undefined): SavedModel | undefined {
+  const savedProvider = findRuntimeProvider(provider)?.id;
+  const savedModel = model?.trim();
+  return savedProvider && savedModel ? { provider: savedProvider, model: savedModel } : undefined;
+}
+
+/**
+ * A saved model applies only when it was saved for the detected provider and
+ * no model environment variable of that provider (e.g. OLLAMA_MODEL) overrides it.
+ */
+function savedModelForDetected(provider: string, saved: SavedModel | undefined): string | undefined {
+  if (!saved) return undefined;
+  const entry = findRuntimeProvider(provider);
+  if (!entry || entry.id !== saved.provider) return undefined;
+  const envOverride = entry.modelEnvKeys.some((key) => Boolean(process.env[key]?.trim()));
+  return envOverride ? undefined : saved.model;
+}
+
+function fromEnvDetection(
+  explicitModel?: string,
+  hasExplicitModel: boolean = false,
+  saved?: SavedModel,
+): ResolvedCommandProvider | null {
   const detected = detectProviderFromEnv();
   if (!detected) return null;
+  const model = explicitModel || savedModelForDetected(detected.provider, saved) || detected.defaultModel;
   return {
     apiKey: detected.apiKey,
     baseURL: detected.baseURL,
     model: reconcileModelForBackend(
-      explicitModel || detected.defaultModel,
+      model,
       detected.baseURL,
       detected.defaultModel,
+      hasExplicitModel,
     ),
     providerLabel: detected.provider,
   };
@@ -175,15 +216,18 @@ function fromEnvDetection(explicitModel?: string): ResolvedCommandProvider | nul
  * "model … not supported when using Codex with a ChatGPT account"), breaking
  * every headless command (`goal`/`loop`/`flow`/`research`) out of the box for a
  * ChatGPT-authed user who never set a model. Coerce to the backend's own Codex
- * default, preserving an already-Codex model. No-op for non-Codex backends.
+ * default, preserving an already-Codex model or an explicit `--model` request.
+ * No-op for non-Codex backends.
  */
 export function reconcileModelForBackend(
   model: string | undefined,
   baseURL: string | undefined,
   backendDefaultModel: string | undefined,
+  explicitModel: boolean = false,
 ): string | undefined {
   const isCodexBackend = !!baseURL && baseURL.includes('chatgpt.com/backend-api/codex');
   if (!isCodexBackend) return model;
+  if (explicitModel && model) return normalizeChatGptOAuthModel(model);
   if (model && isChatGptSubscriptionModel(model)) return normalizeChatGptOAuthModel(model);
   if (backendDefaultModel && isChatGptSubscriptionModel(backendDefaultModel)) {
     return normalizeChatGptOAuthModel(backendDefaultModel);
@@ -195,7 +239,7 @@ function resolveExplicitOllamaModel(explicitModel: string | undefined): Resolved
   const model = explicitModel?.trim();
   if (!model || !isLocalOllamaModel(model)) return null;
 
-  let host = process.env.OLLAMA_HOST || 'http://localhost:11434';
+  let host = getOllamaBaseUrl();
   if (!/^https?:\/\//i.test(host)) host = `http://${host}`;
   if (!host.endsWith('/v1')) host = host.replace(/\/+$/, '') + '/v1';
 

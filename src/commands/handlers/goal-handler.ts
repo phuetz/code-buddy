@@ -1,3 +1,4 @@
+import { armGoalMemento, disarmGoalMemento, parseLoopMementoArgs } from '../../goals/goal-memento.js';
 import type { CodeBuddyClient } from '../../codebuddy/client.js';
 import {
   decomposeGoal,
@@ -6,7 +7,17 @@ import {
   type GoalPlan,
 } from '../../goals/goal-decomposer.js';
 import { getGoalManager } from '../../goals/goal-manager.js';
+import { getSessionStore } from '../../persistence/session-store.js';
 import { CommandHandlerResult } from './branch-handlers.js';
+import { failureFlag } from '../slash-failure.js';
+import { resetInconsistentTestFlags } from '../../agent/dev-loop/inconsistent-tests.js';
+import {
+  appendImplementationTestLockNotice,
+  armImplementationTestLock,
+  disarmImplementationTestLock,
+  getImplementationTestLock,
+  parseLoopInvocation,
+} from '../../security/implementation-test-lock.js';
 
 export interface GoalHandlerOptions {
   sessionKey?: string;
@@ -18,6 +29,14 @@ export interface GoalHandlerOptions {
    * copy. Off ⇒ classic /goal. Status/pause/resume/clear are shared verbatim.
    */
   loopMode?: boolean;
+  /** Opt-out du verrou des tests existants (/loop --allow-test-edits). */
+  allowTestEdits?: boolean;
+  /** Motifs du verrou. Défaut dans armImplementationTestLock. */
+  testLockGlobs?: readonly string[];
+  /** Racine du verrou. Défaut : process.cwd(). Les tests passent un dossier jetable. */
+  testLockRoot?: string;
+  /** Budget de tours imposé (/loop --memento : générations × tours + 1). Absent : défaut habituel. */
+  maxTurns?: number;
 }
 
 /**
@@ -81,6 +100,7 @@ export async function handleGoal(
   let state;
   try {
     state = mgr.set(arg, {
+      ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
       ...(plan ? { goalPlan: plan } : {}),
       ...(planAttempted ? { goalPlanAttempted: true } : {}),
       ...(options.loopMode ? { verifyGated: true } : {}),
@@ -91,6 +111,18 @@ export async function handleGoal(
     }
   } catch (error) {
     return textResult(`Invalid goal: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  // Un nouvel objectif remplace le précédent. Les signalements de l'ancienne
+  // boucle ne doivent pas entrer dans le juge de celle-ci. status/pause/resume
+  // sont déjà sortis plus haut et gardent les signalements en cours.
+  resetInconsistentTestFlags();
+
+  if (options.loopMode) {
+    if (options.allowTestEdits) disarmImplementationTestLock();
+    else armImplementationTestLock(options.testLockRoot ?? process.cwd(), options.testLockGlobs);
+  } else {
+    disarmImplementationTestLock();
   }
 
   const planBlock = state.goalPlan
@@ -107,7 +139,12 @@ export async function handleGoal(
       'result never passes. Code Buddy keeps working until then, you pause/clear ' +
       'it, or the budget is exhausted. Use /loop status, /loop pause, /loop ' +
       'resume, /loop clear. Tip: enable auto-approval (/yolo or auto-edit) for ' +
-      'unattended runs.'
+      'unattended runs.' +
+      (getImplementationTestLock()
+        ? '\n\nLes tests déjà présents sont en lecture seule pendant l\'implémentation ' +
+          '(opt-out : --allow-test-edits). Un test qui paraît faux se signale avec ' +
+          'flag_inconsistent_test, sans le modifier.'
+        : '')
     : `⊙ Goal set (${state.maxTurns}-turn budget): ${state.goal}\n` +
       'After each turn, a judge model checks if the goal is done. Code Buddy ' +
       'keeps working until it is, you pause/clear it, or the budget is ' +
@@ -117,6 +154,7 @@ export async function handleGoal(
 
   return {
     handled: true,
+...failureFlag(intro + planBlock),
     entry: {
       type: 'assistant',
       content: intro + planBlock,
@@ -125,7 +163,7 @@ export async function handleGoal(
     // Kick the loop off immediately — the dispatcher feeds the goal text as
     // the first turn, then the after-turn hook drives the continuation loop.
     passToAI: true,
-    prompt: state.goal,
+    prompt: appendImplementationTestLockNotice(state.goal),
   };
 }
 
@@ -139,7 +177,54 @@ export async function handleLoop(
   args: string[],
   options: GoalHandlerOptions = {}
 ): Promise<CommandHandlerResult> {
-  return handleGoal(args, { ...options, loopMode: true });
+  const memento = parseLoopMementoArgs(args);
+  if (memento.error) return textResult(`/loop : ${memento.error}`);
+  const parsed = parseLoopInvocation(memento.args);
+  if (parsed.control) {
+    return handleGoal(parsed.goalArgs, { ...options, loopMode: true });
+  }
+  if (memento.settings && !options.sessionKey) {
+    // Au premier message TUI, la sauvegarde du tour créerait une session APRÈS
+    // l'objectif, qui resterait alors attaché à la clé du dossier. Fixer d'abord
+    // la session pour que suivi, pause et reprise retrouvent le même objectif.
+    const sessions = getSessionStore();
+    if (!sessions.isEphemeral() && !sessions.getCurrentSessionId()) {
+      try {
+        await sessions.createSession('Memento', options.client?.getCurrentModel?.());
+      } catch {
+        return textResult(`❌ Impossible d'initialiser la session Memento ; aucun objectif démarré.`);
+      }
+    }
+  }
+  const result = await handleGoal(parsed.goalArgs, {
+    ...options,
+    loopMode: true,
+    allowTestEdits: parsed.allowTestEdits,
+    ...(parsed.testLockGlobs ? { testLockGlobs: parsed.testLockGlobs } : {}),
+    // Memento fixe le budget, comme `buddy loop --memento` ignore --max-turns : sans cela le
+    // plafond d'objectif (20 par défaut) couperait avant la dernière génération. Le +1 laisse
+    // Memento constater lui-même l'épuisement et le dire.
+    ...(memento.settings
+      ? { maxTurns: memento.settings.maxGenerations * memento.settings.turnsPerGeneration + 1 }
+      : {}),
+  });
+  // Un nouvel objectif sans --memento désarme un Memento précédent.
+  disarmGoalMemento(options.sessionKey);
+  const state = getGoalManager(options.sessionKey).state;
+  if (memento.settings && state && result.passToAI) {
+    await armGoalMemento({
+      ...(options.sessionKey ? { sessionKey: options.sessionKey } : {}),
+      goalId: state.goalId,
+      goal: state.goal,
+      cwd: options.testLockRoot ?? process.cwd(),
+      settings: memento.settings,
+    });
+    const line =
+      `\n✦ Memento : ${memento.settings.maxGenerations} génération(s) de ` +
+      `${memento.settings.turnsPerGeneration} tour(s) ; contexte neuf et carnet à chaque génération.`;
+    if (result.entry) result.entry = { ...result.entry, content: `${result.entry.content}${line}` };
+  }
+  return result;
 }
 
 /**
@@ -212,6 +297,7 @@ export async function handleSubgoal(
 function textResult(content: string): CommandHandlerResult {
   return {
     handled: true,
+    ...failureFlag(content),
     entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }

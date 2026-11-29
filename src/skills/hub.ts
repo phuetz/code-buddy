@@ -382,7 +382,11 @@ export interface WellKnownSkillDiscoveryResult {
 }
 
 export interface HubConfig {
-  /** Remote registry API base URL */
+  /**
+   * Remote registry API base URL. Empty means no remote registry: the hub
+   * never contacts the network for registry search, info or downloads.
+   * Defaults to `CODEBUDDY_SKILLS_HUB_URL` when set.
+   */
   registryUrl: string;
   /** Local cache directory for downloaded skills */
   cacheDir: string;
@@ -452,19 +456,29 @@ interface GitHubContentEntry {
 // Constants
 // ============================================================================
 
-const DEFAULT_HUB_CONFIG: HubConfig = {
-  registryUrl: 'https://hub.codebuddy.dev/api/v1',
-  cacheDir: path.join(os.homedir(), '.codebuddy', 'hub', 'cache'),
-  skillsDir: path.join(os.homedir(), '.codebuddy', 'skills', 'managed'),
-  lockfilePath: path.join(os.homedir(), '.codebuddy', 'hub', 'lock.json'),
-  tapsPath: path.join(os.homedir(), '.codebuddy', 'hub', 'taps.json'),
-  trustedKeysPath: path.join(os.homedir(), '.codebuddy', 'hub', 'trusted-keys.json'),
-  requireSignedInstalls: false,
-  githubApiBaseUrl: 'https://api.github.com',
-  githubRawBaseUrl: 'https://raw.githubusercontent.com',
-  autoUpdate: false,
-  checkIntervalMs: 24 * 60 * 60 * 1000, // 24 hours
-};
+/** Environment variable naming the remote skills registry (no built-in default). */
+export const SKILLS_HUB_URL_ENV = 'CODEBUDDY_SKILLS_HUB_URL';
+
+function noRegistryConfiguredMessage(): string {
+  return `No remote skills registry is configured. Set ${SKILLS_HUB_URL_ENV} ` +
+    '(or pass registryUrl to the skills hub), or install from a GitHub tap or a local file.';
+}
+
+function defaultHubConfig(): HubConfig {
+  return {
+    registryUrl: (process.env[SKILLS_HUB_URL_ENV] ?? '').trim(),
+    cacheDir: path.join(os.homedir(), '.codebuddy', 'hub', 'cache'),
+    skillsDir: path.join(os.homedir(), '.codebuddy', 'skills', 'managed'),
+    lockfilePath: path.join(os.homedir(), '.codebuddy', 'hub', 'lock.json'),
+    tapsPath: path.join(os.homedir(), '.codebuddy', 'hub', 'taps.json'),
+    trustedKeysPath: path.join(os.homedir(), '.codebuddy', 'hub', 'trusted-keys.json'),
+    requireSignedInstalls: false,
+    githubApiBaseUrl: 'https://api.github.com',
+    githubRawBaseUrl: 'https://raw.githubusercontent.com',
+    autoUpdate: false,
+    checkIntervalMs: 24 * 60 * 60 * 1000, // 24 hours
+  };
+}
 
 const LOCKFILE_VERSION = 1;
 const TAPS_FILE_VERSION = 1;
@@ -542,7 +556,7 @@ export class SkillsHub extends EventEmitter {
 
   constructor(config: Partial<HubConfig> = {}) {
     super();
-    this.config = { ...DEFAULT_HUB_CONFIG, ...config };
+    this.config = { ...defaultHubConfig(), ...config };
     this.lockfile = this.readLockfile();
     this.ensureDirectories();
   }
@@ -1593,6 +1607,11 @@ export class SkillsHub extends EventEmitter {
    * For now, returns cached data or an empty array.
    */
   private async fetchRemoteSkills(query: string): Promise<HubSkill[]> {
+    if (!this.config.registryUrl) {
+      // Fail closed: no registry configured, no network call.
+      logger.debug(noRegistryConfiguredMessage());
+      return this.getLocalCacheSkills();
+    }
     const url = `${this.config.registryUrl}/skills/search?q=${encodeURIComponent(query)}`;
     logger.debug('Fetching remote skills', { url });
 
@@ -1743,6 +1762,10 @@ export class SkillsHub extends EventEmitter {
       return fs.readFileSync(cachedContentPath, 'utf-8');
     }
 
+    if (!this.config.registryUrl) {
+      throw new Error(`Failed to fetch skill '${skillName}': ${noRegistryConfiguredMessage()}`);
+    }
+
     const versionParam = version ? `&version=${encodeURIComponent(version)}` : '';
     const url = `${this.config.registryUrl}/skills/${encodeURIComponent(skillName)}/download?format=skillmd${versionParam}`;
 
@@ -1888,7 +1911,7 @@ export class SkillsHub extends EventEmitter {
     // operating system to hand the directory back: closing a watcher only
     // starts that release. Transient external locks (for example antivirus
     // scans) are then retried by Node's asynchronous rm.
-    const { awaitSkillRegistryWatchersClosed, pauseSkillRegistryWatching } = await import('./registry.js');
+    const { awaitSkillRegistryWatchersClosed, pauseSkillRegistryWatching } = await import('./skill-registry-watch.js');
     const resumeWatching = pauseSkillRegistryWatching();
     try {
       await awaitSkillRegistryWatchersClosed();
@@ -2000,6 +2023,10 @@ export class SkillsHub extends EventEmitter {
     const cachedInfo = this.getLocalCacheSkills().find((skill) => skill.name === skillName);
     if (cachedInfo) {
       return cachedInfo;
+    }
+
+    if (!this.config.registryUrl) {
+      return null;
     }
 
     const url = `${this.config.registryUrl}/skills/${encodeURIComponent(skillName)}`;

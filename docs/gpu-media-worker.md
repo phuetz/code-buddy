@@ -178,7 +178,7 @@ without waiting for it; the MP4 can be added later to the same channel conversat
     "resolution": "480p",
     "channelTarget": {
       "channel": "telegram",
-      "conversationId": "patrice"
+      "conversationId": "demo-conversation"
     }
   }
 }

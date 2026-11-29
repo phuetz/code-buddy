@@ -6,6 +6,7 @@ import {
   queryEvolutionNotes,
   readEvolutionNotes,
 } from '../../src/self-model/evolution-notes.js';
+import { repoScratchRoot } from '../helpers/tmp.js';
 
 const fixture = `## [2.0.0] (2026-08-26)
 
@@ -31,6 +32,35 @@ afterEach(async () => {
 });
 
 describe('evolution notes self-model', () => {
+  it('masks the project author when the user name is not configured', async () => {
+    const previous = process.env.CODEBUDDY_USER_NAME;
+    delete process.env.CODEBUDDY_USER_NAME;
+    try {
+      const manifest = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8')) as { author: string };
+      const firstName = manifest.author.split('<', 1)[0]?.trim().split(/\s+/u)[0];
+      expect(firstName).toBeTruthy();
+      const notes = parseEvolutionNotes(`## [2.0.0] (2026-08-26)\n\n### Décision ${firstName} — 2026-09-01\n\n- ${firstName} confirme le test.\n`);
+      expect(JSON.stringify(notes)).not.toContain(firstName);
+      expect(notes[0]?.facts).toContain('la personne utilisatrice confirme le test.');
+    } finally {
+      if (previous === undefined) delete process.env.CODEBUDDY_USER_NAME;
+      else process.env.CODEBUDDY_USER_NAME = previous;
+    }
+  });
+
+  it('masks the configured user name in release notes', () => {
+    const previous = process.env.CODEBUDDY_USER_NAME;
+    process.env.CODEBUDDY_USER_NAME = 'Alex';
+    try {
+      const notes = parseEvolutionNotes('## [2.0.0] (2026-08-26)\n\n### Décision Alex — 2026-09-01\n\n- Alex confirme le test.\n');
+      expect(JSON.stringify(notes)).not.toContain('Alex');
+      expect(notes[0]?.facts).toContain('la personne utilisatrice confirme le test.');
+    } finally {
+      if (previous === undefined) delete process.env.CODEBUDDY_USER_NAME;
+      else process.env.CODEBUDDY_USER_NAME = previous;
+    }
+  });
+
   it('parses dated sections, facts, variables, commands, and activation', () => {
     const notes = parseEvolutionNotes(fixture);
     expect(notes).toHaveLength(2);
@@ -52,7 +82,7 @@ describe('evolution notes self-model', () => {
   });
 
   it('caches under the project config directory and rebuilds when the source changes', async () => {
-    const workDir = await fs.mkdtemp(path.join(process.cwd(), '.evo1-test-'));
+    const workDir = await fs.mkdtemp(path.join(repoScratchRoot(process.cwd()), '.evo1-test-'));
     temporaryDirectories.push(workDir);
     const changelogPath = path.join(workDir, 'CHANGELOG.md');
     await fs.writeFile(changelogPath, fixture, 'utf8');

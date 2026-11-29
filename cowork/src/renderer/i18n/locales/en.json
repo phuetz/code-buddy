@@ -212,7 +212,7 @@
   "enrollment": {
     "title": "Register a face",
     "nameLabel": "Name",
-    "namePlaceholder": "Patrice",
+    "namePlaceholder": "Person name",
     "aliasesLabel": "Aliases (comma-separated)",
     "aliasesPlaceholder": "boss, teammate",
     "aliasesHelp": "Aliases are optional names the AI can use to greet you depending on context.",
@@ -307,6 +307,7 @@
     "customize": "Customize",
     "customizeDesc": "Plugins, connectors, workflows, hooks, and reusable workspace behavior",
     "projects": "Projects",
+    "instructions": "Folder instructions",
     "projectsDesc": "Workspace profiles with project-scoped memory",
     "schedule": "Schedules",
     "scheduleDesc": "Alarm-style prompt automation",
@@ -364,7 +365,36 @@
     "gUIAutomationScreenshot": "• GUI automation (screenshot, click, type, key combos)",
     "httpLocalhost3000": "http://localhost:3000",
     "leaveEmptyForLocalServer": "Leave empty for local server",
-    "usesServerDefaultEGGemi": "Uses server default (e.g. gemini-3.1-flash-lite-preview)"
+    "usesServerDefaultEGGemi": "Uses server default (e.g. gemini-3.1-flash-lite-preview)",
+    "tabGroup": {
+      "essentials": "Essentials",
+      "models": "Models & Cost",
+      "tools": "Tools & MCP",
+      "extend": "Skills & Plugins",
+      "automation": "Automation",
+      "security": "Security & Workspace",
+      "ops": "Server & Diagnostics"
+    },
+    "tunnel": "Network / Tunnel",
+    "tunnelDesc": "Configure public tunnel access via Ngrok",
+    "audioTab": "Audio & TTS",
+    "audioTabDesc": "Configure local voice, Piper TTS models and speech rates",
+    "audio": {
+      "ttsTitle": "Text-to-Speech (Piper)",
+      "ttsDesc": "Piper speech synthesis runs entirely offline.",
+      "enableVoice": "Enable agent voice",
+      "voiceOn": "Voice is active",
+      "voiceOff": "Voice is disabled",
+      "voiceModel": "Voice model",
+      "voiceModelDesc": "Choose the Piper acoustic model.",
+      "selectModel": "Model name",
+      "playbackSpeed": "Playback speed",
+      "playbackSpeedDesc": "Adjust the agent’s speech rate."
+    },
+    "assistantTab": "Voice assistant",
+    "assistantTabDesc": "Real-time voice mode, Pocket TTS, volume and interruptions",
+    "capabilitiesTab": "Capabilities",
+    "capabilitiesTabDesc": "Skills, tools and MCP servers available to the agent"
   },
   "general": {
     "appearance": "Appearance",
@@ -383,7 +413,21 @@
     "contextOptimizationCopy": "Copy restore command",
     "contextOptimizationCopyHint": "Copy restore command — the raw output is not loaded automatically",
     "contextOptimizationCopied": "Copied",
-    "contextOptimizationCopyShort": "Copy"
+    "contextOptimizationCopyShort": "Copy",
+    "activityDisplay": "Activity display",
+    "compactWorklog": "Compact Worklog",
+    "transparentStream": "Transparent Stream",
+    "memoryStrategy": "Memory strategy",
+    "memoryStrategyDesc": "Controls when session recall is injected into new prompts.",
+    "memoryAuto": "Auto recall",
+    "memoryManual": "Manual only",
+    "memoryRolling": "Rolling window",
+    "memoryProvider": "Memory Provider",
+    "memoryProviderDesc": "Select the active memory layer. Local SQLite is default; network providers are strictly opt-in.",
+    "themeEmber": "Ember",
+    "themeGenspark": "Genspark",
+    "themeCodex": "Codex",
+    "themeAnthropic": "Anthropic"
   },
   "projects": {
     "title": "Projects",
@@ -414,6 +458,34 @@
     "clearActive": "Clear active",
     "setActive": "Set active",
     "current": "Current project: {{name}}"
+  },
+  "folderInstructions": {
+    "title": "Folder instructions",
+    "tabHint": "Applied AGENTS.md files for the current folder, with origin and priority",
+    "hint": "Instructions the kernel actually injects for the current working folder, in application order (later rows win on conflict).",
+    "noFolder": "No working folder selected",
+    "projectRoot": "Project root",
+    "loadFailed": "Failed to load folder instructions",
+    "saveFailed": "Save failed",
+    "saved": "Folder instructions saved",
+    "originGlobal": "Global",
+    "originFolder": "Folder (project root)",
+    "originSubdirectory": "Subdirectory",
+    "order": "Order",
+    "file": "File",
+    "origin": "Origin",
+    "variant": "Variant",
+    "noneApplied": "No instruction files applied for this folder.",
+    "priorityHint": "1 is injected first (lowest precedence). The last row wins if two files disagree.",
+    "notAppliedTitle": "Present but not injected at startup",
+    "editorTitle": "Edit this folder’s AGENTS.md",
+    "editorHint": "Creates or updates AGENTS.md in the current working folder. A .local or .override variant, if present, is the file the kernel actually loads.",
+    "missing": "No AGENTS.md in this folder yet. Save to create it. Ancestor and global files above still apply.",
+    "edit": "Edit",
+    "preview": "Preview",
+    "emptyPreview": "(empty — this file would not be injected)",
+    "mergedPreview": "Merged text actually injected at startup",
+    "identityNote": "Agent identity files (SOUL.md, USER.md) are a different panel. Cowork project master instructions live under Settings → Projects."
   },
   "language": {
     "english": "English",
@@ -1087,6 +1159,7 @@
     "queued": "Queued",
     "cancelled": "Cancelled",
     "emptyMessage": "Empty message",
+    "emptyResponse": "The model returned an empty response. Retry or check the provider settings.",
     "emptyText": "(empty text)",
     "copyMessage": "Copy message",
     "editMessage": "Edit & resend",
@@ -1803,7 +1876,34 @@
     "to": "To",
     "clearCompare": "Clear",
     "compareEmpty": "No file changes between selected checkpoints.",
-    "filesChanged": "{{count}} file(s) changed"
+    "filesChanged": "{{count}} file(s) changed",
+    "session": {
+      "undoTurn": "Undo this turn",
+      "redoTurn": "Redo",
+      "undoTurnTitle": "Undo turn {{turn}} of this thread ({{count}} file(s)): {{description}}",
+      "redoTurnTitle": "Redo turn {{turn}} of this thread ({{count}} file(s))",
+      "undone": "Turn {{turn}} undone: {{count}} file(s) restored.",
+      "redone": "Turn {{turn}} redone: {{count}} file(s) re-applied.",
+      "working": "Working…",
+      "reason": {
+        "invalid-session": "Open a thread first: undo applies to one thread.",
+        "unknown-session": "Cowork does not know this thread; nothing was changed.",
+        "no-workspace": "This thread has no working folder; nothing to undo.",
+        "engine-unavailable": "Turn history is unavailable (engine not loaded); nothing was changed.",
+        "not-git": "Undo needs a folder tracked by git; nothing was changed.",
+        "nothing-to-undo": "No turn of this thread to undo.",
+        "nothing-to-redo": "Nothing to redo in this thread.",
+        "turn-running": "This turn is still running; wait until it finishes.",
+        "turn-incomplete": "The end of this turn was not captured; it cannot be undone safely.",
+        "workspace-busy": "Another thread is working in this folder or in the same project; try again when it is done.",
+        "concurrent-turn": "Another thread worked in this folder or in the same project at the same time; this turn cannot be separated safely.",
+        "conflict": "Nothing changed: {{files}} was modified after this turn.",
+        "invalid-turn": "Unknown turn; nothing was changed.",
+        "error": "The action failed: {{message}}"
+      },
+      "restored": "Back to before that turn: {{count}} turn(s) undone."
+    },
+    "title": "Checkpoints"
   },
   "reasoning": {
     "title": "Reasoning trace",
@@ -2164,6 +2264,11 @@
     "chars": "chars",
     "openPanel": "Open artifact",
     "exportHtml": "Export as standalone HTML",
+    "exportDocx": "Export as Word document (.docx)",
+    "exportPptx": "Export as presentation (.pptx)",
+    "officeExportSaved": "Exported to {{path}}",
+    "officeExportFailed": "Office export failed.",
+    "officeExportUnavailable": "Office export is unavailable.",
     "reportChip": "Cited report ({{count}} sources)",
     "tableChip": "Table ({{rows}}×{{cols}})",
     "kind": {
@@ -2174,7 +2279,8 @@
       "json": "JSON",
       "report": "Report",
       "table": "Table"
-    }
+    },
+    "noneForSession": "No artifact for this thread."
   },
   "voice": {
     "start": "Start voice input",
@@ -2249,7 +2355,162 @@
     "switchToLightTheme": "Switch to light theme",
     "switchToDarkTheme": "Switch to dark theme",
     "shortcutsDesc": "View all shortcuts",
-    "exportDesc": "Export as Markdown or JSON"
+    "exportDesc": "Export as Markdown or JSON",
+    "goTo": "Go to {{place}}",
+    "capability": {
+      "fleet": {
+        "label": "Fleet — Command Center",
+        "description": "Multi-agent mesh, peers, routing"
+      },
+      "fleetEvents": {
+        "label": "Fleet — peer events",
+        "description": "Live fleet peer event stream"
+      },
+      "team": {
+        "label": "Agent Team",
+        "description": "Coordinate an agent team"
+      },
+      "orchestrator": {
+        "label": "Orchestrator",
+        "description": "Spawn a multi-agent workflow"
+      },
+      "missions": {
+        "label": "Mission board",
+        "description": "Multi-agent task board"
+      },
+      "autonomy": {
+        "label": "Autonomy",
+        "description": "Autonomous loop, YOLO, goal"
+      },
+      "creations": {
+        "label": "Creations",
+        "description": "Deliverable studios: deck, sheet, doc, pod, image, video, drive"
+      },
+      "library": {
+        "label": "Library",
+        "description": "Every generated image and video as thumbnails, with its conversation"
+      },
+      "capabilities": {
+        "label": "Capabilities",
+        "description": "Tools, skills and MCP servers of the agent"
+      },
+      "workflows": {
+        "label": "Workflows",
+        "description": "Visual workflow editor"
+      },
+      "evolution": {
+        "label": "Evolution",
+        "description": "Versions from self-improvement"
+      },
+      "knowledge": {
+        "label": "Knowledge (CKG)",
+        "description": "Collective memory + research topics"
+      },
+      "memory": {
+        "label": "Memory",
+        "description": "What Code Buddy remembers"
+      },
+      "lessonsCandidates": {
+        "label": "Lesson candidates",
+        "description": "Review learned-lesson candidates"
+      },
+      "userModel": {
+        "label": "User model",
+        "description": "What Code Buddy learned about you"
+      },
+      "research": {
+        "label": "Research / Flow launcher",
+        "description": "Wide research + planning flow"
+      },
+      "deepResearch": {
+        "label": "Deep Research",
+        "description": "Multi-source, cited report (deterministic pipeline)"
+      },
+      "reasoningTrace": {
+        "label": "Reasoning trace",
+        "description": "Inspect the reasoning tree"
+      },
+      "insights": {
+        "label": "Session insights",
+        "description": "Analysis of this session"
+      },
+      "activity": {
+        "label": "Activity feed",
+        "description": "Cross-project activity"
+      },
+      "tests": {
+        "label": "Test runner",
+        "description": "Run the test suite"
+      },
+      "deploy": {
+        "label": "Deploy",
+        "description": "Publish the site (Cloudflare Pages / Netlify) — dry run by default"
+      },
+      "companion": {
+        "label": "Companion",
+        "description": "Voice, presence, persona"
+      },
+      "channels": {
+        "label": "Delivery channels",
+        "description": "Telegram, Discord, Slack…"
+      },
+      "mobile": {
+        "label": "Mobile supervision",
+        "description": "Supervise from your phone"
+      },
+      "devices": {
+        "label": "Paired devices",
+        "description": "Manage device nodes"
+      },
+      "personas": {
+        "label": "Personas",
+        "description": "Switch the active persona"
+      },
+      "identity": {
+        "label": "Agent identity",
+        "description": "SOUL.md / USER.md"
+      },
+      "folderInstructions": {
+        "label": "Folder instructions",
+        "description": "Applied AGENTS.md for the current folder"
+      },
+      "spec": {
+        "label": "Spec backlog",
+        "description": "Spec-driven review pipeline"
+      },
+      "snippets": {
+        "label": "Snippets library",
+        "description": "Saved prompt snippets"
+      },
+      "bookmarks": {
+        "label": "Bookmarks",
+        "description": "Bookmarked messages"
+      },
+      "focus": {
+        "label": "Focus view",
+        "description": "Distraction-free focus"
+      },
+      "desktopSnapshot": {
+        "label": "Desktop snapshot",
+        "description": "Capture the screen"
+      },
+      "globalSearch": {
+        "label": "Search everything",
+        "description": "Sessions, messages, memory, files"
+      },
+      "sessionPrune": {
+        "label": "Clean up sessions",
+        "description": "Bulk-archive old sessions (preview + filter)"
+      },
+      "history": {
+        "label": "Conversation history",
+        "description": "Every conversation grouped by date (search, pin, rename)"
+      },
+      "tour": {
+        "label": "Guided tour",
+        "description": "A tour of the Code Buddy Studio views"
+      }
+    }
   },
   "fileTree": {
     "filterPlaceholder": "Filter files…",
@@ -2284,7 +2545,7 @@
     "pressKeys": "Press the keys…",
     "globalSearch": "Global search",
     "configureShortcuts": "Configure shortcuts",
-    "toggleSplitPane": "Toggle split view",
+    "toggleSplitPane": "Show or hide the Result panel (split view in the classic shell)",
     "snippets": "Snippet library",
     "persona": "Change persona",
     "tests": "Tests and runs",
@@ -2297,7 +2558,7 @@
     "resume": "Resume session",
     "focus": "Focus mode",
     "skills": "Skill manager",
-    "fileActivity": "File activity"
+    "fileActivity": "File activity (Result › Files)"
   },
   "sessionSearch": {
     "placeholder": "Search in messages…",
@@ -2384,7 +2645,8 @@
     "includeCheckpoints": "Include checkpoint metadata",
     "copy": "Copy",
     "save": "Save to file…",
-    "savedTo": "Saved to {{path}}"
+    "savedTo": "Saved to {{path}}",
+    "copyBinaryUnavailable": "Copy is unavailable for Word/PowerPoint."
   },
   "workflow": {
     "settingsTitle": "Workflows",
@@ -2992,6 +3254,22 @@
     "runDraft": {
       "title": "Follow-up run draft"
     },
+    "freshness": {
+      "justNow": "just now",
+      "secondsAgo": "{{count}}s ago",
+      "minutesAgo": "{{count}}m ago",
+      "hoursAgo": "{{count}}h ago",
+      "daysAgo": "{{count}}d ago",
+      "noEventsYet": "no events yet",
+      "noEventsHint": "No heartbeat or event received from this peer yet.",
+      "unknownTime": "unknown",
+      "unknownHint": "The last-seen time is invalid or ahead of this computer's clock.",
+      "silent": "silent",
+      "silentHint": "Still authenticated, but nothing received for over {{threshold}} s (last event {{ago}}; peers send a heartbeat every {{heartbeat}} s). The link may be stale.",
+      "silentCount": "incl. {{count}} silent",
+      "silentCountHint": "Authenticated, but nothing received for over {{threshold}} s. They stay online and routable.",
+      "routeSilent": "Silent for over {{threshold}} s: {{peers}}. The router does not weigh freshness; the route is unchanged."
+    },
     "detail": {
       "status": "Status",
       "load": "Load",
@@ -3177,5 +3455,1981 @@
     "kyutaiSTT": "Kyutai STT",
     "kyutaiTTS": "Kyutai TTS",
     "audioTooling": "Audio tooling"
+  },
+  "helpDocs": {
+    "title": "Cowork help",
+    "searchPlaceholder": "Search screens…",
+    "indexTitle": "All screens",
+    "purposeLabel": "What it is for",
+    "whenLabel": "When to use it",
+    "prerequisitesLabel": "What you need first",
+    "none": "Nothing extra.",
+    "undocumented": "To be documented",
+    "openForScreen": "Help for this screen",
+    "keyboardHint": "F1 opens this index. Escape closes it.",
+    "noResults": "No screen matches.",
+    "groups": {
+      "work": "Work",
+      "agents": "Agents & Fleet",
+      "automation": "Automation",
+      "companion": "Companion",
+      "insights": "Insights & Learning",
+      "system": "System"
+    },
+    "screens": {
+      "work-home": {
+        "title": "Work surface",
+        "purpose": "This is the main workspace: you talk to the agent and see the conversation.",
+        "when": "You want the agent to write, edit, or run something in your folder.",
+        "prerequisites": "A model must be configured (API key, login, or a local runtime)."
+      },
+      "new-task": {
+        "title": "New task",
+        "purpose": "Starts a clean session so the next request is not mixed with the previous chat.",
+        "when": "The current conversation is finished and you want to begin something else.",
+        "prerequisites": ""
+      },
+      "global-search": {
+        "title": "Search",
+        "purpose": "Finds sessions, messages, memory, knowledge, and files from one search box.",
+        "when": "You remember a phrase but not which chat or file it lived in.",
+        "prerequisites": "Available in the desktop app (search runs through the local bridge)."
+      },
+      "focus": {
+        "title": "Focus view",
+        "purpose": "Shows only the current session: latest prompt, reply, timer, and stop.",
+        "when": "A long run is in progress and the rest of the interface is distracting.",
+        "prerequisites": "An open session. Without one, the view says there is no active session."
+      },
+      "bookmarks": {
+        "title": "Bookmarks",
+        "purpose": "Lists messages you starred so you can jump back to them.",
+        "when": "You saved an answer and want to reopen that conversation.",
+        "prerequisites": "Desktop app. Star a message in a chat first, or the list is empty."
+      },
+      "orchestrator": {
+        "title": "Spawn multi-agent team",
+        "purpose": "Starts several specialised agents on one goal (for example coder, reviewer, tester).",
+        "when": "A task is large enough that parallel roles would help.",
+        "prerequisites": "An active session. The dialog warns you if none is open."
+      },
+      "team": {
+        "title": "Agent Team",
+        "purpose": "Shows team members, roles, tasks, and the shared mailbox so you can assign work.",
+        "when": "A team is running and you need to add a person, a task, or stop the team.",
+        "prerequisites": "Desktop app (the team bridge is not available in a browser preview)."
+      },
+      "fleet-command": {
+        "title": "Fleet Command Center",
+        "purpose": "Sends a goal to connected Code Buddy peers and follows the run on a board.",
+        "when": "Several machines or models should work together on the same request.",
+        "prerequisites": "At least one Fleet peer connected and authenticated."
+      },
+      "fleet-events": {
+        "title": "Fleet peer events",
+        "purpose": "Lists other Code Buddy instances and the live events they broadcast.",
+        "when": "You want to see whether a peer is online and what it is doing.",
+        "prerequisites": "Peers registered on the Fleet listener. An empty list means none are connected yet."
+      },
+      "autonomy": {
+        "title": "Autonomy",
+        "purpose": "Controls the unattended worker: service start/stop, which model it would use, and the shared task board.",
+        "when": "You want work to continue without sitting in the chat.",
+        "prerequisites": "The autonomy service can be installed from this screen; a model is needed for a real tick."
+      },
+      "devices": {
+        "title": "Paired devices",
+        "purpose": "Read-only list of machines paired over SSH, ADB, or local transport.",
+        "when": "You want to check which phones or hosts the agent can reach.",
+        "prerequisites": "Pair or remove devices from the CLI (`buddy device pair`). This screen does not pair them."
+      },
+      "workflows": {
+        "title": "Workflows",
+        "purpose": "Create, edit, and run reusable step-by-step workflows, including approvals.",
+        "when": "The same sequence of actions should run more than once.",
+        "prerequisites": ""
+      },
+      "live-launcher": {
+        "title": "Research / Flow launcher",
+        "purpose": "Runs a live research or planning job and streams the output here.",
+        "when": "You need a researched report or a structured plan, not a normal chat turn.",
+        "prerequisites": "A usable model. The form can prefill a local Ollama choice when one is available."
+      },
+      "mission-board": {
+        "title": "Mission Board",
+        "purpose": "Organises companion missions (open, in progress, done) without writing the files yourself.",
+        "when": "A radar or sync has created work items and you want to start, finish, or dismiss them.",
+        "prerequisites": "An active workspace. The companion mission bridge must be available in the desktop app."
+      },
+      "desktop-snapshot": {
+        "title": "Desktop Snapshot",
+        "purpose": "Captures what is on screen (accessibility and/or OCR) without clicking or typing.",
+        "when": "You want the agent to see the current window before you approve any action.",
+        "prerequisites": "Desktop app with the snapshot bridge. The capture does not act on the desktop."
+      },
+      "schedule": {
+        "title": "Schedules",
+        "purpose": "Defines tasks that run at a given time or on a repeating rule.",
+        "when": "Something should happen every morning or on a weekday, without opening chat.",
+        "prerequisites": ""
+      },
+      "hooks": {
+        "title": "Hooks & triggers",
+        "purpose": "Attaches commands, HTTP calls, or prompts to events such as session start or tool use.",
+        "when": "You want an extra check or notification after the agent uses a tool.",
+        "prerequisites": "A project folder (hooks are stored in `.codebuddy/hooks.json`)."
+      },
+      "commands": {
+        "title": "Custom commands",
+        "purpose": "Creates your own slash commands that appear in the chat “/” menu.",
+        "when": "You keep typing the same prompt and want a short command instead.",
+        "prerequisites": ""
+      },
+      "companion": {
+        "title": "Buddy companion",
+        "purpose": "Shows the companion cockpit: senses, journal, voice, and related status.",
+        "when": "You are operating the companion side (camera, hearing, spoken replies), not a coding task.",
+        "prerequisites": "Live data needs the companion/sensory setup. The panel still opens without it."
+      },
+      "channels": {
+        "title": "Delivery channels",
+        "purpose": "Connects messaging channels, stores secrets without showing them back, and manages who may message the agent.",
+        "when": "You want to talk to the agent from Telegram or another configured channel.",
+        "prerequisites": "A channel token or secret. Secrets are write-only and never read back."
+      },
+      "mobile-supervision": {
+        "title": "Mobile supervision",
+        "purpose": "Shows the phone pairing code and a review queue. Approving a proposal does not run work.",
+        "when": "A paired phone sent something for you to review at the desk.",
+        "prerequisites": "Start the embedded server from the titlebar. Otherwise the screen says the server is not running."
+      },
+      "activity": {
+        "title": "Activity",
+        "purpose": "A timeline of recent events across projects (sessions, notifications, fleet, schedules).",
+        "when": "You want to know what happened today without opening each session.",
+        "prerequisites": "Desktop app. The list is empty until events have been recorded."
+      },
+      "session-insights": {
+        "title": "Session insights",
+        "purpose": "Summarises sessions: messages, tools, tokens, and a transcript preview.",
+        "when": "You want to review how a past session went, or find one by its contents.",
+        "prerequisites": "At least one saved session."
+      },
+      "test-runner": {
+        "title": "Test runner",
+        "purpose": "Runs the catalogue of checks owned by the app and shows pass/fail output.",
+        "when": "You changed code or configuration and want to verify it from Cowork.",
+        "prerequisites": "A detected test framework or catalogue item. Unsafe items stay marked in the list."
+      },
+      "lessons": {
+        "title": "Lesson candidates",
+        "purpose": "Review queue for proposed lessons. Nothing is written until you approve with a reviewer name.",
+        "when": "The agent (or you) proposed a lesson and it must not enter memory silently.",
+        "prerequisites": "An active project. Without one, the panel says so."
+      },
+      "user-model": {
+        "title": "User model",
+        "purpose": "Review queue for notes about your preferences and working style. Accepting is explicit.",
+        "when": "You want to keep or discard an observation the agent made about how you work.",
+        "prerequisites": "An active project. Health, finance, relationship, and credential content is refused."
+      },
+      "spec": {
+        "title": "Spec backlog",
+        "purpose": "A review-gated story board (draft → approved → in progress → done, or blocked).",
+        "when": "You want a durable backlog with a named reviewer, evidence, or a block reason.",
+        "prerequisites": "An active Cowork project. Spec files live under that project’s `.codebuddy/specs/`."
+      },
+      "reasoning": {
+        "title": "Reasoning traces",
+        "purpose": "Plays back captured reasoning trees (scores, selected path, timeline).",
+        "when": "You want to see how the agent explored options on a hard problem.",
+        "prerequisites": "A reasoning trace must already have been recorded for a session."
+      },
+      "memory": {
+        "title": "Memory",
+        "purpose": "Browses the agent’s long-term notes for this project and your preferences.",
+        "when": "You want to inspect or correct what the agent remembers across sessions.",
+        "prerequisites": "Memory files in the project or user store. Empty if nothing has been saved yet."
+      },
+      "identity": {
+        "title": "Agent identity",
+        "purpose": "Edits identity markdown (SOUL.md, USER.md, AGENTS.md, and similar) for this project.",
+        "when": "You want to change how the agent presents itself or what it knows about you.",
+        "prerequisites": "Files live under the project `.codebuddy/` folder (project overrides global)."
+      },
+      "settings": {
+        "title": "Settings",
+        "purpose": "The full settings panel: theme, engine, sandbox, audio, and the other tabs.",
+        "when": "You need to change how Cowork behaves, not do a one-off task.",
+        "prerequisites": ""
+      },
+      "api": {
+        "title": "API Settings",
+        "purpose": "Connects models: API keys, logins, config sets, and local providers.",
+        "when": "Chat does not work yet, or you want to switch provider.",
+        "prerequisites": "This is the place to add keys or complete a login. Nothing else is required first."
+      },
+      "connectors": {
+        "title": "MCP Connectors",
+        "purpose": "Adds and starts MCP servers so the agent gets extra tools.",
+        "when": "You need a connector such as a browser or an external API.",
+        "prerequisites": ""
+      },
+      "rules": {
+        "title": "Permission rules",
+        "purpose": "Edits allow/deny rules for tools and can dry-run a call against them.",
+        "when": "You are tired of approving the same safe tool, or you want to block a dangerous one.",
+        "prerequisites": "Rules are stored in the project `.codebuddy/settings.json`."
+      },
+      "skills": {
+        "title": "Skills",
+        "purpose": "Lists installed skill packages and the review queue for new ones.",
+        "when": "You want to enable, disable, or review a SKILL.md package.",
+        "prerequisites": "Lifecycle actions ask for a reviewer name. A workspace folder is used when one is open."
+      },
+      "plugins": {
+        "title": "Plugins",
+        "purpose": "Lists installed plugins, lets you enable their parts, and browses the catalog.",
+        "when": "You want to add or turn off a plugin (skills, commands, agents, hooks, MCP).",
+        "prerequisites": ""
+      }
+    }
+  },
+  "shell": {
+    "navLabel": "Main navigation",
+    "railKicker": "Cowork workspace",
+    "navKicker": "Navigation",
+    "history": {
+      "label": "History",
+      "title": "Conversation history",
+      "help": "Find a previous session, its messages, and its proofs without leaving your workspace."
+    },
+    "theme": {
+      "button": "Choose the theme",
+      "buttonTitle": "Choose the app theme",
+      "heading": "Appearance",
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    },
+    "commandPalette": {
+      "label": "Command palette",
+      "title": "Command palette (⌘K) — reach any feature"
+    },
+    "shortcuts": {
+      "label": "Keyboard shortcuts",
+      "title": "Keyboard shortcuts (⌘/)"
+    },
+    "loading": "Loading…",
+    "rail": {
+      "home": {
+        "label": "Home",
+        "help": "Start something new, resume a recent session, and see what needs your attention."
+      },
+      "threads": {
+        "label": "Threads",
+        "help": "Chat with Code Buddy, attach files, follow the plan and the activity of a session."
+      },
+      "studio": {
+        "label": "App Studio",
+        "help": "Build an application with a generate, test, and improve loop."
+      },
+      "atelier": {
+        "label": "Atelier",
+        "help": "Find your deliverables and media: documents, sheets, decks, videos, and exports."
+      },
+      "fleet": {
+        "label": "Fleet",
+        "help": "Drive your agents and machines: tasks, load, constitution, and proofs."
+      }
+    },
+    "topbar": {
+      "breadcrumb": "Breadcrumb",
+      "permission": "Permission",
+      "permissionFailed": "The permission change failed.",
+      "modes": {
+        "default": "Ask",
+        "plan": "Read only",
+        "acceptEdits": "Allow edits",
+        "dontAsk": "Don’t ask",
+        "bypassPermissions": "Full autonomy"
+      },
+      "modeHelp": {
+        "default": "Ask for edits and commands",
+        "acceptEdits": "Auto-approve file edits",
+        "plan": "Read-only research",
+        "dontAsk": "Auto-approve everything",
+        "bypassPermissions": "No restrictions"
+      },
+      "permissionTitle": "Permission: {{mode}}"
+    },
+    "status": {
+      "label": "Session status",
+      "tasks_one": "{{count}} task running",
+      "tasks_other": "{{count}} tasks running",
+      "noFolder": "No folder",
+      "budget": "Session budget",
+      "peers_one": "{{count}} peer",
+      "peers_other": "{{count}} peers",
+      "unavailable": "Unavailable"
+    },
+    "settings": {
+      "presence": "Faces and presence",
+      "presenceHelp": "Register a face to recognise people who are present.",
+      "utilities": "Advanced tools",
+      "engine": "Active engine",
+      "label": "Settings",
+      "title": "Settings"
+    },
+    "section": {
+      "chat": "Conversation",
+      "plan": "Plan",
+      "activity": "Activity",
+      "workspace": "Files",
+      "creations": "Creations",
+      "library": "Library",
+      "videostudio": "Video Studio",
+      "meeting": "Meeting",
+      "mission": "Mission Control",
+      "labs": "Labs",
+      "advanced": "Advanced"
+    }
+  },
+  "homeView": {
+    "title": "What would you like to do?",
+    "subtitle": "Tell Code Buddy — it codes, searches, and creates in your folder.",
+    "placeholder": "e.g. fix the login bug, or create a dashboard…",
+    "inputLabel": "Your request",
+    "send": "Send",
+    "sending": "Sending…",
+    "keyHint": "Enter to send · Shift+Enter for a new line",
+    "topicTravels": "Your topic will travel with the studio you pick.",
+    "recentSessions": "Recent sessions",
+    "untitled": "Untitled",
+    "readyMissions": "Ready-made missions",
+    "tiles": {
+      "app": "App",
+      "deck": "Deck",
+      "sheet": "Sheet",
+      "document": "Document",
+      "pod": "Pod",
+      "image": "Image",
+      "video": "Video",
+      "drive": "Drive",
+      "search": "Search",
+      "research": "Research"
+    },
+    "quick": {
+      "code": {
+        "label": "Code / fix",
+        "hint": "Describe the bug or the feature"
+      },
+      "search": {
+        "label": "Search",
+        "hint": "Wide research + planning flow"
+      },
+      "document": {
+        "label": "Create a document",
+        "hint": "Excel, Word, PDF, charts"
+      }
+    },
+    "tileHints": {
+      "research": "Wide research + planning flow"
+    }
+  },
+  "recipes": {
+    "items": {
+      "build-app": {
+        "title": "Build a web app",
+        "description": "Scaffold, run and browser-test a small web app end-to-end.",
+        "prompt": "Build a small web app: <describe what it should do>. Scaffold it, start the dev server, then use the browser to verify the page renders and the core flow works — fixing issues until it does."
+      },
+      "fix-bug": {
+        "title": "Find & fix a bug",
+        "description": "Locate the root cause, apply a fix, and verify with a test.",
+        "prompt": "Investigate this bug: <describe the symptom>. Find the root cause, propose the smallest correct fix, apply it, and verify with a test that fails before and passes after."
+      },
+      "review-diff": {
+        "title": "Review my changes",
+        "description": "Review the current git diff for bugs and cleanups.",
+        "prompt": "Review the current git diff for correctness bugs and reuse/simplification cleanups. Group findings by severity and point to exact lines."
+      },
+      "open-pr": {
+        "title": "Open a pull request",
+        "description": "Turn the current changes into a well-described draft PR.",
+        "prompt": "Turn my current changes into a pull request: write a clear conventional-commit title and a description covering what/why/how-tested, then open it as a draft."
+      },
+      "deep-research": {
+        "title": "Deep research report",
+        "description": "A cited, multi-source report on a topic.",
+        "prompt": "Run deep research on: <topic>. Fan out across sources, verify the key claims, and produce a report with sections, inline [n] citations, and a references list."
+      },
+      "sparkpage": {
+        "title": "Living research page",
+        "description": "Synthesize the web into a sectioned page you can chat with.",
+        "prompt": "Research <topic> across the web and build a structured page — sections, comparison tables, and citations — saved as an artifact I can ask follow-up questions about."
+      }
+    }
+  },
+  "studio": {
+    "suggestions": {
+      "theme": "Change the theme",
+      "darkMode": "Add a dark mode",
+      "responsive": "Make it responsive"
+    },
+    "sendCancelledSecrets": "Send cancelled: the project secrets could not be masked.",
+    "generationCancelledSecrets": "Generation cancelled: the project secrets could not be masked.",
+    "startFailed": "startup failed",
+    "tabs": {
+      "editor": "Editor",
+      "preview": "Preview",
+      "versions": "Versions",
+      "secrets": "Secrets",
+      "code": "Code",
+      "label": "Workbench views"
+    },
+    "run": "Run",
+    "siteUnavailable": "Site export unavailable.",
+    "siteExportedBuild": "Built site exported ({{files}} files):",
+    "siteExportedStatic": "Static site exported ({{files}} files):",
+    "pushFailed": "Push failed",
+    "pushed": "Pushed to GitHub.",
+    "repoCreated": "Repository created.",
+    "finishManually": "Finish the push manually:",
+    "dismiss": "Dismiss",
+    "close": "Close",
+    "noFile": "No file selected.",
+    "bottomPanel": "Bottom panel",
+    "drawer": {
+      "show": "Show the bottom panel",
+      "hide": "Hide the bottom panel"
+    },
+    "terminal": "Terminal",
+    "console": "Console",
+    "consoleErrors": "errors",
+    "newApp": "New app",
+    "newAppTitle": "Start a new app",
+    "filesPlaceholder": "Your app's files, code, and preview will appear here during generation.",
+    "emptyTitle": "What would you like to create?",
+    "emptyHint": "Pick a type below (preview of what will be created) or describe your app above — the files, code, and preview will appear here.",
+    "composerPlaceholder": "Describe the app to build — e.g. “a React todo app with filters, dark theme, and local persistence”.",
+    "publish": "Publish…",
+    "publishTitle": "Publish this project: archive, site folder, host or GitHub",
+    "publishMenu": {
+      "label": "Publish",
+      "zip": "Zip archive",
+      "zipHint": "The whole project in one .zip file",
+      "zipBusy": "Creating the archive…",
+      "site": "Site folder",
+      "siteHint": "The built site, ready for static hosting",
+      "siteBusy": "Building the site…",
+      "host": "Host (trial run, then upload)",
+      "hostHint": "A simulation first: nothing is sent without your approval",
+      "github": "GitHub",
+      "githubHint": "Create a repository and push the project to it",
+      "githubBusy": "Pushing to GitHub…"
+    },
+    "runTitle": "Start the preview server",
+    "zipExported": "Archive saved:",
+    "zipFailed": "The archive could not be created: {{error}}",
+    "zipUnavailable": "Zip export unavailable.",
+    "siteFailed": "The site export failed: {{error}}",
+    "showInFolder": "Show in the file manager",
+    "build": {
+      "region": "Build status",
+      "phase": {
+        "idle": "Ready",
+        "scaffolding": "Scaffold",
+        "installing": "Install",
+        "starting": "Starting",
+        "running": "Online",
+        "error": "Error"
+      },
+      "message": {
+        "idle": "No active build.",
+        "scaffolding": "Creating the project files.",
+        "installing": "Installing dependencies.",
+        "starting": "Starting the local server.",
+        "running": "Local preview available.",
+        "error": "An error occurred."
+      },
+      "durationSeconds": "{{seconds}} s",
+      "durationMinutes": "{{minutes}} min {{seconds}} s",
+      "onlineSince": "Server online for {{duration}}",
+      "inProgressSince": "In progress for {{duration}}",
+      "problem": "Broken preview: {{problem}}",
+      "fix": "Fix",
+      "fixTitle": "Send the detected error to the agent for another fix attempt",
+      "stopServer": "Stop server",
+      "stopServerTitle": "Stops the local preview server. The agent is not stopped.",
+      "failure": {
+        "installFailed": "Dependency installation failed.",
+        "scaffoldFailed": "The project could not be created.",
+        "startFailed": "The preview server could not start.",
+        "listFailed": "The project files could not be read.",
+        "stopFailed": "The preview server could not be stopped.",
+        "commandFailed": "The command could not be run."
+      },
+      "problemKind": {
+        "build": "build error",
+        "runtime": "runtime error",
+        "overlay": "error overlay",
+        "blank": "blank page",
+        "placeholder": "app not written yet",
+        "navigation": "page unreachable",
+        "start": "server did not start"
+      },
+      "problemKindSeparator": ", "
+    },
+    "deployDialog": {
+      "title": "Publish to a host",
+      "close": "Close",
+      "simulation": "Simulation by default: nothing is sent. Target read from {{file}} (cloudflare-pages or netlify).",
+      "step1": "Step 1 of 2 · Trial run",
+      "step2": "Step 2 of 2 · Real upload",
+      "preparing": "Preparing the plan…",
+      "mode": "Mode:",
+      "modeSimulation": "simulation",
+      "modeSend": "upload",
+      "url": "URL:",
+      "deployId": "Identifier:",
+      "rollback": "Rollback",
+      "apply": "Upload for real",
+      "noProject": "No project is open. Configure .codebuddy/deploy.json in the site folder.",
+      "bridgeUnavailable": "Deployment bridge unavailable.",
+      "failed": "Failed",
+      "stepNames": {
+        "config": "Configuration",
+        "tool": "Publishing tool",
+        "token": "Access token",
+        "build": "Build",
+        "output": "Output folder",
+        "upload": "Upload"
+      },
+      "stepStatus": {
+        "ok": "done",
+        "planned": "planned",
+        "skipped": "skipped",
+        "error": "failed"
+      },
+      "errors": {
+        "toolMissing": "The publishing tool ({{tool}}) is not installed in the project. Install it there, then try again — Code Buddy never downloads or installs it for you.",
+        "tokenMissing": "No access token was found for {{target}}. Provide it in the environment, then try again.",
+        "uploadFailedCode": "The upload failed (exit code {{code}}). See the technical details.",
+        "uploadFailed": "The upload failed. See the technical details.",
+        "configInvalid": "The publishing target is missing or invalid. Create or fix .codebuddy/deploy.json in the site folder, then try again. Nothing was sent.",
+        "buildFailed": "The site build failed. See the technical details.",
+        "outputInvalid": "The output folder is missing or leaves the project. See the technical details.",
+        "generic": "Publishing did not complete. See the technical details.",
+        "unexpected": "Publishing could not be run. See the technical details."
+      },
+      "rollbackAvailable": "You can go back to a previous version of the site with the commands below.",
+      "rollbackUnavailable": "No rollback is available until a publishing target is configured.",
+      "technicalDetails": "Technical details",
+      "technicalHint": "Original text from the publishing engine, kept untranslated."
+    },
+    "fileTree": {
+      "navLabel": "Project files",
+      "title": "Files",
+      "empty": "No files.",
+      "create": "Create",
+      "createFile": "Create a file",
+      "createIn": "Create in {{name}}",
+      "rename": "Rename",
+      "renameItem": "Rename {{name}}",
+      "delete": "Delete",
+      "deleteItem": "Delete {{name}}",
+      "locked": "Locked",
+      "lock": "Lock",
+      "lockTitle": "Lock (the AI will no longer be able to modify it)",
+      "lockItem": "Lock {{name}}",
+      "unlock": "Unlock",
+      "unlockItem": "Unlock {{name}}",
+      "technical": "Technical files",
+      "technicalTitle": "The .codebuddy folder and dependency lock files, folded here (they stay on disk)"
+    },
+    "preview": {
+      "urlPlaceholder": "Local preview",
+      "urlLabel": "Preview URL",
+      "sizeGroup": "Preview size",
+      "desktop": "Desktop",
+      "tablet": "Tablet",
+      "mobile": "Mobile",
+      "reload": "Reload",
+      "reloadLabel": "Reload preview",
+      "selectTitle": "Click an element in the preview: the next request will target it (Esc to cancel)",
+      "selectLabel": "Select an element in the preview",
+      "select": "Select",
+      "selecting": "Click an element…",
+      "openExternal": "Open in browser",
+      "verifyTitle": "Verify the app with Code Buddy (web_test)",
+      "verifyLabel": "Verify the app with web_test",
+      "verify": "Verify",
+      "frameTitle": "App Studio Preview",
+      "blockedTitle": "Preview blocked",
+      "blockedDetail": "Cowork only displays local previews served by the development server.",
+      "startingTitle": "Server starting",
+      "startingDetail": "The preview will appear as soon as the server responds locally.",
+      "deadTitle": "Server stopped",
+      "deadDetail": "Restart the server to restore the preview.",
+      "noneTitle": "No preview",
+      "noneDetail": "Generate or start an app to show the result.",
+      "start": "Start preview",
+      "restart": "Restart"
+    },
+    "plan": {
+      "label": "Development plan",
+      "heading": "Plan · {{title}}",
+      "defaultTitle": "New app",
+      "steps": {
+        "scaffold-react": {
+          "title": "Initialize the project (Vite + React)",
+          "detail": "Structure, dependencies and entry point."
+        },
+        "scaffold-next": {
+          "title": "Initialize the Next.js project",
+          "detail": "Structure, dependencies and entry point."
+        },
+        "scaffold-vue": {
+          "title": "Initialize the Vue project (Vite)",
+          "detail": "Structure, dependencies and entry point."
+        },
+        "scaffold-svelte": {
+          "title": "Initialize the Svelte project",
+          "detail": "Structure, dependencies and entry point."
+        },
+        "feat-task-list": {
+          "title": "Build: Task list",
+          "detail": "Add, complete and remove items."
+        },
+        "feat-authentication": {
+          "title": "Build: Authentication",
+          "detail": "Sign-in screen and user state."
+        },
+        "feat-dashboard": {
+          "title": "Build: Dashboard",
+          "detail": "Overview with summary cards."
+        },
+        "feat-charts": {
+          "title": "Build: Charts",
+          "detail": "Charts for the key data."
+        },
+        "feat-data-table": {
+          "title": "Build: Data table",
+          "detail": "Sortable, filterable columns."
+        },
+        "feat-form": {
+          "title": "Build: Form",
+          "detail": "Validated fields and submission."
+        },
+        "feat-calendar": {
+          "title": "Build: Calendar",
+          "detail": "Monthly view and events."
+        },
+        "feat-messaging": {
+          "title": "Build: Messaging",
+          "detail": "Message thread and composer."
+        },
+        "feat-map": {
+          "title": "Build: Map",
+          "detail": "Map rendering and markers."
+        },
+        "feat-cart-products": {
+          "title": "Build: Cart & products",
+          "detail": "Catalog and cart."
+        },
+        "feat-gallery": {
+          "title": "Build: Gallery",
+          "detail": "Responsive media grid."
+        },
+        "feat-timer": {
+          "title": "Build: Timer",
+          "detail": "Countdown and controls."
+        },
+        "feat-articles": {
+          "title": "Build: Articles",
+          "detail": "List and article page."
+        },
+        "feat-landing-sections": {
+          "title": "Build: Landing sections",
+          "detail": "Hero, features and footer."
+        },
+        "feat-core": {
+          "title": "Build the main interface",
+          "detail": "Components and layout from the description."
+        },
+        "theme-dark": {
+          "title": "Add the dark theme",
+          "detail": "Palette and light/dark toggle."
+        },
+        "theme": {
+          "title": "Apply the theme & branding",
+          "detail": "Colors, typography and spacing."
+        },
+        "wire": {
+          "title": "Wire up state & navigation",
+          "detail": "Connect the components and the data."
+        },
+        "run": {
+          "title": "Launch the preview",
+          "detail": "Start the dev server and show the result."
+        },
+        "verify": {
+          "title": "Verify with web_test",
+          "detail": "Browser verification by Code Buddy: console/page errors + assertions."
+        }
+      }
+    },
+    "checkpointDiff": {
+      "title": "Checkpoint diff",
+      "added": "Added",
+      "modified": "Modified",
+      "deleted": "Deleted",
+      "emptyTitle": "No changes",
+      "emptyHint": "This checkpoint contains no files to compare."
+    },
+    "checkpointTimeline": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "fileOne": "{{n}} file",
+      "fileOther": "{{n}} files",
+      "emptyTitle": "No checkpoints",
+      "emptyHint": "Project snapshots will appear here as soon as they are created.",
+      "diff": "Diff",
+      "restore": "Restore"
+    },
+    "codeEditor": {
+      "noFile": "No file",
+      "modified": "Modified",
+      "saved": "saved",
+      "save": "Save"
+    },
+    "editorTabs": {
+      "openFiles": "Open files",
+      "modified": "Modified",
+      "closeFile": "Close {{name}}"
+    },
+    "terminalInput": {
+      "running": "Command running…",
+      "placeholder": "Type a command",
+      "label": "Terminal command"
+    },
+    "terminalPane": {
+      "clear": "Clear",
+      "clearLabel": "Clear the terminal"
+    },
+    "verifyReport": {
+      "label": "Verification report",
+      "passed": "web_test PASSED · {{passed}}/{{total}}",
+      "failed": "web_test FAILED · {{passed}}/{{total}}",
+      "rerun": "Re-run",
+      "rerunTitle": "Re-run verification",
+      "consoleErrors": "{{n}} console error(s)",
+      "networkFailures": "{{n}} network failure(s)",
+      "screenshotAlt": "Verification screenshot"
+    },
+    "projectHistory": {
+      "recent": "Recent projects",
+      "untitled": "Untitled"
+    },
+    "staticPreview": {
+      "static": "Static site — the preview serves {{entry}} directly (no build).",
+      "build": "Build project — the preview starts the dev server (npm run dev)."
+    },
+    "composer": {
+      "template": "Template",
+      "templateTitle": "Generate from a template (fast, no AI)",
+      "destinationFolder": "Destination folder",
+      "generateWithAI": "Generate with AI",
+      "generateWithAITitle": "The agent generates a custom, branded app by reading the chosen design system",
+      "stackLabel": "App type (stack)",
+      "assetsTitle": "Approved visual assets",
+      "assetsCount": "safe + approved · {{n}} selected",
+      "designStyle": "Design style",
+      "styleNone": "Style: none (neutral)",
+      "browseTitle": "Browse the 150 styles with preview",
+      "browseLabel": "Browse the styles",
+      "pickBrand": "Pick a brand style: the generated app inherits its colors, typography, and geometry.",
+      "projectNameLabel": "Project name",
+      "binNameLabel": "Binary name",
+      "descriptionLabel": "Description",
+      "var": {
+        "projectName": "projectName",
+        "binName": "binName",
+        "description": "description"
+      },
+      "missingVars": "Missing required variables: {{vars}}",
+      "plannedRoot": "Planned root: {{dir}}",
+      "suggestion": {
+        "todo": "a React todo app",
+        "api": "an Express CRUD API",
+        "landing": "a landing page",
+        "mobile": "an Expo mobile app"
+      },
+      "templates": {
+        "react-tailwind": "React + Tailwind Studio",
+        "react-ts": "React + TypeScript (bare)",
+        "express-api": "Express API",
+        "node-cli": "Node CLI",
+        "expo-rn": "Expo / React Native"
+      }
+    },
+    "designGallery": {
+      "title": "Design style gallery",
+      "searchPlaceholder": "Search a style — Spotify, brutalist, minimal, fintech…",
+      "search": "Search a style",
+      "none": "None (neutral)",
+      "noneHint": "Generation with no imposed branding.",
+      "categories": {
+        "ai-llm": "AI & LLM",
+        "automotive": "Automotive",
+        "backend-data": "Backend & Data",
+        "bold-expressive": "Bold & Expressive",
+        "creative-artistic": "Creative & Artistic",
+        "design-creative": "Design & Creative",
+        "developer-tools": "Developer Tools",
+        "e-commerce-retail": "E-Commerce & Retail",
+        "editorial-print": "Editorial & Print",
+        "editorial-personal-publication": "Editorial / Personal / Publication",
+        "editorial-studio": "Editorial · Studio",
+        "fintech-crypto": "Fintech & Crypto",
+        "layout-structure": "Layout & Structure",
+        "media-consumer": "Media & Consumer",
+        "modern-minimal": "Modern & Minimal",
+        "morphism-effects": "Morphism & Effects",
+        "productivity-saas": "Productivity & SaaS",
+        "professional-corporate": "Professional & Corporate",
+        "retro-nostalgic": "Retro & Nostalgic",
+        "social-messaging": "Social & Messaging",
+        "starter": "Starter",
+        "themed-unique": "Themed & Unique"
+      },
+      "taglines": {
+        "agentic": "Conversational AI-first interface with minimal controls, clear outcomes, and delegated task flows for agentic workflows.",
+        "airbnb": "Travel marketplace. Warm coral accent, photography-driven, rounded UI.",
+        "airtable": "Spreadsheet-database hybrid. Colorful, friendly, structured data aesthetic.",
+        "ant": "Structured, enterprise-focused design system emphasizing clarity, consistency, and efficiency for data-dense web applications.",
+        "apple": "Consumer electronics. Premium white space, SF Pro, cinematic imagery.",
+        "application": "App dashboard with purple-themed aesthetic, top-bar navigation, card-based layouts, and developer-first workflows.",
+        "arc": "\"The browser that browses for you.\" Translucent surfaces, gradient warmth, sidebar-first layout.",
+        "artistic": "High-contrast, expressive style with creative typography and bold color choices for visually striking interfaces.",
+        "atelier-zero": "A magazine-grade, collage-driven visual system: warm paper canvas, surreal",
+        "bento": "Modular grid layout with card-like blocks, clear hierarchy, soft spacing, and subtle visual contrast for organized, scannable interfaces.",
+        "binance": "Crypto exchange. Bold yellow accent on monochrome, trading-floor urgency.",
+        "bmw": "Luxury automotive. Dark premium surfaces, precise German engineering aesthetic.",
+        "bmw-m": "Motorsport performance sub-brand. Near-black cockpit surfaces, BMW M tricolor accents, sharp engineering geometry.",
+        "bold": "Strong visual presence with heavyweight typography, high-contrast colors, and commanding layouts.",
+        "brutalism": "Raw, anti-design aesthetic inspired by concrete architecture with unadorned elements, jarring layouts, and functional minimalism.",
+        "bugatti": "Hypercar brand. Cinema-black canvas, monochrome austerity, monumental display type.",
+        "cafe": "Cozy cafe-inspired interface with warm tones, soft typography, and clean layouts for a relaxed browsing experience.",
+        "cal": "Open-source scheduling. Clean neutral UI, developer-oriented simplicity.",
+        "canva": "Visual creation platform. Vivid purple-blue gradient, generous spacing, friendly geometry.",
+        "cisco": "Enterprise infrastructure brand. Dark trust surfaces, Cisco Blue signal, technical clarity.",
+        "claude": "Anthropic's AI assistant. Warm terracotta accent, clean editorial layout.",
+        "clay": "Creative agency. Organic shapes, soft gradients, art-directed layout.",
+        "claymorphism": "Soft, rounded 3D-like shapes mimicking malleable clay with playful, puffy elements and colorful surfaces.",
+        "clean": "Simplicity-focused design with ample whitespace, legible typography, and a limited color palette to reduce visual clutter.",
+        "clickhouse": "Fast analytics database. Yellow-accented, technical documentation style.",
+        "cohere": "Enterprise AI platform. Vibrant gradients, data-rich dashboard aesthetic.",
+        "coinbase": "Crypto exchange. Clean blue identity, trust-focused, institutional feel.",
+        "colorful": "Vibrant, high-contrast palettes and gradients for engaging, memorable, and modern user experiences.",
+        "composio": "Tool integration platform. Modern dark with colorful integration icons.",
+        "contemporary": "Current-era minimalist design with bento grids, dark mode support, and high-performance accessible layouts.",
+        "corporate": "Professional, brand-aligned design with structured grids, minimalist layouts, and consistent enterprise patterns.",
+        "cosmic": "Futuristic sci-fi aesthetic with dark themes, vibrant neon accents, and immersive spatial elements.",
+        "creative": "Playful, character-driven design with expressive typography and bold graphics for landing pages and creative projects.",
+        "cursor": "AI-first code editor. Sleek dark interface, gradient accents.",
+        "dashboard": "Dark-themed cloud-platform aesthetic with modular grids, glass-like panels, and strong data hierarchy for productivity dashboards.",
+        "default": "A clean, product-oriented default. Use when the brief doesn't call for a",
+        "discord": "Voice / chat platform. Deep blurple, dark-first surfaces, playful accent moments.",
+        "dithered": "Dot-pattern rendering technique that simulates shades with a limited palette for nostalgic, retro, high-contrast visuals.",
+        "doodle": "Hand-drawn, sketch-like style with doodles, handwritten fonts, and imperfect lines for a playful, informal feel.",
+        "dramatic": "High-contrast, theatrical design with bold layouts, immersive visuals, and unconventional compositions that command attention.",
+        "duolingo": "Language-learning platform. Bright owl green, chunky shadows, gamified joy.",
+        "editorial": "Magazine-inspired editorial layout with refined serif typography, structured grids, and elegant reading experiences.",
+        "elegant": "Graceful, refined aesthetic with delicate typography, minimal palettes, and polished layouts that exude sophistication.",
+        "elevenlabs": "AI voice platform. Dark cinematic UI, audio-waveform aesthetics.",
+        "energetic": "Dynamic, vibrant style with thick borders, geometric shapes, high-contrast colors, and expressive typography conveying motion and vitality.",
+        "enterprise": "Clean, high-contrast enterprise design for data-driven workflows with intuitive drag-and-drop patterns and structured layouts.",
+        "expo": "React Native platform. Dark theme, tight letter-spacing, code-centric.",
+        "expressive": "Vibrant, personality-driven design with bold colors, playful graphics, and dynamic layouts that balance creativity with structure.",
+        "fantasy": "Game-inspired fantasy aesthetic with bold, premium visuals, rich color palettes, and immersive thematic elements.",
+        "ferrari": "Luxury automotive. Chiaroscuro editorial, Ferrari Red accents, cinematic black.",
+        "figma": "Collaborative design tool. Vibrant multi-color, playful yet professional.",
+        "flat": "Two-dimensional minimalist style with vibrant colors, clean typography, and no 3D effects for fast, user-friendly interfaces.",
+        "framer": "Website builder. Bold black and blue, motion-first, design-forward.",
+        "friendly": "Approachable, intuitive design with rounded elements, ample whitespace, and soft pastel color palettes.",
+        "futuristic": "Forward-looking design with tech-inspired typography, modern layouts, and a sleek, innovation-driven aesthetic.",
+        "github": "Code-forward platform. Functional density, blue-on-white precision, Primer foundations.",
+        "glassmorphism": "Frosted glass effect with translucent layers, subtle blur, and luminous borders for depth and modern elegance.",
+        "gradient": "Smooth color transitions and gradient-rich surfaces for modern, playful interfaces with visual depth.",
+        "hashicorp": "Infrastructure automation. Enterprise-clean, black and white.",
+        "hud": "Fighter jet / helicopter head-up display. Phosphor green on near-black, all-caps data overlays, angular geometry. Zero ambiguity at speed and altitude.",
+        "huggingface": "ML community hub. Sunny yellow accent, monospace identity, cheerful and dense.",
+        "ibm": "Enterprise technology. Carbon design system, structured blue palette.",
+        "intercom": "Customer messaging. Friendly blue palette, conversational UI patterns.",
+        "kami": "Editorial paper system: warm parchment canvas, ink-blue accent, serif-led hierarchy. Built for resumes, one-pagers, white papers, portfolios, slide decks — anything that should feel like high-quality print rather than UI. Multilingual by design (EN · zh-CN · ja).",
+        "kraken": "Crypto trading. Purple-accented dark UI, data-dense dashboards.",
+        "lamborghini": "Supercar brand. True black surfaces, gold accents, dramatic uppercase typography.",
+        "levels": "Conversion-focused design that removes friction and guides users toward action through clarity, trust, and speed.",
+        "linear-app": "Project management. Ultra-minimal, precise, purple accent.",
+        "lingo": "Playful, minimal design with bright colors, rounded shapes, tactile 3D borders, and friendly illustrations for approachable interfaces.",
+        "loom": "Loom async video. Purple primary, friendly surfaces, video-first layout. Clean and professional without being corporate.",
+        "lovable": "AI full-stack builder. Playful gradients, friendly dev aesthetic.",
+        "luxury": "High-end dark aesthetic with bold headings, monochromatic palette, and premium feel for luxury brand experiences.",
+        "mastercard": "Global payments network. Warm cream canvas, orbital pill shapes, editorial warmth.",
+        "material": "Google's Material Design with layered surfaces, dynamic theming, built-in motion, and responsive cross-platform patterns.",
+        "meta": "Tech retail store. Photography-first, binary light/dark surfaces, Meta Blue CTAs.",
+        "minimal": "Stripped-back design emphasizing whitespace, clean typography, and restrained color for maximum clarity and focus.",
+        "minimax": "AI model provider. Bold dark interface with neon accents.",
+        "mintlify": "Documentation platform. Clean, green-accented, reading-optimized.",
+        "miro": "Visual collaboration. Bright yellow accent, infinite canvas aesthetic.",
+        "mission-control": "Space/aerospace mission monitoring. Dark command center, amber telemetry, monospace precision. Functional clarity above all else.",
+        "mistral-ai": "Open-weight LLM provider. French-engineered minimalism, purple-toned.",
+        "modern": "Contemporary editorial style with serif typography, minimal palettes, and clean layouts for polished digital products.",
+        "mongodb": "Document database. Green leaf branding, developer documentation focus.",
+        "mono": "Monospace-driven, matrix-inspired design with high-contrast elements, compact density, and a hacker-chic aesthetic.",
+        "neobrutalism": "Modern take on brutalism with bold borders, vivid accent colors, and raw, high-contrast layouts on warm surfaces.",
+        "neon": "Electric neon glow effects with high-contrast color pairings for bold, attention-grabbing interfaces.",
+        "neumorphism": "Soft, extruded UI elements with inner and outer shadows on monochromatic surfaces for a tactile, embedded look.",
+        "nike": "Athletic retail. Monochrome UI, massive uppercase type, full-bleed photography.",
+        "notion": "All-in-one workspace. Warm minimalism, serif headings, soft surfaces.",
+        "nvidia": "GPU computing. Green-black energy, technical power aesthetic.",
+        "ollama": "Run LLMs locally. Terminal-first, monochrome simplicity.",
+        "openai": "Calm, near-monochrome system anchored in deep teal-black with generous white space and editorial typography.",
+        "opencode-ai": "AI coding platform. Developer-centric dark theme.",
+        "pacman": "Retro arcade-inspired design with pixel fonts, dotted borders, playful high-contrast colors, and 8-bit game aesthetics.",
+        "paper": "Paper-textured, print-inspired design with minimal colors, clean serif/sans typography, and tactile surface qualities.",
+        "perplexity": "Conversational AI search engine. Deep-dark canvas, sharp typography, single violet accent, dense information hierarchy.",
+        "perspective": "Spatial depth design with isometric views, vanishing points, and layered elements that guide attention through 3D-like realism.",
+        "pinterest": "Visual discovery. Red accent, masonry grid, image-first.",
+        "playstation": "Gaming console retail. Three-surface channel layout, quiet-authority display type, cyan hover-scale.",
+        "posthog": "Product analytics. Playful hedgehog branding, developer-friendly dark UI.",
+        "premium": "Apple-inspired premium aesthetic with precise spacing, modern typography, and a refined, polished visual language.",
+        "professional": "Polished, business-ready design with modern typography, structured layouts, and a trustworthy visual identity.",
+        "publication": "Print-inspired visual language for books, magazines, and reports with editorial grids and expressive typography.",
+        "raycast": "Productivity launcher. Sleek dark chrome, vibrant gradient accents.",
+        "refined": "Carefully curated, modern minimal style with elegant serif typography and understated, sophisticated palettes.",
+        "renault": "French automotive. Vibrant aurora gradients, NouvelR typography, bold energy.",
+        "replicate": "Run ML models via API. Clean white canvas, code-forward.",
+        "resend": "Email API. Minimal dark theme, monospace accents.",
+        "retro": "Throwback design with vintage-inspired typography, high-contrast retro palettes, and nostalgic visual elements.",
+        "revolut": "Digital banking. Sleek dark interface, gradient cards, fintech precision.",
+        "runwayml": "AI video generation. Cinematic dark UI, media-rich layout.",
+        "sanity": "Headless CMS. Red accent, content-first editorial layout.",
+        "sentry": "Error monitoring. Dark dashboard, data-dense, pink-purple accent.",
+        "shadcn": "Shadcn/ui-inspired design with minimal, clean components, monochrome palette, and utility-first patterns.",
+        "shopify": "E-commerce platform. Dark-first cinematic, neon green accent, ultra-light type.",
+        "simple": "Straightforward, no-frills design with clean typography, neutral colors, and intuitive layouts that stay out of the way.",
+        "skeumorphism": "Real-world mimicry with textured surfaces, 3D effects, and familiar physical metaphors for intuitive digital interfaces.",
+        "slack": "Workplace communication platform. Aubergine-primary, multi-accent logo palette, light surfaces with dark sidebar, warm and approachable.",
+        "sleek": "Modern minimalist aesthetic with clean lines, intentional color palette, subtle interactions, and consistent spacing.",
+        "spacex": "Space technology. Stark black and white, full-bleed imagery, futuristic.",
+        "spacious": "Generous whitespace, consistent padding, and grid-based layouts for clean, readable, and breathing interfaces.",
+        "spotify": "Music streaming. Vibrant green on dark, bold type, album-art-driven.",
+        "starbucks": "Global coffee retail brand. Four-tier green system, warm cream canvas, full-pill buttons.",
+        "storytelling": "Narrative-driven design using visuals, copy, and interaction to guide users through engaging, emotionally resonant journeys.",
+        "stripe": "Payment infrastructure. Signature purple gradients, weight-300 elegance.",
+        "supabase": "Open-source Firebase alternative. Dark emerald theme, code-first.",
+        "superhuman": "Fast email client. Premium dark UI, keyboard-first, purple glow.",
+        "tesla": "Electric automotive. Radical subtraction, full-viewport photography, near-zero UI.",
+        "tetris": "Classic block-game inspired design with playful colors, bold display fonts, and compact, high-energy layouts.",
+        "theverge": "Tech editorial media. Acid-mint and ultraviolet accents, Manuka display, rave-flyer story tiles.",
+        "together-ai": "Open-source AI infrastructure. Technical, blueprint-style design.",
+        "totality-festival": "Surface: web",
+        "trading-terminal": "Bloomberg-style financial trading terminal. Dark-only, data-dense, cyan/coral buy/sell signals. Everything readable at a glance from two meters away.",
+        "uber": "Mobility platform. Bold black and white, tight type, urban energy.",
+        "urdu": "Bundled Open Design package for Urdu Modern (Indus Script System), derived from curated DESIGN.md, tokens.css, and compo",
+        "vercel": "Frontend deployment. Black and white precision, Geist font.",
+        "vibrant": "Lively, colorful design with bold playful typography, warm accents, and dynamic visual energy.",
+        "vintage": "1950s-1990s nostalgia with skeuomorphic touches, grainy textures, retro color palettes, and pixel-style typography.",
+        "vodafone": "Global telecom brand. Monumental uppercase display, Vodafone Red chapter bands.",
+        "voltagent": "AI agent framework. Void-black canvas, emerald accent, terminal-native.",
+        "warm-editorial": "A serif-led magazine aesthetic. Terracotta accent on warm off-white paper —",
+        "warp": "Modern terminal. Dark IDE-like interface, block-based command UI.",
+        "webex": "Collaboration platform. Momentum typography, blue action system, multi-user accent spectrum.",
+        "webflow": "Visual web builder. Blue-accented, polished marketing site aesthetic.",
+        "wechat": "Brand visual language for WeChat Mini Programs, official accounts, and open ecosystem extensions.",
+        "wired": "Tech magazine. Paper-white broadsheet density, custom serif display, mono kickers, ink-blue links.",
+        "wise": "Money transfer. Bright green accent, friendly and clear.",
+        "x-ai": "Elon Musk's AI lab. Stark monochrome, futuristic minimalism.",
+        "xiaohongshu": "Lifestyle UGC social platform. Singular brand red, generous radius, content-first.",
+        "zapier": "Automation platform. Warm orange, friendly illustration-driven."
+      }
+    },
+    "promptEnhancer": {
+      "title": "Suggestions",
+      "enhance": "Enhance the prompt",
+      "empty": {
+        "concrete": "Describe a concrete app (e.g. \"a todo app\")",
+        "style": "Specify the style (e.g. dark theme, responsive)",
+        "features": "Name the key features"
+      },
+      "suggestion": {
+        "stack": "Specify the stack (React + Vite)",
+        "style": "Add a style (polished dark theme, responsive)",
+        "features": "Detail the main features",
+        "precise": "The prompt is already precise — you can generate."
+      },
+      "addition": {
+        "stack": "in React + Vite",
+        "style": "with a polished dark theme and a responsive layout",
+        "features": "with the main features clearly separated into components"
+      }
+    },
+    "stacks": {
+      "static": {
+        "label": "Static web",
+        "description": "Pure HTML/CSS/JS, with an index.html you can open directly and no build required."
+      },
+      "react-vite": {
+        "label": "React + Vite",
+        "description": "React/TypeScript SPA with Vite, package.json, and an npm run dev command."
+      },
+      "vue-vite": {
+        "label": "Vue + Vite",
+        "description": "Vue 3/TypeScript SPA with Vite, package.json, and an npm run dev command."
+      },
+      "pwa": {
+        "label": "PWA mobile",
+        "description": "Installable mobile web app with manifest, service worker, icons, and offline support."
+      },
+      "expo": {
+        "label": "Mobile (React Native / Expo)",
+        "description": "Native mobile app via Expo/React Native with App.tsx and an Expo package.json."
+      }
+    },
+    "consolePane": {
+      "browser": "Browser",
+      "browserProblems": "Browser ({{problems}} ⚠)",
+      "server": "Dev server",
+      "serverProblems": "Dev server ({{problems}} ⚠)",
+      "attach": "Attach to chat",
+      "attachTitle": "Attach these logs to the next chat request",
+      "fix": "Fix",
+      "fixTitle": "Ask for a fix right now using these logs",
+      "clear": "Clear",
+      "clearLabel": "Clear the logs",
+      "emptyBrowser": "No message from the preview console.",
+      "emptyServer": "No dev server log."
+    },
+    "contextPanel": {
+      "summary": "{{included}} included (~{{tokens}} tokens) · {{excluded}} excluded · estimated request (excluding text)",
+      "total": "~{{tokens}} tokens",
+      "refreshTitle": "Refresh the list",
+      "refreshLabel": "Refresh",
+      "empty": "No text file in the project.",
+      "stateIncluded": "Included (click: exclude)",
+      "stateExcluded": "Excluded (click: neutral)",
+      "stateNeutral": "Neutral (click: include)"
+    },
+    "secrets": {
+      "intro": "API keys and project tokens. Stored outside the project folder: never sent to the model (only the name is given to it), never logged, absent from versions and from the export. The dev server receives them as environment variables (<code>VITE_</code> prefix for the browser — such a variable becomes public once the site is built, so the site export is then refused).",
+      "keyLabel": "Secret name",
+      "valueLabel": "Secret value",
+      "valuePlaceholder": "value",
+      "save": "Save",
+      "saved": "{{name}} saved — restart the preview so it picks it up.",
+      "empty": "No secrets for this project.",
+      "unavailable": "Secrets unavailable.",
+      "remove": "Delete {{key}}",
+      "errors": {
+        "invalidName": "Invalid variable name: use letters, digits and underscores only.",
+        "emptyValue": "The value of {{name}} is empty.",
+        "valueRefused": "The value of {{name}} is refused (too long, or it contains a line break).",
+        "valueTooShort": "The value of {{name}} is too short ({{min}} characters at least).",
+        "tooMany": "Too many secrets for this project.",
+        "generic": "The secret could not be saved. See the technical details."
+      },
+      "technicalDetails": "Technical details"
+    },
+    "versions": {
+      "listUnavailable": "Versions are unavailable.",
+      "restored": "Version {{id}} restored. The previous state stays in the list: undo the restoration by restoring it.",
+      "restoreFailed": "Could not restore.",
+      "unavailable": "Versions are unavailable in this version of Cowork.",
+      "loading": "Loading…",
+      "auto": {
+        "manual": "Manual changes",
+        "baseline": "Starting state",
+        "beforeRestore": "Before restore",
+        "restore": "Restore of {{id}}",
+        "turn": "Turn: {{label}}",
+        "turnBare": "Turn"
+      },
+      "technicalDetails": "Technical details"
+    },
+    "iterate": {
+      "noChangesTitle": "No files changed",
+      "noChangesHint": "The next iteration turn will list the added, modified or deleted files here.",
+      "changesRegion": "Files changed in the last turn",
+      "latestChanges": "Latest changes",
+      "changesSummary": "{{added}} added, {{modified}} modified, {{deleted}} deleted",
+      "statusIdle": "Stopped",
+      "statusStarting": "Starting",
+      "statusRunning": "Active",
+      "statusDead": "Error",
+      "toolbarLabel": "Preview test bar",
+      "stop": "Stop",
+      "start": "Start",
+      "stopLabel": "Stop the preview",
+      "startLabel": "Start the preview",
+      "deviceTitle": "{{label}} · {{width}} px",
+      "open": "Open",
+      "openLabel": "Open the preview in the browser",
+      "urlNonLocal": "Non-local URL hidden",
+      "urlInvalid": "Invalid URL",
+      "devServerDidNotStart": "The dev server did not start.",
+      "startingServer": "Starting the dev server…",
+      "devServerFailed": "The dev server failed.",
+      "liveTitle": "Live preview",
+      "liveHint": "Start the preview to test the generated app and see your changes live.",
+      "log": {
+        "noTarget": "No target directory for the scaffold.",
+        "noProject": "No project directory to start the server.",
+        "assets": "Creative assets: {{error}}",
+        "assetsUnavailable": "materialization unavailable",
+        "projectCreated": "Project created: {{path}}",
+        "saved": "Saved: {{file}}",
+        "installExit": "npm install exited with code {{code}}",
+        "previousStopped": "Previous server {{pid}} stopped (resuming after reload).",
+        "serverReady": "Server ready: {{url}}",
+        "serverStopped": "Server stopped: {{pid}}"
+      }
+    },
+    "turnLabels": {
+      "consoleFix": "Console error fix",
+      "planContinue": "Plan continuation",
+      "autoFix": "Automatic fix {{attempt}}",
+      "fixRequested": "Requested fix",
+      "generation": "Generation",
+      "verifyWebTest": "web_test check",
+      "implementPlan": "Plan implementation"
+    },
+    "templateGallery": {
+      "eyebrow": "Templates",
+      "heading": "Choose what to create",
+      "subtitle": "Schematic thumbnails to preview the shape of the deliverable.",
+      "search": "Search",
+      "searchPlaceholder": "Dashboard, API, document…",
+      "select": "Select {{name}}",
+      "noMatch": "No template matches this search.",
+      "thumbnail": "Schematic preview: {{kind}}",
+      "items": {
+        "web-app": {
+          "name": "Web app",
+          "tagline": "A complete interface with navigation, panels and workspaces."
+        },
+        "landing": {
+          "name": "Landing page",
+          "tagline": "A marketing page with hero, proof points and calls to action."
+        },
+        "dashboard": {
+          "name": "Dashboard",
+          "tagline": "Metrics, charts and cards to steer an activity."
+        },
+        "slide-deck": {
+          "name": "Presentation",
+          "tagline": "A structured deck with titles, bullets and narrative pacing."
+        },
+        "sheet": {
+          "name": "Spreadsheet",
+          "tagline": "A grid ready to organize numbers, lists and calculations."
+        },
+        "doc": {
+          "name": "Document",
+          "tagline": "Clear text with titles, paragraphs and editorial structure."
+        },
+        "report": {
+          "name": "Report",
+          "tagline": "A visual, magazine-style summary, readable at a glance."
+        },
+        "api": {
+          "name": "API",
+          "tagline": "A technical contract with endpoints, statuses and methods."
+        },
+        "mobile": {
+          "name": "Mobile",
+          "tagline": "A compact screen designed for touch and quick flows."
+        },
+        "image": {
+          "name": "Image",
+          "tagline": "A visual composition with frame, subject and mood."
+        },
+        "extra-creative-portfolio": {
+          "name": "Creative portfolio",
+          "tagline": "A strong visual presence to showcase work, approach and contact."
+        },
+        "extra-personal-blog": {
+          "name": "Personal blog",
+          "tagline": "A warm space to publish essays, notes and stories over time."
+        },
+        "extra-saas-landing": {
+          "name": "SaaS landing",
+          "tagline": "A modern conversion page to explain, reassure and trigger the trial."
+        },
+        "extra-analytics-dashboard": {
+          "name": "Analytics dashboard",
+          "tagline": "A clear cockpit to track metrics, trends and operational alerts."
+        },
+        "extra-interactive-quiz": {
+          "name": "Interactive quiz",
+          "tagline": "A playful experience with questions, progress and a shareable final score."
+        },
+        "extra-ecommerce-showcase": {
+          "name": "E-commerce showcase",
+          "tagline": "A polished store to highlight products, collections and cart."
+        },
+        "extra-documentation-site": {
+          "name": "Documentation site",
+          "tagline": "Structured documentation with navigation, search and code examples."
+        },
+        "extra-memory-game": {
+          "name": "Memory game",
+          "tagline": "A mini card-flip game, perfect for a quick, visual session."
+        }
+      },
+      "extraPrompts": {
+        "extra-creative-portfolio": "Create a premium creative portfolio for an independent designer with an editorial art direction, lots of white space and electric-purple accents. Include a typographic hero, a filterable project grid, a three-step process section, short testimonials and a very visible final contact.",
+        "extra-personal-blog": "Generate an elegant personal blog for a curious author, with a cream-paper atmosphere, an expressive serif typography and readable categories. Include a home page with a featured article, a chronological list, a newsletter, a simple search and comfortable article pages to read.",
+        "extra-saas-landing": "Design a very crisp B2B SaaS landing page for an AI productivity tool, in a subtle glassmorphism style on a midnight-blue background. Structure the page with a benefit-oriented hero, customer logos, three illustrated features, social proof, simple pricing and repeated CTAs.",
+        "extra-analytics-dashboard": "Create a complete analytics dashboard for a growth team, with a dark theme, contrasted KPI cards and readable charts. Include a side navigation, period filters, an acquisition curve, conversion bars, a campaigns table and actionable alerts.",
+        "extra-interactive-quiz": "Generate an interactive quiz app in a pop, accessible style, ideal for testing your knowledge in a few minutes. Add a progress bar, animated question cards, four clear choices, immediate feedback, a final score screen and the ability to restart.",
+        "extra-ecommerce-showcase": "Create a refined e-commerce showcase for a design-objects brand, with a sand, black and sage-green accent palette. Include a collection hero, a product grid with badges, a quick product sheet, a side cart, delivery reassurance and a brand editorial section.",
+        "extra-documentation-site": "Generate a technical documentation site for a developer API, sober, fast and very scannable. Include a hierarchical sidebar, a search at the top, a quick-start page, copyable code blocks, best-practice callouts and previous/next navigation.",
+        "extra-memory-game": "Create a responsive memory game with a joyful mood, rounded cards and smooth micro-interactions. Include a card grid, a moves counter, a timer, flip animations, a victory state, a new-game button and difficulty levels."
+      }
+    },
+    "requestContext": {
+      "selectionFailed": "Selection failed. See the technical details.",
+      "locating": "{{label}} — locating the source…",
+      "component": "Component {{name}}",
+      "logsBrowser": "{{n}} line(s) — browser console",
+      "logsServer": "{{n}} line(s) — dev server",
+      "selectionFrameMissing": "Selection failed: the preview is not displayed yet. Reload the preview, then try again.",
+      "selectionNotLocal": "Selection failed: only local previews can be inspected."
+    },
+    "buildNote": {
+      "autoFix": "Fixing… (attempt {{attempt}}/{{max}})",
+      "lockedReverted": "Locked file(s) restored: {{files}}.",
+      "discussionReverted": "Discussion mode: {{total}} change(s) reverted ({{files}})."
+    },
+    "export": {
+      "zipFailed": "The archive could not be created.",
+      "siteFailed": "The site export failed.",
+      "zipSecretLeak": "Export cancelled: a project secret appears in plain text in {{files}}.",
+      "siteSecretLeak": "Export cancelled: a project secret ends up in the built site ({{files}}). A VITE_ variable is public once built: keep secrets out of it."
+    },
+    "github": {
+      "notPushed": "The automatic push did not complete.",
+      "manualAlternative": "Or, without the GitHub CLI, create the repository on github.com, then:"
+    }
+  },
+  "studioChat": {
+    "regionLabel": "App Studio iteration chat",
+    "title": "Iterate on the app",
+    "hintBuild": "Ask for a change, then check the preview.",
+    "hintDiscuss": "Discussion mode: we plan, no file will be changed.",
+    "modeGroup": "Chat mode",
+    "modeBuild": "Build",
+    "modeDiscuss": "Discuss",
+    "empty": "Describe the next iteration: style, component, data or tests to add.",
+    "implementPlan": "Implement this plan",
+    "userMessage": "User message",
+    "assistantMessage": "Assistant message",
+    "iterating": "Iterating…",
+    "responseInProgress": "Response in progress",
+    "suggestionsLabel": "Iteration suggestions",
+    "attachmentsLabel": "Attachments for the next request",
+    "remove": "Remove {{label}}",
+    "openInCode": "Open {{file}} in Code",
+    "composerLabel": "Iteration message",
+    "placeholder": "e.g. Make the primary button more prominent and add an empty state",
+    "attachImageTitle": "Attach a mockup or a screenshot (or drag and drop / paste an image)",
+    "image": "Image",
+    "contextTitle": "Choose the files included in or excluded from the context",
+    "context": "Context",
+    "tokensTitle": "Estimated input tokens added by this request (history excluded)",
+    "tokensUnit": "tokens",
+    "keyHint": "Enter to send · Shift+Enter for a new line",
+    "stop": "Stop agent",
+    "send": "Send",
+    "stopTitle": "Stops the current reply. The preview server keeps running.",
+    "error": {
+      "network": "The model could not be reached. Check that it is running and that the provider address is correct, then try again.",
+      "auth": "The provider rejected the access key. Check the key and the selected model, then try again.",
+      "rateLimit": "The provider is limiting requests right now. Wait a moment or pick another model.",
+      "server": "The model provider is down or overloaded. Try again, or pick another model.",
+      "checkModel": "Check the model",
+      "details": "Technical details"
+    },
+    "action": {
+      "verifyWebTest": "Verify the app with web_test",
+      "planContinue": "Continue building the plan",
+      "implementPlan": "Implement the proposed plan",
+      "autoFix": "Automatic fix, attempt {{attempt}}",
+      "autoFixLegacy": "Automatic fix",
+      "fixRequested": "Fix the broken preview",
+      "consoleFixBrowser": "Fix the browser console errors",
+      "consoleFixServer": "Fix the dev server errors",
+      "generation": "Generate the app",
+      "sentInstructions": "Instructions sent to the agent"
+    }
+  },
+  "automations": {
+    "title": "Automations",
+    "hint": "Administer reminders + triggerable sensory rules"
+  },
+  "composer": {
+    "modelLabel": "Model: {{model}}",
+    "chooseModel": "Choose a model",
+    "modeLabel": "Request mode",
+    "discuss": "Discuss",
+    "plan": "Plan",
+    "act": "Act",
+    "noVision": "This model cannot read images.",
+    "visionUnknown": "Image support for this model has not been confirmed.",
+    "chooseVision": "Choose a model that can see",
+    "visionOnly": "Models that read images",
+    "loadingModels": "Loading models…",
+    "noModels": "No models available for this filter.",
+    "modelFailed": "The model could not be changed. Try again.",
+    "modeFailed": "The mode could not be changed. Try again.",
+    "imageFormat": "Image refused: use PNG, JPEG, WebP or GIF.",
+    "imageSize": "Image refused: maximum 5 MB.",
+    "imageRead": "The image could not be read.",
+    "discussPrompt": "Discuss this request. Reply without changing files or executing commands.",
+    "planPrompt": "Prepare a detailed plan for this request, without changing files or executing commands."
+  },
+  "clipboardSummary": {
+    "button": "Clipboard summary",
+    "title": "Clipboard summary",
+    "summarizeNow": "Summarise now",
+    "autoOn": "Monitoring enabled",
+    "autoOff": "Monitoring disabled",
+    "empty": "No summary. Copy text longer than 100 characters and enable monitoring, or click “Summarise now”.",
+    "summaryLabel": "Summary",
+    "llmFailed": "The model could not produce a summary.",
+    "sourceMeta": "Source",
+    "chars": "characters",
+    "showSource": "Show source preview",
+    "sendToChat": "Send as prompt"
+  },
+  "runner": {
+    "engineActive": "Code Buddy engine active",
+    "piFallback": "pi fallback engine active",
+    "error": "Engine error: {{error}}",
+    "dialog": {
+      "titleEngine": "Code Buddy engine",
+      "titlePi": "pi fallback engine",
+      "bodyEngine": "Cowork uses the embedded Code Buddy engine with conversation safeguards, cost tracking and transcript repair. MCP servers configured in Settings stay in sync.",
+      "bodyPi": "Cowork uses the pi fallback. The embedded engine is unavailable or disabled. Code Buddy engine safeguards are unavailable.",
+      "envHint": "CODEBUDDY_EMBEDDED=0 forces the pi fallback."
+    }
+  },
+  "voiceOverlay": {
+    "button": "Voice conversation"
+  },
+  "titlebar": {
+    "showDocumentation": "Show documentation",
+    "showShortcuts": "Show keyboard shortcuts",
+    "voiceOverlay": "Voice chat overlay",
+    "server": {
+      "start": "Start Code Buddy server",
+      "stop": "Stop Code Buddy server",
+      "tooltipRunning": "Stop Code Buddy server (running on {{host}}:{{port}}{{websocket}}) — right-click for activity dashboard",
+      "tooltipError": "Start Code Buddy server — last error: {{error}}",
+      "tooltipStopped": "Start Code Buddy server (port 3000 + WS gateway 3001) — right-click for dashboard"
+    }
+  },
+  "navigation": {
+    "discardDraft": "An open window holds unsaved input or an operation in progress. Leave it and lose it?"
+  },
+  "dock": {
+    "tabs": {
+      "chat": "Chat",
+      "context": "Context",
+      "reasoning": "Reasoning Trace",
+      "autonomy": "Autonomy"
+    }
+  },
+  "contextPanel": {
+    "tabs": {
+      "files": "Files",
+      "git": "Git",
+      "memory": "Memory",
+      "knowledge": "Knowledge",
+      "agents": "Agents",
+      "mcp": "MCP"
+    }
+  },
+  "missionControl": {
+    "title": "Mission Control",
+    "panelLabel": "Agent OS · Verifiable mission",
+    "tabsLabel": "Mission Control areas",
+    "empty": {
+      "title": "No durable intent for this session",
+      "hintBefore": "Run",
+      "goal": "goal",
+      "hintAfter": "to create a mission whose completion requires proof."
+    },
+    "tabs": {
+      "mission": {
+        "label": "Mission",
+        "title": "Contract & proofs",
+        "description": "Turns a goal into a verifiable contract. Review the criteria, the Forge branches and the proofs behind each decision."
+      },
+      "exchange": {
+        "label": "Exchange",
+        "title": "Capability market",
+        "description": "Compares offers from local models, the cloud and your peers on the same contract. An offer can only be awarded if it respects the Constitution."
+      },
+      "shadow": {
+        "label": "Shadow",
+        "title": "Risk-free rehearsal",
+        "description": "Measures an offer before trusting it with the mission. Compares the prediction with what was observed and checks that rollback is really possible."
+      },
+      "constitution": {
+        "label": "Constitution",
+        "title": "Autonomy guardrails",
+        "description": "Sets the limits for privacy, cost, latency, risk and approval. This envelope restricts the agent; it never replaces the security permissions."
+      },
+      "capsules": {
+        "label": "Capsules",
+        "title": "Portable wins",
+        "description": "Compiles a proven outcome with its hashes, its Constitution and its multi-runtime rehearsals into a reusable capability."
+      }
+    }
+  },
+  "maison": {
+    "freshness": {
+      "unknown": "time unknown",
+      "now": "just now",
+      "minutes": "{{count}} min ago",
+      "hours": "{{count}} h ago",
+      "days": "{{count}} d ago"
+    },
+    "day": {
+      "holidayNamed": "Holiday · {{name}}",
+      "workday": {
+        "label": "Workday",
+        "detail": "The usual rhythm remains available."
+      },
+      "weekend": {
+        "label": "Weekend",
+        "detail": "A lighter rhythm, with no added urgency."
+      },
+      "holiday": {
+        "label": "Public holiday",
+        "detail": "The household favours calm and free time."
+      },
+      "unknown": {
+        "label": "Day to confirm",
+        "detail": "No rhythm is assumed without a reliable source."
+      }
+    },
+    "presence": {
+      "isHere": "{{name}} is here",
+      "present": {
+        "label": "Presence confirmed",
+        "detail": "Local interactions can be offered."
+      },
+      "away": {
+        "label": "Nobody home",
+        "detail": "Nothing personal is said aloud."
+      },
+      "unknown": {
+        "label": "Presence unknown",
+        "detail": "Code Buddy stays discreet by default."
+      },
+      "details": {
+        "confirmed-masked": "Local presence confirmed · identity hidden",
+        "camera": "Local camera",
+        "camera-confidence": "Local camera · {{confidence}} % confidence",
+        "unidentified": "An unidentified presence is detected · discreet mode",
+        "none-recent": "No recent presence confirmed"
+      }
+    },
+    "provenance": {
+      "clock": "Local clock · calendar to confirm",
+      "calendar": "Official calendar · {{source}}",
+      "calendarPresence": "Official calendar + local presence · {{source}}"
+    },
+    "meal": {
+      "defaultWhen": "Next meal",
+      "defaultDetail": "A practical suggestion, to confirm when you cook.",
+      "privateTitle": "Planned meal",
+      "privateDetail": "Title and schedule hidden to protect privacy.",
+      "gapForward": "Time adjusted to the first valid instant after the clock change.",
+      "localPlan": "Local plan · {{zone}}",
+      "slot": {
+        "breakfast": "Breakfast",
+        "lunch": "Lunch",
+        "dinner": "Dinner",
+        "snack": "Snack"
+      }
+    },
+    "state": {
+      "refreshing": "Refreshing the household context…",
+      "preparing": "Preparing the household context…",
+      "offlineKept": "Household is offline: the last known state stays visible, with no action possible.",
+      "offlineEmpty": "Household is offline and no local state is available yet.",
+      "unknownPartial": "Some signals still need confirming before any initiative.",
+      "unknownEmpty": "No household context is available yet. Code Buddy stays silent by default."
+    },
+    "card": {
+      "status": {
+        "ready": "Ready",
+        "loading": "Refreshing",
+        "offline": "Offline",
+        "unknown": "To confirm"
+      },
+      "contextKicker": "Household context",
+      "change": "Change",
+      "changeTitle": "Change the household rhythm",
+      "changeHelp": "Pick an explicit context. No mode is inferred or switched on silently from this card.",
+      "changeKicker": "Control",
+      "chooseMode": "Choose the household mode",
+      "rhythm": "Household rhythm",
+      "rhythmHelp": "The change stays local and can be undone at once.",
+      "title": "Household",
+      "provenanceTitle": "Where does this context come from?",
+      "provenanceHelp": "Shows whether this comes from a manual setting, the calendar or a local signal, and when it was observed.",
+      "provenanceKicker": "Transparency",
+      "refresh": "Refresh household",
+      "refreshHelp": "Re-reads the signals you already allowed. It changes no mode and starts no routine.",
+      "refreshKicker": "Context",
+      "dayEyebrow": "Day type",
+      "dayHelp": "The calendar and public holidays describe a possible rhythm; on their own they never prove that you are available.",
+      "presenceEyebrow": "Presence",
+      "presenceHelp": "Presence is shown separately from the mode. When in doubt, Code Buddy stays quiet and reveals nothing personal.",
+      "modeEyebrow": "Household mode",
+      "modeHelp": "The mode sets proactivity and privacy. It can always be changed and undone at once.",
+      "mealNone": "Nothing planned yet",
+      "mealNoneHelp": "Ask for an idea based on what is actually available, with no medical goal and no judgement.",
+      "mealPlanned": "Planned",
+      "mealSuggested": "Suggestion",
+      "mealToChoose": "To choose",
+      "actions": "Household actions",
+      "cookTitle": "Switch to hands-free cooking",
+      "cookHelp": "Opens the hands-free kitchen: short steps, explicit substitutions and named timers. No meal is started automatically.",
+      "cookKicker": "Kitchen",
+      "cookActive": "Cooking on",
+      "cook": "Cook",
+      "guestsLeave": "Leave guest mode",
+      "guestsProtect": "Protect your guests' privacy",
+      "guestsHelp": "Guest mode hides memories, messages and personal projects. It never remembers anyone without consent.",
+      "privacyKicker": "Privacy",
+      "guestsActive": "Guests on",
+      "guests": "Guests",
+      "silenceOffTitle": "Resume spoken suggestions",
+      "silenceOnTitle": "Ask for silence",
+      "silenceHelp": "Silence suspends every spoken initiative. Information can stay visible without interrupting the household.",
+      "silenceKicker": "Quiet mode",
+      "silenceOff": "Resume",
+      "silenceOn": "Silence"
+    },
+    "home": {
+      "timers": "Persistent timers",
+      "timerDone": "done",
+      "timerMinutes": "{{count}} min",
+      "timerAckTitle": "Acknowledge this timer",
+      "timerAckHelp": "Confirms you saw or heard the alert. The timer will not repeat.",
+      "timerAck": "Acknowledge the {{label}} timer",
+      "timerCancel": "Cancel the {{label}} timer",
+      "foodTitle": "Private meal profile",
+      "foodHelp": "Only a summary is shown here. Detailed constraints stay encrypted locally and are never added to the general profile.",
+      "foodEncrypted": "Encrypted meal profile",
+      "foodConstraints": "Explicit constraints: {{count}}",
+      "foodUnknown": "{{count}} to confirm",
+      "foodAllConfirmed": "all confirmed",
+      "privateTimer": "Timer {{index}}"
+    },
+    "mode": {
+      "normal": {
+        "label": "Normal",
+        "detail": "Available, with measured proactivity."
+      },
+      "free-day": {
+        "label": "Free day",
+        "detail": "Gentle ideas, without turning the day into tasks."
+      },
+      "focus": {
+        "label": "Focus",
+        "detail": "Non-essential interruptions are held back."
+      },
+      "rest": {
+        "label": "Rest",
+        "detail": "No spontaneous suggestion during this moment."
+      },
+      "cooking": {
+        "label": "Cooking",
+        "detail": "Steps, timers and hands-free answers."
+      },
+      "guests": {
+        "label": "Guests",
+        "detail": "Private memories and notifications stay hidden."
+      },
+      "away": {
+        "label": "Away",
+        "detail": "The household only watches the routines you allowed."
+      },
+      "silent": {
+        "label": "Silence",
+        "detail": "No spoken initiative until switched back on."
+      },
+      "unknown": {
+        "label": "Unknown mode",
+        "detail": "The context has not been confirmed yet."
+      }
+    },
+    "source": {
+      "manual": "Manual setting",
+      "calendar": "Local calendar",
+      "presence": "Local presence",
+      "companion": "Local companion",
+      "sensor": "Local sensors",
+      "derived": "Inferred context",
+      "unknown": "Unknown source"
+    },
+    "mealOrigin": {
+      "manual": "Chosen by you",
+      "leftovers": "Using leftovers",
+      "recipe": "Recipe idea",
+      "calendar": "Planned in the calendar",
+      "unknown": "Origin to confirm"
+    },
+    "headline": {
+      "silent": {
+        "title": "The household stays silent",
+        "summary": "No spoken initiative. Useful information can wait here without interrupting."
+      },
+      "cooking": {
+        "title": "The kitchen is ready to help",
+        "summary": "Short steps, named timers and hands-free answers stay up front."
+      },
+      "guests": {
+        "title": "The household welcomes without revealing what is private",
+        "summary": "Memories, messages and personal projects stay hidden while guest mode is on."
+      },
+      "rest": {
+        "title": "A calm moment, with no prompts",
+        "summary": "Code Buddy stays available if you call it and holds back every spontaneous suggestion."
+      },
+      "focus": {
+        "title": "The household protects your attention",
+        "summary": "Only direct requests and truly important events come to the fore."
+      },
+      "away": {
+        "title": "The household keeps a discreet watch",
+        "summary": "Nothing personal is said until your presence is confirmed."
+      },
+      "free": {
+        "title": "Your time can stay truly free",
+        "summary": "Gentle help is available, without turning this day into a to-do list."
+      },
+      "pending": {
+        "title": "The household context is taking shape",
+        "summary": "Code Buddy assumes neither your rhythm nor your presence until the signals are confirmed."
+      },
+      "calm": {
+        "title": "All is calm at home",
+        "summary": "Code Buddy stays available with measured proactivity and always explicit actions."
+      }
+    },
+    "warnings": {
+      "foodUnavailable": "The encrypted food profile summary is unavailable.",
+      "mealUnavailable": "The next planned meal is temporarily unavailable.",
+      "timersUnavailable": "Kitchen timers are temporarily unavailable.",
+      "calendarUnavailable": "The official calendar is unavailable; no workday is assumed.",
+      "unknownPresence": "Presence detected but identity unconfirmed."
+    }
+  },
+  "result": {
+    "title": "Result",
+    "open": "Show the result",
+    "close": "Fold the result",
+    "tablist": "Result sections",
+    "produced": "{{count}} produced",
+    "tabs": {
+      "changes": "Changes",
+      "files": "Files",
+      "preview": "Preview",
+      "journal": "Journal"
+    },
+    "changes": {
+      "empty": "Nothing has changed in this thread yet.",
+      "turn": "Turn {{turn}}",
+      "fileCount": "{{count}} file(s)",
+      "toggleDiff": "Show or hide the diff of {{path}}",
+      "action": {
+        "create": "new",
+        "modify": "modified",
+        "delete": "deleted",
+        "rename": "renamed"
+      },
+      "turns": "Turns of this thread",
+      "undoneBadge": "undone",
+      "diffs": "Diffs reported while working",
+      "diffGroup": "Engine report #{{turn}}"
+    },
+    "files": {
+      "showInFolder": "Show in folder",
+      "openPreview": "Preview {{path}}"
+    },
+    "preview": {
+      "empty": "Nothing to preview yet: open a file from Files or from a message.",
+      "file": "File",
+      "artifact": "Artifact",
+      "app": "App",
+      "showApp": "Show the app preview",
+      "close": "Close the preview"
+    },
+    "journal": {
+      "thinking": "Thinking",
+      "text": "Response",
+      "tool": "Tool: {{name}}",
+      "toolFallback": "action",
+      "result": "Result",
+      "resultOf": "Result: {{name}}",
+      "status": {
+        "busy": "Running…",
+        "error": "Done (with an error)",
+        "empty": "Nothing yet",
+        "done": "Done"
+      },
+      "empty": "Nothing to show yet: the activity appears here while Code Buddy works.",
+      "continuity": "Continuity and resources",
+      "running": "Active runs",
+      "noRunning": "No active run.",
+      "continueInTerminal": "Continue in the terminal",
+      "apiUnavailable": "API unavailable",
+      "queued": "queued messages",
+      "approvals": "approvals",
+      "resources": "Declared resources (read-only)",
+      "observatory": "Runtime observatory",
+      "defaultModel": "default model",
+      "proofs": "Session proofs",
+      "proofTurn": "Turn {{turn}} · {{count}} change(s)",
+      "noProofs": "No diff proof available.",
+      "openCapsules": "Open the Outcome Capsules",
+      "globalActivity": "Activity across projects"
+    }
+  },
+  "threads": {
+    "title": "Threads",
+    "listLabel": "Thread list",
+    "search": "Search a thread…",
+    "empty": "No thread yet.",
+    "untitled": "Untitled",
+    "rename": "Rename",
+    "confirmRename": "Confirm",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "exportMarkdown": "Export as Markdown",
+    "exportPdf": "Export as PDF",
+    "archive": "Archive",
+    "newThread": "New thread",
+    "choose": "Choose a thread to continue, or start a new one from Home.",
+    "collapse": "Hide the thread list",
+    "expand": "Show the thread list",
+    "historyTitle": "History",
+    "closeHistory": "Close the history",
+    "fromTerminal": "From the terminal",
+    "importFailed": "Import failed.",
+    "groups": {
+      "pinned": "Pinned",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "week": "Previous 7 days",
+      "month": "Previous 30 days",
+      "older": "Older"
+    }
+  },
+  "chatHeader": {
+    "more": "More",
+    "moreTitle": "More thread controls",
+    "result": "Result"
+  },
+  "turnArtifacts": {
+    "summary": "Produced files · {{count}}",
+    "showInResult": "Show in Result",
+    "hintFolder": "click = show in folder",
+    "kind": {
+      "added": "created",
+      "deleted": "deleted",
+      "modified": "modified"
+    }
+  },
+  "sessionIntelligence": {
+    "runtimeTitle": "Session runtime",
+    "runtimeLabel": "Session runtime profile",
+    "thinkingLabel": "Session reasoning effort",
+    "fastMeasured": "Fast routing learns from your sessions",
+    "fastHeuristic": "Fast routing starts with heuristics",
+    "recommendation": "{{model}} is recommended {{basis}}. This change only affects this conversation.",
+    "measuredBasis": "with a measured p50 latency of {{latency}} over {{count}} turns",
+    "heuristicBasis": "based on model size and local proximity",
+    "addRuntime": "Add a configured runtime to enable low latency routing.",
+    "routing": "Adaptive routing",
+    "fast": "Fast",
+    "withinBudget": "Latency within budget",
+    "overBudget": "Latency budget exceeded",
+    "latencyDescription": "First signal {{first}}, total {{total}}. Over {{count}} measurements: p50 {{p50}}, p95 {{p95}}. {{advice}}",
+    "breachAdvice": "Repeated budget breaches: enable fast routing to use the fastest runtime for this session.",
+    "budget": "This session has a {{budget}} ms budget.",
+    "governor": "Live latency monitor",
+    "execution": "Execution: {{location}}",
+    "thinking": {
+      "off": "Off",
+      "minimal": "Minimal",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "xhigh": "Very high"
+    },
+    "locations": {
+      "local": "Local",
+      "cloud": "Cloud",
+      "lan": "Local network"
+    },
+    "defaultProfile": "Default"
+  },
+  "livingBriefing": {
+    "holiday": "Public holiday",
+    "weekend": "Weekend",
+    "workday": "Workday",
+    "unknownDay": "Day to confirm",
+    "timerDue": "A timer has finished",
+    "confirmTimer": "Explicit confirmation will stop the repeated alert.",
+    "timerSpoken": "A kitchen timer has finished and awaits your confirmation.",
+    "silent": "Quiet home",
+    "silentDetail": "No spoken initiatives until you enable voice again.",
+    "rest": "Protected rest",
+    "restDetail": "Spontaneous suggestions remain on hold.",
+    "focus": "Protected focus",
+    "focusDetail": "Only direct requests come to the foreground.",
+    "guests": "Guest mode active",
+    "guestsDetail": "Personal details remain hidden.",
+    "guestsSpoken": "Guest mode is active and personal details remain hidden.",
+    "away": "Home on quiet standby",
+    "awayDetail": "Local presence is not assumed.",
+    "awaySpoken": "Home remains on quiet standby without assuming you are present.",
+    "noMeal": "No meals planned yet.",
+    "lightDay": "Easy day",
+    "normalHome": "Home at its usual pace",
+    "evening": "Good evening",
+    "morning": "Good morning",
+    "afternoon": "Good afternoon",
+    "sinceEvening": "Since last evening",
+    "sinceMorning": "Since this morning",
+    "lastHours": "Over the last 18 hours",
+    "outcomeBlocked": "Item awaiting review",
+    "outcomeCompleted": "Task completed",
+    "outcomeError": "Run interrupted",
+    "outcomeFailed": "Run to check",
+    "outcomeGoalComplete": "Goal reached",
+    "outcomeGoalContinued": "Goal continued",
+    "outcomeIdle": "Active standby",
+    "outcomeImproved": "Improvement retained",
+    "outcomeOther": "Autonomous run",
+    "queueActive": "Already running in the autonomous loop.",
+    "planned": "planned",
+    "worklogFallback": "Documented autonomous run",
+    "activityFallback": "Cowork activity",
+    "activitySource": "activity",
+    "sessionFallback": "Session updated",
+    "sessionError": "Session to resume",
+    "sessionUpdated": "Cowork session updated",
+    "progressAttention": "I made progress, with an item to review",
+    "progress": "I made progress while you were away",
+    "calm": "All is quiet, I am keeping watch",
+    "ready": "Ready to resume with you",
+    "gathering": "Gathering our work so far",
+    "noEvents": "No recent events need your attention. Context is ready for the next task.",
+    "stateLoading": "Checking status",
+    "loopActive": "Loop active",
+    "loopPaused": "Loop paused",
+    "statProgress": "Progress",
+    "statSessions": "Sessions",
+    "statAgents": "Agents",
+    "statAttention": "To review",
+    "worklogResult": "Result recorded in the worklog",
+    "opportunity": "Opportunity to review",
+    "handoverAttention": "Handover ready, with an item to review",
+    "watchCalm": "I kept watch, all remained quiet",
+    "handoverReady": "Handover ready",
+    "handoverLoaded": "Handover loaded",
+    "statCompleted": "Completed",
+    "statImproved": "Improvements",
+    "statRunning": "In progress",
+    "statPaid": "Paid runs",
+    "namedHoliday": "Public holiday: {{name}}",
+    "foodUnknown": " {{count}} food constraint needs confirmation.",
+    "timersDue": "{{count}} timers have finished",
+    "confirmTimerNote": "Explicit confirmation will stop the repeated alert.{{note}}",
+    "timersSpoken": "{{count}} kitchen timers have finished and await confirmation.",
+    "timersActive": " {{count}} timer remains active.",
+    "guestsNote": "Personal details remain hidden.{{note}}",
+    "awayNote": "Local presence is not assumed.{{note}}",
+    "kitchenTimers": " {{count}} active kitchen timer.",
+    "mealSpoken": "{{label}}. The next planned meal is {{meal}}.",
+    "homeSpoken": "{{label}}. Nothing urgent is planned at home.",
+    "nextTask": "Next task: {{priority}}.",
+    "byAgent": "By {{agent}}",
+    "progressSummary": "{{progress}}, {{sessions}} and {{agents}} on standby.",
+    "activeSummary": "The autonomous loop is active with {{agents}}. No recent events need your attention.",
+    "nextSpoken": " Next intention: {{title}}.",
+    "nextSafeSpoken": " Next safe intention: {{title}}.",
+    "artifactSummary": "{{ticks}}, {{completed}} and {{improved}}.",
+    "sourceArtifact": "Evidence handover · {{date}}",
+    "activeAgents": "Loop active · {{count}} agents",
+    "label": "Code Buddy living briefing",
+    "refreshTitle": "Refresh handover",
+    "refreshHelp": "Read the autonomous report, sessions and activity log without starting a task.",
+    "kicker": "Living briefing",
+    "refresh": "Refresh briefing",
+    "openArtifact": "Open evidence handover",
+    "openHelp": "Open the Markdown report produced from the local ledger and worklog.",
+    "evidence": "Evidence",
+    "listenTitle": "Listen to handover",
+    "listenHelp": "Pocket TTS reads a short summary; the full text and evidence remain here.",
+    "localVoice": "Local voice",
+    "controlTitle": "Open Mission Control",
+    "controlHelp": "Open intentions, evidence, fleet, model council and the autonomous queue.",
+    "controlKicker": "Control",
+    "loading": "Gathering handover evidence…",
+    "speaking": "Reading…",
+    "listen": "Listen",
+    "today": "Home today",
+    "report": "Report",
+    "control": "Mission Control",
+    "details": "Details",
+    "changes": "What changed",
+    "nothing": "No notable events: the loop is available without inventing work.",
+    "next": "Next safe intention",
+    "noUrgency": "Nothing urgent. You can freely choose the next task.",
+    "foodUnknown_one": " {{count}} food constraint needs confirmation.",
+    "foodUnknown_other": " {{count}} food constraints need confirmation.",
+    "timersActive_one": " {{count}} timer remains active.",
+    "timersActive_other": " {{count}} timers remain active.",
+    "kitchenTimers_one": " {{count}} active kitchen timer.",
+    "kitchenTimers_other": " {{count}} active kitchen timers.",
+    "resultCount_one": "{{count}} concrete result",
+    "resultCount_other": "{{count}} concrete results",
+    "sessionCount_one": "{{count}} updated session",
+    "sessionCount_other": "{{count}} updated sessions",
+    "agentCount_one": "{{count}} agent",
+    "agentCount_other": "{{count}} agents",
+    "presentCount_one": "{{count}} agent present",
+    "presentCount_other": "{{count}} agents present",
+    "loopCount_one": "{{count}} loop run",
+    "loopCount_other": "{{count}} loop runs",
+    "completedCount_one": "{{count}} completed task",
+    "completedCount_other": "{{count}} completed tasks",
+    "improvedCount_one": "{{count}} retained improvement",
+    "improvedCount_other": "{{count}} retained improvements",
+    "activeAgents_one": "Loop active · {{count}} agent",
+    "activeAgents_other": "Loop active · {{count}} agents"
   }
 }

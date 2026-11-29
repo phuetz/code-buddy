@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { validateWorkspacePath } from '../../workspace/workspace-isolation.js';
 
 export interface ObjectDetectionInput {
   imagePath: string;
@@ -140,6 +141,10 @@ export async function detectObjectsInImage(
     : undefined;
 
   if (annotatedImagePath) {
+    const checked = validateWorkspacePath(annotatedImagePath, 'object_detect', 'write');
+    if (!checked.valid) {
+      throw new Error(`Annotated output refused: ${checked.error ?? 'invalid output path'}`);
+    }
     await fs.mkdir(path.dirname(annotatedImagePath), { recursive: true });
   }
 

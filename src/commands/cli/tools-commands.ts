@@ -28,7 +28,8 @@ import {
   readMaterializedResearchScriptSkillCandidate,
   type ResearchScriptSkillCandidate,
 } from '../../agent/research-script-skill-candidate.js';
-import { getActiveToolMetadata, resolveToolEffect } from '../../tools/metadata.js';
+import { getActiveToolMetadata } from '../../tools/metadata.js';
+import { resolveToolEffect } from '../../tools/tool-effect.js';
 
 interface ToolsProfileOptions {
   json?: boolean;
@@ -302,6 +303,13 @@ export function registerToolsCommands(program: Command): void {
   const tools = program
     .command('tools')
     .description('Inspect tool profiles and effective tool availability');
+
+  tools.command('restore').description('Restore tools pruned by the repository economizer').action(async () => {
+    const { restoreEconomizerTools } = await import('../../agent/economizer/runtime.js');
+    const restored = restoreEconomizerTools();
+    process.stdout.write(restored ? 'Économiseur : outils restaurés.\n' : 'Économiseur : restauration indisponible.\n');
+    if (!restored) process.exitCode = 1;
+  });
 
   tools.action(() => {
     runToolsProfile('hermes-balanced', [], {});

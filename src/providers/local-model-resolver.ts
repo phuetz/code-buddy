@@ -1,3 +1,7 @@
+import { loadProviderModelData } from '../config/provider-model-data.js';
+import { getOllamaBaseUrl } from '../utils/ollama-url.js';
+import { availableMemoryBytes as readAvailableMemoryBytes, rankLocalModelsForCoding } from '../wizard/local-model-ranking.js';
+import { localModelPurpose, type OllamaModelCandidate } from '../wizard/environment-detection.js';
 /**
  * Local-model resolution for Ollama.
  *
@@ -18,22 +22,26 @@
 const OLLAMA_TAGS_TIMEOUT_MS = 2_000;
 
 /** Default coding model advertised during onboarding — the pull hint target. */
-export const DEFAULT_OLLAMA_MODEL = 'qwen2.5-coder:7b';
+export const DEFAULT_OLLAMA_MODEL = loadProviderModelData().ollama.defaultModel;
 
 interface OllamaTagsResponse {
-  models?: Array<{ name?: unknown; model?: unknown }>;
+  models?: Array<{ name?: unknown; model?: unknown; size?: unknown; details?: { parameter_size?: unknown } }>;
 }
 
 /**
  * Choose an installed Ollama model without assuming an exact tag.
  *
- * Order: an exact match for `requested` → a coding-oriented model
- * (qwen coder, devstral, codestral, anything "coder"/"code") → the first
- * installed model. Returns `null` when nothing is installed.
+ * Order: an exact match for `requested` → with sizes from `/api/tags`, the
+ * first-run wizard's ranking (declared tool calls, fits memory, largest) →
+ * without sizes, a coding-oriented name (qwen coder, devstral, codestral,
+ * anything "coder"/"code") → the first installed model. Returns `null` when
+ * nothing is installed.
  */
 export function chooseInstalledOllamaModel(
   models: readonly string[],
   requested?: string,
+  details?: readonly OllamaModelCandidate[],
+  availableMemory?: number,
 ): string | null {
   const usable = models.map((model) => model.trim()).filter(Boolean);
   const requestedModel = requested?.trim();
@@ -42,6 +50,14 @@ export function chooseInstalledOllamaModel(
     if (exact) return exact;
   }
 
+  // With sizes from /api/tags, follow the first-run wizard's ranking (tool
+  // calls, fits memory, largest) — before any name heuristic, so a small
+  // "coder" model without declared tool calls never beats the wizard's pick.
+  if (details && details.length > 0) {
+    const candidates = details.filter((model) => usable.includes(model.name.trim()) && !localModelPurpose(model));
+    const ranked = rankLocalModelsForCoding(candidates, availableMemory ?? readAvailableMemoryBytes());
+    if (ranked[0]) return ranked[0].name;
+  }
   for (const pattern of [/qwen.*coder/i, /devstral/i, /codestral/i, /coder/i, /code/i]) {
     const match = usable.find((model) => pattern.test(model));
     if (match) return match;
@@ -51,10 +67,26 @@ export function chooseInstalledOllamaModel(
 
 /** Turn an Ollama base URL (with or without a trailing `/v1`) into its `/api/tags` endpoint. */
 export function ollamaTagsUrl(baseURL: string): string {
-  let host = (baseURL || 'http://localhost:11434').trim();
+  let host = (baseURL || getOllamaBaseUrl()).trim();
   if (!/^https?:\/\//i.test(host)) host = `http://${host}`;
   host = host.replace(/\/+$/, '').replace(/\/v1$/i, '');
   return `${host}/api/tags`;
+}
+
+function parseOllamaModelCandidates(value: unknown): OllamaModelCandidate[] {
+  if (!value || typeof value !== 'object') return [];
+  const models = (value as OllamaTagsResponse).models;
+  if (!Array.isArray(models)) return [];
+  return models.flatMap((entry): OllamaModelCandidate[] => {
+    const name = entry.name ?? entry.model;
+    if (typeof name !== 'string' || !name) return [];
+    const parameterSize = entry.details?.parameter_size;
+    return [{
+      name,
+      ...(typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size > 0 ? { sizeBytes: entry.size } : {}),
+      ...(typeof parameterSize === 'string' ? { parameterSize } : {}),
+    }];
+  });
 }
 
 function parseOllamaModels(value: unknown): string[] {
@@ -80,6 +112,14 @@ export async function fetchOllamaTags(
   baseURL: string,
   options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<string[] | null> {
+  const body = await fetchOllamaTagsBody(baseURL, options);
+  return body === null ? null : parseOllamaModels(body);
+}
+
+async function fetchOllamaTagsBody(
+  baseURL: string,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<unknown | null> {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') return null;
   const controller = new AbortController();
@@ -87,8 +127,7 @@ export async function fetchOllamaTags(
   try {
     const response = await fetchImpl(ollamaTagsUrl(baseURL), { signal: controller.signal });
     if (!response.ok) return null;
-    const body = (await response.json()) as unknown;
-    return parseOllamaModels(body);
+    return (await response.json()) as unknown;
   } catch {
     return null;
   } finally {
@@ -103,6 +142,8 @@ export interface OllamaModelResolution {
   reachable: boolean;
   /** Number of installed models seen (0 when unreachable). */
   installedCount: number;
+  /** Présent seulement si `strict` a refusé de remplacer le modèle demandé. */
+  substitutionRefused?: boolean;
 }
 
 /**
@@ -114,19 +155,42 @@ export async function resolveInstalledOllamaModel(options: {
   requested?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /**
+   * Quand c'est vrai, un modèle demandé qui n'est pas installé n'est jamais
+   * remplacé par un autre tag. Le choix historique (sans ce drapeau) reste
+   * celui de l'accueil local.
+   */
+  strict?: boolean;
+  /** Memory available for the weights; defaults to MemAvailable (tests inject it). */
+  availableMemoryBytes?: number;
 }): Promise<OllamaModelResolution> {
-  const tags = await fetchOllamaTags(options.baseURL, {
+  const body = await fetchOllamaTagsBody(options.baseURL, {
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
   });
-  if (tags === null) {
+  if (body === null) {
     return { model: null, reachable: false, installedCount: 0 };
   }
+  const tags = parseOllamaModels(body);
+  const chosen = chooseInstalledOllamaModel(
+    tags,
+    options.requested,
+    parseOllamaModelCandidates(body),
+    options.availableMemoryBytes,
+  );
+  const requested = options.requested?.trim();
+  if (options.strict && requested && chosen && chosen.toLowerCase() !== requested.toLowerCase()) {
+    return { model: null, reachable: true, installedCount: tags.length, substitutionRefused: true };
+  }
   return {
-    model: chooseInstalledOllamaModel(tags, options.requested),
+    model: chosen,
     reachable: true,
     installedCount: tags.length,
   };
+}
+
+export function strictModelRefusalMessage(requested: string): string {
+  return `Configuration de modèle invalide : « ${requested} » est demandé mais n'est pas disponible. Aucun autre modèle n'est utilisé à sa place.`;
 }
 
 /**

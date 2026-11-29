@@ -22,7 +22,7 @@ function summary(overrides: Partial<SessionResumeSummary>): SessionResumeSummary
     sessionId: 'session-1',
     title: 'Session 1',
     status: 'idle',
-    cwd: 'D:/CascadeProjects/grok-cli-weekend',
+    cwd: 'D:/ExampleProjects/grok-cli-weekend',
     createdAt: 1,
     updatedAt: 1,
     messageCount: 1,

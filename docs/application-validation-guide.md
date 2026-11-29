@@ -344,7 +344,7 @@ docs/qa/code-buddy-studio/overnight-qa-campaign.md
 
 Current autonomous progress screenshot:
 
-![Autonomous progress in Cowork](qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png)
+Internal validation record (not included in the public tree)
 
 Useful documentation entry points:
 

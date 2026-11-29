@@ -57,6 +57,7 @@ describe('mobileRouter artifact containment (real HTTP)', () => {
   });
 
   async function pairToken(): Promise<string> {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -68,6 +69,7 @@ describe('mobileRouter artifact containment (real HTTP)', () => {
   }
 
   it('rejects malformed pairing payloads as JSON instead of throwing', async () => {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -85,6 +87,7 @@ describe('mobileRouter artifact containment (real HTTP)', () => {
   it('rejects oversized pairing device labels before minting a token', async () => {
     const oversizedLabel = 'device-'.padEnd(5000, 'x');
 
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -97,7 +100,9 @@ describe('mobileRouter artifact containment (real HTTP)', () => {
   });
 
   it('rotates the pairing code after a successful pair so captured codes are single-use', async () => {
+    await fetch(`${baseUrl}/pairing-status`);
     const capturedCode = activePairingCode;
+    await fetch(`${baseUrl}/pairing-status`);
     const first = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

@@ -15,13 +15,14 @@
  *     made by `client.setCircuitBreakerConfig()` after construction
  *     propagate (advisor catch — guards against snapshot staleness)
  *
- * Known gap preserved (will close in Phase C4 if Patrice opts in):
+ * Known gap preserved (will close in Phase C4 if the owner opts in):
  *   - chatStream() does NOT call the Anthropic hooks. The chat() side
  *     does. Same asymmetry as before extraction. Documented in commit
  *     7f6853b's body.
  */
 
 import OpenAI from 'openai';
+import { fallbackData } from '../../config/model-fallbacks.js';
 import type {
   ChatCompletionChunk,
   ChatCompletionCreateParamsNonStreaming,
@@ -45,6 +46,7 @@ import { parseRateLimitHeaders, storeRateLimitInfo } from '../../utils/rate-limi
 import { mapProviderError } from '../../errors/index.js';
 import { classifyProviderError, preserveProviderErrorMetadata } from '../provider-error-classifier.js';
 import { getModelInfo } from '../../utils/model-utils.js';
+import { getModelToolConfig } from '../../config/model-tools.js';
 import {
   injectAnthropicCacheBreakpoints,
   injectJsonSystemPromptForAnthropic,
@@ -60,6 +62,14 @@ import {
   toOllamaNativeRequest,
   type OpenAiChatPayload,
 } from './ollama-native-transport.js';
+import {
+  adaptPayloadForAnthropic,
+  emptyAnthropicResponseError,
+  EmptyProviderResponseError,
+  isAnthropicEndpoint,
+  isEmptyChoice,
+  payloadWithoutRefusals,
+} from '../../providers/anthropic-compat.js';
 import type { Provider } from './provider-interface.js';
 import type { ActiveTurnMetrics, TurnMetricsRecorder } from '../../observability/turn-metrics.js';
 
@@ -93,7 +103,7 @@ type ReasoningCompatiblePayload = {
   max_completion_tokens?: number | null;
 };
 
-const EMPTY_PROVIDER_RESPONSE_ERROR = 'réponse vide du fournisseur';
+const EMPTY_PROVIDER_RESPONSE_ERROR = 'Empty provider response: no text or tool calls. Check the model and provider logs, then retry.';
 
 /** `CODEBUDDY_STREAM_USAGE=false` (or `0`/`off`) opts out of `stream_options`. */
 function streamUsageRequested(): boolean {
@@ -112,7 +122,7 @@ function adaptPayloadForOpenAIReasoningModel<T extends ReasoningCompatiblePayloa
     return payload;
   }
   const officialOpenAI = hostname === 'openai.com' || hostname.endsWith('.openai.com');
-  if (!officialOpenAI || !/^(?:o\d|gpt-5)/i.test(payload.model)) {
+  if (!officialOpenAI || !/^(?:o\d|gpt-(?:[5-9]|\d{2,}))/i.test(payload.model)) {
     return payload;
   }
 
@@ -221,6 +231,10 @@ function messageContentToText(content: CodeBuddyMessage['content']): string {
  * already has at most one system message and it is already at index 0, so
  * runtimes that tolerate the current ordering are byte-identical.
  *
+ * Pulling a later system message into message 0 changes the cached prefix.
+ * Ollama, LM Studio and vLLM therefore stay outside the append-only cache
+ * contract; OpenRouter and the other cloud paths keep each message in place.
+ *
  * Exported for unit testing.
  */
 export function mergeSystemMessagesToFront(messages: CodeBuddyMessage[]): CodeBuddyMessage[] {
@@ -267,24 +281,7 @@ export class OpenAICompatProvider implements Provider {
   /**
    * Models known to support function calling / tool use.
    */
-  private static readonly FUNCTION_CALLING_MODELS = [
-    'hermes',        // Hermes 2 Pro, Hermes 3, Hermes 4
-    'functionary',   // MeetKai Functionary
-    'gorilla',       // Gorilla OpenFunctions
-    'nexusraven',    // NexusRaven
-    'firefunction',  // FireFunction
-    'toolllama',     // ToolLLaMA
-    'glaive',        // Glaive function calling
-    'llama-3.1',     // Llama 3.1 has native tool support
-    'llama-3.2',     // Llama 3.2 has native tool support
-    'llama3.1',      // Alternative naming
-    'llama3.2',      // Alternative naming
-    'qwen2.5',       // Qwen 2.5 supports tools
-    'qwen-2.5',      // Alternative naming
-    'mistral',       // Mistral models support function calling
-    'mixtral',       // Mixtral supports function calling
-    'command-r',     // Cohere Command-R
-  ];
+  private static readonly FUNCTION_CALLING_MODELS: readonly string[] = fallbackData.functionCallingModels;
 
   constructor(opts: OpenAICompatProviderOptions) {
     this.apiKey = opts.apiKey;
@@ -565,6 +562,35 @@ export class OpenAICompatProvider implements Provider {
    * Can be overridden with GROK_FORCE_TOOLS=true for models that support function calling.
    * Auto-enables tools for models known to support function calling.
    */
+  /**
+   * Trace whether `tools` / `tool_choice` actually leave the process. Local
+   * runtimes that trip `isLocalInference()` omit both fields — that is the
+   * second suspect when a model that emits tool calls in a raw bench falls
+   * back to `bash` inside the agent loop.
+   */
+  private logToolPayload(
+    useTools: boolean,
+    tools: CodeBuddyTool[] | undefined,
+    toolChoice: ChatOptions['tool_choice'],
+  ): void {
+    const names = (tools ?? []).map((tool) => tool.function.name);
+    const payload = {
+      source: 'OpenAICompatProvider',
+      model: this.currentModel,
+      baseURL: this.baseURL,
+      localInference: this.isLocalInference(),
+      toolsPresent: useTools,
+      toolCount: useTools ? names.length : 0,
+      toolChoice: useTools ? (toolChoice ?? 'auto') : 'omitted',
+      toolNames: useTools ? names : [],
+    };
+    if (process.env.CODEBUDDY_LOG_LLM_TOOLS === 'true') {
+      logger.info('[openai-compat] chat tools payload', payload);
+    } else {
+      logger.debug('[openai-compat] chat tools payload', payload);
+    }
+  }
+
   private isLocalInference(): boolean {
     if (process.env.GROK_FORCE_TOOLS === 'true') {
       return false;
@@ -670,40 +696,6 @@ export class OpenAICompatProvider implements Provider {
   }
 
   /**
-   * Whether this provider talks to Ollama. Sync view: provider env,
-   * `OLLAMA_HOST`, or a memoized tags probe. `ensureOllamaEndpoint()`
-   * fills the probe cache before the first native call.
-   */
-  private ollamaEndpointResolved: boolean | undefined;
-
-  private isOllamaProvider(): boolean {
-    return this.ollamaEndpointResolved ?? isOllamaEndpoint(this.baseURL);
-  }
-
-  private async ensureOllamaEndpoint(): Promise<boolean> {
-    if (this.ollamaEndpointResolved !== undefined) return this.ollamaEndpointResolved;
-    if (isOllamaEndpoint(this.baseURL)) {
-      this.ollamaEndpointResolved = true;
-      return true;
-    }
-    const port = (() => {
-      try {
-        const url = new URL(this.baseURL.startsWith('http') ? this.baseURL : `http://${this.baseURL}`);
-        return url.port;
-      } catch {
-        return '';
-      }
-    })();
-    const isCandidate = port === '11435' || process.env.CODEBUDDY_PROVIDER?.toLowerCase() === 'ollama';
-    if (!isCandidate) {
-      this.ollamaEndpointResolved = false;
-      return false;
-    }
-    this.ollamaEndpointResolved = await resolveOllamaEndpoint(this.baseURL);
-    return this.ollamaEndpointResolved;
-  }
-
-  /**
    * The ONE SDK seam. Ollama drops `options.num_ctx` on `/v1/chat/completions`
    * and then loads the model at its full declared window (262 144 tokens for
    * qwen3), so `CODEBUDDY_MAX_CONTEXT` never reached the server. For Ollama the
@@ -713,16 +705,32 @@ export class OpenAICompatProvider implements Provider {
    */
   private async createChatCompletion(
     payload: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming,
+    ollama: boolean,
     signal?: AbortSignal,
   ): Promise<unknown> {
     const openAiPayload = payload as unknown as OpenAiChatPayload;
     const hasParts = (openAiPayload.messages as Array<{ content?: unknown }>)?.some((m) => Array.isArray(m?.content));
-    if (!hasParts && (await this.ensureOllamaEndpoint()) && isOllamaNativeChatEnabled()) {
+    if (!hasParts && ollama && isOllamaNativeChatEnabled()) {
       return this.createOllamaNativeCompletion(openAiPayload, signal);
     }
-    return signal
-      ? await this.client.chat.completions.create(payload as ChatCompletionCreateParamsNonStreaming, { signal })
-      : await this.client.chat.completions.create(payload as ChatCompletionCreateParamsNonStreaming);
+    const send = async (body: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming) =>
+      signal
+        ? await this.client.chat.completions.create(body as ChatCompletionCreateParamsNonStreaming, { signal })
+        : await this.client.chat.completions.create(body as ChatCompletionCreateParamsNonStreaming);
+    if (!isAnthropicEndpoint(this.baseURL)) return send(payload);
+    try {
+      return await send(payload);
+    } catch (error: unknown) {
+      // A parameter this model refuses (400 « … is deprecated for this model »,
+      // « "thinking.type.disabled" is not supported ») is dropped once and
+      // remembered per model; any other 400 reaches the caller untouched.
+      const status = (error as { status?: number } | null)?.status;
+      const retryPayload = status === 400
+        ? payloadWithoutRefusals(payload as unknown as Record<string, unknown>, this.baseURL, error instanceof Error ? error.message : String(error))
+        : null;
+      if (!retryPayload) throw error;
+      return send(retryPayload as unknown as ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming);
+    }
   }
 
   private async createOllamaNativeCompletion(
@@ -758,11 +766,6 @@ export class OpenAICompatProvider implements Provider {
       await response.json() as Parameters<typeof fromOllamaNativeResponse>[0],
       payload.model,
     );
-  }
-
-  private getOllamaReasoningEffort(_model: string): string | undefined {
-    if (!this.isOllamaProvider()) return undefined;
-    return process.env.CODEBUDDY_OLLAMA_REASONING_EFFORT?.trim() || 'none';
   }
 
   private isAsyncIterableStream(value: unknown): value is AsyncIterable<ChatCompletionChunk> {
@@ -904,7 +907,7 @@ export class OpenAICompatProvider implements Provider {
     if (m.startsWith('grok')) return 'grok';
     if (m.startsWith('claude')) return 'anthropic';
     if (m.startsWith('gemini')) return 'gemini';
-    if (m.startsWith('gpt') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4')) return 'openai';
+    if (fallbackData.openaiModelPrefixes.some((prefix) => m.startsWith(prefix))) return 'openai';
     if (m.startsWith('ollama') || m.includes(':ollama')) return 'ollama';
     if (m.startsWith('deepseek')) return 'deepseek';
     if (m.startsWith('qwen')) return 'qwen';
@@ -940,6 +943,7 @@ export class OpenAICompatProvider implements Provider {
   ): Promise<CodeBuddyResponse> {
     try {
       const useTools = !this.isLocalInference() && (tools?.length ?? 0) > 0;
+      this.logToolPayload(useTools, tools, opts.tool_choice);
 
       // Strict-template local runtimes (Ollama/LM Studio/vLLM) require a single
       // leading system message — merge any late/duplicate system injections
@@ -956,7 +960,8 @@ export class OpenAICompatProvider implements Provider {
         model: opts.model || this.currentModel,
         messages: finalMessages,
         ...(useTools ? { tools, tool_choice: 'auto' as const } : {}),
-        temperature: opts.temperature ?? 0.7,
+        ...(getModelToolConfig(opts.model || this.currentModel).acceptsTemperature === false
+          ? {} : { temperature: opts.temperature ?? 0.7 }),
         max_tokens: opts.maxTokens ?? this.defaultMaxTokens,
       };
       adaptPayloadForOpenAIReasoningModel(requestPayload, this.baseURL);
@@ -965,10 +970,10 @@ export class OpenAICompatProvider implements Provider {
       if (openRouterProviderRouting) {
         (requestPayload as unknown as Record<string, unknown>).provider = openRouterProviderRouting;
       }
-      await this.ensureOllamaEndpoint();
-      const ollamaReasoningEffort = this.getOllamaReasoningEffort(requestPayload.model);
-      if (ollamaReasoningEffort) {
-        (requestPayload as unknown as Record<string, unknown>).reasoning_effort = ollamaReasoningEffort;
+      const ollama = await resolveOllamaEndpoint(this.baseURL);
+      if (ollama) {
+        (requestPayload as unknown as Record<string, unknown>).reasoning_effort =
+          process.env.CODEBUDDY_OLLAMA_REASONING_EFFORT?.trim() || 'none';
       }
 
       const searchOpts = opts.searchOptions || searchOptions;
@@ -978,11 +983,20 @@ export class OpenAICompatProvider implements Provider {
         requestPayload.search_parameters = searchParameters;
       }
 
-      const { getExtendedThinking } = await import('../../agent/extended-thinking.js');
-      const thinkingConfig = getExtendedThinking().getThinkingConfig();
+      const { getExtendedThinking, THINKING_LEVEL_BUDGETS } = await import('../../agent/extended-thinking.js');
+      const thinkingManager = getExtendedThinking();
+      const thinkingConfig = thinkingManager.getThinkingConfig();
+      if (this.isXaiProvider() && opts.autoThinkingLevel && !thinkingManager.isExplicitlyConfigured()) {
+        thinkingConfig.thinking = { type: 'enabled', budget_tokens: THINKING_LEVEL_BUDGETS[opts.autoThinkingLevel]! };
+      }
       if (thinkingConfig.thinking) {
         requestPayload.thinking = thinkingConfig.thinking;
       }
+      adaptPayloadForAnthropic(requestPayload as unknown as Parameters<typeof adaptPayloadForAnthropic>[0], this.baseURL, {
+        temperature: opts.temperature,
+        explicitMaxTokens: opts.maxTokens,
+        thinking: thinkingConfig.thinking,
+      });
 
       if (opts.service_tier) {
         requestPayload.service_tier = opts.service_tier;
@@ -1012,7 +1026,7 @@ export class OpenAICompatProvider implements Provider {
               // Preserve the one-argument SDK call when there is no signal. Apart
               // from keeping existing adapters compatible, this avoids presenting
               // `undefined` as an intentional transport-options override.
-              return await this.createChatCompletion(payload, opts.signal);
+              return await this.createChatCompletion(payload, ollama, opts.signal);
             },
             {
               ...RetryStrategies.llmApi,
@@ -1044,6 +1058,16 @@ export class OpenAICompatProvider implements Provider {
         const choices = (response as unknown as { choices?: unknown } | null)?.choices;
         if (!Array.isArray(choices) || choices.length === 0) {
           throw new Error(EMPTY_PROVIDER_RESPONSE_ERROR);
+        }
+        if (isAnthropicEndpoint(this.baseURL)) {
+          const first = choices[0] as { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: string | null };
+          if (isEmptyChoice(first.message)) {
+            throw emptyAnthropicResponseError({
+              model: requestPayload.model,
+              finishReason: first.finish_reason,
+              maxTokens: requestPayload.max_tokens,
+            });
+          }
         }
         const codeBuddyResponse = response as unknown as CodeBuddyResponse;
         const rawUsage = (response as unknown as Record<string, unknown>).usage as Record<string, unknown> | undefined;
@@ -1089,7 +1113,7 @@ export class OpenAICompatProvider implements Provider {
       const response = await performCall(finalMessages);
       return searchOmitted ? { ...response, searchHonored: false } : response;
     } catch (error: unknown) {
-      if (error instanceof CircuitOpenError) {
+      if (error instanceof CircuitOpenError || error instanceof EmptyProviderResponseError) {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -1113,6 +1137,7 @@ export class OpenAICompatProvider implements Provider {
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
     let metricsRecorder: TurnMetricsRecorder | undefined;
     let measuredTurn: ActiveTurnMetrics | undefined;
+    let streamCompleted = false;
     let usageInputTokens: number | undefined;
     let usageOutputTokens: number | undefined;
     const observeChunk = (chunk: ChatCompletionChunk): void => {
@@ -1123,15 +1148,20 @@ export class OpenAICompatProvider implements Provider {
       if (usage) {
         usageInputTokens = usage.prompt_tokens;
         usageOutputTokens = usage.completion_tokens;
+        // Streaming (the only path of headless `-p`) used to drop the provider's
+        // cached-token count: only the non-streaming chat() fed the cache stats.
+        this.trackPromptCache(usage as { prompt_tokens?: number; cached_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } });
       }
     };
     const markMessageComplete = (): void => {
+      streamCompleted = true;
       if (metricsRecorder && measuredTurn) {
         metricsRecorder.markFirstMessage(measuredTurn);
       }
     };
     try {
       const useTools = !this.isLocalInference() && (tools?.length ?? 0) > 0;
+      this.logToolPayload(useTools, tools, opts.tool_choice);
 
       // Strict-template local runtimes (Ollama/LM Studio/vLLM) require a single
       // leading system message — merge any late/duplicate system injections
@@ -1154,8 +1184,9 @@ export class OpenAICompatProvider implements Provider {
       const requestPayload = {
         model: opts.model || this.currentModel,
         messages: finalMessages,
-        ...(useTools ? { tools, tool_choice: 'auto' as const } : {}),
-        temperature: opts.temperature ?? 0.7,
+        ...(useTools ? { tools, tool_choice: opts.tool_choice ?? 'auto' } : {}),
+        ...(getModelToolConfig(opts.model || this.currentModel).acceptsTemperature === false
+          ? {} : { temperature: opts.temperature ?? 0.7 }),
         max_tokens: opts.maxTokens ?? this.defaultMaxTokens,
       };
       adaptPayloadForOpenAIReasoningModel(requestPayload, this.baseURL);
@@ -1168,10 +1199,10 @@ export class OpenAICompatProvider implements Provider {
       if (openRouterProviderRouting) {
         (requestPayload as unknown as Record<string, unknown>).provider = openRouterProviderRouting;
       }
-      await this.ensureOllamaEndpoint();
-      const ollamaReasoningEffort = this.getOllamaReasoningEffort(requestPayload.model);
-      if (ollamaReasoningEffort) {
-        (requestPayload as unknown as Record<string, unknown>).reasoning_effort = ollamaReasoningEffort;
+      const ollama = await resolveOllamaEndpoint(this.baseURL);
+      if (ollama) {
+        (requestPayload as unknown as Record<string, unknown>).reasoning_effort =
+          process.env.CODEBUDDY_OLLAMA_REASONING_EFFORT?.trim() || 'none';
       }
 
       const searchOpts = opts.searchOptions || searchOptions;
@@ -1181,8 +1212,12 @@ export class OpenAICompatProvider implements Provider {
         ? { search_parameters: searchParameters }
         : {};
 
-      const { getExtendedThinking } = await import('../../agent/extended-thinking.js');
-      const thinkingConfig = getExtendedThinking().getThinkingConfig();
+      const { getExtendedThinking, THINKING_LEVEL_BUDGETS } = await import('../../agent/extended-thinking.js');
+      const thinkingManager = getExtendedThinking();
+      const thinkingConfig = thinkingManager.getThinkingConfig();
+      if (this.isXaiProvider() && opts.autoThinkingLevel && !thinkingManager.isExplicitlyConfigured()) {
+        thinkingConfig.thinking = { type: 'enabled', budget_tokens: THINKING_LEVEL_BUDGETS[opts.autoThinkingLevel]! };
+      }
 
       const streamingPayload: ChatRequestPayloadStreaming = {
         ...requestPayload,
@@ -1199,6 +1234,11 @@ export class OpenAICompatProvider implements Provider {
         ...(opts.service_tier ? { service_tier: opts.service_tier } : {}),
         ...(opts.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
       };
+      adaptPayloadForAnthropic(streamingPayload as unknown as Parameters<typeof adaptPayloadForAnthropic>[0], this.baseURL, {
+        temperature: opts.temperature,
+        explicitMaxTokens: opts.maxTokens,
+        thinking: thinkingConfig.thinking,
+      });
 
       metricsRecorder = opts.turnMetrics?.recorder;
       const ensureMeasuredTurn = (): void => {
@@ -1214,7 +1254,7 @@ export class OpenAICompatProvider implements Provider {
           async () => {
             const payload = streamingPayload as unknown as ChatCompletionCreateParamsStreaming;
             ensureMeasuredTurn();
-            return await this.createChatCompletion(payload, opts.signal);
+            return await this.createChatCompletion(payload, ollama, opts.signal);
           },
           {
             ...RetryStrategies.llmApi,
@@ -1259,10 +1299,34 @@ export class OpenAICompatProvider implements Provider {
       }
 
       let yieldedChunks = 0;
+      let producedOutput = false;
+      let lastFinishReason: string | null | undefined;
       for await (const chunk of stream) {
         yieldedChunks++;
         observeChunk(chunk);
+        const choice = chunk.choices?.[0];
+        const delta = choice?.delta as { content?: unknown; tool_calls?: unknown[]; reasoning_content?: unknown } | undefined;
+        if (choice?.finish_reason) lastFinishReason = choice.finish_reason;
+        if (
+          (typeof delta?.content === 'string' && delta.content.length > 0)
+          || (Array.isArray(delta?.content) && delta.content.length > 0)
+          || (Array.isArray(delta?.tool_calls) && delta.tool_calls.length > 0)
+          || (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0)
+        ) {
+          producedOutput = true;
+        }
         yield searchOmitted ? { ...chunk, searchHonored: false } as SearchAwareChatCompletionChunk : chunk;
+      }
+
+      // Anthropic answers HTTP 200 with a role delta and `finish_reason: length`
+      // when adaptive thinking spent the whole budget: that is an error, not an
+      // empty success the agent would take for a finished turn.
+      if (yieldedChunks > 0 && !producedOutput && isAnthropicEndpoint(this.baseURL)) {
+        throw emptyAnthropicResponseError({
+          model: streamingPayload.model,
+          finishReason: lastFinishReason,
+          maxTokens: streamingPayload.max_tokens,
+        });
       }
 
       if (yieldedChunks === 0) {
@@ -1277,7 +1341,7 @@ export class OpenAICompatProvider implements Provider {
       }
       markMessageComplete();
     } catch (error: unknown) {
-      if (error instanceof CircuitOpenError) {
+      if (error instanceof CircuitOpenError || error instanceof EmptyProviderResponseError) {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -1291,7 +1355,7 @@ export class OpenAICompatProvider implements Provider {
         error,
       );
     } finally {
-      if (metricsRecorder && measuredTurn) {
+      if (streamCompleted && metricsRecorder && measuredTurn) {
         let outputTokens = usageOutputTokens;
         try {
           outputTokens = opts.turnMetrics?.getOutputTokens?.() ?? outputTokens;

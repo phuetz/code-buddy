@@ -15,6 +15,8 @@ import * as path from 'path';
 import { homedir, platform } from 'os';
 import { execSync } from 'child_process';
 import { logger } from '../utils/logger.js';
+import { isServiceReliabilityEnabled } from './service-reliability.js';
+import type { LingerStatus } from './linger-diagnostic.js';
 
 // ============================================================================
 // Types
@@ -37,7 +39,40 @@ export interface ServiceInstallResult {
   platform: string;
   instructions?: string;
   error?: string;
+  /** Problems the caller must show (reliable systemd unit only, e.g. linger off). */
+  warnings?: string[];
 }
+
+/** Checks made before writing the reliable systemd unit (injectable for tests). */
+export interface ServiceInstallerDeps {
+  /** Rejects when `systemd-notify` cannot run: Type=notify would never become ready. */
+  assertNotifyBinary(): Promise<void>;
+  /** Read-only linger diagnosis; the installer never enables linger. */
+  diagnoseLinger(): Promise<{ status: LingerStatus; instruction: string }>;
+}
+
+const defaultInstallerDeps: ServiceInstallerDeps = {
+  assertNotifyBinary: async () => {
+    const { probeNotifyBinary } = await import('./systemd-notifier.js');
+    await probeNotifyBinary();
+  },
+  diagnoseLinger: async () => {
+    const { diagnoseLinger } = await import('./linger-diagnostic.js');
+    return diagnoseLinger();
+  },
+};
+
+/**
+ * systemd settings of the reliable unit (CODEBUDDY_SERVICE_RELIABILITY). The
+ * stop bound covers the service's own drain (10 s) and cleanup (5 s) bounds.
+ */
+export const RELIABLE_SYSTEMD_LIMITS = {
+  timeoutStartSec: 60,
+  watchdogSec: 30,
+  timeoutStopSec: 20,
+  startLimitIntervalSec: 60,
+  startLimitBurst: 5,
+} as const;
 
 export type ServiceControlAction = 'start' | 'stop' | 'restart';
 
@@ -72,8 +107,13 @@ function getDefaultExecPath(): string {
 
 export class ServiceInstaller {
   private config: ServiceInstallerConfig;
+  /** The default args start a foreground PID writer, not the daemon itself. */
+  private readonly argsGiven: boolean;
+  private readonly deps: ServiceInstallerDeps;
 
-  constructor(config?: Partial<ServiceInstallerConfig>) {
+  constructor(config?: Partial<ServiceInstallerConfig>, deps: Partial<ServiceInstallerDeps> = {}) {
+    this.argsGiven = Boolean(config?.args);
+    this.deps = { ...defaultInstallerDeps, ...deps };
     const execPath = config?.execPath || getDefaultExecPath();
     this.config = {
       serviceName: config?.serviceName || DEFAULT_SERVICE_NAME,
@@ -82,7 +122,16 @@ export class ServiceInstaller {
       execPath,
       args: config?.args || ['daemon', 'start', '--foreground'],
       workingDirectory: config?.workingDirectory || homedir(),
-      env: config?.env,
+      env: (() => {
+        let env = config?.env;
+        for (const name of ['CODEBUDDY_SECRET_BOUNDARY', 'CODEBUDDY_CRON_RELIABLE', 'CODEBUDDY_INBOUND_AUTONOMY']) {
+          const value = process.env[name];
+          const enabled = name === 'CODEBUDDY_CRON_RELIABLE'
+            ? value === 'true' || value === '1' : value === 'true';
+          if (enabled && env?.[name] === undefined) env = { ...env, [name]: value! };
+        }
+        return env;
+      })(),
       port: config?.port || 3000,
     };
   }
@@ -242,6 +291,18 @@ export class ServiceInstaller {
       ? `    <key>EnvironmentVariables</key>\n    <dict>\n${envEntries}\n    </dict>`
       : '';
 
+    const permanentRefusal = process.env.CODEBUDDY_DAEMON_RESTART_GUARD === 'true'
+      || this.config.env?.CODEBUDDY_SECRET_BOUNDARY === 'true'
+      || ['true', '1'].includes(this.config.env?.CODEBUDDY_CRON_RELIABLE ?? '');
+    // launchd has no RestartPreventExitStatus. Translate only EX_CONFIG (78)
+    // to success and forward termination to the owned child.
+    const launchArgs = permanentRefusal ? [
+      '/bin/sh', '-c',
+      `"$@" & child=$!; trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 0' TERM INT; wait "$child"; status=$?; if [ "$status" -eq 78 ]; then exit 0; fi; exit "$status"`,
+      'codebuddy-service', this.config.execPath, ...this.config.args,
+    ] : [this.config.execPath, ...this.config.args];
+    const xml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -250,15 +311,15 @@ export class ServiceInstaller {
     <string>${this.config.serviceName}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${this.config.execPath}</string>
-${this.config.args.map(a => `        <string>${a}</string>`).join('\n')}
+${launchArgs.map(a => `        <string>${xml(a)}</string>`).join('\n')}
     </array>
     <key>WorkingDirectory</key>
     <string>${this.config.workingDirectory}</string>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+${permanentRefusal
+    ? '    <dict>\n        <key>SuccessfulExit</key>\n        <false/>\n    </dict>' : '    <true/>'}
     <key>StandardOutPath</key>
     <string>${path.join(homedir(), '.codebuddy', 'daemon', 'codebuddy.log')}</string>
     <key>StandardErrorPath</key>
@@ -309,26 +370,58 @@ ${envBlock}
 
   private async installSystemd(): Promise<ServiceInstallResult> {
     const unitPath = this.getSystemdUnitPath();
+    const reliable = isServiceReliabilityEnabled();
+    const warnings: string[] = [];
+    if (reliable) {
+      try {
+        await this.deps.assertNotifyBinary();
+      } catch (error) {
+        // Refuse before writing anything: a Type=notify unit could never report ready.
+        return {
+          success: false,
+          servicePath: unitPath,
+          platform: 'linux',
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
     const dir = path.dirname(unitPath);
     await fs.mkdir(dir, { recursive: true });
 
-    const envLines = this.config.env
-      ? Object.entries(this.config.env)
+    const serviceEnv = reliable
+      ? { ...this.config.env, CODEBUDDY_SERVICE_RELIABILITY: 'true' }
+      : this.config.env;
+    const envLines = serviceEnv
+      ? Object.entries(serviceEnv)
           .map(([k, v]) => `Environment="${k}=${v}"`)
           .join('\n')
       : '';
 
-    const unit = `[Unit]
+    // The reliable unit already caps restarts (RELIABLE_SYSTEMD_LIMITS, same
+    // 60 s / 5 bound), so this opt-in only shapes the historical unit.
+    const restartLimit = process.env.CODEBUDDY_SYSTEMD_RESTART_LIMIT === 'true'
+      ? 'StartLimitIntervalSec=60\nStartLimitBurst=5\n'
+      : '';
+
+    // Opt-in restart-loop guard (T4.1). User units do not inherit the shell
+    // environment, so the switch is written into the unit. Exit 78 always
+    // prevents restart, including when the private-home bootstrap refuses.
+    const restartGuard = process.env.CODEBUDDY_DAEMON_RESTART_GUARD === 'true'
+      ? 'Environment=CODEBUDDY_DAEMON_RESTART_GUARD=true\n'
+      : '';
+
+    const unit = reliable ? this.reliableSystemdUnit(envLines, restartGuard) : `[Unit]
 Description=${this.config.description}
 After=network.target
-
+${restartLimit}
 [Service]
 Type=simple
 ExecStart=${this.config.execPath} ${this.config.args.join(' ')}
 WorkingDirectory=${this.config.workingDirectory}
 Restart=on-failure
 RestartSec=5
-${envLines}
+RestartPreventExitStatus=78
+${restartGuard}${envLines}
 
 [Install]
 WantedBy=default.target
@@ -337,12 +430,42 @@ WantedBy=default.target
     await fs.writeFile(unitPath, unit, 'utf8');
     logger.info(`Wrote systemd unit to ${unitPath}`);
 
+    // Enabling linger is an explicit opt-in; without it the reliable mode only
+    // diagnoses linger (read-only) and warns.
+    if (process.env.CODEBUDDY_SYSTEMD_LINGER === 'true') {
+      try {
+        execSync('loginctl enable-linger', { stdio: 'pipe' });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        logger.warn(`loginctl enable-linger failed: ${reason}`);
+        return { success: false, servicePath: unitPath, platform: 'linux', error: `Systemd unit was written, but linger failed: ${reason}` };
+      }
+    }
+
+    if (reliable) {
+      const linger = await this.deps.diagnoseLinger();
+      if (linger.status !== 'enabled') {
+        const warning = `Linger is ${linger.status} for this user: the user service stops at logout and does not start at boot until it is enabled. ${linger.instruction}`;
+        logger.warn(warning);
+        warnings.push(warning);
+      }
+    }
+    const withWarnings = warnings.length > 0 ? { warnings } : {};
+
     try {
       execSync('systemctl --user daemon-reload', { stdio: 'pipe' });
       execSync(`systemctl --user enable ${this.config.serviceName}.service`, { stdio: 'pipe' });
       execSync(`systemctl --user start ${this.config.serviceName}.service`, { stdio: 'pipe' });
-    } catch {
-      logger.warn('systemctl commands failed — service may need manual enabling');
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      logger.warn(`systemctl commands failed: ${reason}`);
+      return {
+        success: false,
+        servicePath: unitPath,
+        platform: 'linux',
+        error: `Systemd unit was written, but systemctl failed: ${reason}`,
+        ...withWarnings,
+      };
     }
 
     return {
@@ -350,7 +473,45 @@ WantedBy=default.target
       servicePath: unitPath,
       platform: 'linux',
       instructions: `Service installed. Run 'systemctl --user status ${this.config.serviceName}' to check.`,
+      ...withWarnings,
     };
+  }
+
+  /**
+   * Unit of the reliable mode: the process reports READY=1 only once its
+   * components run, systemd kills it if the heartbeat stops (frozen or
+   * unhealthy), the stop is bounded and reaches every child of the cgroup, and
+   * restarts are capped at 5 per 60 s.
+   */
+  private reliableSystemdUnit(envLines: string, restartGuard = ''): string {
+    const limits = RELIABLE_SYSTEMD_LIMITS;
+    // Without explicit args, run `daemon __run__`: it is the entry point that
+    // hosts the reliable service (READY=1, watchdog, bounded stop); the default
+    // `daemon start --foreground` keeps the historical, non-notifying path.
+    const args = this.argsGiven ? this.config.args : ['daemon', '__run__', '--port', String(this.config.port)];
+    return `[Unit]
+Description=${this.config.description}
+After=network.target
+StartLimitIntervalSec=${limits.startLimitIntervalSec}
+StartLimitBurst=${limits.startLimitBurst}
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=${this.config.execPath} ${args.join(' ')}
+WorkingDirectory=${this.config.workingDirectory}
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+TimeoutStartSec=${limits.timeoutStartSec}
+TimeoutStopSec=${limits.timeoutStopSec}
+WatchdogSec=${limits.watchdogSec}
+KillMode=control-group
+${restartGuard}${envLines}
+
+[Install]
+WantedBy=default.target
+`;
   }
 
   private async uninstallSystemd(): Promise<ServiceInstallResult> {

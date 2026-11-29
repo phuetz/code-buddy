@@ -182,14 +182,14 @@ moteur vibe · 2332 s · sortie 1
     ]);
 
     const md = renderImprovementDigestMarkdown(digest);
-    expect(md).toContain('Journaux de délégation : 2');
-    expect(md).toContain('provenance : `delegation-log`');
+    expect(md).toContain('Delegation logs: 2');
+    expect(md).toContain('source: `delegation-log`');
     expect(md).toContain('`mistral`, `vibe`');
     expect(md).toContain('`peer closed connection` (1)');
     expect(md).toContain('`trim is not a function` (1)');
 
     const html = renderImprovementDigestHtml(digest);
-    expect(html).toContain('Délégations');
-    expect(html).toContain('provenance delegation-log');
+    expect(html).toContain('Delegations');
+    expect(html).toContain('source delegation-log');
   });
 });

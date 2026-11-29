@@ -1,3 +1,4 @@
+import { isHeadlessProjectStateSuspended } from '../utils/headless-project-state.js';
 /**
  * Advanced Context Manager for LLM conversations (Primary)
  *
@@ -13,14 +14,16 @@
  * - Key Information Preservation
  */
 
+import { truncateOutput } from '../utils/bounded-output.js';
 import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import { redactSecrets } from '../fleet/privacy-lint.js';
-import { createTokenCounter, estimateImageUrlTokens, TokenCounter } from './token-counter.js';
+import { createTokenCounter, estimateImageUrlTokens, textFromMessageContent, TokenCounter } from './token-counter.js';
 import { logger } from '../utils/logger.js';
 import { getModelToolConfig } from '../config/model-tools.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../config/model-fallbacks.js';
 import { RunStore } from '../observability/run-store.js';
 import { repairToolCallPairs } from './transcript-repair.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
@@ -315,7 +318,7 @@ export class ContextManagerV2 {
     recentMessagesCount: 10,
     enableSummarization: true,
     compressionRatio: 4,
-    model: 'gpt-4',
+    model: DEFAULT_TOKENIZER_MODEL,
     autoCompactThreshold: 200000, // Like mistral-vibe's 200K default
     warningThresholds: [50, 75, 90], // Warn at 50%, 75%, and 90%
     enableWarnings: true,
@@ -628,51 +631,41 @@ export class ContextManagerV2 {
    * Useful for diagnosing which layer consumes the most context.
    */
   getContextBudgetBreakdown(messages: CodeBuddyMessage[]): Record<string, { chars: number; tokens: number; percent: number }> {
-    const layers: Record<string, number> = {
-      system: 0,
-      lessons: 0,
-      decisions: 0,
-      code_graph: 0,
-      tool_results: 0,
-      user_messages: 0,
-      assistant_messages: 0,
-      other: 0,
-    };
-
+    const layers = new Map<string, { messages: CodeBuddyMessage[]; chars: number }>();
     for (const msg of messages) {
-      const content = typeof msg.content === 'string' ? msg.content : '';
-      const chars = content.length;
-
-      if (msg.role === 'system') {
-        if (content.includes('<lessons_context>')) layers.lessons = (layers.lessons ?? 0) + chars;
-        else if (content.includes('<decisions_context>')) layers.decisions = (layers.decisions ?? 0) + chars;
-        else if (content.includes('code_graph')) layers.code_graph = (layers.code_graph ?? 0) + chars;
-        else layers.system = (layers.system ?? 0) + chars;
-      } else if (msg.role === 'tool') {
-        layers.tool_results = (layers.tool_results ?? 0) + chars;
-      } else if (msg.role === 'user') {
-        layers.user_messages = (layers.user_messages ?? 0) + chars;
-      } else if (msg.role === 'assistant') {
-        layers.assistant_messages = (layers.assistant_messages ?? 0) + chars;
-      } else {
-        layers.other = (layers.other ?? 0) + chars;
+      const content = textFromMessageContent(msg.content);
+      let layer: string;
+      switch (msg.role) {
+        case 'system':
+          if (content.includes('<lessons_context>')) layer = 'lessons';
+          else if (content.includes('<decisions_context>')) layer = 'decisions';
+          else if (content.includes('code_graph')) layer = 'code_graph';
+          else layer = 'system';
+          break;
+        case 'tool': layer = 'tool_results'; break;
+        case 'user': layer = 'user_messages'; break;
+        case 'assistant': layer = 'assistant_messages'; break;
+        default: layer = 'other';
       }
+      const group = layers.get(layer) ?? { messages: [], chars: 0 };
+      group.messages.push(msg);
+      group.chars += content.length;
+      layers.set(layer, group);
     }
 
-    const totalChars = Object.values(layers).reduce((a, b) => a + b, 0);
-    const totalTokens = this.countTokens(messages);
     const result: Record<string, { chars: number; tokens: number; percent: number }> = {};
-
-    for (const [layer, chars] of Object.entries(layers)) {
-      if (chars === 0) continue;
-      const proportion = totalChars > 0 ? chars / totalChars : 0;
-      result[layer] = {
-        chars,
-        tokens: Math.round(totalTokens * proportion),
-        percent: Math.round(proportion * 100),
-      };
+    // countTokens includes reply priming once per transcript. Charge it to the
+    // first layer only so layer totals match the original transcript exactly.
+    const priming = this.tokenCounter.countMessageTokens([]);
+    let totalTokens = 0;
+    for (const [layer, group] of layers) {
+      const tokens = this.countTokens(group.messages) - (totalTokens === 0 ? 0 : priming);
+      result[layer] = { chars: group.chars, tokens, percent: 0 };
+      totalTokens += tokens;
     }
-
+    for (const layer of Object.values(result)) {
+      layer.percent = Math.round(100 * layer.tokens / totalTokens);
+    }
     return result;
   }
 
@@ -1008,8 +1001,7 @@ export class ContextManagerV2 {
         if (msg.content.length > MAX_TOOL_RESULT_LENGTH) {
           return {
             ...msg,
-            content: msg.content.substring(0, MAX_TOOL_RESULT_LENGTH) +
-                     '\n... [truncated for context limits]',
+            content: truncateOutput(msg.content, MAX_TOOL_RESULT_LENGTH),
           };
         }
       }
@@ -1710,13 +1702,15 @@ export class ContextManagerV2 {
       summary: redactSecrets(this.createSummary(messages)),
     };
 
-    try {
-      const dir = path.join(workDir, '.codebuddy');
-      fs.mkdirSync(dir, { recursive: true });
-      writeJsonAtomicSync(path.join(dir, 'context-snapshot.json'), snapshot, { mode: 0o600 });
-    } catch (err) {
-      logger.debug('Context snapshot write failed', { error: String(err) });
-      return null;
+    if (!isHeadlessProjectStateSuspended()) {
+      try {
+        const dir = path.join(workDir, '.codebuddy');
+        fs.mkdirSync(dir, { recursive: true });
+        writeJsonAtomicSync(path.join(dir, 'context-snapshot.json'), snapshot, { mode: 0o600 });
+      } catch (err) {
+        logger.debug('Context snapshot write failed', { error: String(err) });
+        return null;
+      }
     }
 
     this.snapshotCount++;

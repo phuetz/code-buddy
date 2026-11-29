@@ -9,7 +9,7 @@ function face(x: number, y: number, width: number, height: number, confidence = 
     boundingBox: { x, y, width, height },
     confidence,
     keypoints: [{ x: 0.1, y: 0.2, z: 99 }],
-    personId: 'Patrice',
+    personId: 'Auteur',
   };
 }
 
@@ -29,7 +29,7 @@ function snapshot(faces: unknown[]) {
 
 function fakeClient() {
   let ready = false;
-  const publish = vi.fn(async () => ({ replayed: false, revision: 1 }));
+  const publish = vi.fn(async (_draft: { kind: string; payload: Record<string, unknown>; private?: boolean; [key: string]: unknown }) => ({ replayed: false, revision: 1 }));
   return {
     get isReady() {
       return ready;
@@ -62,7 +62,7 @@ describe('CoworkVisionCognition', () => {
         height: 0.5,
       },
     }]);
-    expect(JSON.stringify(detections)).not.toContain('Patrice');
+    expect(JSON.stringify(detections)).not.toContain('Auteur');
     expect(JSON.stringify(detections)).not.toContain('keypoints');
     expect(JSON.stringify(detections)).not.toContain('z');
     expect(extractSafeFaceDetections({
@@ -93,7 +93,7 @@ describe('CoworkVisionCognition', () => {
       typeof draft.payload.presenceEpisodeId === 'string'
     )).toBe(true);
     const serialized = JSON.stringify(drafts);
-    expect(serialized).not.toContain('Patrice');
+    expect(serialized).not.toContain('Auteur');
     expect(serialized).not.toContain('/private/frame.jpg');
     expect(serialized).not.toContain('landmarks');
     expect(serialized).not.toContain('keypoints');

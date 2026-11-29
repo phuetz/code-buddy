@@ -13,6 +13,8 @@
  * Pure and side-effect free: the bridge owns the actual channel sends.
  */
 
+import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
+import { filterSecretBoundary } from '../security/secret-boundary.js';
 import { getDataRedactionEngine } from '../security/data-redaction.js';
 
 export type ScheduledDeliveryFormat = 'full' | 'summary';
@@ -92,10 +94,16 @@ export interface ScheduledSummaryResult {
  * includes the original prompt — only the produced output, redacted.
  */
 export function formatScheduledSummary(input: ScheduledSummaryInput): ScheduledSummaryResult {
+  let boundaryCount = 0;
+  if (isSecretBoundaryEnabled()) {
+    const safe = filterSecretBoundary(input);
+    input = safe.value;
+    boundaryCount = safe.redactionCount;
+  }
   const maxChars = normalizeMaxChars(input.maxChars);
   const redactor = getDataRedactionEngine();
   const redacted = redactor.redact(input.output ?? '');
-  const redactionCount = redacted.redactions.length;
+  const redactionCount = boundaryCount + redacted.redactions.length;
 
   let body = redacted.redacted.trim();
   let truncated = false;
@@ -140,7 +148,12 @@ export function resolveDeliveryBody(input: {
     });
     return { content: summary.content, redactionCount: summary.redactionCount };
   }
-  return { content: `**Cron Job: ${input.jobName}**\n\n${input.output}`, redactionCount: 0 };
+  const content = `**Cron Job: ${input.jobName}**\n\n${input.output}`;
+  if (isSecretBoundaryEnabled()) {
+    const safe = filterSecretBoundary(content);
+    return { content: safe.value, redactionCount: safe.redactionCount };
+  }
+  return { content, redactionCount: 0 };
 }
 
 function splitFirst(value: string, separator: string): [string, string] {

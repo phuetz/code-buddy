@@ -4,7 +4,7 @@
  *
  * One `tick()`:
  *   1. advertise presence (active),
- *   2. pick the next auto-claimable task (never `critical` — that needs Patrice),
+ *   2. pick the next auto-claimable task (never `critical` — that needs the operator),
  *   3. claim it,
  *   4. choose the model tier (LOCAL/$0 by default; escalate only on policy),
  *   5. run the injected executor,
@@ -72,6 +72,11 @@ export interface TaskExecutionResult {
    * to `summary`).
    */
   output?: string;
+  /**
+   * The turn was cancelled by a service stop (reliable mode only). Not a task
+   * failure: the task is released without consuming an attempt.
+   */
+  aborted?: boolean;
 }
 
 export type TaskExecutor = (
@@ -135,9 +140,9 @@ async function defaultSelfImproveHook(): Promise<{ applied: boolean; detail: str
   // Then the execution strategy — only when the strategy layer itself is opted in
   // (CODEBUDDY_SELF_IMPROVE_STRATEGIES), since an installed strategy changes how
   // headless runs execute. Replay-gated on the recent runs' facts; $0.
-  const { strategiesEnabled } = await import('../agent/self-improvement/strategy-runtime.js');
+  const { strategiesEnabled, strategiesComposeEnabled } = await import('../agent/self-improvement/strategy-runtime.js');
   if (strategiesEnabled()) {
-    const { StrategyImprovementEngine } = await import('../agent/self-improvement/strategy-engine.js');
+    const { StrategyImprovementEngine, runStrategyCycleForEnv } = await import('../agent/self-improvement/strategy-engine.js');
     const { HeuristicStrategyProposer } = await import('../agent/self-improvement/strategy-proposer.js');
     const { createDefaultRunExperienceSource, createDefaultDelegationLogsExperienceSource } = await import(
       '../agent/self-improvement/experience-source.js'
@@ -148,11 +153,16 @@ async function defaultSelfImproveHook(): Promise<{ applied: boolean; detail: str
       createDefaultDelegationLogsExperienceSource({ workDir: process.cwd(), limit: 200 }).collect().catch(() => []),
     ]);
     const experiences = [...runs, ...lanes];
-    const r = await new StrategyImprovementEngine({
-      scope: 'headless',
-      proposer: new HeuristicStrategyProposer(),
-      autonomy: 'auto-apply',
-    }).runCycle(experiences);
+    // Framed INV/DOM + composition only under its own opt-in; unset ⇒ the historical runCycle.
+    const r = await runStrategyCycleForEnv(
+      new StrategyImprovementEngine({
+        scope: 'headless',
+        proposer: new HeuristicStrategyProposer(),
+        autonomy: 'auto-apply',
+      }),
+      experiences,
+      strategiesComposeEnabled(),
+    );
     if (r.applied) return { applied: true, detail: `evolved execution strategy ${r.gate?.appliedRef}` };
   }
 
@@ -202,7 +212,7 @@ export interface AutonomousLoopConfig {
 }
 
 export interface TickResult {
-  outcome: 'disabled' | 'idle' | 'completed' | 'failed' | 'saturated' | 'goal_continue' | 'goal_blocked' | 'self_improved';
+  outcome: 'disabled' | 'idle' | 'completed' | 'failed' | 'saturated' | 'goal_continue' | 'goal_blocked' | 'self_improved' | 'interrupted';
   taskId?: string;
   taskTitle?: string;
   model?: AutonomousModelChoice;
@@ -348,6 +358,23 @@ export class FleetAutonomousLoop {
       });
       this.store.updatePresence({ status: 'idle', currentTask: null });
       return { outcome: 'completed', taskId: task.id, taskTitle: task.title, model };
+    }
+
+    if (result.aborted) {
+      // Reliable-mode stop (CODEBUDDY_SERVICE_RELIABILITY): the turn was killed
+      // because the service is stopping. Not a task failure — release it without
+      // consuming the retry budget, so the next start resumes it.
+      this.store.appendWorklog({
+        agent: this.store.agentId,
+        taskId: task.id,
+        summary: `Autonomous attempt interrupted: ${result.summary}`,
+        filesModified: [],
+        issues: [result.error ?? 'interrupted'],
+        nextSteps: ['released unchanged; resumed on the next start'],
+      });
+      this.store.releaseTask(task.id);
+      this.store.updatePresence({ status: 'idle', currentTask: null });
+      return { outcome: 'interrupted', taskId: task.id, taskTitle: task.title, model, detail: result.error ?? 'interrupted' };
     }
 
     // Persist the failure (retry-budget counter — survives restarts, visible

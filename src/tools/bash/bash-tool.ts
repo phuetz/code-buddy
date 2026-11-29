@@ -1,3 +1,6 @@
+import { trackedSecretShellRefusal } from '../../security/tracked-secret-shell.js';
+import { BoundedOutput } from '../../utils/bounded-output.js';
+import { captureShellOutput, ShellOutputCapture } from './output-capture.js';
 /**
  * BashTool - Main coordinator class for shell command execution.
  *
@@ -13,11 +16,14 @@
  * Self-healing can be disabled via --no-self-heal flag.
  */
 
+import { isLmResizerEnabled, resolveLmResizerMaxInputChars } from '../../context/lm-resizer-compressor.js';
 import { spawn, SpawnOptions, ChildProcess } from 'child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ToolResult } from '../../types/index.js';
+import { refusedAction } from '../../security/action-decision.js';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
+import { confirmImportedSkillScripts } from './imported-skill-guard.js';
 import { getSandboxManager } from '../../security/sandbox.js';
 import { getSelfHealingEngine, SelfHealingEngine } from '../../utils/self-healing.js';
 import { parseTestOutput, isLikelyTestOutput } from '../../utils/test-output-parser.js';
@@ -33,56 +39,28 @@ import { getShellConfiguration, shellListFilesCommand, shellWorkingDirectoryComm
 import { validateCommand, getFilteredEnv } from './command-validator.js';
 import { getShellEnvPolicy } from '../../security/shell-env-policy.js';
 import { executeStreaming as executeStreamingImpl } from './streaming-executor.js';
-import { parseBashCommand } from '../../security/bash-parser.js';
-import { getCheckpointManager } from '../../checkpoints/checkpoint-manager.js';
-import { auditLogger } from '../../security/audit-logger.js';
+import { isBareChangeDirectory } from './bare-cd.js';
+import { checkpointDestructiveTargets } from './destructive-checkpoints.js';
 import { buildBashEnvPrelude, CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
 import { rewriteCommandWithRtk } from './rtk-rewrite.js';
 import {
+  confirmSensitiveSandbox,
   evaluateShellExecution,
   executableIdentitiesStillMatch,
   executeInWorkspaceSandbox,
   isSandboxBoundaryFailure,
 } from './execution-policy.js';
+import { getPermissionModeManager } from '../../security/permission-modes.js';
+import { resolveSessionDirectory } from './directory-boundary.js';
 import { confineSpawn } from '../../security/native-sandbox.js';
+import { describeSandboxAttempt, formatBoundaryTrailer, refusedUnconfinedEscalationResult, type SandboxAttemptSummary } from './unconfined-escalation.js';
+import { formatFailedProcessOutput } from './failure-diagnostic.js';
 
-/**
- * Vrai seulement pour un `cd` SEUL, qui doit changer le répertoire de la session.
- *
- * `command.startsWith('cd ')` était vrai aussi pour `cd /depot && grep -n x fichier`,
- * et tout ce qui suivait le `cd` était alors traité comme un nom de répertoire :
- * « Cannot change directory: ENOENT … stat '/depot && grep -n x fichier' ». Le motif
- * étant celui que produit spontanément un modèle pour travailler dans un dépôt, l'agent
- * en headless n'exécutait plus rien — mesuré le 26/08/2026 sur deux moteurs distincts,
- * dont l'échec avait d'abord été imputé au modèle plutôt qu'à cet outil.
- *
- * Une commande composée repart vers le shell, où `cd X && Y` a son sens habituel :
- * Y s'exécute dans X, sans que le répertoire de session change — c'est le comportement
- * attendu, et il ne peut de toute façon pas remonter depuis un processus fils.
- */
-export function isBareChangeDirectory(command: string): boolean {
-  const trimmed = command.trim();
-  if (!/^cd(\s|$)/.test(trimmed)) return false;
-  // Le parseur voit les opérateurs (&&, ||, ;, |, &) sans se laisser abuser par
-  // ceux qui vivent dans des guillemets — un répertoire peut légitimement s'appeler
-  // « rapports && archives ».
-  // Hors guillemets, une esperluette finale lance en arriere-plan : le parseur n'y voit
-  // qu'une commande, mais un `cd` dans un sous-shell ne changerait rien a la session.
-  const sansChaines = trimmed.replace(/(["']).*?\1/g, '');
-  if (/&\s*$/.test(sansChaines)) return false;
-  try {
-    const { commands } = parseBashCommand(trimmed);
-    if (commands.length > 1) return false;
-  } catch {
-    // Parseur indisponible : on retombe sur une détection prudente plutôt que
-    // de traiter une commande composée comme un simple changement de répertoire.
-    if (/(\|\||&&|[;|&])/.test(trimmed.replace(/(["']).*?\1/g, ''))) return false;
-  }
-  return true;
-}
+export { isBareChangeDirectory } from './bare-cd.js';
 
 export class BashTool implements Disposable {
   private currentDirectory: string = process.cwd();
+  private sessionWorkspaceRoot: string | undefined;
   private confirmationService = ConfirmationService.getInstance();
   private sandboxManager = getSandboxManager();
   private selfHealingEngine: SelfHealingEngine = getSelfHealingEngine();
@@ -150,11 +128,16 @@ export class BashTool implements Disposable {
     timeout: number = 30000,
     cwd?: string,
     signal?: AbortSignal,
+    options?: { refuseUnconfinedEscalation?: boolean },
   ): AsyncGenerator<string, ToolResult, undefined> {
     return yield* executeStreamingImpl(command, timeout, {
       getCurrentDirectory: () => cwd ?? this.currentDirectory,
       getSandboxManager: () => this.sandboxManager,
       getRunningProcesses: () => this.runningProcesses,
+      refuseUnconfinedEscalation: options?.refuseUnconfinedEscalation === true,
+      // With lm-resizer enabled the whole output must reach it (head+tail of
+      // 256 KiB would drop the middle of a long log before any reduction).
+      ...(isLmResizerEnabled() ? { maxOutputBytes: resolveLmResizerMaxInputChars() } : {}),
     }, signal);
   }
 
@@ -165,10 +148,11 @@ export class BashTool implements Disposable {
   private executeWithSpawn(
     command: string,
     options: { timeout: number; cwd: string; signal?: AbortSignal }
-  ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  ): Promise<{ stdout: string; stderr: string; exitCode: number; captured?: string }> {
     return new Promise((resolve) => {
-      let stdout = '';
-      let stderr = '';
+      const stdout = new BoundedOutput();
+      const stderr = new BoundedOutput();
+      const capture = new ShellOutputCapture(options.cwd);
       let timedOut = false;
       let aborted = false;
 
@@ -257,23 +241,11 @@ export class BashTool implements Disposable {
       options.signal?.addEventListener('abort', onAbort, { once: true });
       if (options.signal?.aborted) onAbort();
 
-      const maxBuffer = 1024 * 1024; // 1MB limit
-
-      proc.stdout?.on('data', (data: Buffer) => {
-        const chunk = data.toString();
-        if (stdout.length + chunk.length <= maxBuffer) {
-          stdout += chunk;
-        }
-      });
-
-      proc.stderr?.on('data', (data: Buffer) => {
-        const chunk = data.toString();
-        if (stderr.length + chunk.length <= maxBuffer) {
-          stderr += chunk;
-        }
-      });
+      proc.stdout?.on('data', (data: Buffer) => { stdout.append(data); capture.append(data); });
+      proc.stderr?.on('data', (data: Buffer) => { stderr.append(data); capture.append(data); });
 
       proc.on('close', (exitCode: number | null) => {
+        capture.close();
         this.runningProcesses.delete(proc);
         clearTimeout(timer);
         options.signal?.removeEventListener('abort', onAbort);
@@ -282,26 +254,30 @@ export class BashTool implements Disposable {
         }
         if (aborted) {
           resolve({
-            stdout: stdout.trim(),
+            captured: capture.truncated ? capture.text() : undefined,
+            stdout: stdout.text().trim(),
             stderr: 'Command aborted by user',
             exitCode: 130,
           });
         } else if (timedOut) {
           resolve({
-            stdout: stdout.trim(),
+            captured: capture.truncated ? capture.text() : undefined,
+            stdout: stdout.text().trim(),
             stderr: 'Command timed out (graceful termination attempted)',
             exitCode: 124
           });
         } else {
           resolve({
-            stdout: stdout.trim(),
-            stderr: stderr.trim(),
+            captured: capture.truncated ? capture.text() : undefined,
+            stdout: stdout.text().trim(),
+            stderr: stderr.text().trim(),
             exitCode: exitCode ?? 1
           });
         }
       });
 
       proc.on('error', (error: Error) => {
+        capture.close();
         this.runningProcesses.delete(proc);
         clearTimeout(timer);
         options.signal?.removeEventListener('abort', onAbort);
@@ -309,6 +285,7 @@ export class BashTool implements Disposable {
           clearTimeout(gracefulTerminationTimer);
         }
         resolve({
+          captured: capture.truncated ? capture.text() : undefined,
           stdout: '',
           stderr: error.message,
           exitCode: 1
@@ -349,8 +326,9 @@ export class BashTool implements Disposable {
     timeout: number = 30000,
     cwd?: string,
     signal?: AbortSignal,
+    options?: { refuseUnconfinedEscalation?: boolean },
   ): Promise<ToolResult> {
-    return this.executeInternal(command, timeout, cwd, true, signal);
+    return this.executeInternal(command, timeout, cwd, true, signal, options);
   }
 
   private async executeInternal(
@@ -359,12 +337,16 @@ export class BashTool implements Disposable {
     cwd: string | undefined,
     allowSelfHealing: boolean,
     signal?: AbortSignal,
+    options?: { refuseUnconfinedEscalation?: boolean },
   ): Promise<ToolResult> {
     try {
       if (signal?.aborted) {
         return { success: false, error: 'Command aborted by user' };
       }
       const effectiveCwd = cwd ?? this.currentDirectory;
+      const refusal = await trackedSecretShellRefusal(effectiveCwd);
+      if (refusal) return { success: false, error: refusal };
+      this.sessionWorkspaceRoot ??= effectiveCwd;
       // Validate input with schema (enhanced validation)
       const schemaValidation = validateWithSchema(
         bashToolSchemas.execute,
@@ -401,6 +383,10 @@ export class BashTool implements Disposable {
       // a child process. Keep it out of the shell sandbox, which cannot persist
       // a directory change back to the parent process.
       if (isBareChangeDirectory(command)) {
+        const directoryDecision = getPermissionModeManager().checkPermission(command, 'bash');
+        if (!directoryDecision.allowed) {
+          return { success: false, error: `Permission denied: ${directoryDecision.reason}` };
+        }
         const newDir = command.trim().substring(3).trim();
         const cleanDir = newDir.replace(/^["']|["']$/g, '');
         try {
@@ -411,7 +397,24 @@ export class BashTool implements Disposable {
               error: `Cannot change directory: not a directory: ${candidate}`,
             };
           }
-          this.currentDirectory = realpathSync(candidate);
+          const directory = resolveSessionDirectory(command, effectiveCwd, this.sessionWorkspaceRoot);
+          if (!directory.inside) {
+            const rootBefore = this.sessionWorkspaceRoot;
+            const cwdBefore = this.currentDirectory;
+            const approval = await this.confirmationService.requestConfirmation({
+              operation: 'Change session directory outside workspace', filename: command,
+              forcePrompt: true, policyRequiresApproval: true,
+              content: `Change workspace from ${this.sessionWorkspaceRoot} to ${directory.target}`,
+              detail: { cwd: effectiveCwd },
+            }, 'bash');
+            if (!approval.confirmed) return { success: false, error: approval.feedback || 'Directory change requires approval' };
+            const checked = resolveSessionDirectory(command, effectiveCwd, rootBefore);
+            if (signal?.aborted || this.sessionWorkspaceRoot !== rootBefore || this.currentDirectory !== cwdBefore || checked.target !== directory.target) {
+              return { success: false, error: 'Directory changed during approval' };
+            }
+            this.sessionWorkspaceRoot = directory.target;
+          }
+          this.currentDirectory = directory.target;
           return {
             success: true,
             output: `Changed directory to: ${this.currentDirectory}`,
@@ -434,16 +437,42 @@ export class BashTool implements Disposable {
       }
       const policy = await evaluateShellExecution(executionCommand, effectiveCwd);
       if (policy.action === 'deny') {
-        return {
-          success: false,
-          error: `Command blocked by execution policy: ${policy.reason}`,
-        };
+        return refusedAction({ outcome: 'deny', source: 'shell-policy', scope: policy.approvalKey,
+          reason: `Command blocked by execution policy: ${policy.reason}` });
       }
+
+      // Scripts shipped by an imported skill are inert and never auto-approved.
+      const importedScripts = await confirmImportedSkillScripts(executionCommand, effectiveCwd);
+      if (importedScripts && !importedScripts.confirmed) {
+        return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+      }
+      // The approval (or allowlist entry) is bound to the file content: re-hash right before running.
+      const pinChanged = (): ToolResult | null => {
+        const changed = importedScripts?.verifyUnchanged() ?? null;
+        return changed ? { success: false, error: changed } : null;
+      };
 
       let requiresDirectApproval = policy.action === 'ask';
       let escalationReason = policy.reason;
+      let sandboxUnavailable = false;
+      let sandboxAttempt: SandboxAttemptSummary | undefined;
 
       if (policy.action === 'sandbox') {
+        const sandboxRefusal = await trackedSecretShellRefusal(effectiveCwd);
+        if (sandboxRefusal) return { success: false, error: sandboxRefusal };
+        if (policy.sensitiveCommand) {
+          const sensitive = await confirmSensitiveSandbox(executionCommand, effectiveCwd, policy.approvalKey);
+          if (!sensitive.confirmed) {
+            return {
+              success: false,
+              error: sensitive.feedback || 'Command execution cancelled by user',
+              actionDecision: sensitive.actionDecision,
+            };
+          }
+        }
+        const changedBeforeSandbox = pinChanged();
+        if (changedBeforeSandbox) return changedBeforeSandbox;
+        checkpointDestructiveTargets(executionCommand, effectiveCwd);
         const sandboxed = await executeInWorkspaceSandbox(
           executionCommand,
           effectiveCwd,
@@ -458,7 +487,7 @@ export class BashTool implements Disposable {
             return {
               success: false,
               error: `Command timed out after ${timeout}ms\n[sandbox:${sandboxed.result.backend}]`,
-              ...(sandboxed.result.stdout ? { output: sandboxed.result.stdout } : {}),
+              ...(sandboxed.result.stdout || sandboxed.result.stderr ? { output: captureShellOutput(effectiveCwd, sandboxed.result.stdout, sandboxed.result.stderr) } : {}),
             };
           }
           if (sandboxed.result.exitCode === 0) {
@@ -467,6 +496,8 @@ export class BashTool implements Disposable {
               sandboxed.result.stderr,
               sandboxed.result.exitCode,
               `sandbox:${sandboxed.result.backend}`,
+              effectiveCwd,
+              executionCommand,
             );
           }
           if (!isSandboxBoundaryFailure(sandboxed.result)) {
@@ -475,17 +506,29 @@ export class BashTool implements Disposable {
               sandboxed.result.stderr,
               sandboxed.result.exitCode,
               `sandbox:${sandboxed.result.backend}`,
+              effectiveCwd,
+              executionCommand,
             );
           }
           requiresDirectApproval = true;
           escalationReason = `Sandbox boundary denied the command: ${sandboxed.result.stderr || sandboxed.result.stdout}`;
+          sandboxAttempt = sandboxed.result;
         } else {
           requiresDirectApproval = true;
           escalationReason = sandboxed.reason || 'Workspace sandbox unavailable';
+          sandboxUnavailable = sandboxed.unavailableBackend === true;
         }
       }
 
       if (requiresDirectApproval) {
+        const refused = refusedUnconfinedEscalationResult(
+          policy.action,
+          true,
+          escalationReason,
+          options?.refuseUnconfinedEscalation === true,
+        );
+        if (refused) return { ...refused, error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, effectiveCwd) + refused.error };
+
         const confirmationResult = await this.confirmationService.requestConfirmation(
           {
             operation: 'Run command outside the workspace sandbox',
@@ -496,10 +539,11 @@ export class BashTool implements Disposable {
                 ? `Command: ${executionCommand}\n`
                 : `Original command: ${command}\nTransformed command: ${executionCommand}\n`) +
               `Working directory: ${effectiveCwd}\n` +
-              `Boundary: ${escalationReason}`,
+              formatBoundaryTrailer(escalationReason),
             approvalKey: policy.approvalKey,
             riskLevel: 'high',
-            detail: { cwd: effectiveCwd },
+            forcePrompt: true,
+            detail: { cwd: effectiveCwd, sandboxEscalation: sandboxUnavailable ? 'unavailable' : 'other' },
           },
           'bash',
         );
@@ -507,11 +551,14 @@ export class BashTool implements Disposable {
         if (!confirmationResult.confirmed) {
           return {
             success: false,
-            error: confirmationResult.feedback || 'Command execution cancelled by user',
+            error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, effectiveCwd) + (confirmationResult.feedback || 'Command execution cancelled by user'),
+            actionDecision: confirmationResult.actionDecision,
           };
         }
       }
 
+      const hostRefusal = await trackedSecretShellRefusal(effectiveCwd);
+      if (hostRefusal) return { success: false, error: hostRefusal };
       if (!executableIdentitiesStillMatch(policy, effectiveCwd)) {
         return {
           success: false,
@@ -519,8 +566,12 @@ export class BashTool implements Disposable {
         };
       }
 
+      const changedBeforeSpawn = pinChanged();
+      if (changedBeforeSpawn) return changedBeforeSpawn;
+
       // Checkpoint files targeted by destructive commands (rm, mv, etc.)
-      this.checkpointDestructiveTargets(executionCommand);
+      // A sandbox attempt may already have modified files; keep its pre-state.
+      if (policy.action !== 'sandbox') checkpointDestructiveTargets(executionCommand, effectiveCwd);
 
       // Execute using spawn (safer than exec)
       const result = await this.executeWithSpawn(executionCommand, {
@@ -530,10 +581,10 @@ export class BashTool implements Disposable {
       });
 
       if (result.exitCode !== 0) {
-        const errorMessage = result.stderr || `Command exited with code ${result.exitCode}`;
+        const errorMessage = result.captured || result.stderr || `Command exited with code ${result.exitCode}`;
 
         if (signal?.aborted || result.exitCode === 130) {
-          return { success: false, error: 'Command aborted by user', output: result.stdout };
+          return { success: false, error: 'Command aborted by user', output: result.captured || result.stdout };
         }
 
         // Attempt self-healing if enabled
@@ -546,7 +597,7 @@ export class BashTool implements Disposable {
               // of the approved one. Route it through validation, RTK freeze,
               // policy, sandbox and exact approval again; only disable nested
               // healing to keep the retry budget bounded.
-              return this.executeInternal(fixCmd, timeout * 2, effectiveCwd, false, signal);
+              return this.executeInternal(fixCmd, timeout * 2, effectiveCwd, false, signal, options);
             }
           );
 
@@ -574,11 +625,11 @@ export class BashTool implements Disposable {
         };
       }
 
-      const output = result.stdout + (result.stderr ? `\nSTDERR: ${result.stderr}` : '');
+      const output = result.captured ?? captureShellOutput(effectiveCwd, result.stdout, result.stderr);
       const trimmedOutput = output.trim() || 'Command executed successfully (no output)';
 
       // Check if this looks like test output and enrich it
-      if (isLikelyTestOutput(trimmedOutput)) {
+      if (!trimmedOutput.includes('[Full output') && isLikelyTestOutput(trimmedOutput)) {
         const parsed = parseTestOutput(trimmedOutput);
         if (parsed.isTestOutput && parsed.data) {
           // Return structured test data as JSON for the renderer
@@ -622,18 +673,20 @@ export class BashTool implements Disposable {
     stderr: string,
     exitCode: number,
     source: string,
+    cwd: string = this.currentDirectory,
+    command?: string,
   ): ToolResult {
+    const captured = captureShellOutput(cwd, stdout, stderr);
     if (exitCode !== 0) {
-      const diagnostic = stderr.trim() || stdout.trim() || `Command exited with code ${exitCode}`;
       return {
         success: false,
-        error: `${diagnostic}\n[${source}; exit code ${exitCode}]`,
+        error: formatFailedProcessOutput(stdout, stderr, exitCode, source, process.env, captured, command, cwd),
       };
     }
 
-    const combined = stdout + (stderr ? `\nSTDERR: ${stderr}` : '');
+    const combined = captured;
     const output = combined.trim() || 'Command executed successfully (no output)';
-    if (isLikelyTestOutput(output)) {
+    if (!output.includes('[Full output') && isLikelyTestOutput(output)) {
       const parsed = parseTestOutput(output);
       if (parsed.isTestOutput && parsed.data) {
         return {
@@ -644,44 +697,6 @@ export class BashTool implements Disposable {
       }
     }
     return { success: true, output };
-  }
-
-  /**
-   * Checkpoint files that would be affected by destructive commands.
-   * Parses command arguments to identify file targets of rm, mv, etc.
-   */
-  private checkpointDestructiveTargets(command: string): void {
-    const DESTRUCTIVE_CMDS = new Set(['rm', 'mv', 'cp', 'truncate']);
-    try {
-      const parsed = parseBashCommand(command);
-      const checkpointMgr = getCheckpointManager();
-
-      for (const cmd of parsed.commands) {
-        if (DESTRUCTIVE_CMDS.has(cmd.command)) {
-          // Extract file arguments (skip flags starting with -)
-          const fileArgs = cmd.args.filter(a => !a.startsWith('-'));
-          for (const fileArg of fileArgs) {
-            const resolved = fileArg.startsWith('/')
-              ? fileArg
-              : `${this.currentDirectory}/${fileArg}`;
-            try {
-              checkpointMgr.checkpointBeforeEdit(resolved);
-              auditLogger.logFileOperation({
-                action: 'file_edit',
-                target: resolved,
-                decision: 'allow',
-                source: 'bash-checkpoint',
-                details: `Pre-checkpoint before ${cmd.command}`,
-              });
-            } catch {
-              // File might not exist or not be readable — skip
-            }
-          }
-        }
-      }
-    } catch {
-      // Parsing failed — skip checkpointing (command already validated)
-    }
   }
 
   /**
@@ -712,6 +727,16 @@ export class BashTool implements Disposable {
       return { success: false, error: 'shellFreeExec: argv must be non-empty' };
     }
     const workDir = cwd ?? this.currentDirectory;
+    const refusal = await trackedSecretShellRefusal(workDir);
+    if (refusal) return { success: false, error: refusal };
+    const importedScripts = await confirmImportedSkillScripts([cmd, ...args].join(' '), workDir);
+    if (importedScripts && !importedScripts.confirmed) {
+      return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+    }
+    const hostRefusal = await trackedSecretShellRefusal(workDir);
+    if (hostRefusal) return { success: false, error: hostRefusal };
+    const changedBeforeExec = importedScripts?.verifyUnchanged() ?? null;
+    if (changedBeforeExec) return { success: false, error: changedBeforeExec };
     const policyEnv = {
       ...getShellEnvPolicy().buildEnv(getFilteredEnv()),
       ...CONTROLLED_SUBPROCESS_ENV,
@@ -794,6 +819,17 @@ export class BashTool implements Disposable {
 
   getCurrentDirectory(): string {
     return this.currentDirectory;
+  }
+
+  /** Racine posée au premier ordre de la session. Distincte du répertoire courant. */
+  getSessionWorkspaceRoot(): string {
+    return this.sessionWorkspaceRoot ?? this.currentDirectory;
+  }
+
+  /** Essai à blanc avec la racine de cette session, pas seulement le répertoire courant. */
+  explainCommand(command: string) {
+    return import('./dry-run.js').then(({ explainShellCommand }) =>
+      explainShellCommand(command, this.getCurrentDirectory(), this.getSessionWorkspaceRoot()));
   }
 
   /**
@@ -883,6 +919,8 @@ export class BashTool implements Disposable {
       };
     }
 
+    const refusal = await trackedSecretShellRefusal(this.currentDirectory);
+    if (refusal) return { success: false, error: refusal };
     // Use ripgrep for ultra-fast searching
     return new Promise((resolve) => {
       const args = [

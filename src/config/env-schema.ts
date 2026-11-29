@@ -1,3 +1,4 @@
+import { getStartupProviderModels } from './provider-model-data.js';
 /**
  * Environment Variable Schema & Validation
  *
@@ -5,6 +6,8 @@
  * Provides validation, documentation, and a CLI summary.
  */
 
+import { MODEL_DEFAULTS } from './model-fallbacks.js';
+import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 import { hasCodexCredentials } from '../providers/codex-oauth.js';
 import {
   getDirectRuntimeProviderCatalog,
@@ -75,10 +78,16 @@ function providerNumberEnv(
   };
 }
 
+const providerModels = getStartupProviderModels();
+
 /**
  * Complete schema of all environment variables used across the codebase.
  */
 export const ENV_SCHEMA: EnvVarDef[] = [
+  { name: 'CODEBUDDY_VOICE_REACHY', type: 'boolean', default: 'false', category: 'voice', description: 'Lance l’application Reachy Python voisine, Linux/PipeWire, sans robot.' },
+  { name: 'CODEBUDDY_VOICE_REACHY_CONFIG', type: 'string', category: 'voice', description: 'Chemin du JSON Reachy validé : python, stateDir, realtimeUrl, inputNode, outputNode, tools.' },
+  { name: 'CODEBUDDY_VOICE_REACHY_URL', type: 'string', category: 'voice', description: 'Surcharge Realtime ; ws://127.0.0.1 exclusivement.' },
+  { name: 'CODEBUDDY_VOICE_REACHY_TOKEN', type: 'string', category: 'voice', sensitive: true, description: 'Jeton dédié tools:execute du serveur local, si authentification active.' },
   // ---- Core ----
   {
     name: 'GROK_API_KEY',
@@ -97,7 +106,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'GROK_MODEL',
     type: 'string',
-    default: 'grok-3-fast',
+    default: providerModels.grok.defaultModel,
     description: 'Default LLM model to use',
     category: 'core',
   },
@@ -418,7 +427,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'CHATGPT_MODEL',
     type: 'string',
-    default: 'gpt-5.6-sol',
+    default: providerModels.chatgpt.defaultModel,
     description: 'Default model for ChatGPT OAuth / Codex Responses backend',
     category: 'provider',
   },
@@ -439,7 +448,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'OPENAI_MODEL',
     type: 'string',
-    default: 'gpt-4o',
+    default: providerModels.openai.defaultModel,
     description: 'Default OpenAI model',
     category: 'provider',
   },
@@ -453,7 +462,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'ANTHROPIC_MODEL',
     type: 'string',
-    default: 'claude-sonnet-4-20250514',
+    default: MODEL_DEFAULTS.anthropic,
     description: 'Default Anthropic model',
     category: 'provider',
   },
@@ -474,21 +483,21 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'GEMINI_MODEL',
     type: 'string',
-    default: 'gemini-2.5-flash',
+    default: providerModels.gemini.defaultModel,
     description: 'Default Gemini model',
     category: 'provider',
   },
   {
     name: 'OLLAMA_HOST',
     type: 'string',
-    default: 'http://localhost:11434',
+    default: getOllamaBaseUrl(),
     description: 'Ollama host; normalized to /v1 for OpenAI-compatible calls',
     category: 'provider',
   },
   {
     name: 'OLLAMA_MODEL',
     type: 'string',
-    default: 'qwen2.5-coder:7b',
+    default: providerModels.ollama.defaultModel,
     description: 'Default Ollama model',
     category: 'provider',
   },
@@ -509,7 +518,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'LMSTUDIO_MODEL',
     type: 'string',
-    default: 'local-model',
+    default: providerModels.lmstudio.defaultModel,
     description: 'Default LM Studio model',
     category: 'provider',
   },
@@ -523,7 +532,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'MISTRAL_MODEL',
     type: 'string',
-    default: 'mistral-large-latest',
+    default: providerModels.mistral.defaultModel,
     description: 'Default Mistral model',
     category: 'provider',
   },
@@ -537,7 +546,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'GROQ_MODEL',
     type: 'string',
-    default: 'qwen/qwen3.8-27b',
+    default: providerModels.groq.defaultModel,
     description: 'Default Groq model',
     category: 'provider',
   },
@@ -551,7 +560,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'TOGETHER_MODEL',
     type: 'string',
-    default: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    default: providerModels.together.defaultModel,
     description: 'Default Together AI model',
     category: 'provider',
   },
@@ -565,7 +574,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'FIREWORKS_MODEL',
     type: 'string',
-    default: 'accounts/fireworks/models/llama-v3p1-70b-instruct',
+    default: providerModels.fireworks.defaultModel,
     description: 'Default Fireworks model',
     category: 'provider',
   },
@@ -579,7 +588,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   providerStringEnv('OPENROUTER_PROVIDER_SORT', 'OpenRouter provider ranking: price, throughput, or latency'),
   providerStringEnv('OPENROUTER_PROVIDER_ONLY', 'Comma-separated OpenRouter sub-provider allowlist'),
   providerStringEnv('OPENROUTER_PROVIDER_IGNORE', 'Comma-separated OpenRouter sub-provider denylist'),
-  providerStringEnv('OPENROUTER_PROVIDER_ORDER', 'Comma-separated OpenRouter sub-provider priority order'),
+  providerStringEnv('OPENROUTER_PROVIDER_ORDER', 'Comma-separated OpenRouter sub-provider priority order. Optional; unset leaves routing unchanged. Pinning one sub-provider avoids a hop that drops the prompt cache.'),
   {
     name: 'OPENROUTER_PROVIDER_REQUIRE_PARAMETERS',
     type: 'boolean',
@@ -660,7 +669,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'NOVITA_MODEL',
     type: 'string',
-    default: 'moonshotai/kimi-k2.5',
+    default: providerModels.novita.defaultModel,
     description: 'Default NovitaAI model',
     category: 'provider',
   },
@@ -688,7 +697,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'GLM_MODEL',
     type: 'string',
-    default: 'glm-5',
+    default: providerModels.zai.defaultModel,
     description: 'Default z.ai / GLM model',
     category: 'provider',
   },
@@ -709,7 +718,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'KIMI_MODEL',
     type: 'string',
-    default: 'kimi-k2.5',
+    default: providerModels['kimi-coding'].defaultModel,
     description: 'Default Kimi model',
     category: 'provider',
   },
@@ -920,7 +929,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'OMNIROUTE_MODEL',
     type: 'string',
-    default: 'auto/best-free',
+    default: providerModels.omniroute.defaultModel,
     description: 'OmniRoute (local AI gateway) default model',
     category: 'provider',
   },
@@ -941,7 +950,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'AI21_MODEL',
     type: 'string',
-    default: 'jamba-large',
+    default: providerModels.ai21.defaultModel,
     description: 'AI21 Labs default model',
     category: 'provider',
   },
@@ -962,7 +971,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'ANT_LING_MODEL',
     type: 'string',
-    default: 'Ling-2.6-1T',
+    default: providerModels['ant-ling'].defaultModel,
     description: 'Ant Ling / Ring (inclusionAI) default model',
     category: 'provider',
   },
@@ -983,7 +992,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'CEREBRAS_MODEL',
     type: 'string',
-    default: 'gpt-oss-120b',
+    default: providerModels.cerebras.defaultModel,
     description: 'Cerebras default model',
     category: 'provider',
   },
@@ -1004,7 +1013,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'COHERE_MODEL',
     type: 'string',
-    default: 'command-a-reasoning-08-2025',
+    default: providerModels.cohere.defaultModel,
     description: 'Cohere default model',
     category: 'provider',
   },
@@ -1025,7 +1034,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'DEEPINFRA_MODEL',
     type: 'string',
-    default: 'meta-llama/Llama-3.3-70B-Instruct',
+    default: providerModels.deepinfra.defaultModel,
     description: 'DeepInfra default model',
     category: 'provider',
   },
@@ -1046,7 +1055,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'FEATHERLESS_AI_MODEL',
     type: 'string',
-    default: 'meta-llama/Meta-Llama-3.1-8B-Instruct',
+    default: providerModels['featherless-ai'].defaultModel,
     description: 'Featherless AI default model',
     category: 'provider',
   },
@@ -1067,7 +1076,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'FRIENDLIAI_MODEL',
     type: 'string',
-    default: 'meta-llama-3.3-70b-instruct',
+    default: providerModels.friendliai.defaultModel,
     description: 'FriendliAI default model',
     category: 'provider',
   },
@@ -1088,7 +1097,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'HYPERBOLIC_MODEL',
     type: 'string',
-    default: 'Qwen/QwQ-32B',
+    default: providerModels.hyperbolic.defaultModel,
     description: 'Hyperbolic default model',
     category: 'provider',
   },
@@ -1109,7 +1118,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'INCEPTION_MODEL',
     type: 'string',
-    default: 'mercury-2',
+    default: providerModels.inception.defaultModel,
     description: 'Inception default model',
     category: 'provider',
   },
@@ -1130,7 +1139,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'INFERENCE_NET_MODEL',
     type: 'string',
-    default: 'meta-llama/llama-3.2-3b-instruct',
+    default: providerModels['inference-net'].defaultModel,
     description: 'Inference.net default model',
     category: 'provider',
   },
@@ -1151,7 +1160,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'INTERNLM_MODEL',
     type: 'string',
-    default: 'intern-s1-pro',
+    default: providerModels.internlm.defaultModel,
     description: 'InternLM (Intern-S1) default model',
     category: 'provider',
   },
@@ -1172,7 +1181,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'LIQUID_MODEL',
     type: 'string',
-    default: 'liquid-lfm-40b',
+    default: providerModels.liquid.defaultModel,
     description: 'Liquid AI default model',
     category: 'provider',
   },
@@ -1193,7 +1202,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'LONGCAT_MODEL',
     type: 'string',
-    default: 'LongCat-2.0',
+    default: providerModels.longcat.defaultModel,
     description: 'LongCat AI default model',
     category: 'provider',
   },
@@ -1214,7 +1223,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'MODELSCOPE_MODEL',
     type: 'string',
-    default: 'Qwen/Qwen3-235B-A22B',
+    default: providerModels.modelscope.defaultModel,
     description: 'ModelScope default model',
     category: 'provider',
   },
@@ -1235,7 +1244,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'NSCALE_MODEL',
     type: 'string',
-    default: 'meta-llama/Llama-3.3-70B-Instruct',
+    default: providerModels.nscale.defaultModel,
     description: 'nScale default model',
     category: 'provider',
   },
@@ -1256,7 +1265,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'OPENADAPTER_MODEL',
     type: 'string',
-    default: 'glm-4.7',
+    default: providerModels.openadapter.defaultModel,
     description: 'OpenAdapter default model',
     category: 'provider',
   },
@@ -1277,7 +1286,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'PIONEER_MODEL',
     type: 'string',
-    default: 'Qwen/Qwen3-32B',
+    default: providerModels.pioneer.defaultModel,
     description: 'Pioneer AI default model',
     category: 'provider',
   },
@@ -1298,7 +1307,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'REKA_MODEL',
     type: 'string',
-    default: 'reka-flash-3',
+    default: providerModels.reka.defaultModel,
     description: 'Reka default model',
     category: 'provider',
   },
@@ -1319,7 +1328,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'SAMBANOVA_MODEL',
     type: 'string',
-    default: 'Meta-Llama-3.3-70B-Instruct',
+    default: providerModels.sambanova.defaultModel,
     description: 'SambaNova default model',
     category: 'provider',
   },
@@ -1340,7 +1349,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'SARVAM_MODEL',
     type: 'string',
-    default: 'sarvam-105b',
+    default: providerModels.sarvam.defaultModel,
     description: 'Sarvam AI default model',
     category: 'provider',
   },
@@ -1361,7 +1370,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'SCALEWAY_MODEL',
     type: 'string',
-    default: 'qwen3-235b-a22b-instruct-2507',
+    default: providerModels.scaleway.defaultModel,
     description: 'Scaleway AI default model',
     category: 'provider',
   },
@@ -1382,7 +1391,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'TOKENROUTER_MODEL',
     type: 'string',
-    default: 'minimax-3',
+    default: providerModels.tokenrouter.defaultModel,
     description: 'TokenRouter default model',
     category: 'provider',
   },
@@ -1403,7 +1412,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'TYPHOON_MODEL',
     type: 'string',
-    default: 'typhoon-v2.5-30b-a3b-instruct',
+    default: providerModels.typhoon.defaultModel,
     description: 'Typhoon default model',
     category: 'provider',
   },
@@ -1424,7 +1433,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'ZENMUX_MODEL',
     type: 'string',
-    default: 'google/gemini-3.1-pro-preview',
+    default: providerModels.zenmux.defaultModel,
     description: 'ZenMux default model',
     category: 'provider',
   },
@@ -1473,7 +1482,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'VLLM_MODEL',
     type: 'string',
-    default: 'model',
+    default: providerModels.vllm.defaultModel,
     description: 'Default vLLM served model id',
     category: 'provider',
   },
@@ -1750,8 +1759,8 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'HOST',
     type: 'string',
-    default: '0.0.0.0',
-    description: 'HTTP server listen address',
+    default: '127.0.0.1',
+    description: 'HTTP server listen address (loopback by default; 0.0.0.0 exposes the server and requires JWT_SECRET)',
     category: 'server',
   },
   {
@@ -2139,6 +2148,65 @@ export const ENV_SCHEMA: EnvVarDef[] = [
     description: 'Node.js environment (development, production, test)',
     category: 'core',
     pattern: /^(development|production|test)$/,
+  },
+  // ---- Documented feature switches exposed by `buddy config get` ----
+  {
+    name: 'CODEBUDDY_FLEET_MAX_CONCURRENCY',
+    type: 'number',
+    description: 'Maximum concurrent Fleet work; unset leaves the capacity uncapped.',
+    category: 'core',
+    min: 1,
+  },
+  {
+    name: 'CODEBUDDY_TTS_SHORT_MAX_CHARS',
+    type: 'number',
+    default: '80',
+    description: 'Character cutoff for routing short speech segments to the local voice engine.',
+    category: 'voice',
+    min: 1,
+  },
+  {
+    name: 'CODEBUDDY_LLM_EXTRA_HEADERS',
+    type: 'string',
+    description: 'JSON object of extra headers for OpenAI-compatible LLM requests.',
+    category: 'core',
+    sensitive: true,
+  },
+  {
+    name: 'CODEBUDDY_PROMPT_COMPACT',
+    type: 'boolean',
+    description: 'Use a compact system prompt for headless local-provider sessions; defaults to on in that mode.',
+    category: 'core',
+  },
+  {
+    name: 'CODEBUDDY_SYSTEM_VITALS_EVERY',
+    type: 'number',
+    default: '30',
+    description: 'Heartbeat interval in beats for opt-in system-vitals reporting.',
+    category: 'metrics',
+    min: 1,
+  },
+  {
+    name: 'CODEBUDDY_SPEECH_STT_BIN',
+    type: 'string',
+    description: 'Path to the buddy-sense speech-to-text executable.',
+    category: 'voice',
+  },
+  {
+    name: 'CODEBUDDY_LISA_SELFIE_COOLDOWN_MS',
+    type: 'number',
+    default: '45000',
+    description: 'Minimum interval between Lisa selfies, in milliseconds.',
+    category: 'voice',
+    min: 0,
+  },
+  {
+    name: 'CODEBUDDY_SENSORY_REGREET_MIN_MS',
+    type: 'number',
+    default: '300000',
+    description: 'Presence re-greeting hysteresis window, in milliseconds.',
+    category: 'voice',
+    min: 0,
   },
 ];
 

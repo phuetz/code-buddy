@@ -1,3 +1,4 @@
+import { isLoopbackHostOrAddress } from '../shared/network/loopback.js';
 /**
  * @module main/nav-server
  *
@@ -36,7 +37,7 @@ function isTrustedBrowserRequest(req: http.IncomingMessage): boolean {
   if (host) {
     try {
       const hostname = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '').toLowerCase();
-      if (hostname !== 'localhost' && hostname !== '::1' && !hostname.startsWith('127.')) {
+      if (!isLoopbackHostOrAddress(hostname)) {
         return false;
       }
     } catch {
@@ -48,7 +49,7 @@ function isTrustedBrowserRequest(req: http.IncomingMessage): boolean {
   if (origin) {
     try {
       const hostname = new URL(origin).hostname.replace(/^\[|\]$/g, '').toLowerCase();
-      if (hostname !== 'localhost' && hostname !== '::1' && !hostname.startsWith('127.')) {
+      if (!isLoopbackHostOrAddress(hostname)) {
         return false;
       }
     } catch {

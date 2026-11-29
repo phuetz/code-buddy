@@ -11,7 +11,7 @@ import { useAppStore } from '../store';
  * NOTE — what this does NOT prove: that a *panel* reads the flipped flag and is mounted where the new
  * shell renders it. That mount-liveness was verified manually against App.tsx / DockWorkspace (the
  * hosts NewShell renders): most panels are mounted globally in App.tsx; autonomy/reasoning-trace dock
- * into the chat workspace, so their entries also switch primaryView to 'chat' (asserted below) to
+ * into the chat workspace, so their entries also switch primaryView to 'threads' (asserted below) to
  * avoid opening into a hidden subtree; and the previously-dead `showWorkflowProPanel` flag was given
  * a mounted overlay reader in App.tsx as part of this change.
  */
@@ -37,6 +37,7 @@ describe('CAPABILITY_COMMANDS', () => {
       'cap-channels',
       'cap-devices',
       'cap-global-search',
+      'cap-deploy',
     ];
     for (const id of mustHave) {
       expect(ids.has(id), `missing capability ${id}`).toBe(true);
@@ -57,7 +58,8 @@ describe('CAPABILITY_COMMANDS', () => {
   it('each run() flips exactly one real store show-flag to true (or navigates to a primary view)', () => {
     // Capabilities whose action IS the navigation — they switch primaryView instead of
     // opening an overlay, so no show-flag must flip.
-    const viewSwitchers: Record<string, string> = { 'cap-creations': 'creations', 'cap-capabilities': 'capabilities', 'cap-library': 'library' };
+    // E7 : ces entrées ouvrent une des cinq destinations au lieu d'empiler un panneau.
+    const viewSwitchers: Record<string, string> = { 'cap-creations': 'atelier', 'cap-library': 'atelier', 'cap-fleet': 'fleet' };
     const flags = showFlags();
     expect(flags.length).toBeGreaterThan(20); // sanity: the store really exposes show* flags
     for (const c of CAPABILITY_COMMANDS) {
@@ -65,7 +67,7 @@ describe('CAPABILITY_COMMANDS', () => {
       const reset: Record<string, boolean> = {};
       for (const f of flags) reset[f] = false;
       useAppStore.setState(reset as never);
-      useAppStore.getState().setPrimaryView('chat');
+      useAppStore.getState().setPrimaryView('home');
 
       c.run(useAppStore.getState());
 
@@ -81,14 +83,15 @@ describe('CAPABILITY_COMMANDS', () => {
     }
   });
 
-  it('chat-docked capabilities switch primaryView to chat so they are not opened into a hidden view', () => {
+  it('chat-docked capabilities switch primaryView to threads so they are not opened into a hidden view', () => {
     const dockedIntoChat = ['cap-autonomy', 'cap-reasoning-trace'];
     for (const id of dockedIntoChat) {
       const cmd = CAPABILITY_COMMANDS.find((c) => c.id === id);
       expect(cmd, `expected capability ${id}`).toBeDefined();
-      useAppStore.getState().setPrimaryView('advanced');
+      useAppStore.getState().setPrimaryView('home');
       cmd!.run(useAppStore.getState());
-      expect(useAppStore.getState().primaryView, `${id} should force the chat view`).toBe('chat');
+      expect(useAppStore.getState().primaryView, `${id} should force the threads view`).toBe('threads');
+      expect(useAppStore.getState().primarySection).toBe('chat');
     }
   });
 });

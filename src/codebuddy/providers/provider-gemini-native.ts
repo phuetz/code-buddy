@@ -1,3 +1,5 @@
+import { isInterleavedContext } from '../../prompts/system-message.js';
+import { CLIENT_RUNTIME as clientRuntime } from '../../config/client-runtime.js';
 /**
  * Gemini native provider — Vague 2 Phase B.
  *
@@ -12,9 +14,7 @@
  *    (default off → common path unchanged).
  *  - Response rate-limit headers are parsed via `parseRateLimitHeaders` and
  *    surfaced through `/quota`.
- * Remaining asymmetry (by design):
- *  - `trackPromptCache` is OpenAI-compat-only (Gemini does not surface
- *    `cached_tokens` in usageMetadata), so this provider has no cache stats.
+ * Gemini usageMetadata is normalized to OpenAI token usage on both paths.
  */
 
 import type { ChatCompletionChunk } from 'openai/resources/chat';
@@ -32,6 +32,14 @@ import type {
 } from '../client.js';
 import type { Provider } from './provider-interface.js';
 
+/** Used when Gemini answers that the requested model does not exist. */
+export const GEMINI_NATIVE_FALLBACK_MODEL = clientRuntime.models.geminiFallback;
+
+export function isGeminiModelNotFoundError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('404') && message.includes('models/') && message.includes('is not found');
+}
+
 export interface GeminiNativeProviderOptions {
   apiKey: string;
   baseURL: string;
@@ -48,6 +56,30 @@ export interface GeminiNativeProviderOptions {
    * content.
    */
   defaultGoogleSearch?: boolean;
+}
+
+interface GeminiUsageMetadata {
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  thoughtsTokenCount?: number;
+  cachedContentTokenCount?: number;
+  totalTokenCount?: number;
+}
+
+/** Gemini candidate counts exclude thinking; OpenAI completion counts include it. */
+function normalizeGeminiUsage(usage: GeminiUsageMetadata) {
+  const promptTokens = usage.promptTokenCount ?? 0;
+  const reasoningTokens = usage.thoughtsTokenCount ?? 0;
+  const completionTokens = (usage.candidatesTokenCount ?? 0) + reasoningTokens;
+  const cachedTokens = usage.cachedContentTokenCount ?? 0;
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: usage.totalTokenCount ?? promptTokens + completionTokens,
+    cached_tokens: cachedTokens,
+    prompt_tokens_details: { cached_tokens: cachedTokens },
+    completion_tokens_details: { reasoning_tokens: reasoningTokens },
+  };
 }
 
 interface LinkedRequestAbortControl {
@@ -210,9 +242,13 @@ export class GeminiNativeProvider implements Provider {
 
     for (const msg of messages) {
       if (msg.role === 'system') {
-        // Gemini uses systemInstruction instead of system message
-        systemInstruction ??= { parts: [] };
-        systemInstruction.parts.push({ text: String(msg.content) });
+        // Recover the first main instruction even from an older resumed transcript.
+        // Append-only workspace/middleware context must retain its conversation position.
+        if (!systemInstruction && !isInterleavedContext(String(msg.content))) {
+          systemInstruction = { parts: [{ text: String(msg.content) }] };
+        } else {
+          contents.push({ role: 'user', parts: [{ text: `<context role="system">\n${String(msg.content)}\n</context>` }] });
+        }
       } else if (msg.role === 'user') {
         const parts = this.convertContentToGeminiParts(msg.content);
         contents.push({ role: 'user', parts });
@@ -338,7 +374,7 @@ export class GeminiNativeProvider implements Provider {
     // Build request body
     // Build generationConfig with optional thinkingConfig for Gemini 3.x
     const generationConfig: Record<string, unknown> = {
-      temperature: opts?.temperature ?? 0.7,
+      temperature: opts?.temperature ?? clientRuntime.defaults.temperature,
       maxOutputTokens: opts?.maxTokens ?? this.defaultMaxTokens,
     };
 
@@ -421,7 +457,7 @@ export class GeminiNativeProvider implements Provider {
       contentsCount: merged.length,
       hasTools: !!(tools && tools.length > 0),
       toolCount: tools?.length || 0,
-      toolNames: tools?.slice(0, 10).map(t => t.function.name).join(', ') || 'none',
+      toolNames: tools?.slice(0, clientRuntime.diagnostics.toolNameLimit).map(t => t.function.name).join(', ') || 'none',
     });
 
     return body;
@@ -452,9 +488,9 @@ export class GeminiNativeProvider implements Provider {
     const performChat = async (messagesPayload: CodeBuddyMessage[]): Promise<CodeBuddyResponse> => {
       const model = opts?.model || this.currentModel;
       const malformedRetryCount = opts?.geminiMalformedRetryCount ?? 0;
-      const url = `${this.baseURL}/models/${model}:generateContent`;
+      const url = `${this.baseURL}${clientRuntime.endpoints.generate.replace('{model}', model)}`;
       const requestTimeoutMs =
-        opts?.timeoutMs && opts.timeoutMs >= 1000 ? opts.timeoutMs : this.geminiRequestTimeoutMs;
+        opts?.timeoutMs && opts.timeoutMs >= clientRuntime.defaults.minimumRequestTimeoutMs ? opts.timeoutMs : this.geminiRequestTimeoutMs;
 
       const body = this.buildGeminiBody(messagesPayload, tools, opts);
 
@@ -494,7 +530,7 @@ export class GeminiNativeProvider implements Provider {
                   source: 'GeminiNativeProvider',
                   status: res.status,
                   statusText: res.statusText,
-                  errorBody: errorText?.substring(0, 500),
+                  errorBody: errorText?.substring(0, clientRuntime.diagnostics.errorChars),
                 });
                 // Audit 2026-09-02 (D8) : sans `.status`, RetryPredicates.llmApiError
                 // ne reconnaît jamais un 429/5xx Gemini — aucun retry/backoff.
@@ -512,7 +548,7 @@ export class GeminiNativeProvider implements Provider {
           },
           {
             ...RetryStrategies.llmApi,
-            timeout: requestTimeoutMs * 2,
+            timeout: requestTimeoutMs * clientRuntime.defaults.retryTimeoutMultiplier,
             isRetryable: error =>
               !opts?.signal?.aborted && RetryPredicates.llmApiError(error),
             onRetry: (error, attempt, delay) => {
@@ -527,25 +563,6 @@ export class GeminiNativeProvider implements Provider {
       } catch (error) {
         responseAbortControl?.dispose(true);
         if (opts?.signal?.aborted) throw abortErrorForSignal(opts.signal);
-        const message = error instanceof Error ? error.message : String(error);
-        const looksLikeModel404 =
-          message.includes('404') &&
-          message.includes('models/') &&
-          message.includes('is not found');
-        const alreadyTriedFallback = opts?.geminiModelFallbackTried === true;
-
-        if (looksLikeModel404 && !alreadyTriedFallback && model !== 'gemini-2.5-flash') {
-          logger.warn('Gemini model not found, retrying with fallback model', {
-            source: 'GeminiNativeProvider',
-            originalModel: model,
-            fallbackModel: 'gemini-2.5-flash',
-          });
-          return await this.chat(messagesPayload, tools, {
-            ...opts,
-            model: 'gemini-2.5-flash',
-            geminiModelFallbackTried: true,
-          });
-        }
         throw error;
       }
 
@@ -574,11 +591,7 @@ export class GeminiNativeProvider implements Provider {
               finishReason: string;
               groundingMetadata?: unknown;
             }>;
-            usageMetadata?: {
-              promptTokenCount?: number;
-              candidatesTokenCount?: number;
-              totalTokenCount?: number;
-            };
+            usageMetadata?: GeminiUsageMetadata;
           };
         } finally {
           responseAbortControl?.dispose();
@@ -594,11 +607,11 @@ export class GeminiNativeProvider implements Provider {
         const finishMsg = (candidate as { finishMessage?: string }).finishMessage || '';
         logger.warn('Gemini returned MALFORMED_FUNCTION_CALL, requesting retry', {
           source: 'GeminiNativeProvider',
-          snippet: finishMsg.substring(0, 200),
+          snippet: finishMsg.substring(0, clientRuntime.diagnostics.snippetChars),
           malformedRetryCount,
         });
 
-        if (malformedRetryCount < 2) {
+        if (malformedRetryCount < clientRuntime.defaults.malformedRetries) {
           const recoverySystemMessage: CodeBuddyMessage = {
             role: 'system',
             content: 'Retry tool calling with strict JSON arguments only. Do not emit Python-style function syntax.',
@@ -618,7 +631,7 @@ export class GeminiNativeProvider implements Provider {
           source: 'GeminiNativeProvider',
           hasCandidates: !!data.candidates,
           candidatesLength: data.candidates?.length,
-          rawResponse: JSON.stringify(data).substring(0, 500),
+          rawResponse: JSON.stringify(data).substring(0, clientRuntime.diagnostics.errorChars),
         });
         throw new Error('Invalid Gemini response: missing candidate content');
       }
@@ -653,7 +666,7 @@ export class GeminiNativeProvider implements Provider {
           logger.debug('Gemini tool call extracted', {
             source: 'GeminiNativeProvider',
             toolName: part.functionCall.name,
-            args: JSON.stringify(part.functionCall.args).substring(0, 200),
+            args: JSON.stringify(part.functionCall.args).substring(0, clientRuntime.diagnostics.snippetChars),
           });
         }
       }
@@ -676,6 +689,17 @@ export class GeminiNativeProvider implements Provider {
         hasGrounding: !!groundingFooter,
       });
 
+      // Same translation as the stream path: consumers detect truncation on
+      // 'length' only, so MAX_TOKENS must not surface as 'max_tokens'.
+      const nonStreamFinishMap: Record<string, 'stop' | 'length' | 'content_filter'> = {
+        'STOP': 'stop',
+        'MAX_TOKENS': 'length',
+        'SAFETY': 'content_filter',
+        'RECITATION': 'content_filter',
+      };
+      const nonStreamFinishReason = nonStreamFinishMap[candidate.finishReason]
+        ?? candidate.finishReason.toLowerCase();
+
       return {
         choices: [{
           message: {
@@ -683,13 +707,10 @@ export class GeminiNativeProvider implements Provider {
             content: content || null,
             tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
           },
-          finish_reason: candidate.finishReason === 'STOP' ? 'stop' : candidate.finishReason.toLowerCase(),
+          finish_reason: nonStreamFinishReason,
         }],
-        usage: data.usageMetadata ? {
-          prompt_tokens: data.usageMetadata.promptTokenCount || 0,
-          completion_tokens: data.usageMetadata.candidatesTokenCount || 0,
-          total_tokens: data.usageMetadata.totalTokenCount || 0,
-        } : undefined,
+        ...(candidate.finishReason === 'MAX_TOKENS' ? { truncated: true } : {}),
+        usage: data.usageMetadata ? normalizeGeminiUsage(data.usageMetadata) : undefined,
       };
     };
 
@@ -847,7 +868,7 @@ export class GeminiNativeProvider implements Provider {
             // trou dans la réponse était invisible, même en debug.
             logger.warn('Gemini SSE: malformed data line dropped (possible content gap)', {
               source: 'GeminiNativeProvider',
-              linePreview: jsonStr.slice(0, 120),
+              linePreview: jsonStr.slice(0, clientRuntime.diagnostics.streamPreviewChars),
             });
           }
         }
@@ -863,7 +884,7 @@ export class GeminiNativeProvider implements Provider {
         } catch {
           logger.warn('Gemini SSE: malformed trailing data dropped (possible content gap)', {
             source: 'GeminiNativeProvider',
-            linePreview: jsonStr.slice(0, 120),
+            linePreview: jsonStr.slice(0, clientRuntime.diagnostics.streamPreviewChars),
           });
         }
       }
@@ -879,9 +900,9 @@ export class GeminiNativeProvider implements Provider {
     opts?: ChatOptions
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
     const model = opts?.model || this.currentModel;
-    const streamUrl = `${this.baseURL}/models/${model}:streamGenerateContent?alt=sse`;
+    const streamUrl = `${this.baseURL}${clientRuntime.endpoints.stream.replace('{model}', model)}`;
     const requestTimeoutMs =
-      opts?.timeoutMs && opts.timeoutMs >= 1000 ? opts.timeoutMs : this.geminiRequestTimeoutMs;
+      opts?.timeoutMs && opts.timeoutMs >= clientRuntime.defaults.minimumRequestTimeoutMs ? opts.timeoutMs : this.geminiRequestTimeoutMs;
     const requestControl = createLinkedRequestAbortControl(opts?.signal, requestTimeoutMs);
     // Audit 2026-09-02 (D3/D1) : suivre ce qui a déjà été émis pour ne jamais
     // rejouer la requête après émission (duplication silencieuse), et signaler
@@ -931,9 +952,15 @@ export class GeminiNativeProvider implements Provider {
 
       const reader = res.body.getReader();
       let chunkIndex = 0;
+      // One stream index per function call: the stream reducer merges tool-call
+      // deltas by index, so reusing 0 fused parallel calls into one.
+      let toolCallIndex = 0;
       let lastGroundingMetadata: unknown = null;
+      let lastUsage: GeminiUsageMetadata | undefined;
 
       for await (const chunk of this.parseGeminiSSE(reader)) {
+        // Usage may arrive after the final candidate in a usage-only event.
+        if (chunk.usageMetadata) lastUsage = chunk.usageMetadata as GeminiUsageMetadata;
         const candidates = (chunk as Record<string, unknown>).candidates as Array<Record<string, unknown>> | undefined;
         if (!candidates || candidates.length === 0) continue;
 
@@ -996,7 +1023,7 @@ export class GeminiNativeProvider implements Provider {
                 index: 0,
                 delta: {
                   tool_calls: [{
-                    index: 0,
+                    index: toolCallIndex++,
                     id: `call_${Date.now()}_${chunkIndex}`,
                     type: 'function' as const,
                     function: {
@@ -1055,10 +1082,14 @@ export class GeminiNativeProvider implements Provider {
           delta: {},
           finish_reason: terminalFinishReason ?? 'stop',
         }],
+        ...(lastUsage ? { usage: normalizeGeminiUsage(lastUsage) } : {}),
       };
     } catch (error) {
       requestControl.dispose(true);
       if (opts?.signal?.aborted) throw abortErrorForSignal(opts.signal);
+      // A missing model must reach the client, which builds a new provider.
+      // Falling through to chat() here would retry the same rejected model.
+      if (isGeminiModelNotFoundError(error)) throw error;
       // Audit 2026-09-02 (D3) : après émission, le repli non-stream rejouerait
       // TOUTE la réponse à la suite du préfixe déjà livré — contenu dupliqué
       // présenté comme une seule réponse, et requête facturée deux fois. On ne
@@ -1114,7 +1145,7 @@ export class GeminiNativeProvider implements Provider {
     }
 
     if (choice.message.tool_calls && choice.message.tool_calls.length > 0) {
-      for (const toolCall of choice.message.tool_calls) {
+      for (const [index, toolCall] of choice.message.tool_calls.entries()) {
         yield {
           id: `chatcmpl-${Date.now()}`,
           object: 'chat.completion.chunk' as const,
@@ -1124,13 +1155,15 @@ export class GeminiNativeProvider implements Provider {
             index: 0,
             delta: {
               tool_calls: [{
-                index: 0,
+                index,
                 id: toolCall.id,
+                ...(toolCall.thoughtSignature ? { thoughtSignature: toolCall.thoughtSignature } : {}),
                 type: 'function' as const,
                 function: {
                   name: toolCall.function.name,
                   arguments: toolCall.function.arguments,
                 },
+                ...(toolCall.thoughtSignature ? { thoughtSignature: toolCall.thoughtSignature } : {}),
               }],
             },
             finish_reason: null,
@@ -1149,6 +1182,7 @@ export class GeminiNativeProvider implements Provider {
         delta: {},
         finish_reason: choice.finish_reason as 'stop' | 'tool_calls' | 'length' | 'content_filter' | null,
       }],
+      ...(response.usage ? { usage: response.usage } : {}),
     };
   }
 }

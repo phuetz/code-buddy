@@ -34,7 +34,7 @@ const comfySnapshot: ComfyLabSnapshot = {
   schemaVersion: 1,
   generatedAt: avatar.updatedAt,
   installation: { found: false, source: 'none', reason: 'test' },
-  probe: { state: 'unreachable', url: 'http://127.0.0.1:8188', cpuFallback: false, reason: 'test' },
+  probe: { state: 'unreachable', scope: 'local', url: 'http://127.0.0.1:8188', cpuFallback: false, reason: 'test' },
   inventory: { modelFiles: 0, modelBytes: 0, templates: 0, nodes: 0, truncated: false },
   useCases: [],
   safety: { localOnly: true, implicitDownloads: false, implicitExecution: false, note: 'test' },

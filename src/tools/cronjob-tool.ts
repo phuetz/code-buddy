@@ -1,4 +1,4 @@
-import { buildCronJobSpec, type CronAddOptions } from '../commands/cron-cli/index.js';
+import { buildCronJobSpec, type CronAddOptions } from '../commands/cron-cli/cron-job-spec.js';
 import { getErrorMessage, type ToolResult } from '../types/index.js';
 import type { CronJob, CronScheduler } from '../scheduler/cron-scheduler.js';
 
@@ -18,6 +18,7 @@ export interface CronjobToolInput extends Record<string, unknown> {
   skillRequest?: unknown;
   then?: unknown;
   preCheck?: unknown;
+  continuity?: unknown;
   deliver?: unknown;
   format?: unknown;
 }
@@ -74,6 +75,7 @@ function buildCreateOptions(input: CronjobToolInput): CronAddOptions {
     skillRequest: normalizeString(input.skillRequest),
     then: normalizeString(input.then),
     preCheck: normalizeJsonOption(input.preCheck),
+    continuity: normalizeJsonOption(input.continuity),
     deliver: normalizeDeliver(input.deliver),
     format: normalizeString(input.format),
   };
@@ -175,6 +177,15 @@ export async function executeCronjobTool(input: CronjobToolInput): Promise<ToolR
     }
 
     if (action === 'run') {
+      const { isReliableCronEnv } = await import('../scheduler/cron-scheduler.js');
+      if (isReliableCronEnv()) {
+        // CODEBUDDY_CRON_RELIABLE: run through a real executor, never a fake success.
+        const { attachReliableCronExecutor } = await import('../daemon/reliable-cron.js');
+        await attachReliableCronExecutor(scheduler, { bridge: { notepadDir: scheduler.notepadDir } });
+      }
+      // Manual runs need a real executor too; keeps one already attached (reliable mode, host).
+      const { ensureManualCronExecutor } = await import('../scheduler/manual-executor.js');
+      await ensureManualCronExecutor(scheduler);
       const run = await scheduler.runJobNow(job.id);
       if (!run) {
         return { success: false, error: `cronjob: job not found: ${job.id}` };

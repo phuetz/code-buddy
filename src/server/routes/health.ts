@@ -8,10 +8,13 @@
 import { Router, Request, Response } from 'express';
 import { createRequire } from 'module';
 import { asyncHandler } from '../middleware/index.js';
+import { requireDirectLoopback } from '../middleware/local-only.js';
+import { requireMonitoringMutationAuth } from '../middleware/monitoring-auth.js';
 import { getRequestStats } from '../middleware/logging.js';
 import { getDatabaseManager } from '../../database/database-manager.js';
 import { getConnectionStats } from '../websocket/handler.js';
 import { detectProviderFromEnv } from '../../utils/provider-detector.js';
+import { getServerRuntimeStatus, type RuntimeStatus } from '../../runtime/runtime-status.js';
 import type { ServerStats } from '../types.js';
 
 const require = createRequire(import.meta.url);
@@ -114,6 +117,11 @@ function isLocalRuntimeProvider(provider: string | undefined): boolean {
 
 async function probeProviderApi(): Promise<{ ready: boolean; message: string; latencyMs: number } | undefined> {
   const provider = detectProviderFromEnv();
+  // ChatGPT OAuth talks to the Codex Responses backend with an access token that is not an
+  // API key: GET /models answers 401 while chat works. No cheap probe exists, so skip it.
+  if (provider?.apiMode === 'chatgpt-responses') {
+    return undefined;
+  }
   const apiKey = process.env.GROK_API_KEY?.trim()
     || provider?.apiKey?.trim()
     || undefined;
@@ -165,6 +173,7 @@ async function probeProviderApi(): Promise<{ ready: boolean; message: string; la
 interface HealthCheckResponse {
   status: 'ok' | 'degraded' | 'error';
   version: string;
+  runtime: RuntimeStatus;
   uptime: number;
   uptimeFormatted: string;
   timestamp: string;
@@ -264,6 +273,7 @@ router.get(
     const response: HealthCheckResponse = {
       status,
       version: VERSION,
+      runtime: getServerRuntimeStatus(),
       uptime: uptimeSeconds,
       uptimeFormatted: formatUptime(uptimeSeconds),
       timestamp: new Date().toISOString(),
@@ -496,6 +506,22 @@ router.get(
   })
 );
 
+/** Autonomy and secret-presence flags kept off the public health config. */
+export const HEALTH_CONFIG_WITHHELD_FIELDS = ['yoloMode', 'maxCost', 'morphEnabled'] as const;
+
+/** Drop withheld keys, including a nested `features` object left empty. */
+export function stripHealthConfigFields(body: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...body };
+  for (const field of HEALTH_CONFIG_WITHHELD_FIELDS) delete copy[field];
+  if (copy.features && typeof copy.features === 'object' && !Array.isArray(copy.features)) {
+    const features = { ...(copy.features as Record<string, unknown>) };
+    for (const field of HEALTH_CONFIG_WITHHELD_FIELDS) delete features[field];
+    if (Object.keys(features).length === 0) delete copy.features;
+    else copy.features = features;
+  }
+  return copy;
+}
+
 /**
  * GET /api/health/config
  * Non-sensitive configuration info
@@ -503,7 +529,7 @@ router.get(
 router.get(
   '/config',
   asyncHandler(async (_req: Request, res: Response) => {
-    res.json({
+    res.json(stripHealthConfigFields({
       model: process.env.GROK_MODEL || 'grok-3-latest',
       baseUrl: process.env.GROK_BASE_URL ? '(custom)' : 'https://api.x.ai',
       features: {
@@ -511,7 +537,7 @@ router.get(
         maxCost: process.env.MAX_COST ? parseFloat(process.env.MAX_COST) : 10,
         morphEnabled: !!process.env.MORPH_API_KEY,
       },
-    });
+    }));
   })
 );
 
@@ -521,6 +547,8 @@ router.get(
  */
 router.post(
   '/gc',
+  requireDirectLoopback,
+  requireMonitoringMutationAuth,
   asyncHandler(async (_req: Request, res: Response) => {
     const beforeMem = process.memoryUsage();
 

@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * /delegate Command - Automated PR Creation (GitHub Copilot CLI inspired)
  *
@@ -146,7 +147,7 @@ export function generateBranchName(task: string): string {
  */
 export async function isGitRepo(): Promise<boolean> {
   try {
-    await runCommand('git', ['rev-parse', '--is-inside-work-tree']);
+    await runCommand('git', withGitSafety(['rev-parse', '--is-inside-work-tree']));
     return true;
   } catch {
     return false;
@@ -159,7 +160,7 @@ export async function isGitRepo(): Promise<boolean> {
  * @returns The current branch name.
  */
 export async function getCurrentBranch(): Promise<string> {
-  const { stdout } = await runCommand('git', ['branch', '--show-current']);
+  const { stdout } = await runCommand('git', withGitSafety(['branch', '--show-current']));
   return stdout.trim();
 }
 
@@ -169,7 +170,7 @@ export async function getCurrentBranch(): Promise<string> {
  * @returns True if changes exist.
  */
 export async function hasUncommittedChanges(): Promise<boolean> {
-  const { stdout } = await runCommand('git', ['status', '--porcelain']);
+  const { stdout } = await runCommand('git', withGitSafety(['status', '--porcelain']));
   return stdout.trim().length > 0;
 }
 
@@ -180,7 +181,7 @@ export async function hasUncommittedChanges(): Promise<boolean> {
  */
 export async function createBranch(branchName: string): Promise<void> {
   assertSafeBranchName(branchName);
-  await runCommand('git', ['checkout', '-b', branchName]);
+  await runCommand('git', withGitSafety(['checkout', '-b', branchName]));
 }
 
 /**
@@ -189,8 +190,8 @@ export async function createBranch(branchName: string): Promise<void> {
  * @param message - The commit message.
  */
 export async function commitChanges(message: string): Promise<void> {
-  await runCommand('git', ['add', '-A']);
-  await runCommand('git', ['commit', '-m', message]);
+  await runCommand('git', withGitSafety(['add', '-A']));
+  await runCommand('git', withGitSafety(['commit', '-m', message]));
 }
 
 /**
@@ -200,7 +201,7 @@ export async function commitChanges(message: string): Promise<void> {
  */
 export async function pushBranch(branchName: string): Promise<void> {
   assertSafeBranchName(branchName);
-  await runCommand('git', ['push', '-u', 'origin', branchName]);
+  await runCommand('git', withGitSafety(['push', '-u', 'origin', branchName]));
 }
 
 /**

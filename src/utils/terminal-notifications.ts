@@ -116,7 +116,7 @@ function sendOsc777Notification(options: NotificationOptions): void {
 /**
  * Send bell notification (fallback)
  */
-function sendBellNotification(_options: NotificationOptions): void {
+export function sendBellNotification(_options: NotificationOptions): void {
   process.stdout.write('\x07');
 }
 

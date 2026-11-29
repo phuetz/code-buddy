@@ -40,14 +40,14 @@ function isValidDate(value: string): boolean {
 
 /** `buddy self evolution` — the explicit self-model CLI surface. */
 export function createSelfCommand(dependencies: SelfCommandDependencies = {}): Command {
-  const command = new Command('self').description('Lire le modèle de soi de Code Buddy');
+  const command = new Command('self').description('Read the Code Buddy self model');
   command
     .command('evolution')
-    .description('Afficher les évolutions documentées de Code Buddy')
-    .option('--since <YYYY-MM-DD>', 'date de début incluse')
-    .option('--subject <sujet>', 'filtrer par sujet')
-    .option('--limit <n>', 'nombre maximal de notes', '5')
-    .option('--json', 'sortie JSON', false)
+    .description('Show documented Code Buddy evolution')
+    .option('--since <YYYY-MM-DD>', 'inclusive start date')
+    .option('--subject <subject>', 'filter by subject')
+    .option('--limit <n>', 'maximum number of notes', '5')
+    .option('--json', 'JSON output', false)
     .action(async (options: SelfEvolutionOptions) => {
       try {
         if (options.since !== undefined && !isValidDate(options.since)) {

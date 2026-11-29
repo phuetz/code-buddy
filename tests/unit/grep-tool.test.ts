@@ -47,6 +47,12 @@ vi.mock('child_process', () => ({
 // Mock fs-extra
 vi.mock('fs-extra', () => ({ ...mockFsExtra, default: mockFsExtra }));
 
+// The virtual search root is a directory for both filesystem APIs.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(() => actual.statSync(process.cwd())) };
+});
+
 // Mock ConfirmationService
 vi.mock('../../src/utils/confirmation-service', () => ({
   ConfirmationService: {
@@ -233,15 +239,14 @@ describe('Grep/Text Search Tool', () => {
       expect(args).not.toContain('--fixed-strings');
     });
 
-    it('should apply max results limit', () => {
+    it('should paginate max results without limiting the ripgrep capture', () => {
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 
       searchTool.search('test', { searchType: 'text', maxResults: 50 });
 
       const args = mockSpawn.mock.calls[0][1] as string[];
-      expect(args).toContain('--max-count');
-      expect(args).toContain('50');
+      expect(args).not.toContain('--max-count');
     });
   });
 

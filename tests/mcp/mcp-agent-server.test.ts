@@ -12,6 +12,7 @@
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent.js';
 import { CodeBuddyMCPServer } from '../../src/mcp/mcp-server.js';
 import { formatAgentResponse } from '../../src/mcp/mcp-agent-tools.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 // Keep this suite focused on the MCP-only agent/resource layer. Registry
 // discovery and execution are covered by mcp-server.test.ts and the SDK
@@ -246,6 +247,7 @@ describe('MCP Agent Intelligence Layer', () => {
     if (server.isRunning()) {
       await server.stop();
     }
+    vi.unstubAllEnvs();
     delete process.env.GROK_API_KEY;
   });
 
@@ -673,9 +675,7 @@ describe('MCP Agent Intelligence Layer', () => {
     });
 
     it('should throw when no API key is set', async () => {
-      delete process.env.GROK_API_KEY;
-      delete process.env.OPENAI_API_KEY;
-      delete process.env.ANTHROPIC_API_KEY;
+      stubAllProviderApiKeys();
 
       // Create new server without API key
       registeredTools.clear();
@@ -687,8 +687,6 @@ describe('MCP Agent Intelligence Layer', () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('No API key found');
 
-      // Restore for other tests
-      process.env.GROK_API_KEY = 'test-key-123';
     });
   });
 

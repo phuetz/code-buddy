@@ -1,5 +1,7 @@
+import { renderOutput } from '../conversation/output-presentation.js';
+import { outputPresentationConfig } from '../config/output-presentation.js';
 /**
- * Reminders — the robot reminds Patrice to do things (meds…) and he flags them done.
+ * Reminders — the robot reminds the user to do things (meds…), and the user flags them done.
  *
  * Persisted as JSON (companion-subsystem style, like sensory-rules.json) so it's portable and
  * hand-editable: `~/.codebuddy/reminders.json` (definitions) + `~/.codebuddy/companion/
@@ -8,9 +10,9 @@
  *
  * SAFETY is the point — this is health. A false "taken" → a missed or double dose, and ambient
  * speech gets mis-attributed ("c'est fait" about dinner must not mark the meds done). So an
- * acknowledgement binds ONLY when (a) an explicit done-phrase is heard AND (b) a reminder is
- * actually pending in its ack window. It never fires from the chime-in LLM or free-floating
- * ambient speech; the caller reads the bind back aloud so a mis-bind is audible + correctable.
+ * acknowledgement is a candidate ONLY when (a) an explicit done-phrase is heard AND (b) a reminder
+ * is pending in its ack window. The voice caller must also require an address and authenticated
+ * owner confirmation before any mutation; timing alone cannot identify the speaker.
  *
  * @module companion/reminders
  */
@@ -21,6 +23,7 @@ import { mkdir, appendFile, stat, rename } from 'node:fs/promises';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 import { resolveUserName } from './user-name.js';
+import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 
 /** A reminder definition (shape mirrors prospective-memory's Reminder; stored as JSON). */
 export interface Reminder {
@@ -51,7 +54,7 @@ export interface Reminder {
 export type ReminderLogEvent = 'fired' | 'done' | 'missed' | 'renag';
 
 function remindersFile(): string {
-  return process.env.CODEBUDDY_REMINDERS_FILE || join(homedir(), '.codebuddy', 'reminders.json');
+  return process.env.CODEBUDDY_REMINDERS_FILE || getCodeBuddyPath('reminders.json');
 }
 
 /**
@@ -167,7 +170,8 @@ export async function addReminder(input: AddReminderInput): Promise<Reminder> {
 
 /** Identity key for de-duplication: normalized label + time + one-shot date + weekday mask. */
 function reminderKey(r: Pick<Reminder, 'label' | 'time' | 'date' | 'days'>): string {
-  return `${normLabel(r.label)}|${r.time}|${r.date ?? ''}|${(r.days ?? [])
+  const label = normLabel(r.label).replace(/^prendre (?:(?:mes|les|mon|ma|le|la) )?/u, '');
+  return `${label}|${r.time}|${r.date ?? ''}|${(r.days ?? [])
     .slice()
     .sort((a, b) => a - b)
     .join(',')}`;
@@ -413,42 +417,103 @@ export async function loadPendingAcks(): Promise<void> {
 
 // ── the safety-critical matcher ───────────────────────────────────────
 
-/** Explicit, INTENTIONAL "I did it" phrases. Tightened hard because a false bind marks a dose
- *  taken and is uncorrectable: NO bare "fait"/"pris", no "c'est bon", no "oui … fait". "j'ai pris"
- *  binds only when terminal OR followed by a medication/object noun (so "j'ai pris mes clés" /
- *  "on a pris le train" / "c'est parfait" do NOT match). */
-// Medication/object nouns confirming an intentional dose ack. May appear
-// mid-sentence ("j'ai pris mes gouttes du soir"). NOTE: no bare articles here.
+// CLOSED GRAMMAR. The whole utterance must read
+//   [short introduction]* <acknowledgement> [courtesy | emoji | punctuation]*
+// and every part comes from a fixed list. Any other word (negation, "mais", "ou pas", "non",
+// "enfin", "pas encore", "hier", "ce matin", "tu crois", "je crois"…) leaves the reminder
+// pending: a false negative only repeats the reminder, a false positive skips a dose.
+// Matching runs on lowercase text without diacritics (STT often drops accents), with the
+// apostrophe variants unified. STT may also write "j ai" or "jai" for "j'ai".
+const ACK_SEPARATOR = '[\\s.,!…:;]';
+const APOS = "(?:'|\\s)?";
+// Medication nouns confirming an intentional dose. NOTE: no bare articles here.
 const MED_NOUN =
-  '(?:le |la |les |mes? |mon |ma |du |de la )?(?:m[ée]dicaments?|comprim[ée]s?|cachets?|pilules?|traitement|gouttes?)';
+  '(?:(?:le|la|les|mes|mon|ma|du|de la) )?(?:medicaments?|comprimes?|cachets?|pilules?|traitement|gouttes?)';
+// A dose name, not a time: "mes gouttes du soir". "ce matin" or "hier" stay unbound because they
+// may name another dose than the pending one.
+const DOSE_PERIODS = ['matin', 'midi', 'soir'] as const;
+type DosePeriod = (typeof DOSE_PERIODS)[number];
+const DOSE = `(?: (?:du|de) (?:${DOSE_PERIODS.join('|')}))?`;
+// Local hours each spoken period may name; the overlaps and the 15:00-17:00 gap stay strict.
+function firedDuring(firedAt: number, period: DosePeriod): boolean {
+  const hour = new Date(firedAt).getHours();
+  if (period === 'matin') return hour >= 4 && hour < 12;
+  if (period === 'midi') return hour >= 11 && hour < 15;
+  return hour >= 17 || hour < 4;
+}
+const COURTESY =
+  '(?:merci(?: beaucoup| bien)?|cherie?|ma cherie|mon cheri|mon c(?:œ|oe)ur|mon amour|ma belle|ma puce|ma grande|'
+  + 'petite s(?:œ|oe)ur|s(?:œ|oe)urette|lisa|ok|okay|voila|bisous?)';
+// Only approving or affectionate emoji. An open class would accept ❌ 👎 🤔 🤷 🙅 🚫 as a yes.
+const ACK_EMOJI = '[👍👌✅✔☑💚💙💜🧡💛❤💕💖💗😘🥰😍🙏😊🙂☺😀😄😁💪🎉👏🤗😉]\\uFE0F?\\p{Emoji_Modifier}?';
+// Separators are disjoint from courtesy words and emoji. Words need a separator; emoji can touch.
+const ACK_END = `(?:${ACK_SEPARATOR}+${COURTESY}|${ACK_SEPARATOR}*${ACK_EMOJI})*${ACK_SEPARATOR}*$`;
+// An acknowledgement must be the main clause. Only these short introductions can precede it.
+// "ah" and "bon" stay out: "ah bon je les ai pris" is disbelief, "bon c'est pris" a seat taken.
+const ACK_PREFIX = `(?:(?:oui|ouais|ah oui|ah ouais|yes|c${APOS}est bon|${COURTESY})${ACK_SEPARATOR}+)*`;
+const TOOK = '(?:(?:bien|deja) )?pris';
+const TOOK_THEM = '(?:(?:bien|deja|tous|toutes) ){0,2}pris(?:es?)?';
 const DONE_PHRASE = new RegExp(
-  [
-    "c'?est fait",
-    "c'?est pris",
-    // "j'ai pris" binds ONLY when: terminal, OR followed by a medication noun,
-    // OR followed by a bare article/ça that is itself TERMINAL (elided object:
-    // "j'ai pris le" / "j'ai pris ça"). A bare "le/la/les/ça" MID-sentence must
-    // NOT bind — "j'ai pris le train" / "j'ai pris le métro ce matin" are not
-    // dose acknowledgements, and a false bind marks a dose taken uncorrectably.
-    // (`(?=\\s|[.,!?]|$)` not `\\b`: a noun ending in an accent like "comprimé"
-    //  fails an ASCII `\\b`.)
-    `j'?ai (?:bien )?pris(?=\\s*[.!?]?\\s*$|\\s+${MED_NOUN}(?=\\s|[.,!?]|$)|\\s+(?:le|la|les|[cç]a)\\s*[.!?]?\\s*$)`,
-    "je l(?:es?)?'?ai pris(?=\\s*[.!?]?\\s*$)",
-    '\\bdone\\b',
-    '\\btaken\\b',
-  ].join('|'),
-  'i'
+  `^${ACK_PREFIX}(?:` + [
+    `(?:c${APOS}est (?:fait|pris)|done|taken)${ACK_END}`,
+    // A named acknowledgement binds only to a pending reminder whose label is the whole rest.
+    `c${APOS}est fait pour (?<namedRest>\\S.*)$`,
+    // A bare "le" must be terminal so "j'ai pris le train" does not match.
+    `j${APOS}ai ${TOOK}(?: (?:le|la|les|ca)| ${MED_NOUN}${DOSE})?${ACK_END}`,
+    `(?:je l${APOS}|je les |j${APOS}les )ai ${TOOK_THEM}${ACK_END}`,
+    `je viens (?:juste )?de (?:(?:les |le |la |l${APOS})prendre|prendre ${MED_NOUN}${DOSE})${ACK_END}`,
+  ].join('|') + ')',
+  'u'
 );
+
+function normAck(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[’‘ʼ`´]/g, "'")
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/\s+/g, ' ');
+}
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** "c'est fait pour <rest>": the rest must be [determiner] + the label + courtesy, nothing else. */
+function namesLabel(rest: string, label: string): boolean {
+  const base = normAck(label).replace(/[.,!…:;]+$/u, '');
+  const variants = new Set([base, base.replace(/^prendre (?:(?:mes|les|mon|ma|le|la|du) )?/u, '')]);
+  return [...variants].some((variant) => variant.length > 0 && new RegExp(
+    `^(?:(?:le|la|les|un|une|des|mes|mon|ma|du|de la) |l')?${escapeRegExp(variant)}${ACK_END}`,
+    'u',
+  ).test(rest));
+}
 
 /**
  * Does this transcript acknowledge a pending reminder? Returns the reminder id to mark done, or
- * null. PURE (no mutation): binds ONLY when an explicit done-phrase is heard AND a reminder is
- * pending in its window. An explicitly mentioned label wins; otherwise multiple pending reminders
- * retain the most-recently-fired fallback and the caller reads the bind back.
+ * null. PURE (no mutation): binds ONLY when the whole utterance is an acknowledgement of the
+ * closed grammar above AND a reminder is pending in its window. An explicitly mentioned label
+ * wins; otherwise multiple pending reminders retain the most-recently-fired fallback and the
+ * caller reads the bind back.
  */
 export function matchAck(text: string, nowMs: number, windowMs = ackWindowMs()): string | null {
-  if (!text || !DONE_PHRASE.test(text)) return null;
-  const candidates = pendingAcks(nowMs, windowMs);
+  if (!text || /[?？⁇⁈⁉❓❔]|\best[-\s]+ce\s+que\b/iu.test(text)) return null;
+  const normalized = normAck(text);
+  const phrase = DONE_PHRASE.exec(normalized);
+  if (!phrase) return null;
+  const namedRest = phrase.groups?.namedRest;
+  // A dose period ("du soir") must not bind a reminder labelled for another period. A label
+  // without a period binds only when it fired during the spoken one: "du matin" said after the
+  // 20:00 reminder names the morning dose, not the evening one.
+  const period = normalized.match(/ d[eu] (matin|midi|soir)\b/u)?.[1] as DosePeriod | undefined;
+  const candidates = pendingAcks(nowMs, windowMs).filter((candidate) => {
+    if (!period) return true;
+    const labelWords = normLabel(candidate.label).split(' ');
+    if (DOSE_PERIODS.some((other) => other !== period && labelWords.includes(other))) return false;
+    return labelWords.includes(period) || firedDuring(candidate.firedAt, period);
+  });
+  if (namedRest !== undefined) {
+    return candidates.find((candidate) => namesLabel(namedRest, candidate.label))?.id ?? null;
+  }
   const words = normLabel(text).split(' ').filter(Boolean);
   const mentionsLabel = (label: string): boolean => {
     const labelWords = normLabel(label).split(' ').filter(Boolean);
@@ -545,6 +610,33 @@ export function parseRelativeFrenchDate(text: string, now: Date = new Date()): s
   return null;
 }
 
+/** French STT hours, kept separate from authorization (the room microphone still needs confirmation). */
+function spokenReminderTime(text: string): { matched: string; hour: number; minute: number } | null {
+  const names = ['zéro', 'une', 'deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf',
+    'dix', 'onze', 'douze', 'treize', 'quatorze', 'quinze', 'seize', 'dix-sept', 'dix-huit',
+    'dix-neuf', 'vingt', 'vingt et une', 'vingt-deux', 'vingt-trois'];
+  const hours = names.slice().reverse().map((name) => name.replace(/[- ]/g, '[- ]'));
+  const pattern = new RegExp('(?:^|\\s)(?:à|a)\\s*(' + hours.join('|') +
+    '|un|zero|vingt[- ]et[- ]un|\\d{1,2})\\s*(?:heures?\\b|h(?![a-z])|:)' +
+    '(?:\\s*(\\d{1,2}))?(?:\\s+(du soir|de l[’\']après-midi|du matin))?', 'iu');
+  const match = text.match(pattern) ?? text.match(/\b(\d{1,2}):(\d{2})\b/);
+  if (!match) return null;
+  const afterTime = text.slice((match.index ?? 0) + match[0].length);
+  // Unsupported spoken minutes must be clarified, never silently rounded down to the hour.
+  if (/^\s*(?:\d|(?:cinq|dix|quinze|vingt|trente|quarante|cinquante|et|moins)\b)/iu.test(afterTime)) return null;
+  const word = normFr(match[1]!).replace(/-/g, ' ');
+  let hour = /^\d+$/.test(word) ? Number(word)
+    : word === 'un' ? 1 : word === 'vingt et un' ? 21
+      : names.findIndex((name) => normFr(name).replace(/-/g, ' ') === word);
+  const minute = Number(match[2] ?? 0);
+  if (hour < 0 || hour > 23 || minute > 59) return null;
+  if (match[3]) {
+    if (hour < 1 || hour > 12) return null;
+    hour = hour % 12 + (/matin/i.test(match[3]) ? 0 : 12);
+  }
+  return { matched: match[0], hour, minute };
+}
+
 /**
  * Parse a spoken reminder-creation request ("rappelle-moi mes médicaments à 9h") into an
  * AddReminderInput, or null if it isn't one. Pure + deterministic (unit-testable without a mic).
@@ -552,18 +644,15 @@ export function parseRelativeFrenchDate(text: string, now: Date = new Date()): s
  * "jeudi") makes it a ONE-SHOT (`date` set); otherwise it stays a recurring time-of-day.
  */
 export function parseVoiceReminder(text: string, now: Date = new Date()): AddReminderInput | null {
-  const t = (text ?? '').trim();
-  if (!t || !CREATE_VERB.test(t)) return null;
-  // NB: `\b` before "à" fails (à isn't an ASCII word char), so anchor on start/space instead.
-  // Accept the spelled-out "heure(s)" too — otherwise "à 9 heures" matched only
-  // the "h" of "heures" and left "eures" in the label (a reminder named "eures").
-  const tm =
-    t.match(/(?:^|\s)(?:à|a)\s*(\d{1,2})\s*(?:h(?:eures?)?|:)\s*(\d{2})?/i) ||
-    t.match(/\b(\d{1,2}):(\d{2})\b/);
+  const source = (text ?? '').trim();
+  // A later explicit request wins over wake words and unrelated STT noise before it.
+  const verb = [...source.matchAll(new RegExp(CREATE_VERB.source, 'gi'))].at(-1);
+  if (!verb || verb.index === undefined) return null;
+  const t = source.slice(verb.index);
+  const tm = spokenReminderTime(t);
   if (!tm) return null;
-  const hh = parseInt(tm[1]!, 10);
-  const mm = tm[2] ? parseInt(tm[2], 10) : 0;
-  if (hh > 23 || mm > 59) return null;
+  const hh = tm.hour;
+  const mm = tm.minute;
   // Lead time — "rappelle-moi 30 min AVANT mon train à 10h38" fires at 10h08 (event − lead), with a
   // label that says how far ahead. Only same-day (a lead crossing midnight keeps the event time).
   let fireH = hh;
@@ -581,12 +670,24 @@ export function parseVoiceReminder(text: string, now: Date = new Date()): AddRem
     }
   }
   const time = `${String(fireH).padStart(2, '0')}:${String(fireM).padStart(2, '0')}`;
-  const date = parseRelativeFrenchDate(t, now);
+  const daily = /\b(?:tous les (?:jours|soirs?)|chaque (?:jour|soir))\b/iu;
+  const weekday = `(?:${Object.keys(FR_WEEKDAYS).join('|')})s?`;
+  const weekly = new RegExp(`\\b(?:tous les|chaque|les)\\s+(${weekday}(?:(?:\\s*,\\s*|\\s+et\\s+)(?:les\\s+)?${weekday})*)\\b`, 'iu');
+  const week = t.match(weekly);
+  const days = week ? [...new Set([...week[1]!.matchAll(new RegExp(weekday, 'gi'))]
+    .map((match) => FR_WEEKDAYS[match[0].toLowerCase().replace(/s$/, '')]!))] : undefined;
+  const datedText = t.replace(tm.matched, ' ').replace(daily, ' ').replace(weekly, ' ');
+  // Unsupported or conflicting recurrence must not silently become daily (or lose weekdays).
+  if (/\b(?:tous les|toutes les|chaque)\b/iu.test(datedText) || (days && daily.test(t))) return null;
+  const date = parseRelativeFrenchDate(datedText, now);
+  if (days && date) return null;
   const label =
     (t
       .replace(CREATE_VERB, ' ')
       .replace(/\b\d+\s*(?:min|minute|minutes|h|heure|heures)\s+avant\b/gi, ' ') // strip the lead phrase
-      .replace(/(?:^|\s)(?:à|a)\s*\d{1,2}\s*(?:h(?:eures?)?|:)\s*\d{0,2}/i, ' ')
+      .replace(tm.matched, ' ')
+      .replace(daily, ' ')
+      .replace(weekly, ' ')
       .replace(/\b\d{1,2}:\d{2}\b/, ' ')
       // Strip the date cue too, so the label is "train", not "train demain".
       .replace(
@@ -600,11 +701,11 @@ export function parseVoiceReminder(text: string, now: Date = new Date()): AddRem
       .replace(/[.,!?]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim() || 'rappel') + leadLabel;
-  return { label, time, ...(date ? { date } : {}) };
+  return { label, time, ...(date ? { date } : {}), ...(days ? { days } : {}) };
 }
 
 // ── voice MANAGEMENT of reminders (list / remove / disable) ────────────
-// So Patrice can say "supprime le rappel du train" instead of needing the CLI. The parse + fuzzy
+// So the user can say "supprime le rappel du train" instead of needing the CLI. The parse + fuzzy
 // match + spoken-summary logic is pure/testable; `handleReminderVoiceCommand` wires it to the store.
 
 /** Lowercase, strip diacritics + punctuation → clean word sequence (STT-friendly). */
@@ -790,7 +891,8 @@ export function describeAgendaForSpeech(agenda: AgendaEntry[], nowMs: number): s
   const n = new Date(nowMs);
   const todayKey = localDateKey(n);
   const tomorrowKey = localDateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1));
-  const items = agenda.slice(0, 8).map((e) => {
+  const limit = outputPresentationConfig().CODEBUDDY_OUTPUT_SPOKEN_MAX_ITEMS;
+  const items = agenda.slice(0, limit).map((e) => {
     const d = new Date(e.at);
     const dk = localDateKey(d);
     const when =
@@ -799,18 +901,19 @@ export function describeAgendaForSpeech(agenda: AgendaEntry[], nowMs: number): s
   });
   const head =
     agenda.length === 1 ? 'Tu as un rappel à venir :' : `Tu as ${agenda.length} rappels à venir :`;
-  const tail = agenda.length > 8 ? ` … et ${agenda.length - 8} autres.` : '.';
-  return `${head} ${items.join(' ; ')}${tail}`;
+  const tail = agenda.length > limit ? ` … et ${agenda.length - limit} autres.` : '.';
+  return renderOutput(`${head} ${items.join('. ')}${tail}`, 'spoken');
 }
 
 /** A spoken summary of the active reminders (bounded), or a gentle "none" line. */
 export function describeRemindersForSpeech(reminders: Reminder[]): string {
   const active = reminders.filter((r) => r.enabled);
   if (active.length === 0) return "Tu n'as aucun rappel actif pour le moment.";
-  const items = active.slice(0, 8).map((r) => `${r.label} à ${r.time} ${reminderCadencePhrase(r)}`);
+  const limit = outputPresentationConfig().CODEBUDDY_OUTPUT_SPOKEN_MAX_ITEMS;
+  const items = active.slice(0, limit).map((r) => `${r.label} à ${r.time} ${reminderCadencePhrase(r)}`);
   const head = active.length === 1 ? 'Tu as un rappel :' : `Tu as ${active.length} rappels :`;
-  const tail = active.length > 8 ? ` … et ${active.length - 8} autres.` : '.';
-  return `${head} ${items.join(' ; ')}${tail}`;
+  const tail = active.length > limit ? ` … et ${active.length - limit} autres.` : '.';
+  return renderOutput(`${head} ${items.join('. ')}${tail}`, 'spoken');
 }
 
 export interface ReminderVoiceDeps {
@@ -1002,6 +1105,11 @@ export async function snoozePending(
   return { id: target.id, label: target.label, delayMs };
 }
 
+/** A reminder response is never evidence that the speaker addressed Lisa. */
+export function bypassesAddressGate(_text: string, _nowMs: number): boolean {
+  return false;
+}
+
 /** True when the utterance is a snooze AND a reminder is pending (for the voice shortcut gate). */
 export function isSnoozeCommand(text: string, nowMs: number): boolean {
   return parseSnooze(text) != null && pendingAcks(nowMs).length > 0;
@@ -1065,6 +1173,13 @@ export function undoPending(text: string, nowMs: number): { id: string; label: s
 /** True when the utterance would undo a fresh creation (for the voice shortcut gate). */
 export function isUndoCommand(text: string, nowMs: number): boolean {
   return parseUndo(text) && lastCreated !== null && nowMs - lastCreated.atMs <= undoWindowMs();
+}
+
+/** Inspect the undo target without consuming it; confirmation must bind to this same creation. */
+export function peekUndo(text: string, nowMs: number): { id: string; label: string } | null {
+  return isUndoCommand(text, nowMs) && lastCreated
+    ? { id: lastCreated.id, label: lastCreated.label }
+    : null;
 }
 
 /** Test seam. */

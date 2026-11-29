@@ -1,0 +1,334 @@
+{
+  "defaults": {
+    "xai": "grok-code-fast-1",
+    "openai": "gpt-4o",
+    "anthropic": "claude-sonnet-5-5",
+    "google": "gemini-2.5-flash",
+    "ollama": "llama3.2",
+    "lmstudio": "local-model",
+    "deepseek": "deepseek-chat",
+    "mistral": "devstral-latest"
+  },
+  "roleModels": {
+    "companion": "gpt-5.6-sol",
+    "a2a": "qwen3:4b",
+    "vision": "moondream"
+  },
+  "roles": {
+    "fast": {
+      "xai": "grok-code-fast-1",
+      "openai": "gpt-4o-mini",
+      "anthropic": "claude-haiku-5-5",
+      "google": "gemini-2.5-flash-lite"
+    },
+    "reasoning": {
+      "xai": "grok-4-latest",
+      "openai": "o4-mini",
+      "anthropic": "claude-sonnet-5-5",
+      "google": "gemini-2.5-pro"
+    },
+    "architect": {
+      "xai": "grok-4-latest",
+      "openai": "gpt-4o",
+      "anthropic": "claude-opus-5-5",
+      "google": "gemini-2.5-pro"
+    }
+  },
+  "geminiFallbackChain": [
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash"
+  ],
+  "onboarding": {
+    "grok": "grok-3",
+    "gemini": "gemini-2.0-flash",
+    "openrouter": "openai/gpt-4o"
+  },
+  "oauthProfileModels": {
+    "grok": [
+      "grok-4-latest",
+      "grok-3",
+      "grok-code-fast-1",
+      "grok-*"
+    ],
+    "openai": [
+      "gpt-4o",
+      "gpt-4-turbo",
+      "gpt-4",
+      "gpt-3.5-turbo",
+      "gpt-*"
+    ],
+    "google": [
+      "gemini-2.5-flash",
+      "gemini-2.5-pro",
+      "gemini-2.0-flash",
+      "gemini-1.5-pro",
+      "gemini-*"
+    ],
+    "ollama": [
+      "llama3.2",
+      "codellama",
+      "mistral",
+      "mixtral",
+      "*"
+    ]
+  },
+  "mixtureReferences": {
+    "balanced": [
+      "openai/gpt-oss-20b:free",
+      "qwen/qwen3-next-80b-a3b-instruct:free",
+      "google/gemma-4-26b-a4b-it:free",
+      "openrouter/free"
+    ],
+    "fast": [
+      "cohere/north-mini-code:free",
+      "openai/gpt-oss-20b:free"
+    ],
+    "code": [
+      "qwen/qwen3-coder:free",
+      "cohere/north-mini-code:free",
+      "poolside/laguna-xs-2.1:free",
+      "openrouter/free"
+    ],
+    "architecture": [
+      "openai/gpt-oss-120b:free",
+      "nvidia/nemotron-3-super-120b-a12b:free",
+      "google/gemma-4-26b-a4b-it:free",
+      "openrouter/free"
+    ],
+    "decision": [
+      "qwen/qwen3-next-80b-a3b-instruct:free",
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "tencent/hy3:free",
+      "openrouter/free"
+    ],
+    "research": [
+      "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "google/gemma-4-31b-it:free",
+      "openai/gpt-oss-120b:free",
+      "openrouter/free"
+    ],
+    "security": [
+      "nvidia/nemotron-3-super-120b-a12b:free",
+      "openai/gpt-oss-120b:free",
+      "qwen/qwen3-next-80b-a3b-instruct:free",
+      "openrouter/free"
+    ]
+  },
+  "offlineProviderModels": {
+    "grok": [
+      "grok-4.6",
+      "grok-4-1-fast",
+      "grok-4-latest",
+      "grok-4-fast",
+      "grok-code-fast-1",
+      "grok-3-latest",
+      "grok-3-fast",
+      "grok-3-mini"
+    ],
+    "openai": [
+      "gpt-4o",
+      "gpt-4o-mini",
+      "gpt-4-turbo",
+      "o1",
+      "o1-mini",
+      "o3-mini"
+    ],
+    "gemini": [
+      "gemini-2.5-flash",
+      "gemini-2.5-pro",
+      "gemini-2.0-flash",
+      "gemini-2.0-flash-thinking",
+      "gemini-1.5-pro",
+      "gemini-1.5-flash"
+    ]
+  },
+  "offlineGrokDefault": "grok-3-latest",
+  "userSettingsModels": [
+    "grok-code-fast-1",
+    "grok-4-latest",
+    "grok-3-latest",
+    "grok-3-fast",
+    "grok-3-mini-fast"
+  ],
+  "recoverySettingsModels": [
+    "grok-code-fast-1",
+    "grok-4-latest",
+    "grok-3-latest"
+  ],
+  "turboQuantHeavy": "qwen2.5-72b-instruct",
+  "ollamaPluginDefault": "llama3",
+  "serverModels": {
+    "ollama": "qwen2.5-coder:7b",
+    "legacyGrok": "grok-2-latest"
+  },
+  "docsGemini": "gemini-3.1-flash-lite-preview",
+  "chatgptOAuth": {
+    "apiAlias": "gpt-5.6",
+    "aliasTarget": "gpt-5.6-sol",
+    "safeFallback": "gpt-5.5",
+    "lowDefaultModels": [
+      "gpt-6.2-sol",
+      "gpt-6.2-astra"
+    ],
+    "ultraEffortModels": [
+      "gpt-5.6-sol",
+      "gpt-5.6-terra",
+      "gpt-6-astra",
+      "gpt-6-sol",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra"
+    ],
+    "maxEffortModels": [
+      "gpt-5.6-luna",
+      "gpt-6-luna"
+    ]
+  },
+  "functionCallingModels": [
+    "hermes",
+    "functionary",
+    "gorilla",
+    "nexusraven",
+    "firefunction",
+    "toolllama",
+    "glaive",
+    "llama-3.1",
+    "llama-3.2",
+    "llama3.1",
+    "llama3.2",
+    "qwen2.5",
+    "qwen-2.5",
+    "qwen3",
+    "mistral",
+    "mixtral",
+    "command-r"
+  ],
+  "openaiModelPrefixes": [
+    "gpt",
+    "o1",
+    "o3",
+    "o4"
+  ],
+  "openaiReasoningPrefixes": [
+    "o1",
+    "o3",
+    "o4"
+  ],
+  "ollamaModelPrefixes": [
+    "llama",
+    "phi",
+    "gemma",
+    "command-r",
+    "qwen"
+  ],
+  "tokenizerModel": "gpt-4",
+  "operatingModes": {
+    "quality": {
+      "preferred": "grok-3",
+      "fallback": "grok-2-latest"
+    },
+    "balanced": {
+      "preferred": "grok-2-latest",
+      "fallback": "grok-2-mini"
+    },
+    "fast": {
+      "preferred": "grok-2-mini"
+    }
+  },
+  "interpreterProfiles": {
+    "default": "grok-3-mini",
+    "fast": "gemini-2.0-flash",
+    "vision": "gemini-2.0-flash",
+    "safe": "grok-3-mini",
+    "research": "grok-3"
+  },
+  "smartRouterDefaults": {
+    "grok": [
+      "grok-3-mini",
+      "grok-3",
+      "grok-3-reasoning"
+    ],
+    "reasoningMarkers": [
+      "reasoning",
+      "o1",
+      "opus"
+    ]
+  },
+  "httpUiModels": [
+    "grok-4-latest",
+    "grok-3-latest",
+    "grok-3-fast",
+    "grok-3-mini-fast"
+  ],
+  "autonomyDefaults": {
+    "localModel": "qwen2.5:7b-instruct",
+    "chatOnlyExample": "qwen2.5:7b",
+    "toolCapableExample": "qwen3.6:35b-a3b-q4_K_M",
+    "toolCapableFamily": "qwen3"
+  },
+  "localGuidance": {
+    "chatOnlyFamily": "qwen2.5",
+    "chatOnlyExample": "qwen2.5-coder:7b",
+    "ollamaVisionCheckFamily": "gemma4"
+  },
+  "modelExamples": {
+    "legacy": "grok-beta",
+    "grok": "grok-3-latest",
+    "ollama": "llama3.2"
+  },
+  "peerChatDefaults": {
+    "ollama": "qwen2.5-coder:7b",
+    "lmstudio": "local-model",
+    "chatgpt-oauth": "gpt-5.5",
+    "gemini-cli": "gemini-3.1-pro-preview",
+    "agy-cli": "Gemini 3.1 Pro (High)",
+    "lemonade": "Qwen3.6-35B-A3B-MTP-GGUF",
+    "openrouter": "openrouter/free",
+    "grok": "grok-3",
+    "mistral": "mistral-small-latest",
+    "gemini": "gemini-2.5-flash",
+    "openai": "gpt-4o"
+  },
+  "routerTaskModels": {
+    "search": "grok-code-fast-1",
+    "planning": "grok-4-latest",
+    "coding": "grok-4-latest",
+    "review": "grok-4-latest",
+    "debug": "grok-4-latest",
+    "docs": "grok-code-fast-1",
+    "chat": "grok-code-fast-1"
+  },
+  "fastMode": {
+    "default": "grok-4-fast",
+    "byPrefix": {
+      "grok": "grok-4-fast",
+      "gpt": "gpt-4.1-mini",
+      "gemini": "gemini-3.1-flash-lite",
+      "o4": "o4-mini"
+    }
+  },
+  "additionalProviderModels": {
+    "mistral": {
+      "defaultModel": "mistral-large-latest",
+      "models": [
+        "mistral-large-latest",
+        "mistral-medium-latest",
+        "mistral-small-latest",
+        "codestral-latest",
+        "mistral-embed"
+      ]
+    },
+    "venice": {
+      "defaultModel": "llama-3.3-70b",
+      "models": [
+        "llama-3.1-405b",
+        "llama-3.3-70b",
+        "mistral-large",
+        "dolphin-2.9.1"
+      ]
+    }
+  }
+}

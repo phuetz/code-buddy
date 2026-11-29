@@ -1,3 +1,4 @@
+import { removeTmpDirStrict } from '../helpers/tmp.js';
 /**
  * SERV2 — écart 1 du rapport SERV1 : `/v1/chat/completions` renvoyait un
  * `usage.prompt_tokens` obtenu par `longueur / 4` sur le seul texte utilisateur,
@@ -119,7 +120,7 @@ describe('SERV2 usage OpenAI sur /v1/chat/completions', () => {
     } else {
       process.env.CODEBUDDY_HOME = previousHome;
     }
-    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTmpDirStrict(tmpHome);
   });
 
   async function start(): Promise<string> {
@@ -226,5 +227,43 @@ describe('SERV2 usage OpenAI sur /v1/chat/completions', () => {
 
     expect(usageChunk).toBeDefined();
     expect((usageChunk!.usage as Record<string, unknown>).estimated).toBe(true);
+  });
+  // Essai réel du 21/11, point 5 : la route historique /api/chat répondait toujours
+  // usage = 0/0/0, même quand le fournisseur (Ollama compris) avait compté.
+  async function postLegacy(baseUrl: string, body: unknown): Promise<string> {
+    const response = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return response.text();
+  }
+
+  it('/api/chat rend les compteurs du fournisseur, sans drapeau estimated', async () => {
+    const baseUrl = await start();
+    const json = JSON.parse(await postLegacy(baseUrl, { messages: [{ role: 'user', content: 'bonjour' }] })) as Record<string, unknown>;
+    const usage = json.usage as Record<string, unknown>;
+    expect(usage).toEqual({ promptTokens: 14482, completionTokens: 37, totalTokens: 14519 });
+  });
+
+  it('/api/chat annonce l’estimation quand le fournisseur se tait', async () => {
+    usageEnabled = false;
+    const baseUrl = await start();
+    const json = JSON.parse(await postLegacy(baseUrl, { messages: [{ role: 'user', content: 'bonjour' }] })) as Record<string, unknown>;
+    const usage = json.usage as Record<string, number | boolean>;
+    expect(usage.estimated).toBe(true);
+    expect(usage.completionTokens).toBeGreaterThan(0);
+    expect(usage.totalTokens).toBe((usage.promptTokens as number) + (usage.completionTokens as number));
+  });
+
+  it('/api/chat en flux rend les compteurs du fournisseur dans le chunk final', async () => {
+    const baseUrl = await start();
+    const body = await postLegacy(baseUrl, { stream: true, messages: [{ role: 'user', content: 'bonjour' }] });
+    const finalChunk = body
+      .split('\n')
+      .filter((line) => line.startsWith('data: ') && !line.includes('[DONE]'))
+      .map((line) => JSON.parse(line.slice(6)) as Record<string, unknown>)
+      .find((chunk) => chunk.done === true);
+    expect(finalChunk?.usage).toEqual({ promptTokens: 14482, completionTokens: 37, totalTokens: 14519 });
   });
 });

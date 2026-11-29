@@ -15,7 +15,7 @@ export const ASSISTANT_REPAIR_SERVICES = [
 ] as const;
 
 export type AssistantRepairService = (typeof ASSISTANT_REPAIR_SERVICES)[number];
-export type AssistantOrganStatus = 'healthy' | 'unhealthy' | 'unknown';
+export type AssistantOrganStatus = 'healthy' | 'unhealthy' | 'unknown' | 'absent';
 export type AssistantDoctorStatus = 'healthy' | 'degraded';
 
 export interface AssistantOrganProbe {
@@ -64,6 +64,7 @@ export interface AssistantRuntimeDoctorReport {
     healthy: number;
     unhealthy: number;
     unknown: number;
+    absent: number;
     total: number;
   };
   probes: AssistantOrganProbe[];
@@ -154,12 +155,14 @@ const HTTP_PROBES = [
     label: 'Pocket TTS',
     url: 'http://127.0.0.1:8766/health',
     service: 'codebuddy-pocket-tts',
+    optional: true,
   },
   {
     id: 'cowork-cdp',
     label: 'Cowork CDP',
     url: 'http://127.0.0.1:9222/json/version',
     service: 'codebuddy-cowork-runtime',
+    optional: true,
   },
   {
     id: 'ollama-local',
@@ -172,6 +175,8 @@ const HTTP_PROBES = [
   label: string;
   url: string;
   service: AssistantRepairService;
+  /** Not every install has this organ: an unreachable endpoint whose unit is not installed is absent. */
+  optional?: boolean;
 }>;
 
 const SYSTEMD_PROBES = [
@@ -265,6 +270,33 @@ async function probeHttp(
       repairService: spec.service,
     };
   }
+}
+
+async function markAbsentOptionalOrgans(
+  probes: AssistantOrganProbe[],
+  services: UserServiceController,
+  timeoutMs: number,
+): Promise<AssistantOrganProbe[]> {
+  const optionalIds = new Set<string>(
+    HTTP_PROBES.filter((spec) => 'optional' in spec && spec.optional).map((spec) => spec.id),
+  );
+  return Promise.all(
+    probes.map(async (probe) => {
+      // Only an endpoint that nobody answers can be "not installed": an HTTP
+      // error (e.g. 503) proves something is listening and must stay visible.
+      if (
+        probe.status !== 'unhealthy' || probe.detail !== 'unreachable' ||
+        !optionalIds.has(probe.id) || !probe.repairService
+      ) {
+        return probe;
+      }
+      const loaded = await withTimeout(
+        services.isLoaded(probe.repairService, timeoutMs),
+        timeoutMs,
+      ).catch(() => null);
+      return loaded === false ? { ...probe, status: 'absent' as const, detail: 'not-installed' } : probe;
+    }),
+  );
 }
 
 async function defaultTcpProbe(host: string, port: number, timeoutMs: number): Promise<boolean> {
@@ -626,13 +658,14 @@ export async function runAssistantRuntimeDoctor(
     DEFAULT_MAX_REPAIRS_PER_WINDOW,
   );
 
-  const probes = await Promise.all([
+  const rawProbes = await Promise.all([
     ...HTTP_PROBES.map((spec) => probeHttp(spec, fetchImpl, probeTimeoutMs, now)),
     probeSensoryBridge(tcpProbe, probeTimeoutMs, now),
     ...SYSTEMD_PROBES.map((spec) =>
       probeSystemdService(spec, services, serviceTimeoutMs, now),
     ),
   ]);
+  const probes = await markAbsentOptionalOrgans(rawProbes, services, serviceTimeoutMs);
   const candidates = repairCandidates(probes);
   const repairResult = options.repair
     ? await repairUnhealthyServices({
@@ -654,6 +687,7 @@ export async function runAssistantRuntimeDoctor(
     healthy: probes.filter((probe) => probe.status === 'healthy').length,
     unhealthy: probes.filter((probe) => probe.status === 'unhealthy').length,
     unknown: probes.filter((probe) => probe.status === 'unknown').length,
+    absent: probes.filter((probe) => probe.status === 'absent').length,
     total: probes.length,
   };
 
@@ -684,6 +718,7 @@ export function formatAssistantRuntimeDoctorReport(report: AssistantRuntimeDocto
     healthy: 'OK',
     unhealthy: 'FAIL',
     unknown: 'UNKNOWN',
+    absent: 'ABSENT',
   };
 
   for (const probe of report.probes) {
@@ -695,7 +730,8 @@ export function formatAssistantRuntimeDoctorReport(report: AssistantRuntimeDocto
   lines.push(
     '',
     `Summary: ${report.summary.healthy} healthy, ${report.summary.unhealthy} unhealthy, ` +
-      `${report.summary.unknown} unknown`,
+      `${report.summary.unknown} unknown` +
+      (report.summary.absent > 0 ? `, ${report.summary.absent} not installed` : ''),
   );
 
   if (!report.repair.requested) {

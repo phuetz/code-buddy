@@ -1,3 +1,4 @@
+import { removeTmpDirStrict } from '../helpers/tmp.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -144,7 +145,7 @@ describe('chat routes provider error statuses', () => {
     } else {
       process.env.CODEBUDDY_HOME = previousHome;
     }
-    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTmpDirStrict(tmpHome);
   });
 
   async function start(options: { rateLimit?: boolean } = {}): Promise<string> {
@@ -173,6 +174,19 @@ describe('chat routes provider error statuses', () => {
     const address = started.server.address() as AddressInfo;
     return `http://127.0.0.1:${address.port}`;
   }
+
+  it('returns HTTP failure and an SSE error before any streamed content', async () => {
+    const baseUrl = await start();
+    const response = await fetch(`${baseUrl}/api/chat/completions`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'QA_STREAM_RATE_LIMIT' }], stream: true }),
+    });
+    const text = await response.text();
+    expect(response.status).toBe(429);
+    expect(text).toContain('"error"');
+    expect(text).not.toContain('[DONE]');
+    expect(text).not.toContain('"finish_reason":"stop"');
+  }, 15_000);
 
   it('returns a structured 429 for provider rate limits on /api/chat', async () => {
     const baseUrl = await start();

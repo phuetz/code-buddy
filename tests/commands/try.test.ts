@@ -3,6 +3,7 @@ import { Command } from 'commander';
 import type { ChatEntry } from '../../src/agent/types.js';
 import {
   NO_TRY_PROVIDER_MESSAGE,
+  isChatOnlyModel,
   TRY_DEMO_PROMPT,
   chooseOllamaModel,
   createTryCommand,
@@ -16,16 +17,121 @@ const chatGptProvider: TryProvider = {
   label: 'ChatGPT OAuth',
   apiKey: 'oauth-chatgpt',
   baseURL: 'https://chatgpt.com/backend-api/codex',
-  model: 'gpt-5.6-sol',
+  model: 'gpt-6-sol',
 };
 
 describe('buddy try', () => {
+  it.each([
+    ['empty context', {}, 'http://127.0.0.1:11434'],
+    ['base URL alias', { OLLAMA_BASE_URL: 'http://chosen.example.test:11434' }, 'http://chosen.example.test:11434'],
+  ] as const)('uses the provided environment context for %s', async (_label, env, expectedHost) => {
+    vi.stubEnv('OLLAMA_HOST', 'http://ambient.example.test:11434');
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ models: [{ name: 'fixture-model' }] })));
+    try {
+      const provider = await resolveTryProvider({ env, hasChatGptCredentials: () => false, fetchImpl });
+      expect(fetchImpl).toHaveBeenCalledWith(`${expectedHost}/api/tags`, expect.anything());
+      expect(provider?.baseURL).toBe(`${expectedHost}/v1`);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['http://remote:11434', 'http://remote:11434/v1'])('recognizes Ollama at %s without duplicating v1', async (baseUrlOverride) => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => String(input) === 'http://remote:11434/api/tags'
+      ? new Response(JSON.stringify({ models: [{ name: 'test-model' }] }))
+      : new Response('', { status: 404 }));
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride, modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://remote:11434/v1');
+  });
+  it('preserves a non-Ollama endpoint when the tags probe fails', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('', { status: 404 }));
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://compatible:8000', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://compatible:8000');
+  });
+  // M-code-buddy-019 : un serveur qui ne sert que `/v1/…` (Ollama derrière un proxy,
+  // ou tout serveur OpenAI-compatible) et répond 404 à `/api/tags` et à la racine.
+  const serveOnly = (served: Record<string, unknown>) => vi.fn<typeof fetch>(async (input) => {
+    const body = served[String(input)];
+    return body === undefined ? new Response('404 page not found', { status: 404 }) : new Response(JSON.stringify(body));
+  });
+  it('adds the missing /v1 prefix when only /v1/models answers', async () => {
+    const fetchImpl = serveOnly({ 'http://remote:8080/v1/models': { data: [{ id: 'test-model' }] } });
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://remote:8080', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://remote:8080/v1');
+  });
+  it('keeps a root endpoint whose own /models answers', async () => {
+    const fetchImpl = serveOnly({
+      'http://compatible:8000/models': { data: [{ id: 'test-model' }] },
+      'http://compatible:8000/v1/models': { data: [{ id: 'test-model' }] },
+    });
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://compatible:8000', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://compatible:8000');
+  });
+  it('does not duplicate a /v1 the user already gave to a /v1-only server', async () => {
+    const fetchImpl = serveOnly({ 'http://remote:8080/v1/models': { data: [{ id: 'test-model' }] } });
+    const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://remote:8080/v1/', modelOverride: 'test-model', fetchImpl });
+    expect(provider?.baseURL).toBe('http://remote:8080/v1');
+    expect(fetchImpl).not.toHaveBeenCalledWith('http://remote:8080/v1/v1/models', expect.anything());
+  });
+  it.each(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GROK_API_KEY'])('accepts %s when API billing is explicitly selected', async key => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const provider = await resolveTryProvider({
+      env: { [key]: 'test-placeholder-key' },
+      useApiKey: true,
+      hasChatGptCredentials: () => false,
+      fetchImpl,
+    });
+    expect(provider).toMatchObject({ kind: 'api', apiKey: 'test-placeholder-key' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('advertises the explicit API-key route when no free provider is available', () => {
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('buddy try --use-api-key');
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('OPENAI_API_KEY');
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('ANTHROPIC_API_KEY');
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('GROK_API_KEY');
+  });
   it('prefers a coding-oriented Ollama model while honoring an installed request', () => {
     const models = ['llama3.2:latest', 'qwen2.5-coder:7b', 'devstral:latest'];
 
-    expect(chooseOllamaModel(models)).toBe('qwen2.5-coder:7b');
-    expect(chooseOllamaModel(models, 'devstral:latest')).toBe('devstral:latest');
+    // qwen2.5-coder:7b is chat-only (supportsToolCalls: false): the demo edits
+    // files, so the tool-capable devstral wins even though the coder regex ranks first.
+    expect(chooseOllamaModel(models)).toBe('devstral:latest');
+    expect(chooseOllamaModel(models, 'qwen2.5-coder:7b')).toBe('qwen2.5-coder:7b');
+    expect(chooseOllamaModel(['llama3.2:latest', 'qwen2.5-coder:7b'])).toBe('qwen2.5-coder:7b');
+    expect(chooseOllamaModel(['llama3.2:latest', 'qwen3:8b'])).toBe('qwen3:8b');
     expect(chooseOllamaModel([])).toBeNull();
+  });
+
+  it('names a chat-only model as the likely cause when the demo test stays red', async () => {
+    const errors: string[] = [];
+    const code = await runTryDemo({
+      verbose: true,
+      resolveProvider: async () => ({
+        kind: 'ollama', label: 'Ollama', apiKey: 'ollama', baseURL: 'http://127.0.0.1:11434/v1', model: 'qwen2.5-coder:7b',
+      } as TryProvider),
+      createWorkspace: async () => '/tmp/code-buddy-try-test',
+      createAgent: async () => ({
+        systemPromptReady: Promise.resolve(),
+        processUserMessage: async () => [],
+        dispose: vi.fn(),
+      }),
+      verify: async () => ({ success: false, output: 'no test file' }),
+      stdout: () => {},
+      stderr: (m: string) => errors.push(m),
+    });
+    expect(code).toBe(1);
+    const text = errors.join('\n');
+    expect(text).toContain('qwen2.5-coder:7b is chat-only');
+    expect(text).toContain('ollama pull qwen3:8b');
+  });
+
+  it('flags chat-only models and recommends a tool-capable pull', () => {
+    expect(isChatOnlyModel('qwen2.5-coder:7b')).toBe(true);
+    expect(isChatOnlyModel('qwen3:8b')).toBe(false);
+    expect(isChatOnlyModel(undefined)).toBe(false);
+    expect(NO_TRY_PROVIDER_MESSAGE).toContain('ollama pull qwen3:8b');
+    expect(NO_TRY_PROVIDER_MESSAGE).not.toContain('ollama pull qwen2.5');
   });
 
   it('uses ChatGPT OAuth before probing Ollama', async () => {
@@ -53,13 +159,13 @@ describe('buddy try', () => {
     });
 
     expect(fetchImpl).toHaveBeenCalledWith(
-      'http://localhost:11434/api/tags',
+      'http://127.0.0.1:11434/api/tags',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(provider).toMatchObject({
       kind: 'ollama',
       apiKey: 'ollama',
-      baseURL: 'http://localhost:11434/v1',
+      baseURL: 'http://127.0.0.1:11434/v1',
       model: 'qwen3-coder:30b',
     });
   });

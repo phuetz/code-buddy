@@ -38,6 +38,22 @@ jest.mock('../../src/utils/atomic-write.js', () => ({
   writeJsonAtomicSync: mockWriteJsonAtomicSync,
 }));
 
+// The format adapter uses the shared loader; these fixtures are approved.
+// Actual trust, symlink and environment boundaries run with real children in
+// tests/security/cb230-reaudit-hooks.test.ts.
+vi.mock('../../src/security/trust-folders.js', () => ({
+  getTrustFolderManager: () => ({ isExplicitlyTrusted: () => true }),
+}));
+vi.mock('fs', async () => {
+  const extra = await import('fs-extra');
+  const impl = {
+    existsSync: extra.existsSync,
+    realpathSync: (value: string) => path.normalize(path.resolve(value)),
+    readFileSync: () => JSON.stringify(mockReadJsonAtomicSync()),
+  };
+  return { ...impl, default: impl };
+});
+
 // Mock child_process
 jest.mock('child_process', () => ({
   spawn: jest.fn(),
@@ -64,6 +80,10 @@ import {
 } from '../../src/hooks/hook-manager.js';
 import { logger } from '../../src/utils/logger.js';
 import * as path from 'path';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 
 interface HooksConfig {
   hooks: Hook[];
@@ -257,7 +277,7 @@ describe('HookManager', () => {
       manager = new HookManager();
 
       expect(mockLogger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to load global hooks config')
+        expect.stringContaining('Failed to parse hook configuration')
       );
     });
 
@@ -273,7 +293,7 @@ describe('HookManager', () => {
       manager = new HookManager();
 
       expect(mockLogger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to load project hooks config')
+        expect.stringContaining('Failed to parse hook configuration')
       );
     });
 

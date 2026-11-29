@@ -44,6 +44,15 @@ describe('checkUserDenyRules', () => {
     expect(checkUserDenyRules('git push origin main').denied).toBe(false);
   });
 
+  it('reads the store when CODEBUDDY_HOME is only padded with spaces', () => {
+    writeStore([
+      { id: '1', pattern: 'git push --force', type: 'prefix', decision: 'deny', enabled: true },
+    ]);
+    process.env.CODEBUDDY_HOME = `  ${home}  `;
+    resetDenyGuardCache();
+    expect(checkUserDenyRules('git push --force origin main').denied).toBe(true);
+  });
+
   it('ignores disabled patterns, allow patterns and a missing store', () => {
     writeStore([
       { id: '1', pattern: 'rm -rf', type: 'prefix', decision: 'deny', enabled: false },
@@ -102,7 +111,8 @@ describe('validateCommand integration (the seam both bash paths run)', () => {
     const verdict = validateCommand('git push --force origin main');
     expect(verdict.valid).toBe(false);
     expect(verdict.reason).toContain('Blocked by user deny rule');
-    expect(verdict.reason).toContain('/allowlist');
+    expect(verdict.reason).toContain('exec-approvals.json');
+    expect(verdict.reason).not.toContain('/allowlist');
   });
 
   it('normal commands still pass validation', () => {

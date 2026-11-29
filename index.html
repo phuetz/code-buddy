@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#0b1020" />
     <meta
       name="description"
-      content="Code Buddy is a multi-LLM coding agent: use your existing plans, run 100% locally with Ollama, or connect 15+ providers, ~110 tools and a multi-agent Fleet."
+      content="Code Buddy is a multi-LLM coding agent: use your existing plans, run 100% locally with Ollama, or connect cloud providers, repository tools and a peer Fleet."
     />
     <link rel="canonical" href="https://phuetz.github.io/code-buddy/" />
     <link rel="icon" type="image/png" href="cowork/public/favicon.png" />
@@ -53,7 +53,7 @@
       <section id="top" class="hero" aria-labelledby="hero-title">
         <div class="container hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> Open source · MIT · Windows · macOS · Linux</p>
+            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> Source-available · BSL 1.1 · Windows · macOS · Linux</p>
             <h1 id="hero-title">A multi-LLM coding agent that runs with <em>YOUR plans</em> — or 100% local — at <em>€0</em>.</h1>
             <p class="hero-lead">
               Code Buddy reads your repository, edits files, runs commands, tests the result and keeps going when the task is bigger than one prompt. Bring a subscription or API key, point it at Ollama, or connect a whole Fleet of peers.
@@ -68,7 +68,7 @@
             </div>
             <p class="copy-status" role="status" aria-live="polite"></p>
             <div class="hero-proof-line">
-              <span>15+ provider routes</span><span>~110 tools</span><span>27K+ tests</span><span>Fleet-ready</span>
+              <span>Multiple provider routes</span><span>Agent tools</span><span>Automated tests</span><span>Fleet-ready</span>
             </div>
           </div>
 
@@ -88,11 +88,42 @@
           </div>
         </div>
         <div class="container metric-strip" aria-label="Code Buddy at a glance">
-          <div class="metric"><strong>15+</strong><span>provider routes</span></div>
-          <div class="metric"><strong>~110</strong><span>agent tools</span></div>
-          <div class="metric"><strong>27K+</strong><span>Vitest tests</span></div>
+          <div class="metric"><strong>Cloud + local</strong><span>provider routes</span></div>
+          <div class="metric"><strong>Extensible</strong><span>agent tools</span></div>
+          <div class="metric"><strong>Vitest</strong><span>regression suite</span></div>
           <div class="metric"><strong>3</strong><span>desktop platforms</span></div>
-          <p class="metric-note">Conservative core counts: 15 direct provider strategies; the extended catalogue lists 64 entries. <a href="https://github.com/phuetz/code-buddy/blob/main/docs/features.md">See the scope →</a></p>
+          <p class="metric-note">Local and cloud routes have different authentication and capability requirements. <a href="https://github.com/phuetz/code-buddy/blob/main/docs/features.md">See the scope →</a></p>
+        </div>
+      </section>
+
+      <section id="presentation-lisa" class="section" aria-labelledby="lisa-title">
+        <div class="container">
+          <div class="section-heading">
+            <p class="eyebrow">French presentation · September 13, 2026</p>
+            <h2 id="lisa-title">One minute with Lisa.</h2>
+            <p>The multi-AI hub, the installation command and optional perception components, introduced with French narration and captions.</p>
+          </div>
+          <figure class="demo-feature">
+            <iframe src="https://www.youtube-nocookie.com/embed/2XgFHxBeI8Q" title="Code Buddy with Lisa: the multi-AI hub in 60 seconds (French)" loading="lazy" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" style="aspect-ratio:16/9;width:100%;border:0"></iframe>
+            <figcaption><strong><a href="https://youtu.be/2XgFHxBeI8Q">Watch on YouTube →</a></strong> · <a href="https://www.agile-up.com/code-buddy/lisa/presentation.mp4">MP4 alternative</a>. Edited from the September 10 master. Synthetic voice and portrait, illustrative footage and French captions. Illustrations are not execution evidence; voice and robotics need extra components.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section id="architecture" class="section architecture-section" aria-labelledby="architecture-title">
+        <div class="container">
+          <div class="section-heading">
+            <p class="eyebrow">The big picture</p>
+            <h2 id="architecture-title">One runtime, any AI.</h2>
+            <p>What sits between you and your projects: the interfaces, the agentic runtime, the tools and providers, and the loop that turns an idea into an improvement.</p>
+          </div>
+          <figure class="infographic">
+            <img src="docs/assets/code-buddy-architecture.svg" width="1000" height="420" alt="Interfaces, agent runtime, tools and providers" loading="lazy" />
+          </figure>
+          <figure class="infographic">
+            <a href="docs/assets/infographic-ai-engineering-stack.webp" aria-label="Open the AI engineering stack infographic"><img src="docs/assets/infographic-ai-engineering-stack.webp" width="1672" height="941" alt="The engineering toolchain" loading="lazy" /></a>
+            <figcaption><strong>Part of a toolchain.</strong> Code Explorer maps the repository, lm-resizer protects the context budget, Code Buddy acts.</figcaption>
+          </figure>
         </div>
       </section>
 
@@ -109,7 +140,7 @@
               <img src="docs/assets/showcase-appstudio.gif" width="900" height="825" alt="Code Buddy App Studio scaffolding an app, starting a dev server and showing a live preview" loading="eager" />
             </a>
             <figcaption>
-              <strong>App Studio → install → dev server → live preview.</strong> A real Shar-Pei adoption site generated by the agent. Real capture · 2026-08-19 · <a href="https://github.com/phuetz/code-buddy/blob/main/README.md#build--run-apps--app-studio-a-0-offline-boltnew">how it works ↗</a>
+              <strong>App Studio → install → dev server → live preview.</strong> A real Shar-Pei adoption site generated by the agent. Real capture · 2026-08-19 · <a href="https://github.com/phuetz/code-buddy/blob/main/docs/cowork.md">how it works ↗</a>
             </figcaption>
           </figure>
           <div class="appstudio-output">
@@ -169,10 +200,10 @@
             <p>Terminal, desktop, server and peers share the same agentic loop. Click into the source docs for the gates, commands and boundaries behind each card.</p>
           </div>
           <div class="capability-grid">
-            <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/docs/features.md#the-agentic-loop">
+            <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/docs/features.md">
               <span class="card-kicker">01 / build loop</span><h3>Coder · edit · test</h3><p>Reads a repo, edits files, runs commands and verifies the result through a stateful multi-turn loop.</p><span class="card-arrow" aria-hidden="true">↗</span>
             </a>
-            <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/README.md#build--run-apps--app-studio-a-0-offline-boltnew">
+            <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/docs/cowork.md">
               <span class="card-kicker">02 / desktop</span><h3>App Studio</h3><p>Describe an app; get real npm install, a dev server, live preview, capped auto-fix and GitHub push.</p><span class="card-arrow" aria-hidden="true">↗</span>
             </a>
             <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/docs/providers.md">
@@ -187,7 +218,7 @@
             <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/docs/infrastructure.md#mcp-servers">
               <span class="card-kicker">06 / extension</span><h3>MCP client + server</h3><p>Connect external tools and expose Code Buddy to other hosts — with the same permission boundary.</p><span class="card-arrow" aria-hidden="true">↗</span>
             </a>
-            <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/README.md#whats-shipped">
+            <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/README.md#what-code-buddy-is">
               <span class="card-kicker">07 / media</span><h3>Video / film studio</h3><p>Prompt → scene plan → clips → Piper narration → karaoke captions → an ffmpeg montage.</p><span class="card-arrow" aria-hidden="true">↗</span>
             </a>
             <a class="capability-card" href="https://github.com/phuetz/code-buddy/blob/main/docs/cowork.md">
@@ -219,7 +250,7 @@
                 <caption class="sr-only">A short, honest comparison of Code Buddy and other coding agents</caption>
                 <thead><tr><th scope="col">Capability</th><th scope="col" class="current">Code Buddy</th><th scope="col">Claude Code</th><th scope="col">Codex CLI</th><th scope="col">Aider</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">Multiple providers</th><td class="current">✓ 15 routes / 64-entry catalogue</td><td>— Claude models</td><td>◐ OpenAI + compatible/local</td><td>✓ via LiteLLM</td></tr>
+                  <tr><th scope="row">Multiple providers</th><td class="current">✓ cloud and local routes</td><td>— Claude models</td><td>◐ OpenAI + compatible/local</td><td>✓ via LiteLLM</td></tr>
                   <tr><th scope="row">Local / offline</th><td class="current">✓ Ollama, LM Studio</td><td>— network model</td><td>✓ OSS + local</td><td>✓ local endpoints</td></tr>
                   <tr><th scope="row">MCP</th><td class="current">✓ client + server</td><td>✓ client + server</td><td>✓ client + server</td><td>— no native docs</td></tr>
                   <tr><th scope="row">Peer Fleet</th><td class="current">✓ multi-machine mesh</td><td>— not multi-provider</td><td>— not peer mesh</td><td>—</td></tr>
@@ -235,7 +266,7 @@
       <section class="section close-section" aria-labelledby="close-title">
         <div class="container close-grid">
           <div>
-            <p class="eyebrow">Open source, inspectable, yours</p>
+            <p class="eyebrow">Source-available, inspectable, yours</p>
             <h2 id="close-title">Give your next task a real agent.</h2>
             <p>Start with one command. Keep the model on your machine, use the plan you already pay for, or put several agents to work together.</p>
             <div class="hero-actions"><a class="button button-primary" href="#quickstart">Try it in 60 seconds</a><a class="button button-secondary" href="https://github.com/phuetz/code-buddy">⭐ Star on GitHub</a></div>
@@ -243,7 +274,7 @@
           <div class="badges-panel" aria-label="Project badges">
             <a href="https://github.com/phuetz/code-buddy/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/phuetz/code-buddy/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main" loading="lazy" /></a>
             <a href="https://www.npmjs.com/package/@phuetz/code-buddy"><img src="https://img.shields.io/npm/v/%40phuetz%2Fcode-buddy?style=flat-square&amp;label=npm" alt="npm version" loading="lazy" /></a>
-            <a href="https://opensource.org/license/mit/"><img src="https://img.shields.io/badge/license-MIT-77e3b5?style=flat-square" alt="MIT license" loading="lazy" /></a>
+            <a href="https://github.com/phuetz/code-buddy/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-BSL_1.1-feca57?style=flat-square" alt="Business Source License 1.1" loading="lazy" /></a>
           </div>
         </div>
       </section>
@@ -262,7 +293,7 @@
 
     <footer class="site-footer">
       <div class="container footer-wrap">
-        <p><span class="brand-mark small" aria-hidden="true">CB</span> Code Buddy · open source under the <a href="https://opensource.org/license/mit/">MIT License</a>.</p>
+        <p><span class="brand-mark small" aria-hidden="true">CB</span> Code Buddy · source-available under the <a href="https://github.com/phuetz/code-buddy/blob/main/LICENSE">Business Source License 1.1</a> (free to self-host and for personal use; becomes Apache 2.0 on 2030-08-31).</p>
         <nav aria-label="Footer navigation"><a href="https://github.com/phuetz/code-buddy">GitHub</a><a href="https://www.agile-up.com/studio-ia/code-buddy">Présentation en français</a><a href="https://github.com/phuetz/code-buddy/blob/main/CONTRIBUTING.md">Contribute</a></nav>
         <p class="footer-credit">Agile Up · made for people who ship.</p>
       </div>

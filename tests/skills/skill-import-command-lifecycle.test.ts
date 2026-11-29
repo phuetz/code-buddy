@@ -12,6 +12,10 @@ import {
   getSkillRegistry,
   resetSkillRegistry,
 } from '../../src/skills/registry.js';
+import { requireSkillWatchersAtLeast } from './watch-health.js';
+import { removeTestDirAsync } from '../helpers/tmp.js';
+import { tmpdir as osTmpdirForTests } from 'node:os';
+import { realpathSync as fsRealpathForTmp } from 'node:fs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const tsxCli = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
@@ -26,13 +30,13 @@ afterEach(async () => {
   // that race: wait for the handles, then remove asynchronously.
   await awaitSkillRegistryWatchersClosed();
   for (const dir of tempDirs.splice(0)) {
-    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await removeTestDirAsync(dir);
   }
 });
 
 describe('skills import CLI lifecycle', () => {
   it('returns after applying an import instead of leaving registry watchers alive', () => {
-    const testRoot = fs.mkdtempSync(path.join(repoRoot, '.r16-import-cli-'));
+    const testRoot = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'r16-import-cli-')));
     tempDirs.push(testRoot);
     const home = path.join(testRoot, 'home');
     const source = path.join(testRoot, 'source');
@@ -86,7 +90,7 @@ describe('skills import CLI lifecycle', () => {
   });
 
   it('has no filesystem watchers in active resources when the command returns', async () => {
-    const testRoot = fs.mkdtempSync(path.join(repoRoot, '.r16-import-probe-'));
+    const testRoot = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'r16-import-probe-')));
     tempDirs.push(testRoot);
     const home = path.join(testRoot, 'home');
     const source = path.join(testRoot, 'source');
@@ -133,7 +137,7 @@ describe('skills import CLI lifecycle', () => {
   });
 
   it('registers an imported skill for list and delete round-trips', async () => {
-    const testRoot = fs.mkdtempSync(path.join(repoRoot, '.r16-import-roundtrip-'));
+    const testRoot = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'r16-import-roundtrip-')));
     tempDirs.push(testRoot);
     const home = path.join(testRoot, 'home');
     const source = path.join(testRoot, 'source');
@@ -212,7 +216,7 @@ describe('skills import CLI lifecycle', () => {
   });
 
   it.each([false, true])('closes real watcher handles before removal and restores them (failure=%s)', async (fail) => {
-    const testRoot = fs.mkdtempSync(path.join(repoRoot, '.r16-uninstall-watch-'));
+    const testRoot = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'r16-uninstall-watch-')));
     tempDirs.push(testRoot);
     const skillDir = path.join(testRoot, 'skills', 'watched-helper');
     fs.mkdirSync(skillDir, { recursive: true });
@@ -224,6 +228,7 @@ describe('skills import CLI lifecycle', () => {
     resetSkillRegistry();
     const registry = getSkillRegistry({ workspacePath: path.dirname(skillDir), managedPath: '', bundledPath: '', watchEnabled: true });
     await registry.load();
+    requireSkillWatchersAtLeast(registry, 1, 'before hub uninstall closes real handles');
     const watchers = (registry as unknown as { watchers: Map<string, fs.FSWatcher> }).watchers;
     const originalHandles = [...watchers.values()];
     const releasedHandles = new Set<fs.FSWatcher>();
@@ -265,7 +270,7 @@ describe('skills import CLI lifecycle', () => {
   });
 
   it('returns exit 1 when hub uninstall cannot find a skill', () => {
-    const testRoot = fs.mkdtempSync(path.join(repoRoot, '.r16-uninstall-missing-'));
+    const testRoot = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'r16-uninstall-missing-')));
     tempDirs.push(testRoot);
     const home = path.join(testRoot, 'home');
     const result = spawnSync(process.execPath, [

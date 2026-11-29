@@ -3,23 +3,42 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'child_process';
+import { existsSync } from 'fs';
 import { mkdtemp, rm, stat, mkdir } from 'fs/promises';
 import { EventEmitter } from 'events';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import {
+  escapeFilterPath,
   escapeSubtitlesPath,
+  FALLBACK_TITLE_FONT,
   buildSceneVideoArgs,
   buildHeroCardArgs,
   buildFallbackStillArgs,
   computeFramedLayout,
   renderScene,
 } from '../../../src/tools/video/scene-render.js';
+import { repoScratchRoot } from '../../helpers/tmp.js';
 
 describe('pure builders', () => {
   it('escapes subtitles path special chars', () => {
     expect(escapeSubtitlesPath("/a/b:c'd.ass")).toBe("/a/b\\:c\\'d.ass");
+  });
+
+  it('escapes Windows paths embedded in ffmpeg filter values', () => {
+    expect(escapeFilterPath('D:\\clips\\title.txt')).toBe('D\\:/clips/title.txt');
+    const args = buildSceneVideoArgs({
+      ffmpegBin: 'ffmpeg',
+      still: 'D:\\clips\\still.png',
+      outPath: 'D:\\clips\\scene.mp4',
+      duration: 3,
+      width: 1920,
+      height: 1080,
+      assPath: 'D:\\clips\\scene.ass',
+      lead: 0.6,
+    });
+    expect(args.join(' ')).toContain("subtitles='D\\:/clips/scene.ass'");
   });
 
   it('buildSceneVideoArgs (with narration + captions)', () => {
@@ -37,7 +56,7 @@ describe('pure builders', () => {
     const s = args.join(' ');
     expect(s).toContain('zoompan=');
     expect(s).toContain('vignette=PI/4.5');
-    expect(s).toContain('subtitles=/c.ass');
+    expect(s).toContain("subtitles='/c.ass'");
     expect(s).toContain('adelay=600:all=1');
     expect(s).toContain('atrim=0:8');
     expect(args).toEqual(expect.arrayContaining(['-map', '[v]', '-map', '[a]']));
@@ -83,7 +102,7 @@ describe('pure builders', () => {
       outPath: '/f.png',
     });
     expect(fb.join(' ')).toContain('gradients=s=1920x1080:c0=0x0f2027');
-    expect(fb.join(' ')).toContain('textfile=/t.txt');
+    expect(fb.join(' ')).toContain(`textfile='${escapeFilterPath('/t.txt')}'`);
   });
 
   // GK4 scene 2: subtitle "Détection de sommeil" was drawn at 0.152*h while the
@@ -137,6 +156,29 @@ describe.runIf(hasFfmpeg)('renderScene — real', () => {
       out,
     ]);
     expect(dim.stdout.toString().trim()).toBe('1920,1080');
+  }, 60_000);
+
+  // The ffmpeg-only still (no ImageMagick) used to put the `gradients` source inside `-vf`,
+  // which ffmpeg rejects ("0 input(s)"); the card tests above go through ImageMagick instead.
+  // Its drawtext font is DejaVu outside Windows: skipped where that file is absent (e.g. macOS).
+  it.skipIf(!existsSync(FALLBACK_TITLE_FONT))('renders a text card through the ffmpeg-only fallback (no ImageMagick)', async () => {
+    const workDir = join(dir, 'fallback work');
+    await mkdir(workDir, { recursive: true });
+    const out = join(workDir, 'fallback.mp4');
+    const res = await renderScene(
+      {
+        id: 'fallback',
+        title: 'Repli',
+        duration: 2,
+        visual: { kind: 'text' },
+        c0: '#0f2027',
+        c1: '#2c5364',
+        outPath: out,
+      },
+      { workDir, noImageMagick: true }
+    );
+    expect(res.ok, res.error).toBe(true);
+    expect((await stat(out)).size).toBeGreaterThan(1000);
   }, 60_000);
 
   it('renders a framed image scene with narration + captions (has audio)', async () => {
@@ -201,7 +243,7 @@ describe.runIf(hasFfmpeg)('renderScene — real', () => {
 
 describe('renderScene — injected artifact guards', () => {
   it('fails when ffmpeg exits 0 without creating the scene clip', async () => {
-    const dir = await mkdtemp(join(process.cwd(), '.scene-render-'));
+    const dir = await mkdtemp(join(repoScratchRoot(process.cwd()), '.scene-render-'));
     try {
       const fakeSpawn = ((_cmd: string) => {
         const child = new EventEmitter() as unknown as {
@@ -235,7 +277,7 @@ describe('renderScene — injected artifact guards', () => {
   });
 
   it('fails when requested subtitles cannot be written', async () => {
-    const dir = await mkdtemp(join(process.cwd(), '.scene-subtitles-'));
+    const dir = await mkdtemp(join(repoScratchRoot(process.cwd()), '.scene-subtitles-'));
     try {
       await mkdir(join(dir, 'captions.ass'));
       const seen: string[][] = [];

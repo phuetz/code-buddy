@@ -102,7 +102,7 @@ export function PresenceIndicator({ onEnrollClicked }: PresenceIndicatorProps) {
     return (
       <button
         onClick={onEnrollClicked}
-        className="text-xs text-text-muted hover:text-text-secondary"
+        className="text-xs text-text-secondary hover:text-text-primary"
         title={t('presence.noneEnrolledTitle', 'No face enrolled — click to enroll yours')}
       >
         👤 {t('presence.enrollFace', 'Register a face')}
@@ -115,7 +115,7 @@ export function PresenceIndicator({ onEnrollClicked }: PresenceIndicatorProps) {
   return (
     <button
       onClick={onEnrollClicked}
-      className="flex items-center gap-1 text-xs text-text-muted hover:text-text-secondary"
+      className="flex items-center gap-1 text-xs text-text-secondary hover:text-text-primary"
       title={t('presence.enrollAnotherTitle', 'Click to enroll another face')}
     >
       <span>👤</span>

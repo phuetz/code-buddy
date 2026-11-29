@@ -88,6 +88,7 @@ fn dispatch(
 ) -> Result<Value, String> {
     match method {
         "ping" => Ok(json!("pong")),
+        "capabilities" => Ok(json!({ "semanticRecall": store.semantic_recall_available() })),
         "remember" => {
             let input = parse_remember(params, None);
             Ok(opt_result(store.remember(&input)))
@@ -124,7 +125,7 @@ fn dispatch(
             if let Some(ex) = params.get("exhaustive").and_then(|v| v.as_bool()) {
                 store.set_hybrid_exhaustive(ex);
             }
-            let res = store.recall_hybrid(query, limit, types.as_deref(), w_sem, mmr);
+            let res = store.recall_hybrid_wire(query, limit, types.as_deref(), w_sem, mmr);
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
         "getSuperseded" => Ok(serde_json::to_value(store.get_superseded()).unwrap_or(Value::Null)),
@@ -388,5 +389,19 @@ fn parse_publication(params: &Value) -> RememberInput {
         source: s(params, "source").or_else(|| Some("publication".to_string())),
         confidence: None,
         relations: None,
+    }
+}
+
+#[cfg(all(test, not(feature = "embeddings")))]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn reports_missing_semantic_model() {
+        let path = std::env::temp_dir().join(format!("buddy-memory-capability-{}", std::process::id()));
+        let mut store = Store::new(path, "test/agent".to_string());
+        let mut indexes = VIndexRegistry::new();
+        let result = dispatch(&mut store, &mut indexes, "capabilities", &Value::Null).unwrap();
+        assert_eq!(result["semanticRecall"], false);
     }
 }

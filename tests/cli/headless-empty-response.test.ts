@@ -1,4 +1,6 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +26,7 @@ describe('headless empty final response', () => {
     expect(isHeadlessFinalResponseEmpty('<think>plan the haiku</think>')).toBe(true);
     expect(isHeadlessFinalResponseEmpty('<think>x</think>\nVague sur le sable')).toBe(false);
     expect(isHeadlessFinalResponseEmpty('Sorry, I encountered an error: réponse vide du fournisseur')).toBe(true);
+    expect(isHeadlessFinalResponseEmpty('Empty provider response: no text or tool calls.')).toBe(true);
   });
 
   it('formats a stderr diagnostic with provider, model and duration', () => {
@@ -31,7 +34,7 @@ describe('headless empty final response', () => {
       provider: 'ollama',
       model: 'qwen3.8-ctx32k:latest',
       durationMs: 14270,
-    })).toBe("le modèle n'a rien renvoyé ; provider=ollama modèle=qwen3.8-ctx32k:latest durée=14s");
+    })).toMatch(/The model returned no response; provider=ollama model=qwen3\.8-ctx32k:latest duration=14s\. Try again, or choose another model.*Diagnostic log: .*codebuddy\.log/);
   });
 
   it('returns a non-zero exit code for an empty visible answer', () => {
@@ -62,6 +65,10 @@ describe('headless empty final response', () => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => resolve());
     });
+
+    // The real headless run initializes persistent memory (~/.codebuddy/memory.md):
+    // the child gets a throwaway HOME, never the operator profile.
+    const childHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codebuddy-headless-empty-home-'));
 
     try {
       const address = server.address();
@@ -103,6 +110,8 @@ describe('headless empty final response', () => {
             CODEBUDDY_REQUEST_TIMEOUT_MS: '5000',
             LOG_LEVEL: 'error',
             NO_COLOR: '1',
+            HOME: childHome,
+            USERPROFILE: childHome,
           },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -116,10 +125,11 @@ describe('headless empty final response', () => {
 
       expect(result.exitCode).not.toBe(0);
       expect(result.stdout.trim()).toBe('');
-      expect(result.stderr).toContain("le modèle n'a rien renvoyé");
-      expect(result.stderr).toContain('modèle=qa-mock-model');
+      expect(result.stderr).toContain('The model returned no response');
+      expect(result.stderr).toContain('model=qa-mock-model');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(childHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   }, 90_000);
 });

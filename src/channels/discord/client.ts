@@ -39,6 +39,9 @@ import {
 } from '../core.js';
 import { ReconnectionManager } from '../reconnection-manager.js';
 import { logger } from '../../utils/logger.js';
+import { splitDiscordContent } from './split-content.js';
+
+export { splitDiscordContent } from './split-content.js';
 
 const DISCORD_API_BASE = 'https://discord.com/api/v10';
 const DISCORD_GATEWAY = 'wss://gateway.discord.gg/?v=10&encoding=json';
@@ -81,6 +84,8 @@ const INTENTS = {
   AutoModerationExecution: 1 << 21,
 };
 
+const NO_PINGS = { parse: [] as string[] };
+
 /**
  * Discord channel implementation
  */
@@ -96,6 +101,16 @@ export class DiscordChannel extends BaseChannel {
 
   constructor(config: DiscordConfig) {
     super('discord', config);
+    if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true') {
+      const commands = [...(config.commands ?? [])];
+      for (const name of ['stop', 'new']) {
+        if (!commands.some((item) => item.name === name)) {
+          commands.push({ name, description: name === 'stop' ? 'Stop current turn' : 'Start a new conversation' });
+        }
+      }
+      const runtimeConfig: DiscordConfig = { ...config, commands };
+      this.config = runtimeConfig;
+    }
     if (!config.token) {
       throw new Error('Discord bot token is required');
     }
@@ -510,7 +525,11 @@ export class DiscordChannel extends BaseChannel {
       allowedUsers: this.config.allowedUsers,
       identities: [msg.author.id, msg.author.username, msg.author.username ? `@${msg.author.username}` : undefined],
       pairingRequired: getDMPairing().requiresPairing('discord'),
+      pairingApproved: getDMPairing().isApproved('discord', msg.author.id)
+        && !getDMPairing().isBlocked(`discord:${msg.author.id}`),
+      isDirect: !msg.guild_id,
     });
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       try {
         await this.send({ channelId: msg.channel_id, content: UNPAIRED_SENDER_REPLY });
@@ -537,7 +556,7 @@ export class DiscordChannel extends BaseChannel {
 
     // DM pairing check: gate unapproved DM senders
     if (access !== 'allow') {
-      const pairingStatus = await checkDMPairing(parsed);
+      const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
       if (!pairingStatus.approved) {
         const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);
         if (pairingMessage) {
@@ -545,7 +564,7 @@ export class DiscordChannel extends BaseChannel {
             channelId: msg.channel_id,
             content: pairingMessage,
           });
-        } else {
+        } else if (!pairingStatus.silent) {
           try {
             await this.send({ channelId: msg.channel_id, content: UNPAIRED_SENDER_REPLY });
           } catch {
@@ -571,13 +590,34 @@ export class DiscordChannel extends BaseChannel {
     if (interaction.type === 2 && interaction.data) {
       const user = interaction.member?.user ?? interaction.user;
 
-      if (user && !this.isUserAllowed(user.id)) {
+      if (!user || !this.isUserAllowed(user.id)) {
         await this.respondToInteraction(
           interaction.id,
           interaction.token,
           'You are not authorized to use this bot.'
         );
         return;
+      }
+
+      // Same fail-closed sender decision as an ordinary message: an empty
+      // allowlist must not let a stranger reach the AI through a slash command.
+      if (user) {
+        const access = resolveInboundSenderAccess({
+          allowedUsers: this.config.allowedUsers,
+          identities: [user.id, user.username, user.username ? `@${user.username}` : undefined],
+          pairingRequired: getDMPairing().requiresPairing('discord'),
+          pairingApproved: getDMPairing().isApproved('discord', user.id)
+            && !getDMPairing().isBlocked(`discord:${user.id}`),
+          isDirect: !interaction.guild_id,
+        });
+        if (access === 'ignore' || access === 'refuse') {
+          try {
+            await this.respondToInteraction(interaction.id, interaction.token, UNPAIRED_SENDER_REPLY);
+          } catch {
+            /* refuse must not throw */
+          }
+          return;
+        }
       }
 
       // Build command arguments
@@ -610,6 +650,14 @@ export class DiscordChannel extends BaseChannel {
       // Attach session key for session isolation
       message.sessionKey = getSessionKey(message);
 
+      // Inbound autonomy owns owner-only /stop and /new when enabled; otherwise the
+      // channel control commands reach the AI handler as well as the command router.
+      if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true' && /^(stop|new)$/.test(interaction.data.name)) {
+        await this.respondToInteraction(interaction.id, interaction.token, 'Commande reçue.');
+        this.emit('message', message);
+        return;
+      }
+      if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
 
       // Defer reply (bot should respond within 3 seconds)
@@ -639,6 +687,7 @@ export class DiscordChannel extends BaseChannel {
       // Attach session key for session isolation
       message.sessionKey = getSessionKey(message);
 
+      if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
     }
   }
@@ -698,6 +747,7 @@ export class DiscordChannel extends BaseChannel {
         content,
         embeds: options?.embeds,
         components: options?.components,
+        allowed_mentions: NO_PINGS,
       }
     );
   }
@@ -727,13 +777,27 @@ export class DiscordChannel extends BaseChannel {
    */
   async send(message: OutboundMessage): Promise<DeliveryResult> {
     try {
+      // Discord rejects content over 2000 characters: post a long reply as
+      // several messages (reply reference on the first, attachments and
+      // buttons on the last) instead of failing the whole delivery.
+      const chunks = splitDiscordContent(message.content ?? '');
+      for (const [index, chunk] of chunks.slice(0, -1).entries()) {
+        await this.apiRequest<DiscordMessage>('POST', `/channels/${message.channelId}/messages`, {
+          content: chunk,
+          tts: false,
+          allowed_mentions: NO_PINGS,
+          ...(index === 0 && message.replyTo ? { message_reference: { message_id: message.replyTo } } : {}),
+        });
+      }
       const payload: Record<string, unknown> = {
-        content: message.content,
+        content: chunks[chunks.length - 1] ?? '',
         tts: false,
+        // Agent output may quote untrusted text: never ping @everyone, roles or users.
+        allowed_mentions: NO_PINGS,
       };
 
       // Add reply reference
-      if (message.replyTo) {
+      if (message.replyTo && chunks.length === 1) {
         payload.message_reference = {
           message_id: message.replyTo,
         };
@@ -772,6 +836,20 @@ export class DiscordChannel extends BaseChannel {
         timestamp: new Date(),
       };
     }
+  }
+
+  /**
+   * A Discord mention of the bot (including a pinging reply) or a reply to
+   * one of the bot's own messages addresses the bot without `<@id>` text.
+   */
+  protected override isNativelyAddressed(message: InboundMessage): boolean {
+    const botId = this.botUser?.id;
+    const raw = message.raw as DiscordMessage | undefined;
+    if (!botId || !raw) return false;
+    return (
+      (Array.isArray(raw.mentions) && raw.mentions.some((u) => u.id === botId)) ||
+      raw.referenced_message?.author?.id === botId
+    );
   }
 
   /**
@@ -942,6 +1020,9 @@ export class DiscordChannel extends BaseChannel {
   ): Promise<void> {
     await this.apiRequest('PATCH', `/channels/${channelId}/messages/${messageId}`, {
       content,
+      // Discord re-parses mentions on edit with default permissions when this
+      // field is absent: keep the edit as silent as send().
+      allowed_mentions: NO_PINGS,
     });
   }
 

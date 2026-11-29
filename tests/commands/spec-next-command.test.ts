@@ -81,7 +81,7 @@ describe('buddy spec next', () => {
       verification: opts.verification ?? ['npm test'],
       riskLevel: 'low',
     });
-    store.approveStory(p.id, s.id, 'Patrice');
+    store.approveStory(p.id, s.id, 'Auteur');
     return { store, projectId: p.id, storyId: s.id };
   }
 

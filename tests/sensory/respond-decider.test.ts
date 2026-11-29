@@ -100,11 +100,31 @@ describe('sensory response policy resolution', () => {
 });
 
 describe('fuzzyNameMatch', () => {
+  it.each([
+    ['lis', 'Lisa'], ['lise', 'Lisa'], ['lesa', 'Lisa'], ['list', 'Lisa'],
+    ['body', 'Buddy'], ['buddha', 'Buddy'],
+  ])('does not promote the ordinary word %s to the name %s', async (word, name) => {
+    expect(fuzzyNameMatch(word, name)).toBe(false);
+    expect(isVocativeAddress(word, name)).toBe(false);
+    const decider = createResponseDecider({ robotName: name, now: () => 1_000 });
+    expect((await decider.decide(word)).reason).not.toBe('addressed');
+  });
+
+  it('does not treat Visa as Lisa while keeping plausible short-name STT variants', async () => {
+    expect(fuzzyNameMatch('Visa, donne la météo', 'Lisa')).toBe(false);
+    expect(isVocativeAddress('Visa, donne la météo', 'Lisa')).toBe(false);
+    const decider = createResponseDecider({ robotName: 'Lisa', now: () => 1_000 });
+    expect((await decider.decide('Visa, donne la météo')).reason).not.toBe('addressed');
+    expect(fuzzyNameMatch('Lisa, donne la météo', 'Lisa')).toBe(true);
+    expect(fuzzyNameMatch('Liza, donne la météo', 'Lisa')).toBe(true);
+    expect(fuzzyNameMatch('Lissa, donne la météo', 'Lisa')).toBe(true);
+  });
+
   it('matches the name despite STT mangling, rejects unrelated words', () => {
     expect(fuzzyNameMatch('Buddy, quelle heure ?', 'Buddy')).toBe(true);
     expect(fuzzyNameMatch('hey buddy', 'Buddy')).toBe(true);
-    expect(fuzzyNameMatch('body tu es là', 'Buddy')).toBe(true); // mistranscription
-    expect(fuzzyNameMatch('buddha can you help', 'Buddy')).toBe(true);
+    expect(fuzzyNameMatch('body tu es là', 'Buddy')).toBe(false);
+    expect(fuzzyNameMatch('buddha can you help', 'Buddy')).toBe(false);
     expect(fuzzyNameMatch('il fait beau aujourd’hui', 'Buddy')).toBe(false);
     expect(fuzzyNameMatch('on va au restaurant', 'Buddy')).toBe(false);
   });
@@ -546,6 +566,23 @@ describe('respond-decider — addressed + engagement window (no LLM)', () => {
     t = 3000;
     expect(await d.decide('tu vas bien ?')).toEqual({ respond: true, reason: 'engaged' });
     expect(judge).not.toHaveBeenCalled();
+  });
+
+  // Heard for real on 2026-11-05 19:59 ("Salut. Salut, salut.") and dropped as ambient.
+  it('responds to the same greeting repeated up to three times', async () => {
+    const judge = vi.fn(async () => true);
+    const fresh = () => createResponseDecider({ now: () => 0, judge, recentContext: async () => [] });
+
+    expect(await fresh().decide('Salut. Salut, salut.')).toEqual({ respond: true, reason: 'greeting' });
+    expect(await fresh().decide('coucou coucou')).toEqual({ respond: true, reason: 'greeting' });
+    expect(judge).not.toHaveBeenCalled();
+  });
+
+  it('does not treat mixed or over-repeated greetings as a wakeup', async () => {
+    const d = createResponseDecider({ now: () => 0, recentContext: async () => [] });
+
+    expect(await d.decide('salut bonjour')).toEqual({ respond: false, reason: 'ambient' });
+    expect(await d.decide('hello hello hello hello')).toEqual({ respond: false, reason: 'ambient' });
   });
 
   it('does not treat human-directed or long greetings as assistant wakeups', async () => {

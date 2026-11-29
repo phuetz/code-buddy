@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * Code Graph Tool — Dedicated tool for code structure queries
  *
@@ -542,7 +543,7 @@ export class CodeGraphTool implements ITool {
 
     const drift = detectDrift(graph, cwd);
     if (!drift) {
-      return { success: true, output: 'Failed to compute drift. Snapshot may be corrupted.' };
+      return { success: false, error: 'Failed to compute drift. Snapshot may be corrupted.' };
     }
 
     return { success: true, output: formatDrift(drift) };
@@ -578,8 +579,8 @@ export class CodeGraphTool implements ITool {
     const { execSync } = await import('child_process');
     let changedFiles: string[];
     try {
-      const diff = execSync('git diff --name-only HEAD', { encoding: 'utf-8', cwd: process.cwd() });
-      const staged = execSync('git diff --name-only --cached', { encoding: 'utf-8', cwd: process.cwd() });
+      const diff = execSync(safeGitCommand('git diff --name-only HEAD'), { encoding: 'utf-8', cwd: process.cwd() });
+      const staged = execSync(safeGitCommand('git diff --name-only --cached'), { encoding: 'utf-8', cwd: process.cwd() });
       changedFiles = [...new Set([...diff.trim().split('\n'), ...staged.trim().split('\n')])]
         .filter(f => f.length > 0);
     } catch {

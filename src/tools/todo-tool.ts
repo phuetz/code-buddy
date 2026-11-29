@@ -126,9 +126,10 @@ export class TodoTool {
     return stats;
   }
 
-  formatTodoList(): string {
-    if (this.todos.length === 0) {
-      return 'No todos created yet';
+  formatTodoList(only?: TodoItem['status']): string {
+    const source = only ? this.todos.filter((todo) => todo.status === only) : this.todos;
+    if (source.length === 0) {
+      return only ? 'No todos matching filter' : 'No todos created yet';
     }
 
     const reset = '\x1b[0m';
@@ -137,7 +138,7 @@ export class TodoTool {
     let output = '';
 
     // Sort todos by status and priority
-    const sortedTodos = this.sortTodos(this.todos);
+    const sortedTodos = this.sortTodos(source);
 
     // Group by status for better visualization
     const groups: Record<TodoItem['status'], TodoItem[]> = {
@@ -191,11 +192,14 @@ export class TodoTool {
   async createTodoList(todos: TodoItem[]): Promise<ToolResult> {
     try {
       // Check max items limit (like mistral-vibe)
-      const totalAfterAdd = this.todos.length + todos.length;
+      // Items whose id already exists are updated in place, not appended.
+      const existingIds = new Set(this.todos.map(t => t.id));
+      const addedCount = new Set(todos.filter(t => !existingIds.has(t.id)).map(t => t.id)).size;
+      const totalAfterAdd = this.todos.length + addedCount;
       if (totalAfterAdd > this.maxItems) {
         return {
           success: false,
-          error: `Cannot have more than ${this.maxItems} todos. Current: ${this.todos.length}, adding: ${todos.length}.`,
+          error: `Cannot have more than ${this.maxItems} todos. Current: ${this.todos.length}, adding: ${addedCount}.`,
         };
       }
 
@@ -320,10 +324,10 @@ export class TodoTool {
     }
   }
 
-  async viewTodoList(): Promise<ToolResult> {
+  async viewTodoList(only?: TodoItem['status']): Promise<ToolResult> {
     return {
       success: true,
-      output: this.formatTodoList(),
+      output: this.formatTodoList(only),
     };
   }
 }

@@ -7,9 +7,17 @@
  * - agent_plan: Create plan without executing
  */
 
+import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { ChatEntry } from '../agent/types.js';
+import { isConfinedTarget } from '../agent/workspace-confine.js';
+import { getWorkspaceIsolation } from '../workspace/workspace-isolation.js';
+
+export interface AgentToolRegistrationOptions {
+  /** When set, `agent_task` refuses a working directory outside this root. */
+  workspaceRoot?: string;
+}
 
 type AgentGetter = () => Promise<import('../agent/codebuddy-agent.js').CodeBuddyAgent>;
 
@@ -18,8 +26,9 @@ type AgentGetter = () => Promise<import('../agent/codebuddy-agent.js').CodeBuddy
  */
 let agentLock: Promise<void> = Promise.resolve();
 
-function withLock<T>(fn: () => Promise<T>): Promise<T> {
-  const result = agentLock.then(fn, fn);
+function withLock<T>(workspaceRoot: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const run = () => workspaceRoot ? getWorkspaceIsolation().withWorkspaceRootAsync(workspaceRoot, fn) : fn();
+  const result = agentLock.then(run, run);
   agentLock = result.then(() => {}, () => {});
   return result;
 }
@@ -68,6 +77,7 @@ export function registerAgentTools(
   server: McpServer,
   getAgent: AgentGetter,
   shouldRegister: (name: string) => boolean = () => true,
+  options: AgentToolRegistrationOptions = {},
 ): void {
   // agent_chat - Send message to agent, get response
   if (shouldRegister('agent_chat')) server.tool(
@@ -80,7 +90,7 @@ export function registerAgentTools(
     },
     async (args) => {
       try {
-        return await withLock(async () => {
+        return await withLock(options.workspaceRoot, async () => {
           const agent = await getAgent();
           if (args.mode) {
             (agent as unknown as Record<string, unknown>).agentMode = args.mode;
@@ -111,10 +121,16 @@ export function registerAgentTools(
     },
     async (args) => {
       try {
-        return await withLock(async () => {
+        return await withLock(options.workspaceRoot, async () => {
           const agent = await getAgent();
           if (args.working_directory) {
-            process.chdir(args.working_directory);
+            const root = options.workspaceRoot;
+            if (root && !isConfinedTarget(root, args.working_directory)) {
+              throw new Error(
+                `Working directory outside workspace not allowed: ${args.working_directory}`,
+              );
+            }
+            process.chdir(root ? path.resolve(root, args.working_directory) : args.working_directory);
           }
 
           let entries: ChatEntry[];
@@ -147,7 +163,7 @@ export function registerAgentTools(
     },
     async (args) => {
       try {
-        return await withLock(async () => {
+        return await withLock(options.workspaceRoot, async () => {
           const agent = await getAgent();
           // Set plan mode so agent creates plan without executing
           (agent as unknown as Record<string, unknown>).agentMode = 'plan';

@@ -1,3 +1,5 @@
+import { isChatGptSubscriptionModel } from './chatgpt-subscription-model.js';
+
 /**
  * Model ↔ provider compatibility for the CLI model resolver (`loadModel`).
  *
@@ -35,9 +37,12 @@ const FIRST_PARTY_PROVIDERS: ReadonlySet<string> = new Set([
 
 export function isModelCompatibleWithProvider(model: string, provider?: string): boolean {
   if (!provider) return true;
+  // CLI names are user-selected and opaque; require its transport prefix so a
+  // saved model from another provider cannot override the CLI's own default.
+  if (provider === 'claude-cli') return model.startsWith('claude-cli/');
   const looksGrok = /grok/i.test(model);
   if (provider === 'grok') return looksGrok;
-  if (provider === 'chatgpt') return /^(gpt-|o[1-9]|codex)/i.test(model) && !looksGrok;
+  if (provider === 'chatgpt') return isChatGptSubscriptionModel(model) && !looksGrok;
   if (LOCAL_RUNTIME_PROVIDERS.has(provider)) return !looksLikeCloudModel(model);
   if (FIRST_PARTY_PROVIDERS.has(provider)) {
     const family = FIRST_PARTY_MODEL_FAMILIES.find(([pattern]) => pattern.test(model));

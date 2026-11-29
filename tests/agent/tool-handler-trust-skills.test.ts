@@ -17,12 +17,16 @@
 import fs from 'fs';
 import * as os from 'os';
 import path from 'path';
-import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { removeTestDir } from '../helpers/tmp.js';
 
-const { isolatedHome } = vi.hoisted(() => ({
-  isolatedHome: `${process.cwd()}/.r32-tool-handler-home-${process.pid}`,
-}));
+const { isolatedHome } = await vi.hoisted(async () => {
+  const { mkdirSync, mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const scratchRoot = join(process.cwd(), 'tmp');
+  mkdirSync(scratchRoot, { recursive: true });
+  return { isolatedHome: mkdtempSync(join(scratchRoot, 'r32-tool-handler-home-')) };
+});
 
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
@@ -54,31 +58,17 @@ function makeHandler(): ToolHandler {
 }
 
 const TRUST_ERROR = 'is not in a trusted directory';
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const originalCwd = process.cwd();
-let isolatedHomeIsInsideRepo = false;
 
 beforeAll(() => {
-  const relativeHome = path.relative(repoRoot, isolatedHome);
-  if (
-    relativeHome === '..' ||
-    relativeHome.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relativeHome)
-  ) {
-    throw new Error(`Refusing to create a test home outside the repository: ${isolatedHome}`);
-  }
-  isolatedHomeIsInsideRepo = true;
-
   // Keep the fake home outside the automatically trusted cwd while remaining
   // physically inside this repository.
-  process.chdir(path.join(repoRoot, 'tests'));
+  process.chdir(path.join(originalCwd, 'tests'));
 });
 
 afterAll(() => {
   process.chdir(originalCwd);
-  if (isolatedHomeIsInsideRepo) {
-    fs.rmSync(isolatedHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
-  }
+  removeTestDir(isolatedHome);
 });
 
 describe('ToolHandler trust gate — read-only skills exception', () => {
@@ -100,7 +90,7 @@ describe('ToolHandler trust gate — read-only skills exception', () => {
     fs.mkdirSync(root, { recursive: true });
     createdRoot = root;
     fs.writeFileSync(skillFile, '# Trust test skill\n');
-    expect(skillFile.startsWith(`${repoRoot}${path.sep}`)).toBe(true);
+    expect(path.relative(originalCwd, skillFile).startsWith(`tmp${path.sep}`)).toBe(true);
   });
 
   afterEach(() => {
@@ -113,6 +103,11 @@ describe('ToolHandler trust gate — read-only skills exception', () => {
 
   it('ALLOWS a read-only tool (view_file) to read ~/.codebuddy/skills', async () => {
     const handler = makeHandler();
+    // The trust exception is not an out-of-workspace approval. Grant only this
+    // exact read through the normal callback, keeping the trust gate active.
+    const approval = vi.fn(async (name: string, args: Record<string, unknown>) =>
+      name === 'view_file' && args.path === skillFile);
+    handler.setConfirmationCallback(approval);
     const result = await handler.executeTool({
       id: 'c1',
       type: 'function',
@@ -124,8 +119,9 @@ describe('ToolHandler trust gate — read-only skills exception', () => {
     // Must get past the trust gate and actually read the file. (Without the
     // fix this returns the trust block; with it, view_file reads the SKILL.md.)
     expect(result.error ?? '').not.toContain(TRUST_ERROR);
-    expect(result.success).toBe(true);
+    expect(result.success, result.error).toBe(true);
     expect(result.output ?? '').toContain('Trust test skill');
+    expect(approval).toHaveBeenCalledWith('view_file', expect.objectContaining({ path: skillFile }), expect.any(Object));
   });
 
   it('STILL BLOCKS a write tool (create_file) targeting the skills dir', async () => {
@@ -143,6 +139,9 @@ describe('ToolHandler trust gate — read-only skills exception', () => {
     });
     expect(result.success).toBe(false);
     expect(result.error ?? '').toContain(TRUST_ERROR);
+    // Bloquant 11: the refusal tells the model what to do instead of inviting it to edit the trust file.
+    expect(result.error ?? '').toContain('Write inside the project directory');
+    expect(result.error ?? '').not.toContain('trusted-folders');
   });
 
   it('STILL BLOCKS reading credential files elsewhere in ~/.codebuddy', async () => {
@@ -175,7 +174,7 @@ describe('ToolHandler trust gate — read-only skills exception', () => {
     expect(result.error ?? '').toContain(TRUST_ERROR);
   });
 
-  it('points the user at a REAL recovery path (no dead-end /trust command)', async () => {
+  it('never tells the MODEL how to widen its own trust (no file, command or setting)', async () => {
     const handler = makeHandler();
     const result = await handler.executeTool({
       id: 'c5',
@@ -192,7 +191,11 @@ describe('ToolHandler trust gate — read-only skills exception', () => {
     // and must NOT direct the user to that dead-end command.
     expect(error).not.toContain('Use /trust');
     expect(error).not.toContain('/trust to');
-    expect(error).toContain('trusted-folders.json');
-    expect(error).toContain('Run Code Buddy from within that directory');
+    // Security (revue Grok, bloquant): the 04/10 agent edited the trust file 29 s
+    // after a refusal that named it. The operator recipe lives in the human docs.
+    expect(error).not.toMatch(/trusted-folders|trusted_folders|"folders"|\.codebuddy\/|--trust|\/trust\b/i);
+    expect(error).not.toMatch(/add it to|Run Code Buddy from within/i);
+    expect(error).toContain('decided by the human user');
+    expect(error).toContain('Write inside the project directory');
   });
 });

@@ -9,17 +9,36 @@
  * Advanced enterprise architecture for cron scheduling system.
  */
 
+import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
+import { writePrivateOutput, ensurePrivateOutputDirectory } from '../security/private-output.js';
 import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
-import { canonicalizeTimeZone } from '../life-rhythm/day-context.js';
+import { canonicalizeTimeZone, resolveZonedDateTime } from '../life-rhythm/day-context.js';
 import { findNextZonedMinute } from '../life-rhythm/zoned-minute.js';
 import type { CronPreCheck } from './pre-check-runner.js';
 import type { CronWatchdog } from './watchdog-handlers.js';
+
+/**
+ * `CODEBUDDY_CRON_RELIABLE=true|1` — opt-in "reliable cron" mode (see
+ * docs/cron-fiable.md). Overdue recurring jobs are rescheduled in both modes.
+ */
+export function isReliableCronEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.CODEBUDDY_CRON_RELIABLE?.trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
 import { readJsonAtomic, readTextAtomic, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
+import {
+  JobNotepadStore,
+  isContinuityEnabled,
+  persistableContinuity,
+  validateContinuity,
+  type ContinuityFlag,
+} from './job-notepad.js';
 
 /** Exponential backoff delays in ms: 30s, 1m, 5m, 15m, 60m */
 const BACKOFF_DELAYS_MS = [30_000, 60_000, 300_000, 900_000, 3_600_000];
@@ -100,9 +119,17 @@ export interface CronJob {
   /**
    * Optional non-LLM pre-check. When present, it is evaluated before the task;
    * if it decides nothing changed, the expensive task is skipped with evidence.
-   * `lastFingerprint` is updated and persisted across runs by the bridge.
+   * `lastFingerprint` is updated and persisted across runs by the bridge,
+   * but only after a successful evaluation (skip or completed task) — a failed
+   * run must not consume the fingerprint, so an unchanged source can retry.
    */
   preCheck?: CronPreCheck;
+  /**
+   * Opt-in per-job bounded continuity (scratchpad + last successful output).
+   * Off by default: agent prompts stay byte-identical. Notes passed at
+   * create/update are stored in the isolated notepad file, not in jobs.json.
+   */
+  continuity?: ContinuityFlag;
   /** Delivery options */
   delivery?: {
     /** Delivery mode: 'channel' (default), 'webhook', or 'none' (silent, no notification) */
@@ -379,6 +406,33 @@ function getNextCronTime(
     ));
     candidates.sort((left, right) => left.getTime() - right.getTime());
     if (candidates[0]) return candidates[0];
+  } else if (canonicalTimeZone && dailyCandidates <= 64) {
+    // Day-restricted expressions follow the same DST policy as daily ones
+    // (spring gap -> first valid minute, autumn fold -> first occurrence only):
+    // walk each civil date's occurrence and keep the first one whose civil
+    // date matches the month / day-of-month / day-of-week fields.
+    let best: Date | undefined;
+    for (const hour of fields.hour) {
+      for (const minute of fields.minute) {
+        let cursor = after;
+        for (let day = 0; day < 366; day++) {
+          const candidate = findNextZonedMinute(cursor, canonicalTimeZone, hour, minute).instant;
+          if (best && candidate.getTime() >= best.getTime()) break;
+          const parts = zonedCronParts(candidate, canonicalTimeZone);
+          if (
+            fields.month.includes(parts.month) &&
+            fields.dayOfMonth.includes(parts.dayOfMonth) &&
+            fields.dayOfWeek.includes(parts.dayOfWeek) &&
+            localMinuteKey(parts) !== previousLocalMinute
+          ) {
+            best = candidate;
+            break;
+          }
+          cursor = candidate;
+        }
+      }
+    }
+    if (best) return best;
   }
   const next = new Date(after);
   next.setUTCSeconds(0, 0);
@@ -396,6 +450,17 @@ function getNextCronTime(
       fields.minute.includes(minute) &&
       localMinuteKey(parts) !== previousLocalMinute
     ) {
+      if (canonicalTimeZone) {
+        const before = resolveZonedDateTime(new Date(next.getTime() - 86_400_000), canonicalTimeZone);
+        const current = resolveZonedDateTime(next, canonicalTimeZone);
+        const foldMinutes = before.utcOffsetMinutes - current.utcOffsetMinutes;
+        if (foldMinutes > 0 && localMinuteKey(zonedCronParts(
+          new Date(next.getTime() - foldMinutes * 60_000), canonicalTimeZone
+        )) === localMinuteKey(parts)) {
+          next.setUTCMinutes(next.getUTCMinutes() + 1);
+          continue;
+        }
+      }
       return next;
     }
 
@@ -416,11 +481,19 @@ export class CronScheduler extends EventEmitter {
   private tickTimer: NodeJS.Timeout | null = null;
   private tickInFlight = false;
   private running: boolean = false;
+  private readonly activeRuns = new Set<Promise<JobRun>>();
   private taskExecutor?: (job: CronJob, inputData?: string) => Promise<unknown>;
+  private notepad: JobNotepadStore;
 
   constructor(config: Partial<CronSchedulerConfig> = {}) {
     super();
     this.config = { ...DEFAULT_CRON_SCHEDULER_CONFIG, ...config };
+    this.notepad = new JobNotepadStore(path.join(path.dirname(this.config.persistPath), 'notepads'));
+  }
+
+  /** Directory of isolated per-job notepad files (`<cron-root>/notepads`). */
+  get notepadDir(): string {
+    return path.join(path.dirname(this.config.persistPath), 'notepads');
   }
 
   // ==========================================================================
@@ -434,6 +507,11 @@ export class CronScheduler extends EventEmitter {
     this.taskExecutor = executor;
   }
 
+  /** True when a task executor (e.g. CronAgentBridge) is attached. */
+  hasTaskExecutor(): boolean {
+    return this.taskExecutor !== undefined;
+  }
+
   /**
    * Load persisted jobs into memory without starting the tick loop. Useful for
    * one-shot CLI commands (`buddy cron list/add/remove`) that must see the
@@ -441,8 +519,9 @@ export class CronScheduler extends EventEmitter {
    * overwrite the file with only the in-memory jobs.
    */
   async loadFromDisk(): Promise<void> {
+    if (isSecretBoundaryEnabled()) ensurePrivateOutputDirectory(path.dirname(this.config.persistPath));
     if (this.jobs.size > 0) return;
-    await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
+    if (!isSecretBoundaryEnabled()) await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
     await this.loadJobs();
   }
 
@@ -452,8 +531,13 @@ export class CronScheduler extends EventEmitter {
     if (taskExecutor) this.taskExecutor = taskExecutor;
 
     // Ensure directories exist
-    await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
-    await fs.mkdir(this.config.historyPath, { recursive: true });
+    if (isSecretBoundaryEnabled()) {
+      ensurePrivateOutputDirectory(path.dirname(this.config.persistPath));
+      ensurePrivateOutputDirectory(this.config.historyPath);
+    } else {
+      await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
+      await fs.mkdir(this.config.historyPath, { recursive: true });
+    }
 
     // Load persisted jobs
     await this.loadJobs();
@@ -487,7 +571,11 @@ export class CronScheduler extends EventEmitter {
     }
     this.timers.clear();
 
-    // Persist jobs
+    if (isReliableCronEnv()) {
+      this.running = false; // Completion must not schedule a new occurrence.
+      await Promise.allSettled([...this.activeRuns]);
+    }
+    // Persist only after run history and scheduled accounting have settled.
     await this.persistJobs();
 
     this.running = false;
@@ -513,9 +601,12 @@ export class CronScheduler extends EventEmitter {
     sessionTarget?: CronJob['sessionTarget'];
     preCheck?: CronJob['preCheck'];
     then?: string;
+    continuity?: CronJob['continuity'];
   }): Promise<CronJob> {
     const id = crypto.randomUUID();
     const now = new Date();
+    const continuity = params.continuity === undefined ? undefined : validateContinuity(params.continuity);
+    const seededNotes = typeof continuity === 'object' ? continuity.notes : undefined;
 
     const job: CronJob = {
       id,
@@ -535,6 +626,7 @@ export class CronScheduler extends EventEmitter {
       sessionTarget: params.sessionTarget,
       preCheck: params.preCheck,
       then: params.then,
+      continuity: persistableContinuity(continuity),
     };
 
     // Resolve 'current' session target to concrete session ID at creation time
@@ -545,6 +637,9 @@ export class CronScheduler extends EventEmitter {
     // Calculate next run
     job.nextRunAt = this.calculateNextRun(job);
 
+    if (seededNotes && isContinuityEnabled(job.continuity)) {
+      await this.notepad.replaceNotes(id, seededNotes);
+    }
     this.jobs.set(id, job);
     await this.persistJobs();
 
@@ -561,18 +656,27 @@ export class CronScheduler extends EventEmitter {
    */
   async updateJob(
     jobId: string,
-    updates: Partial<Pick<CronJob, 'name' | 'description' | 'type' | 'schedule' | 'task' | 'delivery' | 'maxRuns' | 'enabled' | 'preCheck' | 'then'>>
+    updates: Partial<Pick<CronJob, 'name' | 'description' | 'type' | 'schedule' | 'task' | 'delivery' | 'maxRuns' | 'enabled' | 'preCheck' | 'then' | 'continuity'>>
   ): Promise<CronJob | null> {
     const job = this.jobs.get(jobId);
     if (!job) return null;
 
-    // Cancel existing timer
+    const { continuity: inputContinuity, ...rest } = updates;
+    const continuity = inputContinuity === undefined ? undefined : validateContinuity(inputContinuity);
+    const next = { ...job, ...rest };
+    if (continuity !== undefined) next.continuity = persistableContinuity(continuity);
+    // Validate scheduling before writing notes; retain the live job/timer on failure.
+    this.calculateNextRun(next);
+    if (continuity !== undefined) {
+      const seededNotes = typeof continuity === 'object' ? continuity.notes : undefined;
+      if (seededNotes && isContinuityEnabled(next.continuity)) {
+        await this.notepad.replaceNotes(jobId, seededNotes);
+      }
+    }
+
     this.cancelJobTimer(jobId);
-
-    // Apply updates
-    Object.assign(job, updates);
-
-    // Recalculate next run
+    Object.assign(job, rest);
+    if (continuity !== undefined) job.continuity = next.continuity;
     job.nextRunAt = this.calculateNextRun(job);
 
     // Reschedule if enabled
@@ -593,6 +697,11 @@ export class CronScheduler extends EventEmitter {
 
     this.cancelJobTimer(jobId);
     this.jobs.delete(jobId);
+    try {
+      await this.notepad.clear(jobId);
+    } catch (error) {
+      logger.warn('Cron job removed but its notepad could not be cleared', { jobId, error: String(error) });
+    }
     await this.persistJobs();
 
     this.emit('job:deleted', jobId);
@@ -666,13 +775,14 @@ export class CronScheduler extends EventEmitter {
   }
 
   /**
-   * Run a job immediately
+   * Run immediately without consuming the scheduled quota or changing its deadline.
+   * Set countAsScheduled to true to use the usual scheduled accounting.
    */
-  async runJobNow(jobId: string, inputData?: string): Promise<JobRun | null> {
+  async runJobNow(jobId: string, inputData?: string, options?: { countAsScheduled?: boolean }): Promise<JobRun | null> {
     const job = this.jobs.get(jobId);
     if (!job) return null;
 
-    return await this.executeJob(job, 0, inputData);
+    return await this.executeJob(job, 0, inputData, options?.countAsScheduled ?? false);
   }
 
   // ==========================================================================
@@ -689,8 +799,39 @@ export class CronScheduler extends EventEmitter {
     job.nextRunAt = nextRun;
     const delay = nextRun.getTime() - Date.now();
 
+    if (isReliableCronEnv() && (job.type === 'every' || job.type === 'at')) {
+      const dispatch = async () => {
+        let failed = false;
+        try { await this.executeJob(job); }
+        catch (error) {
+          failed = true;
+          // EventEmitter's unobserved 'error' event itself throws. This path
+          // must never turn a failed history write into an unhandled rejection.
+          if (this.listenerCount('error') > 0) {
+            try { this.emit('error', error); } catch { /* observer must not kill the daemon */ }
+          } else logger.error('[reliable-cron] scheduled execution failed', { error: boundaryDiagnostic(error) });
+        } finally {
+          if (this.running && job.type === 'every' && job.enabled && job.status === 'active' && this.jobs.has(job.id)) {
+            if (failed) {
+              // Includes preflight failures before lastRunAt advances. Avoid an
+              // overdue job spinning in an immediate microtask retry loop.
+              this.timers.set(job.id, setTimeout(() => { void dispatch(); }, Math.min(Math.max(1000, job.schedule.every ?? 1000), 2147483647)));
+            } else this.scheduleJob(job);
+          }
+        }
+      };
+      if (delay <= 0) void dispatch();
+      else this.timers.set(job.id, setTimeout(() => { void dispatch(); }, Math.min(delay + (job.staggerMs ? Math.floor(Math.random() * job.staggerMs) : 0), 2147483647)));
+      return;
+    }
+
     if (delay <= 0) {
       // Run immediately
+      if (job.type === 'every') {
+        // An overdue recurring job must keep its period after execution.
+        void this.runScheduledEvery(job);
+        return;
+      }
       this.executeJob(job).catch(err => this.emit('error', err));
       return;
     }
@@ -701,17 +842,31 @@ export class CronScheduler extends EventEmitter {
 
     // For 'at' and 'every' types, use setTimeout directly
     if (job.type === 'at' || job.type === 'every') {
-      const timer = setTimeout(async () => {
-        await this.executeJob(job);
-        // For 'every' type, reschedule
-        if (job.type === 'every' && job.enabled && job.status === 'active') {
-          this.scheduleJob(job);
+      const timer = setTimeout(() => {
+        if (job.type === 'every') {
+          void this.runScheduledEvery(job);
+        } else {
+          void this.executeJob(job).catch(err => logger.error('Cron job failed', { jobId: job.id, error: boundaryDiagnostic(err) }));
         }
       }, Math.min(jitteredDelay, 2147483647)); // setTimeout max
 
       this.timers.set(job.id, timer);
     }
     // For 'cron' type, we use the tick mechanism
+  }
+
+  private async runScheduledEvery(job: CronJob): Promise<void> {
+    try {
+      await this.executeJob(job);
+    } catch (error) {
+      logger.error('Cron job failed', { jobId: job.id, error: boundaryDiagnostic(error) });
+      // A failure before accounting must not spin on an overdue deadline.
+      job.lastRunAt = new Date();
+    } finally {
+      if (this.running && job.enabled && job.status === 'active' && this.jobs.has(job.id)) {
+        this.scheduleJob(job);
+      }
+    }
   }
 
   private cancelJobTimer(jobId: string): void {
@@ -771,7 +926,19 @@ export class CronScheduler extends EventEmitter {
   // Execution
   // ==========================================================================
 
-  private async executeJob(job: CronJob, chainDepth = 0, inputData?: string): Promise<JobRun> {
+  private async executeJob(job: CronJob, chainDepth = 0, inputData?: string, countAsScheduled = true): Promise<JobRun> {
+    const pending = this.executeJobInternal(job, chainDepth, inputData, countAsScheduled);
+    if (!isReliableCronEnv()) return pending;
+    this.activeRuns.add(pending);
+    try { return await pending; }
+    finally { this.activeRuns.delete(pending); }
+  }
+
+  private async executeJobInternal(job: CronJob, chainDepth: number, inputData: string | undefined, countAsScheduled: boolean): Promise<JobRun> {
+    if (isSecretBoundaryEnabled()) {
+      ensurePrivateOutputDirectory(path.dirname(this.config.persistPath));
+      ensurePrivateOutputDirectory(this.config.historyPath);
+    }
     const run: JobRun = {
       id: crypto.randomUUID(),
       jobId: job.id,
@@ -788,6 +955,11 @@ export class CronScheduler extends EventEmitter {
 
       if (this.taskExecutor) {
         result = await this.taskExecutor(job, inputData);
+      } else if (isReliableCronEnv()) {
+        // CODEBUDDY_CRON_RELIABLE: never report a run that did nothing as a success.
+        throw new Error(
+          `No task executor attached: cron job "${job.name}" (${job.id}) was not executed`
+        );
       } else {
         // Default execution (just log)
         result = { executed: true, task: job.task };
@@ -795,6 +967,7 @@ export class CronScheduler extends EventEmitter {
 
       run.completedAt = new Date();
       run.status = 'success';
+      result = secretBoundary(result);
       run.result = result;
       run.duration = run.completedAt.getTime() - run.startedAt.getTime();
 
@@ -803,45 +976,55 @@ export class CronScheduler extends EventEmitter {
       // field; we cap at 64KB to keep run history manageable.
       run.outputData = CronScheduler.extractOutputData(result);
 
-      job.lastRunAt = run.startedAt;
-      job.runCount++;
+      if (countAsScheduled) {
+        job.lastRunAt = run.startedAt;
+        job.runCount++;
 
-      // Reset backoff on success
-      if (job.backoffLevel && job.backoffLevel > 0) {
-        job.backoffLevel = 0;
-        job.nextRetryAt = undefined;
-      }
+        // Reset backoff on success
+        if (job.backoffLevel && job.backoffLevel > 0) {
+          job.backoffLevel = 0;
+          job.nextRetryAt = undefined;
+        }
 
-      // Check max runs
-      if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) {
-        job.status = 'completed';
-        job.enabled = false;
-      } else {
-        // Calculate next run
-        job.nextRunAt = this.calculateNextRun(job);
+        // Check max runs
+        if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) {
+          job.status = 'completed';
+          job.enabled = false;
+          this.cancelJobTimer(job.id);
+        } else {
+          // Calculate next run
+          job.nextRunAt = this.calculateNextRun(job);
+        }
       }
 
       this.emit('job:run:complete', run);
     } catch (error) {
       run.completedAt = new Date();
       run.status = 'error';
-      run.error = error instanceof Error ? error.message : String(error);
+      run.error = boundaryDiagnostic(error);
+      if (isSecretBoundaryEnabled()) {
+        run.result = undefined;
+        run.outputData = undefined;
+      }
       run.duration = run.completedAt.getTime() - run.startedAt.getTime();
 
-      job.lastRunAt = run.startedAt;
+      if (countAsScheduled) job.lastRunAt = run.startedAt;
       job.errorCount++;
       job.lastError = run.error;
 
-      // Exponential backoff: increment level, cap at max
-      job.backoffLevel = Math.min((job.backoffLevel ?? 0) + 1, BACKOFF_DELAYS_MS.length - 1);
-      // backoffLevel is clamped to [0, length-1] above, so the indexed delay is
-      // always defined; fall back to the maximum delay (the cap) just in case.
-      const backoffMs =
-        BACKOFF_DELAYS_MS[job.backoffLevel] ?? BACKOFF_DELAYS_MS[BACKOFF_DELAYS_MS.length - 1] ?? 3_600_000;
-      job.nextRetryAt = new Date(Date.now() + backoffMs);
-      job.nextRunAt = job.nextRetryAt;
+      // Manual failures do not change the scheduled retry or deadline.
+      if (countAsScheduled) {
+        // Exponential backoff: increment level, cap at max
+        job.backoffLevel = Math.min((job.backoffLevel ?? 0) + 1, BACKOFF_DELAYS_MS.length - 1);
+        // backoffLevel is clamped to [0, length-1] above, so the indexed delay is
+        // always defined; fall back to the maximum delay (the cap) just in case.
+        const backoffMs =
+          BACKOFF_DELAYS_MS[job.backoffLevel] ?? BACKOFF_DELAYS_MS[BACKOFF_DELAYS_MS.length - 1] ?? 3_600_000;
+        job.nextRetryAt = new Date(Date.now() + backoffMs);
+        job.nextRunAt = job.nextRetryAt;
+      }
 
-      this.emit('job:run:error', run, error instanceof Error ? error : new Error(String(error)));
+      this.emit('job:run:error', run, isSecretBoundaryEnabled() ? new Error(run.error) : error instanceof Error ? error : new Error(String(error)));
     }
 
     // Save run history
@@ -853,7 +1036,7 @@ export class CronScheduler extends EventEmitter {
     // successful run, so the chain runs inside a guarded helper that swallows
     // (and logs) any error from the chained job.
     if (run.status === 'success' && job.then) {
-      await this.runChainedJob(job, chainDepth, run.outputData);
+      await this.runChainedJob(job, chainDepth, run.outputData, countAsScheduled);
     }
 
     return run;
@@ -904,7 +1087,7 @@ export class CronScheduler extends EventEmitter {
    * authored out of order. A missing/disabled target, a self-reference, or a
    * depth-cap breach is logged and stops the chain — it never throws.
    */
-  private async runChainedJob(parent: CronJob, chainDepth: number, outputData?: string): Promise<void> {
+  private async runChainedJob(parent: CronJob, chainDepth: number, outputData: string | undefined, countAsScheduled: boolean): Promise<void> {
     const target = parent.then;
     if (!target) return;
 
@@ -945,7 +1128,7 @@ export class CronScheduler extends EventEmitter {
 
     try {
       // Pass the parent job's outputData as the chained job's inputData.
-      await this.executeJob(next, chainDepth + 1, outputData);
+      await this.executeJob(next, chainDepth + 1, outputData, countAsScheduled);
     } catch (err) {
       // A chained failure is captured in the chained job's own run record; it
       // must not fail the parent's already-successful run.
@@ -1025,14 +1208,26 @@ export class CronScheduler extends EventEmitter {
       // Ensure the persist directory exists — addJob can be called before
       // start() (e.g. from the `buddy cron` CLI), which would otherwise fail.
       const jobs = Array.from(this.jobs.values());
-      await writeJsonAtomic(this.config.persistPath, jobs, { mode: 0o600 });
+      if (isSecretBoundaryEnabled()) {
+        // Configuration inputs remain operator-owned; only output-bearing error fields change.
+        const safeJobs = jobs.map(job => ({ ...job, lastError: secretBoundary(job.lastError) }));
+        writePrivateOutput(this.config.persistPath, JSON.stringify(safeJobs, null, 2));
+      } else {
+        await writeJsonAtomic(this.config.persistPath, jobs, { mode: 0o600 });
+      }
     } catch (error) {
+      if (isSecretBoundaryEnabled()) throw error;
       this.emit('error', error instanceof Error ? error : new Error(String(error)));
     }
   }
 
   private async saveRunHistory(run: JobRun): Promise<void> {
     try {
+      if (isSecretBoundaryEnabled()) {
+        writePrivateOutput(path.join(this.config.historyPath, `${run.jobId}.jsonl`), JSON.stringify(secretBoundary(run)) + '\n', true);
+        await this.pruneRunHistory(run.jobId);
+        return;
+      }
       await fs.mkdir(this.config.historyPath, { recursive: true });
       const historyFile = path.join(this.config.historyPath, `${run.jobId}.jsonl`);
 
@@ -1042,6 +1237,7 @@ export class CronScheduler extends EventEmitter {
       // Prune old entries
       await this.pruneRunHistory(run.jobId);
     } catch (error) {
+      if (isSecretBoundaryEnabled()) throw error;
       this.emit('error', error instanceof Error ? error : new Error(String(error)));
     }
   }
@@ -1055,7 +1251,8 @@ export class CronScheduler extends EventEmitter {
 
       if (lines.length > this.config.maxHistoryPerJob) {
         const pruned = lines.slice(-this.config.maxHistoryPerJob);
-        await writeFileAtomic(historyFile, pruned.join('\n') + '\n', { mode: 0o600 });
+        if (isSecretBoundaryEnabled()) writePrivateOutput(historyFile, secretBoundary(pruned.join('\n') + '\n'));
+        else await writeFileAtomic(historyFile, pruned.join('\n') + '\n', { mode: 0o600 });
       }
     } catch {
       // Ignore errors during pruning

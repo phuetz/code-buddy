@@ -44,7 +44,7 @@ function createDailySchedule(times: string[]): ScheduledTaskScheduleConfig {
   return { kind: 'daily', times };
 }
 
-function createWeeklySchedule(weekdays: number[], times: string[]): ScheduledTaskScheduleConfig {
+function createWeeklySchedule(weekdays: Extract<ScheduledTaskScheduleConfig, { kind: 'weekly' }>['weekdays'], times: string[]): ScheduledTaskScheduleConfig {
   return { kind: 'weekly', weekdays, times };
 }
 
@@ -57,6 +57,7 @@ function createStore(initialTasks: ScheduledTask[]): ScheduledTaskStore {
     create: (input) => {
       const createdAt = Date.now();
       const task: ScheduledTask = {
+        ...createTask({}),
         ...input,
         id: `task-${tasks.size + 1}`,
         lastRunAt: null,
@@ -158,13 +159,13 @@ describe('ScheduledTaskManager', () => {
       }),
     ]);
 
-    let resolveFirst: (() => void) | null = null;
+    const firstRun = { resolve: null as (() => void) | null };
     const executeTask = vi
       .fn()
       .mockImplementationOnce(
         () =>
           new Promise<{ sessionId: string }>((resolve) => {
-            resolveFirst = () => resolve({ sessionId: 'session-first' });
+            firstRun.resolve = () => resolve({ sessionId: 'session-first' });
           })
       )
       .mockResolvedValueOnce({ sessionId: 'session-second' });
@@ -180,7 +181,7 @@ describe('ScheduledTaskManager', () => {
     // While the first run is still pending the second trigger must be suppressed
     expect(executeTask).toHaveBeenCalledTimes(1);
 
-    resolveFirst?.();
+    firstRun.resolve?.();
     await Promise.resolve();
   });
 

@@ -1,3 +1,5 @@
+import { TOML_MODEL_DATA, TOML_DEFAULT_ACTIVE_MODEL } from './model-price-data.js';
+import { getModelPricing } from './model-pricing.js';
 /**
  * TOML Configuration System
  *
@@ -5,10 +7,21 @@
  * Supports providers, models, tool configs, and user preferences.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { join, dirname } from 'path';
 import { logger } from '../utils/logger.js';
+import { commitValidConfigText, writeRejectedConfig, ConfigWriteRejectedError } from './config-backup.js';
+import { ownValue } from './own-lookup.js';
+import { resolveSecretRefs } from './secret-ref.js';
+import { allowProjectConfig } from '../security/project-trust.js';
+import {
+  USER_CONFIG_DELETE,
+  configSegmentError,
+  defaultMiddlewareConfig,
+  middlewareConfigKeys,
+  validateOnDiskDocument,
+} from './config-schema.js';
 
 // ============================================================================
 // JSONC Utilities
@@ -136,10 +149,8 @@ export interface MiddlewareConfigOptions {
   max_cost?: number;
   /** Cost warning threshold (percentage) */
   cost_warning_threshold?: number;
-  /** Auto-compact token threshold */
+  /** Auto-compact token threshold, only when the file writes it */
   auto_compact_threshold?: number;
-  /** Context warning percentage */
-  context_warning_percentage?: number;
 }
 
 /**
@@ -263,16 +274,7 @@ export interface AgentDefaultsConfig {
 /**
  * Advisor tool configuration (V4.1) — second opinion from a stronger reviewer model
  */
-export interface AdvisorToolConfig {
-  /** Whether the advisor tool is enabled (default: true) */
-  enabled?: boolean;
-  /** Model to use for the advisor call (default: claude-opus-4-7) */
-  model?: string;
-  /** Environment variable name for the API key (default: ANTHROPIC_API_KEY) */
-  api_key_env?: string;
-  /** Custom base URL (optional — overrides provider default) */
-  base_url?: string;
-}
+export type AdvisorToolConfig = Partial<import('./advisor-config.js').AdvisorSettings>;
 
 /**
  * LSP AI completion configuration
@@ -296,6 +298,33 @@ export interface LSPAICompletionConfig {
 export interface LSPConfig {
   /** AI-powered inline completion settings */
   aiCompletion?: LSPAICompletionConfig;
+}
+
+/** Copy a parsed [session_reset] table onto a config object. Invalid shapes are ignored. */
+export function assignSessionReset(
+  config: { session_reset?: SessionResetTomlConfig },
+  partial: { session_reset?: unknown },
+): void {
+  if (!partial.session_reset || typeof partial.session_reset !== 'object' || Array.isArray(partial.session_reset)) {
+    return;
+  }
+  config.session_reset = {
+    ...(config.session_reset ?? {}),
+    ...(partial.session_reset as SessionResetTomlConfig),
+  };
+}
+
+/**
+ * Automatic reset of messaging sessions (Telegram, webchat, and the other
+ * channel adapters). Absent or mode none keeps the current transcript.
+ */
+export interface SessionResetTomlConfig {
+  /** both | idle | daily | none. Default when omitted: none. */
+  mode?: string;
+  /** Inactivity before an idle reset, in minutes. Default 1440 when the mode needs it. */
+  idle_minutes?: number;
+  /** Local hour 0-23 of the daily boundary. Default 4 when the mode needs it. */
+  at_hour?: number;
 }
 
 /**
@@ -580,12 +609,48 @@ export interface HeartbeatConfig {
  *   [profiles.deep-review.middleware]
  *   max_turns = 200
  */
-export type ProfileConfig = Partial<Omit<CodeBuddyConfig, 'profiles'>>;
+export type ProfileConfig = Partial<Omit<CodeBuddyConfig, 'profiles'>> & {
+  /**
+   * Point the profile straight at a provider endpoint.
+   *
+   * `active_model` names an entry of the `models` section, which assumes that
+   * section exists. Most profiles written by hand do not: they name a URL and a
+   * model directly, because that is the shortest thing to write and it is what
+   * the CLI flags `--base-url` / `--model` accept.
+   *
+   * Both were accepted silently before — merged into the config and read by
+   * nobody. A profile could therefore have no effect at all while looking
+   * perfectly applied.
+   */
+  baseURL?: string;
+  model?: string;
+};
+
+/**
+ * Clés qu'un profil peut porter. Tout le reste est une faute de frappe ou un
+ * schéma imaginaire.
+ *
+ * Liste **dérivée du type**, pas écrite de mémoire. Ma première version l'était
+ * et oubliait `surface` — employée par les profils intégrés `core` et `all` —
+ * ce qui faisait avertir sur des profils parfaitement valides. Une liste tenue
+ * à la main diverge de ce qu'elle décrit ; celle-ci se corrige en même temps
+ * que `CodeBuddyConfig`.
+ */
+export const PROFILE_KNOWN_KEYS = new Set<keyof CodeBuddyConfig | 'baseURL' | 'model'>([
+  'active_model', 'providers', 'models', 'tool_config', 'middleware', 'ui',
+  'agent', 'integrations', 'surface', 'model_pairs', 'llm', 'agent_defaults',
+  'advisor', 'lsp', 'heartbeat', 'autonomous_fleet', 'daily_reset',
+  'team_session', 'multi_agent_system', 'enterprise_modules',
+  // Les deux que ProfileConfig ajoute pour designer un fournisseur directement.
+  'baseURL', 'model',
+]) as ReadonlySet<string>;
 
 /**
  * Full configuration structure
  */
 export interface CodeBuddyConfig {
+  /** Codex client version for ChatGPT catalogue discovery. */
+  codexClientVersion?: string;
   /** Active model name (key from models section) */
   active_model: string;
   /** Provider configurations */
@@ -620,6 +685,11 @@ export interface CodeBuddyConfig {
   autonomous_fleet?: AutonomousFleetConfig;
   /** Daily reset scheduler settings — daily context boundary */
   daily_reset?: DailyResetConfig;
+  /**
+   * Messaging-channel session reset (both | idle | daily | none).
+   * Absent means none: channel transcripts stay until something else clears them.
+   */
+  session_reset?: SessionResetTomlConfig;
   /** Team session manager settings — TeamSessionManager wake (audit OpenClaw heritage) */
   team_session?: TeamSessionTomlConfig;
   /** Multi-agent system settings — MultiAgentSystem wake (audit OpenClaw heritage) */
@@ -635,7 +705,7 @@ export interface CodeBuddyConfig {
 // ============================================================================
 
 export const DEFAULT_CONFIG: CodeBuddyConfig = {
-  active_model: 'grok-code-fast',
+  active_model: TOML_DEFAULT_ACTIVE_MODEL,
 
   providers: {
     xai: {
@@ -664,104 +734,18 @@ export const DEFAULT_CONFIG: CodeBuddyConfig = {
     },
   },
 
-  models: {
-    'grok-4-fast': {
-      provider: 'xai',
-      model_id: 'grok-4-1-fast',
-      price_per_m_input: 2.0,
-      price_per_m_output: 10.0,
-      max_context_tokens: 2000000,
-      description: 'Grok 4.1 Fast (2M context)',
-    },
-    'grok-4': {
-      provider: 'xai',
-      model_id: 'grok-4-latest',
-      price_per_m_input: 6.0,
-      price_per_m_output: 18.0,
-      max_context_tokens: 256000,
-      description: 'Grok 4 (256K context)',
-    },
-    'grok-code-fast': {
-      provider: 'xai',
-      model_id: 'grok-code-fast-1',
-      price_per_m_input: 0.15,
-      price_per_m_output: 0.60,
-      max_context_tokens: 256000,
-      description: 'Fast Grok model optimized for code',
-    },
-    'grok-3': {
-      provider: 'xai',
-      model_id: 'grok-3-latest',
-      price_per_m_input: 3.0,
-      price_per_m_output: 15.0,
-      max_context_tokens: 131072,
-      description: 'Full Grok 3 model',
-    },
-    'claude-opus': {
-      provider: 'anthropic',
-      model_id: 'claude-opus-4-6',
-      price_per_m_input: 5.0,
-      price_per_m_output: 25.0,
-      max_context_tokens: 200000,
-      description: 'Claude Opus 4.6 (128K output)',
-    },
-    'claude-sonnet': {
-      provider: 'anthropic',
-      model_id: 'claude-sonnet-4-5-20250929',
-      price_per_m_input: 3.0,
-      price_per_m_output: 15.0,
-      max_context_tokens: 200000,
-      description: 'Claude Sonnet 4.5 (64K output)',
-    },
-    'claude-haiku': {
-      provider: 'anthropic',
-      model_id: 'claude-haiku-4-5-20251001',
-      price_per_m_input: 1.0,
-      price_per_m_output: 5.0,
-      max_context_tokens: 200000,
-      description: 'Claude Haiku 4.5 (64K output, fastest)',
-    },
-    'gpt-5.6-sol': {
-      provider: 'openai',
-      model_id: 'gpt-5.6-sol',
-      price_per_m_input: 5.0,
-      price_per_m_output: 30.0,
-      max_context_tokens: 1050000,
-      description: 'GPT-5.6 Sol (1.05M context, 128K output, vision, max reasoning)',
-    },
-    'gpt-5': {
-      provider: 'openai',
-      model_id: 'gpt-5',
-      price_per_m_input: 10.0,
-      price_per_m_output: 30.0,
-      max_context_tokens: 400000,
-      description: 'GPT-5 (400K context, 128K output)',
-    },
-    'gpt-4o': {
-      provider: 'openai',
-      model_id: 'gpt-4o',
-      price_per_m_input: 2.5,
-      price_per_m_output: 10.0,
-      max_context_tokens: 128000,
-      description: 'GPT-4o',
-    },
-    'gemini-2.5': {
-      provider: 'google',
-      model_id: 'gemini-2.5-flash',
-      price_per_m_input: 0.15,
-      price_per_m_output: 0.60,
-      max_context_tokens: 1000000,
-      description: 'Gemini 2.5 Flash (1M context, 65K output)',
-    },
-    'gemini-2': {
-      provider: 'google',
-      model_id: 'gemini-2.0-flash',
-      price_per_m_input: 0.10,
-      price_per_m_output: 0.40,
-      max_context_tokens: 1000000,
-      description: 'Gemini 2.0 Flash (1M context)',
-    },
-  },
+  models: Object.fromEntries(
+    Object.entries(TOML_MODEL_DATA).map(([alias, row]) => {
+      // ModelConfig.model_id is optional, so `this.model_id` is `string | undefined`
+      // and cannot be passed to getModelPricing. Read a definite string instead.
+      const readModelId = (): string => TOML_MODEL_DATA[alias]?.model_id ?? row.model_id;
+      return [alias, { ...row,
+        get model_id() { return readModelId(); },
+        get price_per_m_input() { return getModelPricing(readModelId()).inputPerMillion; },
+        get price_per_m_output() { return getModelPricing(readModelId()).outputPerMillion; },
+      }];
+    }),
+  ),
 
   tool_config: {
     bash: {
@@ -823,14 +807,7 @@ export const DEFAULT_CONFIG: CodeBuddyConfig = {
     },
   },
 
-  middleware: {
-    max_turns: 100,
-    turn_warning_threshold: 0.8,
-    max_cost: 10.0,
-    cost_warning_threshold: 0.8,
-    auto_compact_threshold: 80000,
-    context_warning_percentage: 0.7,
-  },
+  middleware: defaultMiddlewareConfig(),
 
   ui: {
     vim_keybindings: false,
@@ -962,104 +939,708 @@ export function parseTOML(content: string): Record<string, unknown> {
   return result;
 }
 
+const MODEL_STANDARD_KEYS = new Set([
+  'provider',
+  'model_id',
+  'price_per_m_input',
+  'price_per_m_output',
+  'max_context_tokens',
+  'description',
+]);
+
+export interface PreservedUserConfig {
+  catalogue?: Record<string, unknown>;
+  modelRoles?: Record<string, unknown>;
+  modelAliases?: Record<string, unknown>;
+  profiles?: Record<string, unknown>;
+  modelExtras: Record<string, Record<string, unknown>>;
+  /** Document lu, sans les valeurs par défaut ajoutées en mémoire. */
+  source?: Record<string, unknown>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
- * Serialize config to TOML format
+ * Line the messaging-reset loader would skip. A skipped line can hide the
+ * mode that should have kept the transcript, so the reset must not guess.
  */
-export function serializeTOML(config: CodeBuddyConfig): string {
+export function messagingResetConfigSyntaxError(content: string): string | null {
+  const lines = content.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = (lines[index] ?? '').trim();
+    if (line.length === 0 || line.startsWith('#')) continue;
+    if (/^\[([^\]]+)\]$/.test(line)) continue;
+    if (/^([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)$/.test(line)) continue;
+    return `unparseable line ${index + 1}`;
+  }
+  return null;
+}
+
+/** Remove executable/security-sensitive overrides from an untrusted project layer.
+ * Normalize dotted profile tables first so nested profiles use the same guard.
+ * User config has already been loaded and is never filtered here.
+ */
+function restrictUntrustedProjectConfig(config: Record<string, unknown>): void {
+  delete config.baseURL;
+  delete config.providers;
+  delete config.tool_config;
+  if (isPlainObject(config.advisor)) delete config.advisor.base_url;
+  if (isPlainObject(config.agent)) delete config.agent.yolo_mode;
+  if (isPlainObject(config.profiles)) {
+    const profiles: Record<string, unknown> = {};
+    for (const name of profileNamesOf(config.profiles)) {
+      const profile = resolveProfileEntry(config.profiles, name);
+      if (!profile) continue;
+      restrictUntrustedProjectConfig(profile);
+      profiles[name] = profile;
+    }
+    config.profiles = profiles;
+  }
+}
+
+/**
+ * Noms des profils déclarés. Le parseur historique range [profiles.nom.x]
+ * sous la clé plate « nom.x » : le nom du profil est le premier segment.
+ */
+export function profileNamesOf(profiles: unknown): string[] {
+  if (!isPlainObject(profiles)) return [];
+  const names = new Set<string>();
+  for (const key of Object.keys(profiles)) {
+    const name = key.split('.')[0];
+    if (name) names.add(name);
+  }
+  return [...names];
+}
+
+/**
+ * Profil « nom » avec ses sous-tables [profiles.nom.x] repliées, ou undefined
+ * s'il n'existe ni table ni sous-table. Un nom pointé n'est pas un profil.
+ */
+export function resolveProfileEntry(profiles: unknown, name: string): Record<string, unknown> | undefined {
+  if (!isPlainObject(profiles) || !name || name.includes('.')) return undefined;
+  const base = ownValue<unknown>(profiles, name);
+  let found = isPlainObject(base);
+  const entry: Record<string, unknown> = isPlainObject(base) ? { ...base } : {};
+  const prefix = `${name}.`;
+  for (const [key, value] of Object.entries(profiles)) {
+    if (!key.startsWith(prefix) || !isPlainObject(value)) continue;
+    const path = key.slice(prefix.length).split('.');
+    if (path.some((segment) => !segment || UNSAFE_SEGMENTS.has(segment))) continue;
+    found = true;
+    let cursor = entry;
+    for (const segment of path.slice(0, -1)) {
+      const next = ownValue<unknown>(cursor, segment);
+      const copy: Record<string, unknown> = isPlainObject(next) ? { ...next } : {};
+      cursor[segment] = copy;
+      cursor = copy;
+    }
+    const leaf = path[path.length - 1] as string;
+    const previous = ownValue<unknown>(cursor, leaf);
+    cursor[leaf] = isPlainObject(previous) ? { ...previous, ...value } : { ...value };
+  }
+  return found ? entry : undefined;
+}
+
+/** Sections que le sérialiseur historique ne sait pas réécrire, lues sur le fichier utilisateur. */
+export function extractPreservedUserConfig(parsed: Record<string, unknown>): PreservedUserConfig {
+  const source = structuredClone(parsed);
+  const preserved: PreservedUserConfig = { modelExtras: {}, source };
+  if (isPlainObject(source.catalogue)) preserved.catalogue = source.catalogue;
+  if (isPlainObject(source.model_roles)) preserved.modelRoles = source.model_roles;
+  if (isPlainObject(source.model_aliases)) preserved.modelAliases = source.model_aliases;
+  if (isPlainObject(source.profiles)) preserved.profiles = source.profiles;
+  if (isPlainObject(source.models)) {
+    for (const [name, raw] of Object.entries(source.models)) {
+      if (!isPlainObject(raw)) continue;
+      const extras: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(raw)) {
+        if (!MODEL_STANDARD_KEYS.has(key)) extras[key] = value;
+      }
+      if (Object.keys(extras).length > 0) preserved.modelExtras[name] = extras;
+    }
+  }
+  return preserved;
+}
+
+function escapeTomlString(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function emitTomlValue(value: unknown): string | null {
+  if (typeof value === 'string') return `"${escapeTomlString(value)}"`;
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+    return `[${value.map((item) => `"${escapeTomlString(item)}"`).join(', ')}]`;
+  }
+  return null;
+}
+
+function valuesEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (left === undefined || right === undefined || left === null || right === null) return false;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Quoting historique du sérialiseur de configuration : pas d'échappement
+ * supplémentaire, pour que les motifs d'outils déjà écrits restent identiques.
+ * `undefined` et `null` ne produisent rien.
+ */
+function formatConfigValue(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string') return `"${value}"`;
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+    return `[${value.map((item) => `"${item}"`).join(', ')}]`;
+  }
+  return null;
+}
+
+function appendConfigKey(
+  lines: string[],
+  key: string,
+  value: unknown,
+  presence: { rewriting: boolean; inSource: boolean; defaultValue: unknown },
+): void {
+  if (value === undefined || value === null) return;
+  if (typeof value === 'string' && value === '' && !presence.inSource) return;
+  if (presence.rewriting && !presence.inSource && valuesEqual(value, presence.defaultValue)) return;
+  const rendered = formatConfigValue(value);
+  if (rendered === null) return;
+  lines.push(`${key} = ${rendered}`);
+}
+
+function sourceTable(source: Record<string, unknown> | undefined, key: string): Record<string, unknown> | undefined {
+  if (!source) return undefined;
+  const value = source[key];
+  return isPlainObject(value) ? value : undefined;
+}
+
+function emitTomlTable(
+  lines: string[],
+  header: string,
+  table: Record<string, unknown>,
+  render: (value: unknown) => string | null = emitTomlValue,
+): void {
+  const scalars: string[] = [];
+  const nested: Array<[string, Record<string, unknown>]> = [];
+  for (const [key, value] of Object.entries(table)) {
+    if (isPlainObject(value)) nested.push([key, value]);
+    else {
+      const rendered = render(value);
+      if (rendered !== null) scalars.push(`${key} = ${rendered}`);
+    }
+  }
+  if (scalars.length > 0 || nested.length === 0) {
+    lines.push(`[${header}]`);
+    lines.push(...scalars);
+    lines.push('');
+  }
+  for (const [key, value] of nested) {
+    emitTomlTable(lines, `${header}.${key}`, value, render);
+  }
+}
+
+function emitModelExtras(
+  lines: string[],
+  name: string,
+  model: ModelConfig,
+  preserved: PreservedUserConfig | null | undefined,
+  rewriting: boolean,
+  sourceModel: Record<string, unknown> | undefined,
+  defaults: Record<string, unknown> | undefined,
+): void {
+  const extras: Record<string, unknown> = { ...(preserved?.modelExtras[name] ?? {}) };
+  for (const [key, value] of Object.entries(model as unknown as Record<string, unknown>)) {
+    if (MODEL_STANDARD_KEYS.has(key) || key in extras) continue;
+    extras[key] = value;
+  }
+  const knownExtras = preserved?.modelExtras[name];
+  for (const [key, value] of Object.entries(extras)) {
+    appendConfigKey(lines, key, value, {
+      rewriting,
+      inSource: (!!sourceModel && Object.prototype.hasOwnProperty.call(sourceModel, key))
+        || (!!knownExtras && Object.prototype.hasOwnProperty.call(knownExtras, key)),
+      defaultValue: defaults?.[key],
+    });
+  }
+}
+
+function emitPreservedSections(lines: string[], preserved?: PreservedUserConfig | null): void {
+  if (!preserved) return;
+  if (preserved.catalogue && Object.keys(preserved.catalogue).length > 0) {
+    emitTomlTable(lines, 'catalogue', preserved.catalogue);
+  }
+  if (preserved.modelRoles && Object.keys(preserved.modelRoles).length > 0) {
+    emitTomlTable(lines, 'model_roles', preserved.modelRoles);
+  }
+  if (preserved.modelAliases && Object.keys(preserved.modelAliases).length > 0) {
+    emitTomlTable(lines, 'model_aliases', preserved.modelAliases);
+  }
+  if (preserved.profiles) {
+    for (const [name, raw] of Object.entries(preserved.profiles)) {
+      if (!isPlainObject(raw)) continue;
+      emitTomlTable(lines, `profiles.${name}`, raw);
+    }
+  }
+}
+
+/**
+ * Serialize config to TOML format.
+ * `preserved` réécrit les sections de catalogue et les profils du fichier
+ * utilisateur, que l'objet typé ne porte pas.
+ */
+function emitFlatSection(
+  lines: string[],
+  header: string,
+  live: Record<string, unknown>,
+  defaults: Record<string, unknown> | undefined,
+  source: Record<string, unknown> | undefined,
+  rewriting: boolean,
+  keys: readonly string[],
+): void {
+  const body: string[] = [];
+  for (const key of keys) {
+    appendConfigKey(body, key, live[key], {
+      rewriting,
+      inSource: !!source && Object.prototype.hasOwnProperty.call(source, key),
+      defaultValue: defaults?.[key],
+    });
+  }
+  const listed = source !== undefined;
+  if (body.length === 0 && !listed) return;
+  lines.push(`[${header}]`);
+  lines.push(...body);
+  lines.push('');
+}
+
+function emitNamedSections<T extends object>(
+  lines: string[],
+  headerPrefix: string,
+  liveMap: Record<string, T>,
+  defaultMap: Record<string, T> | undefined,
+  sourceMap: Record<string, unknown> | undefined,
+  rewriting: boolean,
+  fill: (
+    body: string[],
+    name: string,
+    live: T,
+    source: Record<string, unknown> | undefined,
+    defaults: Record<string, unknown> | undefined,
+  ) => void,
+): void {
+  for (const [name, live] of Object.entries(liveMap)) {
+    const listed = !!sourceMap && Object.prototype.hasOwnProperty.call(sourceMap, name);
+    const sourceRaw = listed ? sourceMap?.[name] : undefined;
+    const source = isPlainObject(sourceRaw) ? sourceRaw : undefined;
+    const defaultsRaw = defaultMap?.[name];
+    const defaults = defaultsRaw ? defaultsRaw as unknown as Record<string, unknown> : undefined;
+    if (rewriting && !listed && valuesEqual(live, defaultsRaw)) continue;
+    const body: string[] = [];
+    fill(body, name, live, source, defaults);
+    if (body.length === 0 && !listed) continue;
+    lines.push(`[${headerPrefix}.${name}]`);
+    lines.push(...body);
+    lines.push('');
+  }
+}
+
+export function serializeTOML(config: CodeBuddyConfig, preserved?: PreservedUserConfig | null): string {
   const lines: string[] = [
     '# Code Buddy Configuration',
     '# See https://github.com/phuetz/code-buddy for documentation',
     '',
   ];
-
-  // Root level
-  lines.push(`active_model = "${config.active_model}"`);
-  lines.push('');
-
-  // Providers
-  for (const [name, provider] of Object.entries(config.providers)) {
-    lines.push(`[providers.${name}]`);
-    if (provider.base_url) lines.push(`base_url = "${provider.base_url}"`);
-    lines.push(`api_key_env = "${provider.api_key_env}"`);
-    lines.push(`type = "${provider.type}"`);
-    if (provider.enabled !== undefined) lines.push(`enabled = ${provider.enabled}`);
+  const rewriting = preserved?.source !== undefined;
+  const source = preserved?.source;
+  if (config.codexClientVersion !== undefined) {
+    lines.push(`codexClientVersion = ${JSON.stringify(config.codexClientVersion)}`, '');
+  }
+  const sourceHasActive = !!source && Object.prototype.hasOwnProperty.call(source, 'active_model');
+  if (!rewriting || sourceHasActive || config.active_model !== DEFAULT_CONFIG.active_model) {
+    lines.push(`active_model = "${config.active_model}"`);
     lines.push('');
   }
 
-  // Models
-  for (const [name, model] of Object.entries(config.models)) {
-    lines.push(`[models.${name}]`);
-    lines.push(`provider = "${model.provider}"`);
-    if (model.model_id) lines.push(`model_id = "${model.model_id}"`);
-    lines.push(`price_per_m_input = ${model.price_per_m_input}`);
-    lines.push(`price_per_m_output = ${model.price_per_m_output}`);
-    lines.push(`max_context_tokens = ${model.max_context_tokens}`);
-    if (model.description) lines.push(`description = "${model.description}"`);
-    lines.push('');
+  emitNamedSections(
+    lines,
+    'providers',
+    config.providers,
+    DEFAULT_CONFIG.providers,
+    sourceTable(source, 'providers'),
+    rewriting,
+    (body, _name, provider, providerSource, defaults) => {
+      const gate = (key: string, value: unknown) => appendConfigKey(body, key, value, {
+        rewriting,
+        inSource: !!providerSource && Object.prototype.hasOwnProperty.call(providerSource, key),
+        defaultValue: defaults?.[key],
+      });
+      gate('base_url', provider.base_url);
+      gate('api_key_env', provider.api_key_env);
+      gate('type', provider.type);
+      gate('enabled', provider.enabled);
+    },
+  );
+
+  emitNamedSections(
+    lines,
+    'models',
+    config.models,
+    DEFAULT_CONFIG.models,
+    sourceTable(source, 'models'),
+    rewriting,
+    (body, name, model, modelSource, defaults) => {
+      const gate = (key: string, value: unknown) => appendConfigKey(body, key, value, {
+        rewriting,
+        inSource: !!modelSource && Object.prototype.hasOwnProperty.call(modelSource, key),
+        defaultValue: defaults?.[key],
+      });
+      gate('provider', model.provider);
+      gate('model_id', model.model_id);
+      gate('price_per_m_input', model.price_per_m_input);
+      gate('price_per_m_output', model.price_per_m_output);
+      gate('max_context_tokens', model.max_context_tokens);
+      gate('description', model.description);
+      emitModelExtras(body, name, model, preserved, rewriting, modelSource, defaults);
+    },
+  );
+
+  emitNamedSections(
+    lines,
+    'tool_config',
+    config.tool_config,
+    DEFAULT_CONFIG.tool_config,
+    sourceTable(source, 'tool_config'),
+    rewriting,
+    (body, _name, tool, toolSource, defaults) => {
+      const gate = (key: string, value: unknown) => appendConfigKey(body, key, value, {
+        rewriting,
+        inSource: !!toolSource && Object.prototype.hasOwnProperty.call(toolSource, key),
+        defaultValue: defaults?.[key],
+      });
+      gate('permission', tool.permission);
+      gate('timeout', tool.timeout);
+      gate('allowlist', tool.allowlist);
+      gate('denylist', tool.denylist);
+    },
+  );
+
+  emitFlatSection(
+    lines,
+    'middleware',
+    config.middleware as unknown as Record<string, unknown>,
+    DEFAULT_CONFIG.middleware as unknown as Record<string, unknown>,
+    sourceTable(source, 'middleware'),
+    rewriting,
+    middlewareConfigKeys(),
+  );
+  emitFlatSection(
+    lines,
+    'ui',
+    config.ui as unknown as Record<string, unknown>,
+    DEFAULT_CONFIG.ui as unknown as Record<string, unknown>,
+    sourceTable(source, 'ui'),
+    rewriting,
+    ['vim_keybindings', 'theme', 'show_tokens', 'show_cost', 'streaming', 'sound_effects'],
+  );
+  emitFlatSection(
+    lines,
+    'agent',
+    config.agent as unknown as Record<string, unknown>,
+    DEFAULT_CONFIG.agent as unknown as Record<string, unknown>,
+    sourceTable(source, 'agent'),
+    rewriting,
+    ['yolo_mode', 'parallel_tools', 'rag_tool_selection', 'self_healing', 'default_prompt'],
+  );
+  if (config.session_reset) {
+    // Valeurs sûres : un mode inconnu redevient « none », les nombres sont
+    // tronqués, et une valeur non finie n'est pas écrite.
+    const reset = config.session_reset;
+    const mode = reset.mode;
+    const safeMode = mode === 'both' || mode === 'idle' || mode === 'daily' || mode === 'none' ? mode : 'none';
+    const whole = (value: unknown) => (typeof value === 'number' ? Math.trunc(value) : undefined);
+    emitFlatSection(
+      lines,
+      'session_reset',
+      { mode: safeMode, idle_minutes: whole(reset.idle_minutes), at_hour: whole(reset.at_hour) },
+      undefined,
+      sourceTable(source, 'session_reset'),
+      rewriting,
+      ['mode', 'idle_minutes', 'at_hour'],
+    );
   }
-
-  // Tool config
-  for (const [name, tool] of Object.entries(config.tool_config)) {
-    lines.push(`[tool_config.${name}]`);
-    lines.push(`permission = "${tool.permission}"`);
-    if (tool.timeout) lines.push(`timeout = ${tool.timeout}`);
-    if (tool.allowlist?.length) {
-      lines.push(`allowlist = [${tool.allowlist.map(p => `"${p}"`).join(', ')}]`);
-    }
-    if (tool.denylist?.length) {
-      lines.push(`denylist = [${tool.denylist.map(p => `"${p}"`).join(', ')}]`);
-    }
-    lines.push('');
-  }
-
-  // Middleware
-  lines.push('[middleware]');
-  if (config.middleware.max_turns) lines.push(`max_turns = ${config.middleware.max_turns}`);
-  if (config.middleware.turn_warning_threshold) lines.push(`turn_warning_threshold = ${config.middleware.turn_warning_threshold}`);
-  if (config.middleware.max_cost) lines.push(`max_cost = ${config.middleware.max_cost}`);
-  if (config.middleware.cost_warning_threshold) lines.push(`cost_warning_threshold = ${config.middleware.cost_warning_threshold}`);
-  if (config.middleware.auto_compact_threshold) lines.push(`auto_compact_threshold = ${config.middleware.auto_compact_threshold}`);
-  if (config.middleware.context_warning_percentage) lines.push(`context_warning_percentage = ${config.middleware.context_warning_percentage}`);
-  lines.push('');
-
-  // UI
-  lines.push('[ui]');
-  if (config.ui.vim_keybindings !== undefined) lines.push(`vim_keybindings = ${config.ui.vim_keybindings}`);
-  if (config.ui.theme) lines.push(`theme = "${config.ui.theme}"`);
-  if (config.ui.show_tokens !== undefined) lines.push(`show_tokens = ${config.ui.show_tokens}`);
-  if (config.ui.show_cost !== undefined) lines.push(`show_cost = ${config.ui.show_cost}`);
-  if (config.ui.streaming !== undefined) lines.push(`streaming = ${config.ui.streaming}`);
-  if (config.ui.sound_effects !== undefined) lines.push(`sound_effects = ${config.ui.sound_effects}`);
-  lines.push('');
-
-  // Agent
-  lines.push('[agent]');
-  if (config.agent.yolo_mode !== undefined) lines.push(`yolo_mode = ${config.agent.yolo_mode}`);
-  if (config.agent.parallel_tools !== undefined) lines.push(`parallel_tools = ${config.agent.parallel_tools}`);
-  if (config.agent.rag_tool_selection !== undefined) lines.push(`rag_tool_selection = ${config.agent.rag_tool_selection}`);
-  if (config.agent.self_healing !== undefined) lines.push(`self_healing = ${config.agent.self_healing}`);
-  if (config.agent.default_prompt) lines.push(`default_prompt = "${config.agent.default_prompt}"`);
-  lines.push('');
-
-  // Integrations
   if (config.integrations) {
-    lines.push('[integrations]');
-    if (config.integrations.rtk_enabled !== undefined) lines.push(`rtk_enabled = ${config.integrations.rtk_enabled}`);
-    if (config.integrations.rtk_min_output_length !== undefined) lines.push(`rtk_min_output_length = ${config.integrations.rtk_min_output_length}`);
-    if (config.integrations.icm_enabled !== undefined) lines.push(`icm_enabled = ${config.integrations.icm_enabled}`);
-    lines.push('');
+    emitFlatSection(
+      lines,
+      'integrations',
+      config.integrations as unknown as Record<string, unknown>,
+      DEFAULT_CONFIG.integrations as unknown as Record<string, unknown>,
+      sourceTable(source, 'integrations'),
+      rewriting,
+      ['rtk_enabled', 'rtk_min_output_length', 'icm_enabled'],
+    );
   }
 
+  emitPreservedSections(lines, preserved);
   return lines.join('\n');
+}
+
+/**
+ * Réécrit un document utilisateur déjà parsé, sans y ajouter les défauts
+ * ni une autre couche. Le parseur de ce fichier ne déséchappe pas les
+ * chaînes : le rendu reprend donc le quoting historique.
+ */
+export function serializeUserDocument(document: Record<string, unknown>): string {
+  const lines: string[] = [
+    '# Code Buddy Configuration',
+    '# See https://github.com/phuetz/code-buddy for documentation',
+    '',
+  ];
+  let wroteScalar = false;
+  for (const [key, value] of Object.entries(document)) {
+    if (isPlainObject(value)) continue;
+    const rendered = formatConfigValue(value);
+    if (rendered === null) continue;
+    lines.push(`${key} = ${rendered}`);
+    wroteScalar = true;
+  }
+  if (wroteScalar) lines.push('');
+  for (const [key, value] of Object.entries(document)) {
+    if (!isPlainObject(value)) continue;
+    emitTomlTable(lines, key, value, formatConfigValue);
+  }
+  const text = lines.join('\n');
+  return text.endsWith('\n') ? text : `${text}\n`;
+}
+
+function assignKeyPath(root: Record<string, unknown>, keyPath: string, value: unknown): void {
+  const parts = keyPath.split('.');
+  if (parts.length === 0 || parts.some((part) => part.length === 0)) {
+    throw new Error(`chemin de configuration vide: ${keyPath}`);
+  }
+  let current = root;
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    const segment = parts[index] ?? '';
+    const denied = configSegmentError(keyPath, segment);
+    if (denied) throw new Error(denied);
+    const next = Object.hasOwn(current, segment) ? current[segment] : undefined;
+    if (!isPlainObject(next)) {
+      const created: Record<string, unknown> = {};
+      current[segment] = created;
+      current = created;
+    } else {
+      current = next;
+    }
+  }
+  const leaf = parts[parts.length - 1] ?? '';
+  const deniedLeaf = configSegmentError(keyPath, leaf);
+  if (deniedLeaf) throw new Error(deniedLeaf);
+  current[leaf] = value;
+}
+
+function readUserDocument(file: string): Record<string, unknown> {
+  if (!existsSync(file)) return {};
+  return parseTOML(readFileSync(file, 'utf-8'));
+}
+
+let catalogueWriteCheck: ((text: string) => string | null) | null = null;
+
+/** Branche le contrôle du catalogue sans import circulaire. */
+export function registerCatalogueWriteCheck(check: (text: string) => string | null): void {
+  catalogueWriteCheck = check;
+}
+
+/**
+ * Dit pourquoi un texte de configuration ne peut pas remplacer le fichier actif.
+ * `null` si le texte est acceptable. N'écrit rien.
+ */
+export function assessUserConfigText(text: string): string | null {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = parseTOML(text);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `Le fichier de configuration n'est pas lisible : ${message}`;
+  }
+  const structural = validateOnDiskDocument(parsed);
+  if (structural) return structural;
+  if (!catalogueWriteCheck) return null;
+  return catalogueWriteCheck(text);
+}
+
+function pruneEmptyTables(value: Record<string, unknown>): void {
+  for (const [key, child] of Object.entries(value)) {
+    if (!isPlainObject(child)) continue;
+    pruneEmptyTables(child);
+    if (Object.keys(child).length === 0) delete value[key];
+  }
+}
+
+function deleteKeyPath(root: Record<string, unknown>, keyPath: string): void {
+  const parts = keyPath.split('.');
+  if (parts.length === 0 || parts.some((part) => part.length === 0)) {
+    throw new Error(`chemin de configuration vide: ${keyPath}`);
+  }
+  let current = root;
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    const segment = parts[index] ?? '';
+    const denied = configSegmentError(keyPath, segment);
+    if (denied) throw new Error(denied);
+    const next = Object.hasOwn(current, segment) ? current[segment] : undefined;
+    if (!isPlainObject(next)) return;
+    current = next;
+  }
+  const leaf = parts[parts.length - 1] ?? '';
+  const deniedLeaf = configSegmentError(keyPath, leaf);
+  if (deniedLeaf) throw new Error(deniedLeaf);
+  if (Object.hasOwn(current, leaf)) delete current[leaf];
+  pruneEmptyTables(root);
+}
+
+function commitUserDocument(file: string, document: Record<string, unknown>): void {
+  const serialized = serializeUserDocument(document);
+  const problem = assessUserConfigText(serialized);
+  if (problem) {
+    const rejectedPath = writeRejectedConfig(file, serialized, problem);
+    throw new ConfigWriteRejectedError(problem, rejectedPath);
+  }
+  commitValidConfigText(file, serialized);
 }
 
 // ============================================================================
 // Configuration Manager
 // ============================================================================
 
-const CONFIG_DIR = join(homedir(), '.codebuddy');
-const CONFIG_FILE = join(CONFIG_DIR, 'config.toml');
+/**
+ * Fichier de configuration utilisateur. Une seule règle, documentée dans
+ * docs/catalogue-modeles.md : `CODEBUDDY_CONFIG`, sinon
+ * `$CODEBUDDY_HOME/.codebuddy/config.toml`, sinon `~/.codebuddy/config.toml`.
+ * Une valeur vide compte comme absente. L'existence n'est pas vérifiée.
+ */
+export function resolveUserConfigFile(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDirectory: string = homedir(),
+): string {
+  const explicit = env.CODEBUDDY_CONFIG?.trim();
+  if (explicit) return explicit;
+  const home = env.CODEBUDDY_HOME?.trim() || homeDirectory;
+  return join(home, '.codebuddy', 'config.toml');
+}
+
+function configFile(): string {
+  return resolveUserConfigFile();
+}
+
 const PROJECT_CONFIG_FILE = '.codebuddy/config.toml';
+
+/**
+ * User config, then project config, resolved against the current directory:
+ * the files `load` would read if it ran now.
+ */
+export function messagingResetConfigPaths(): readonly [string, string] {
+  return [configFile(), join(process.cwd(), PROJECT_CONFIG_FILE)];
+}
+
+type ConfigFileRead =
+  | { kind: 'absent' }
+  | { kind: 'unreadable'; error: string }
+  | { kind: 'unparseable'; error: string; content: string }
+  | { kind: 'ok'; content: string };
+
+/**
+ * Absent (`ENOENT`) is not a failure. A present file that is not a regular
+ * file, cannot be read, or contains a line `parseTOML` would drop is.
+ * One read serves both the verdict and the parse.
+ */
+function readConfigFile(filePath: string): ConfigFileRead {
+  let isFile = false;
+  try {
+    isFile = statSync(filePath).isFile();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { kind: 'absent' };
+    return { kind: 'unreadable', error: code ?? 'stat failed' };
+  }
+  if (!isFile) return { kind: 'unreadable', error: 'not a file' };
+  let content: string;
+  try {
+    content = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { kind: 'unreadable', error: code ?? 'read failed' };
+  }
+  const syntax = messagingResetConfigSyntaxError(content);
+  if (syntax) return { kind: 'unparseable', error: syntax, content };
+  return { kind: 'ok', content };
+}
+
+export type MessagingResetConfigFailure = 'unreadable' | 'unparseable' | 'changed';
+
+export class MessagingResetConfigError extends Error {
+  readonly kind: MessagingResetConfigFailure;
+
+  constructor(kind: MessagingResetConfigFailure) {
+    super(`messaging reset config ${kind === 'changed' ? 'changed since load' : kind}`);
+    this.name = 'MessagingResetConfigError';
+    this.kind = kind;
+  }
+}
+
+/**
+ * The `[session_reset]` the config files describe now, merged the way `load`
+ * merges them. Throws when a present file is unreadable or unparseable.
+ */
+function sessionResetOnDisk(): SessionResetTomlConfig | undefined {
+  const merged: { session_reset?: SessionResetTomlConfig } = {};
+  for (const filePath of messagingResetConfigPaths()) {
+    const read = readConfigFile(filePath);
+    if (read.kind === 'absent') continue;
+    if (read.kind === 'unreadable' || read.kind === 'unparseable') {
+      throw new MessagingResetConfigError(read.kind);
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = parseTOML(read.content);
+    } catch {
+      throw new MessagingResetConfigError('unparseable');
+    }
+    assignSessionReset(merged, parsed);
+  }
+  return merged.session_reset;
+}
+
+function canonicalSessionReset(section: SessionResetTomlConfig | undefined): string {
+  if (section === undefined) return 'absent';
+  const entries = Object.entries(section).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(entries);
+}
+
+/**
+ * The `session_reset` section a messaging reset may act on. Throws when the
+ * loaded configuration was built from a file it could not read or parse,
+ * even if that file has been repaired since: the cached policy never saw it.
+ * Also throws when a file is unreadable or unparseable now, and when the
+ * files now describe another policy than the one loaded: the current
+ * directory moved to another project, or a file was edited, created or
+ * removed since the load.
+ */
+export function messagingResetSessionConfig(): SessionResetTomlConfig | undefined {
+  const manager = getConfigManager();
+  const config = manager.getConfig();
+  const failed = manager.getLoadFailures()[0];
+  if (failed) throw new MessagingResetConfigError(failed);
+  const onDisk = sessionResetOnDisk();
+  if (canonicalSessionReset(onDisk) !== canonicalSessionReset(manager.getLoadedFileSessionReset())) {
+    throw new MessagingResetConfigError('changed');
+  }
+  return config.session_reset;
+}
 
 /**
  * Configuration manager singleton
@@ -1067,6 +1648,12 @@ const PROJECT_CONFIG_FILE = '.codebuddy/config.toml';
 class ConfigManager {
   private config: CodeBuddyConfig;
   private loaded = false;
+  private loadFailures: Array<'unreadable' | 'unparseable'> = [];
+  /** `session_reset` as the files described it at load, before any profile. */
+  private loadedFileSessionReset: SessionResetTomlConfig | undefined;
+  private preservedUser: PreservedUserConfig | null = null;
+  /** Profils appliqués depuis le dernier chargement, dans l'ordre (CLI ou Cowork). */
+  private appliedProfiles: string[] = [];
 
   constructor() {
     this.config = { ...DEFAULT_CONFIG };
@@ -1081,29 +1668,56 @@ class ConfigManager {
 
     // Start with defaults
     this.config = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+    this.preservedUser = null;
+    // Un chargement repart des fichiers : aucun profil n'y est réappliqué.
+    this.appliedProfiles = [];
 
-    // Load user config
-    if (existsSync(CONFIG_FILE)) {
+    this.loadFailures = [];
+    for (const [label, filePath] of [
+      ['user', configFile()],
+      ['project', PROJECT_CONFIG_FILE],
+    ] as const) {
+      // Project config overrides user config.
+      const read = readConfigFile(filePath);
+      if (read.kind === 'absent') continue;
+      if (read.kind === 'unreadable') {
+        this.loadFailures.push('unreadable');
+        logger.warn(`Warning: Failed to parse ${label} config: ${read.error}`, { source: 'ConfigManager' });
+        continue;
+      }
+      // parseTOML skips the lines it cannot read; other settings keep that
+      // lenient merge, the messaging reset refuses it.
+      if (read.kind === 'unparseable') this.loadFailures.push('unparseable');
       try {
-        const content = readFileSync(CONFIG_FILE, 'utf-8');
-        const userConfig = parseTOML(content) as Partial<CodeBuddyConfig>;
-        this.mergeConfig(userConfig);
+        const parsed = parseTOML(read.content) as Partial<CodeBuddyConfig>;
+        if (label === 'user') {
+          this.preservedUser = extractPreservedUserConfig(parsed as Record<string, unknown>);
+        }
+        // Provider routing can send an operator's stored key to another host;
+        // tool_config and agent.yolo_mode change what may run. Profiles can carry
+        // the same overrides; never merge any of them before the existing project
+        // trust gate has accepted the folder.
+        const projectLayer = parsed as Record<string, unknown>;
+        if (label === 'project'
+          && (parsed.providers || parsed.profiles || parsed.llm || parsed.advisor || 'baseURL' in parsed
+            || 'tool_config' in projectLayer
+            || (isPlainObject(projectLayer.agent) && 'yolo_mode' in projectLayer.agent))
+          && !allowProjectConfig(process.cwd(), '.codebuddy/config.toml provider routing')) {
+          restrictUntrustedProjectConfig(projectLayer);
+          delete parsed.profiles;
+          delete parsed.llm;
+          delete parsed.advisor;
+        }
+        this.mergeConfig(parsed);
       } catch (error) {
-        logger.warn(`Warning: Failed to parse user config: ${error}`, { source: 'ConfigManager' });
+        this.loadFailures.push('unparseable');
+        logger.warn(`Warning: Failed to parse ${label} config: ${error}`, { source: 'ConfigManager' });
       }
     }
 
-    // Load project config (overrides user config)
-    if (existsSync(PROJECT_CONFIG_FILE)) {
-      try {
-        const content = readFileSync(PROJECT_CONFIG_FILE, 'utf-8');
-        const projectConfig = parseTOML(content) as Partial<CodeBuddyConfig>;
-        this.mergeConfig(projectConfig);
-      } catch (error) {
-        logger.warn(`Warning: Failed to parse project config: ${error}`, { source: 'ConfigManager' });
-      }
-    }
-
+    this.loadedFileSessionReset = this.config.session_reset
+      ? { ...this.config.session_reset }
+      : undefined;
     this.loaded = true;
     return this.config;
   }
@@ -1112,6 +1726,23 @@ class ConfigManager {
    * Deep merge config
    */
   private mergeConfig(partial: Partial<CodeBuddyConfig>): void {
+    // Le fournisseur qu'un profil désigne directement.
+    //
+    // Cette fusion recopie champ par champ, d'après une liste explicite : tout
+    // ce qui n'y figure pas est ignoré EN SILENCE. `baseURL` et `model` n'y
+    // étaient pas, alors que ce sont précisément les deux clés qu'un profil
+    // écrit à la main contient. Un `--profile` s'appliquait donc « avec
+    // succès » sans jamais changer de fournisseur.
+    const avecFournisseur = partial as Partial<CodeBuddyConfig> & { baseURL?: string; model?: string };
+    if (avecFournisseur.baseURL) {
+      (this.config as typeof avecFournisseur).baseURL = avecFournisseur.baseURL;
+    }
+    if (avecFournisseur.model) {
+      (this.config as typeof avecFournisseur).model = avecFournisseur.model;
+    }
+    if (typeof partial.codexClientVersion === 'string') {
+      this.config.codexClientVersion = partial.codexClientVersion;
+    }
     if (partial.active_model) {
       this.config.active_model = partial.active_model;
     }
@@ -1119,12 +1750,26 @@ class ConfigManager {
       this.config.providers = { ...this.config.providers, ...partial.providers };
     }
     if (partial.models) {
-      this.config.models = { ...this.config.models, ...partial.models };
+      const merged: Record<string, ModelConfig> = { ...this.config.models };
+      for (const [name, raw] of Object.entries(partial.models)) {
+        if (!isPlainObject(raw)) continue;
+        // Ne pas remplacer la fiche par un objet à trous : seules les clés
+        // présentes sont copiées. Les champs absents ne sont pas inventés.
+        const previous = ownValue<ModelConfig>(merged, name);
+        const base: Record<string, unknown> = previous ? { ...previous } : {};
+        for (const [key, value] of Object.entries(raw)) {
+          if (value === undefined || value === null) continue;
+          base[key] = value;
+        }
+        merged[name] = base as unknown as ModelConfig;
+      }
+      this.config.models = merged;
     }
     if (partial.tool_config) {
       for (const [name, toolConfig] of Object.entries(partial.tool_config)) {
+        const previous = ownValue<ToolConfig>(this.config.tool_config, name);
         this.config.tool_config[name] = {
-          ...this.config.tool_config[name],
+          ...previous,
           ...toolConfig,
         };
       }
@@ -1150,9 +1795,13 @@ class ConfigManager {
     if (partial.llm) {
       this.config.llm = { ...this.config.llm, ...partial.llm };
     }
+    if (partial.advisor) {
+      this.config.advisor = { ...this.config.advisor, ...partial.advisor };
+    }
     if (partial.profiles) {
       this.config.profiles = { ...this.config.profiles, ...partial.profiles };
     }
+    assignSessionReset(this.config, partial);
   }
 
   /**
@@ -1163,12 +1812,24 @@ class ConfigManager {
     return this.config;
   }
 
+  /** Config files the last load found present but could not read or parse. */
+  getLoadFailures(): ReadonlyArray<'unreadable' | 'unparseable'> {
+    if (!this.loaded) this.load();
+    return this.loadFailures;
+  }
+
+  /** `session_reset` as the config files described it at the last load. */
+  getLoadedFileSessionReset(): Readonly<SessionResetTomlConfig> | undefined {
+    if (!this.loaded) this.load();
+    return this.loadedFileSessionReset;
+  }
+
   /**
    * Get active model config
    */
   getActiveModel(): ModelConfig & { name: string } {
     const config = this.getConfig();
-    const model = config.models[config.active_model];
+    const model = ownValue<ModelConfig>(config.models, config.active_model);
     if (!model) {
       throw new Error(`Model "${config.active_model}" not found in config`);
     }
@@ -1180,11 +1841,11 @@ class ConfigManager {
    */
   getProviderForModel(modelName: string): ProviderConfig & { name: string } {
     const config = this.getConfig();
-    const model = config.models[modelName];
+    const model = ownValue<ModelConfig>(config.models, modelName);
     if (!model) {
       throw new Error(`Model "${modelName}" not found in config`);
     }
-    const provider = config.providers[model.provider];
+    const provider = ownValue<ProviderConfig>(config.providers, model.provider);
     if (!provider) {
       throw new Error(`Provider "${model.provider}" not found in config`);
     }
@@ -1195,7 +1856,7 @@ class ConfigManager {
    * Get tool config
    */
   getToolConfig(toolName: string): ToolConfig | undefined {
-    return this.getConfig().tool_config[toolName];
+    return ownValue<ToolConfig>(this.getConfig().tool_config, toolName);
   }
 
   /**
@@ -1238,21 +1899,43 @@ class ConfigManager {
   }
 
   /**
-   * Save user config
+   * Réécrit le fichier utilisateur résolu. Le document est relu sur ce
+   * fichier, puis la clé demandée y est appliquée. `this.config` reste
+   * l'objet fusionné (projet compris) et n'est pas sérialisé ici.
    */
-  saveUserConfig(): void {
-    const dir = dirname(CONFIG_FILE);
+  /**
+   * Document utilisateur seul, sans la couche projet ni les défauts ajoutés en mémoire.
+   */
+  readUserConfigDocument(): Record<string, unknown> {
+    return readUserDocument(configFile());
+  }
+
+  /** Mémorise une écriture refusée sans remplacer le fichier actif. */
+  noteRejectedWrite(payload: string, reason: string): string {
+    return writeRejectedConfig(configFile(), payload, reason);
+  }
+
+  saveUserConfig(keyPath?: string, value?: unknown): void {
+    const file = configFile();
+    const dir = dirname(file);
     if (!existsSync(dir)) {
       mkdirSync(dir, { recursive: true });
     }
-    writeFileSync(CONFIG_FILE, serializeTOML(this.config));
+    const document = readUserDocument(file);
+    if (keyPath !== undefined && keyPath.length > 0) {
+      if (value === USER_CONFIG_DELETE) deleteKeyPath(document, keyPath);
+      else assignKeyPath(document, keyPath, value);
+    }
+    // Couche utilisateur relue. serializeTOML(this.config) réécrirait l'objet fusionné.
+    commitUserDocument(file, document);
+    this.preservedUser = extractPreservedUserConfig(document);
   }
 
   /**
    * Set active model
    */
   setActiveModel(modelName: string): void {
-    if (!this.config.models[modelName]) {
+    if (!ownValue(this.config.models, modelName)) {
       throw new Error(`Model "${modelName}" not found`);
     }
     this.config.active_model = modelName;
@@ -1265,15 +1948,40 @@ class ConfigManager {
    */
   applyProfile(profileName: string): void {
     const cfg = this.getConfig();
-    const profile = cfg.profiles?.[profileName];
+    // [profiles.nom.middleware] et les autres sous-tables sont repliées ici.
+    const profile = resolveProfileEntry(cfg.profiles, profileName) as Partial<CodeBuddyConfig> | undefined;
     if (!profile) {
       throw new Error(
         `Profile "${profileName}" not found. ` +
-        `Available profiles: ${Object.keys(cfg.profiles ?? {}).join(', ') || '(none defined)'}`
+        `Available profiles: ${profileNamesOf(cfg.profiles).join(', ') || '(none defined)'}`
+      );
+    }
+    // Une clé inconnue dans un profil ne fait rien, et ne disait rien.
+    //
+    // `mergeConfig` accepte n'importe quoi : un profil écrit selon un schéma
+    // imaginaire s'applique « avec succès » et n'a aucun effet. Mesuré le
+    // 18/09 : trois profils déclaraient `baseURL` et `model` alors que le type
+    // ne les connaissait pas — aucun n'a jamais changé de fournisseur, et rien
+    // ne l'a signalé. Un outil qui échoue en silence est pire qu'un outil qui
+    // échoue bruyamment.
+    // `--help` ne doit rien afficher d'autre que l'aide. Un avertissement de
+    // configuration y est du bruit, et un test du depot le verifie.
+    const afficheAide = process.argv.includes('--help') || process.argv.includes('-h');
+    const inconnues = Object.keys(profile).filter((cle) => !PROFILE_KNOWN_KEYS.has(cle));
+    if (inconnues.length > 0 && !afficheAide) {
+      logger.warn(
+        `Profil « ${profileName} » : clé(s) ignorée(s) car inconnue(s) — ${inconnues.join(', ')}. ` +
+        `Clés reconnues : ${[...PROFILE_KNOWN_KEYS].sort().join(', ')}.`,
       );
     }
     this.mergeConfig(profile);
+    if (!this.appliedProfiles.includes(profileName)) this.appliedProfiles.push(profileName);
     logger.debug(`Applied config profile: ${profileName}`, { source: 'ConfigManager' });
+  }
+
+  /** Profils en vigueur. Les limites [middleware] les relisent dans les fichiers. */
+  getAppliedProfiles(): readonly string[] {
+    return [...this.appliedProfiles];
   }
 
   /**
@@ -1285,28 +1993,56 @@ class ConfigManager {
   }
 
   /**
+   * Copie résolue pour l'usage. Le fichier et l'objet stocké gardent les références.
+   */
+  async getConfigForUse(): Promise<CodeBuddyConfig> {
+    const stored = this.getConfig();
+    const copy = JSON.parse(JSON.stringify(stored)) as Record<string, unknown>;
+    return await resolveSecretRefs(copy) as unknown as CodeBuddyConfig;
+  }
+
+  /**
+   * Même contrôle que l'écriture, sans sauvegarde ni fichier refusé.
+   */
+  previewUserWrite(keyPath: string, value: unknown): string | null {
+    const staged = JSON.parse(JSON.stringify(readUserDocument(configFile()))) as Record<string, unknown>;
+    if (value === USER_CONFIG_DELETE) deleteKeyPath(staged, keyPath);
+    else assignKeyPath(staged, keyPath, value);
+    return assessUserConfigText(serializeUserDocument(staged));
+  }
+
+  /**
    * Get config file path
    */
   getConfigPath(): string {
-    return CONFIG_FILE;
+    return configFile();
   }
 
   /**
    * Check if config file exists
    */
   configExists(): boolean {
-    return existsSync(CONFIG_FILE);
+    return existsSync(configFile());
   }
 
   /**
-   * Initialize config file with defaults
+   * Crée le fichier utilisateur avec les défauts, seulement s'il est absent.
+   * N'écrit pas l'objet fusionné avec le projet.
    */
   initConfig(): void {
-    if (!existsSync(CONFIG_DIR)) {
-      mkdirSync(CONFIG_DIR, { recursive: true });
+    const file = configFile();
+    const dir = dirname(file);
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
     }
-    if (!existsSync(CONFIG_FILE)) {
-      writeFileSync(CONFIG_FILE, serializeTOML(DEFAULT_CONFIG));
+    if (!existsSync(file)) {
+      const serialized = serializeTOML(DEFAULT_CONFIG);
+      const problem = assessUserConfigText(serialized);
+      if (problem) {
+        writeRejectedConfig(file, serialized, problem);
+        throw new ConfigWriteRejectedError(problem, file);
+      }
+      commitValidConfigText(file, serialized);
     }
   }
 

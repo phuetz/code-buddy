@@ -1,3 +1,5 @@
+import { anthropicDefaultModel } from '../../shared/anthropic-models';
+import { DEFAULT_YOLO_SESSION_COST_USD, YOLO_SESSION_COST_HARD_CAP_USD } from '../../../../src/config/session-cost-defaults.js';
 /**
  * @module main/config/config-store
  *
@@ -13,10 +15,8 @@
  */
 import Store, { type Options as StoreOptions } from 'electron-store';
 import { log, logWarn } from '../utils/logger';
-import {
-  createEncryptedStoreWithKeyRotation,
-  getLegacyDerivedKeyHexes,
-} from '../utils/store-encryption';
+import { createEncryptedStoreWithKeyRotation } from '../utils/store-encryption';
+import { openEncryptedStoreKeys } from '../utils/store-key-material';
 import {
   isOpenAIProvider,
   isLmStudioLegacyCustomOpenAIConfig,
@@ -115,6 +115,9 @@ export interface ApiConfigSet {
 }
 
 export interface AppConfig {
+  yoloMode?: boolean;
+  yoloMaxCostUsd?: number;
+  yoloMaxRounds?: number;
   // API Provider
   provider: ProviderType;
 
@@ -312,7 +315,7 @@ const defaultProfiles: Record<ProviderProfileKey, ProviderProfile> = {
   anthropic: {
     apiKey: '',
     baseUrl: 'https://api.anthropic.com',
-    model: 'claude-sonnet-4-6',
+    model: anthropicDefaultModel(),
   },
   openai: {
     apiKey: '',
@@ -394,6 +397,9 @@ const defaultConfigSet: ApiConfigSet = {
 };
 
 const defaultConfig: AppConfig = {
+  yoloMode: false,
+  yoloMaxCostUsd: DEFAULT_YOLO_SESSION_COST_USD,
+  yoloMaxRounds: 400,
   provider: defaultConfigSet.provider,
   apiKey: defaultProfiles.openrouter.apiKey,
   baseUrl: defaultProfiles.openrouter.baseUrl,
@@ -655,9 +661,21 @@ function defaultProtocolForProvider(provider: ProviderType): CustomProtocolType 
 }
 
 export class ConfigStore {
-  private store: Store<AppConfig>;
+  private encryptedStore: Store<AppConfig> | null = null;
 
-  constructor() {
+  /**
+   * Le fichier chiffré s'ouvre au premier accès, une fois l'application prête.
+   * Avant cela, safeStorage est indisponible.
+   */
+  private get store(): Store<AppConfig> {
+    if (!this.encryptedStore) {
+      this.encryptedStore = this.openEncryptedStore();
+      this.ensureNormalized();
+    }
+    return this.encryptedStore;
+  }
+
+  private openEncryptedStore(): Store<AppConfig> {
     const storeOptions: StoreOptions<AppConfig> & { projectName?: string } = {
       name: 'config',
       projectName: 'open-cowork',
@@ -667,23 +685,15 @@ export class ConfigStore {
     // Cast to satisfy the Record<string, unknown> constraint of the encrypted store utility;
     // AppConfig is a structurally compatible object type at runtime.
     type AppConfigRecord = AppConfig & Record<string, unknown>;
-    this.store = createEncryptedStoreWithKeyRotation<AppConfigRecord>({
-      stableKey: 'open-cowork-config-stable-v1',
-      legacyKeys: [
-        'open-cowork-config-v1',
-        ...getLegacyDerivedKeyHexes({
-          moduleDirname: __dirname,
-          stableSeed: 'open-cowork-config-stable-v1',
-          legacySeed: 'open-cowork-config-v1',
-          salt: 'open-cowork-config-salt',
-        }),
-      ],
+    const storeKeys = openEncryptedStoreKeys({ scope: 'config', moduleDirname: __dirname });
+    return createEncryptedStoreWithKeyRotation<AppConfigRecord>({
+      stableKey: storeKeys.stableKey,
+      legacyKeys: storeKeys.legacyKeys,
       storeOptions: storeOptions as StoreOptions<AppConfigRecord> & { projectName?: string },
       logPrefix: '[ConfigStore]',
       log,
       warn: logWarn,
     }) as unknown as Store<AppConfig>;
-    this.ensureNormalized();
   }
 
   private ensureNormalized(): void {
@@ -1118,6 +1128,12 @@ export class ConfigStore {
     const projected = this.projectFromConfigSet(activeConfigSet);
 
     const result: AppConfig = {
+      yoloMode: raw.yoloMode === true,
+      yoloMaxCostUsd: typeof raw.yoloMaxCostUsd === 'number' && Number.isFinite(raw.yoloMaxCostUsd) && raw.yoloMaxCostUsd >= 0
+        ? Math.min(raw.yoloMaxCostUsd, YOLO_SESSION_COST_HARD_CAP_USD)
+        : DEFAULT_YOLO_SESSION_COST_USD,
+      yoloMaxRounds: typeof raw.yoloMaxRounds === 'number' && Number.isInteger(raw.yoloMaxRounds) && raw.yoloMaxRounds > 0 && raw.yoloMaxRounds <= 400
+        ? raw.yoloMaxRounds : 400,
       provider: projected.provider,
       customProtocol: projected.customProtocol,
       apiKey: projected.apiKey,
@@ -1619,6 +1635,9 @@ export class ConfigStore {
     const projectedConfig = this.composeProjectedConfig(current, nextConfigSets, activeConfigSetId);
     this.saveConfig({
       ...projectedConfig,
+      yoloMode: updates.yoloMode ?? current.yoloMode,
+      yoloMaxCostUsd: updates.yoloMaxCostUsd ?? current.yoloMaxCostUsd,
+      yoloMaxRounds: updates.yoloMaxRounds ?? current.yoloMaxRounds,
       claudeCodePath:
         updates.claudeCodePath !== undefined ? updates.claudeCodePath : current.claudeCodePath,
       defaultWorkdir:

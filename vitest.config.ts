@@ -1,6 +1,9 @@
 import { defineConfig } from 'vitest/config';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const configDir = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveTestSourceSpecifier(importerId: string, specifier: string): string | null {
   if (!specifier.startsWith('.') || !specifier.includes('/src/')) {
@@ -83,12 +86,20 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    setupFiles: ['./vitest.setup.ts'],
+    // home-isolation d'abord : HOME/USERPROFILE/XDG jetables par fichier AVANT tout import
+    // (incident du 24/09/2026 : `/logout` testé a effacé le vrai ~/.codebuddy/codex-auth.json).
+    setupFiles: ['./tests/setup/home-isolation.ts', './vitest.setup.ts'],
     // TESTWRITE1 (2026-09-04): fingerprints .codebuddy/settings.json and
     // .codebuddy/CODEBUDDY_MEMORY.md before any test file runs and fails the
     // whole run if either changed by the time every worker is done — see the
     // guard file for the two real incidents this catches.
-    globalSetup: ['./tests/hygiene/no-repo-writes-global-setup.ts'],
+    // home-isolation-global : HOME appelant mémorisé et parent des HOME jetables, supprimé à la fin.
+    // no-qa-leftovers : la suite ne laisse aucune nouvelle entrée dans les _qa/ et tmp/ du dépôt (C3).
+    globalSetup: [
+      './tests/setup/home-isolation-global.ts',
+      './tests/hygiene/no-repo-writes-global-setup.ts',
+      './tests/hygiene/no-qa-leftovers-global-setup.ts',
+    ],
     // windows-latest runners show I/O stall bursts: on 2026-08-22 three
     // different real-I/O suites (migration-e2e, execute-code RPC, ocr-tool)
     // each crossed 20 s once on a Windows job while finishing in < 5 s on
@@ -133,6 +144,7 @@ export default defineConfig({
       '.git',
       '.cache',
       'tests/_archived/**',
+      'tests/e2e/**', // Playwright has its own runner.
       // Skip the slow, env-dependent real-integration tests unless opted in.
       ...(RUN_REAL_TESTS ? [] : ['**/*real*.test.ts']),
     ],
@@ -162,8 +174,8 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
-      '@jest/globals': path.resolve(__dirname, './tests/support/jest-globals.ts'),
+      '@': path.resolve(configDir, './src'),
+      '@jest/globals': path.resolve(configDir, './tests/support/jest-globals.ts'),
     },
   },
 });

@@ -99,6 +99,7 @@ yarn.lock
 
 # Build outputs
 dist/
+/dist
 /codebuddy-runtime.json
 lib/
 build/
@@ -207,6 +208,7 @@ cowork/.claude/*
 !/.claude/
 /.claude/*
 !/.claude/skills/
+!/.claude/rules/
 .grok/
 # Grok CLI
 .grok/sessions/
@@ -265,6 +267,8 @@ scratch/*.png
 scratch/*.xlsx
 scratch/computer-use-runs/
 
+# Cowork QA captures are local evidence, not publication assets.
+docs/qa/code-buddy-studio/
 # Raw real-provider screenshots are QA evidence only. Publish reviewed public-* crops instead.
 docs/qa/code-buddy-studio/screenshots/29-real-gpt55-cowork-gui.png
 docs/qa/code-buddy-studio/screenshots/48-test-runner-cowork-real-gpt55.png
@@ -345,7 +349,45 @@ _qa/inj/
 _qa/tok/
 src/server/mobile/assets/icon-*.png
 
+# Mission QA and local code index
+_qa/
+.codeexplorer/
+
 # Skills tierces installees localement par `npx skills add` (outillage, pas produit)
 /.agents/
 /skills-lock.json
 /.claude/skills/typesafe-ai
+
+# Regenerable Rust sidecar artifacts; may embed private build paths.
+src-sidecar/target/
+
+# État local du gestionnaire d’agents : contient des chemins de session privés.
+.omc/
+
+# Empty host mountpoint for private native sandbox scratch
+.codebuddy-native-sandbox-tmp/
+
+# Credential files stay untracked. The tracked copies are the .example files.
+/cowork/.npmrc
+/deploy/kubernetes/secret.yaml
+
+# Local archives retained on disk; excluded from the publication candidate.
+/docs/qa/code-buddy-studio/screenshots/108-test-runner-computer-use-real-suite.png
+/docs/qa/code-buddy-studio/screenshots/35-automation-panels-used.png
+/docs/qa/code-buddy-studio/screenshots/37-knowledge-panels-used.png
+/docs/qa/code-buddy-studio/screenshots/38-review-backlog-used.png
+/docs/qa/code-buddy-studio/screenshots/44-test-runner-docker-real.png
+/docs/qa/code-buddy-studio/screenshots/56-test-runner-server-local-http.png
+/docs/qa/code-buddy-studio/screenshots/57-test-runner-fleet-peer-tool-security.png
+/docs/qa/code-buddy-studio/screenshots/58-test-runner-mcp-real-transport.png
+/docs/qa/code-buddy-studio/screenshots/82-test-runner-config-auth-provider-bundle.png
+/docs/qa/code-buddy-studio/screenshots/89-test-runner-maintenance-doctor-backup-settings-bundle.png
+/docs/qa/code-buddy-studio/screenshots/92-test-runner-server-provider-error-status-bundle.png
+/docs/qa/code-buddy-studio/screenshots/95-test-runner-device-transport-adapters-bundle.png
+/docs/reports/2026-11/RECETTE-ink-utilisateur-2026-11-05.md
+/docs/reports/2026-11/REPARATION-voix-luna-oauth-v2-2026-11-07.md
+/docs/screenshots/cowork-react-error-185.png
+/docs/screenshots/cowork-update-depth.png
+/scripts/alexa-etat-court.py
+/vendor/reachy-conversation/docs/assets/reachy_mini_dance.gif
+/docs/reports/

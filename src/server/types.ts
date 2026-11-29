@@ -99,12 +99,15 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   port: SERVER_CONFIG.DEFAULT_PORT,
   host: SERVER_CONFIG.DEFAULT_HOST,
   cors: true,
-  corsOrigins: '*',
+  // Same secure defaults as the real server (src/server/index.ts): localhost
+  // origins only, no built-in secret. A known fallback secret here would let
+  // anyone mint tokens for a server built from this object.
+  corsOrigins: ['http://localhost:*', 'http://127.0.0.1:*'],
   rateLimit: true,
   rateLimitWindow: TIMEOUT_CONFIG.DEFAULT_RATE_LIMIT_WINDOW,
   rateLimitMax: 60, // 60 requests per minute
   authEnabled: true,
-  jwtSecret: process.env.JWT_SECRET || 'change-me-in-production',
+  jwtSecret: process.env.JWT_SECRET || '',
   jwtExpiration: SERVER_CONFIG.DEFAULT_JWT_EXPIRATION,
   websocketEnabled: true,
   maxConnections: SERVER_CONFIG.DEFAULT_MAX_CONNECTIONS,
@@ -145,6 +148,7 @@ export type ApiScope =
   | 'chat'
   | 'chat:stream'
   | 'tools'
+  | 'approvals'
   | 'tools:execute'
   | 'sessions'
   | 'sessions:write'
@@ -186,6 +190,10 @@ export interface JwtPayload {
   type?: 'api_key' | 'user';
   /** Optional operator role stamped by `buddy token --role`. */
   role?: 'user' | 'admin';
+  /** Android device proof claims; absent on legacy tokens. */
+  amr?: string[];
+  profile?: 'agent' | 'companion';
+  identity?: 'owner';
 }
 
 export interface AuthenticatedRequest {
@@ -240,6 +248,8 @@ export interface ChatResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** Present and true ONLY when the numbers are the server's own estimate. */
+    estimated?: true;
   };
   /** Tool calls made */
   toolCalls?: ToolCallResult[];
@@ -406,6 +416,8 @@ export interface SessionInfo {
   description?: string;
   /** Parent session when this session was cloned, branched or forked */
   parentSessionId?: string;
+  /** Surface that created or last owned the thread (cli, cowork, mobile). */
+  origin?: 'cli' | 'cowork' | 'mobile';
 }
 
 export interface SessionDetailResponse extends SessionInfo {

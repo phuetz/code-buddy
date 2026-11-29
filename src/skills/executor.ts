@@ -15,6 +15,7 @@ import type {
 } from './types.js';
 import { SkillVariableResolver, type SkillContext } from './skill-enhancements.js';
 import { resolveBashInjections } from './bash-injection.js';
+import { recordSkillActivity } from './skill-usage-store.js';
 
 // ============================================================================
 // Types
@@ -70,6 +71,7 @@ export class SkillExecutor extends EventEmitter {
     const startTime = Date.now();
     const toolCalls: SkillExecutionResult['toolCalls'] = [];
     this.emit('skill:start', skill, context);
+    recordSkillActivity(skill.metadata.name, 'use', { source: 'executor' });
 
     try {
       // Check requirements
@@ -99,10 +101,10 @@ export class SkillExecutor extends EventEmitter {
 
       // CC11: Resolve !`command` bash injections
       if (skill.content.rawMarkdown) {
-        skill.content.rawMarkdown = resolveBashInjections(skill.content.rawMarkdown, context.cwd);
+        skill.content.rawMarkdown = resolveBashInjections(skill.content.rawMarkdown, context.cwd, skill.sourcePath);
       }
       if (skill.content.description) {
-        skill.content.description = resolveBashInjections(skill.content.description, context.cwd);
+        skill.content.description = resolveBashInjections(skill.content.description, context.cwd, skill.sourcePath);
       }
 
       // Execute based on skill content

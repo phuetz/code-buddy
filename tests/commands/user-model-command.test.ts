@@ -87,7 +87,7 @@ describe('buddy user-model', () => {
     expect(getLogOutput(consoleSpy)).toMatch(/no accepted observations/i);
 
     consoleSpy.mockClear();
-    await program.parseAsync(['node', 'buddy', 'user-model', 'accept', id!, '--by', 'Patrice']);
+    await program.parseAsync(['node', 'buddy', 'user-model', 'accept', id!, '--by', 'Auteur']);
     expect(getLogOutput(consoleSpy)).toContain('Accepted observation');
 
     consoleSpy.mockClear();

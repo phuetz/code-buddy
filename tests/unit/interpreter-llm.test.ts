@@ -8,6 +8,7 @@
 // Mock the dynamic import of CodeBuddyClient
 
 import InterpreterService from '../../src/interpreter/interpreter-service.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 const mockChat = jest.fn();
 
@@ -42,12 +43,9 @@ jest.mock('fs', async () => {
 
 describe('InterpreterService LLM Integration', () => {
   let service: InterpreterService;
-  let originalApiKey: string | undefined;
-  let originalOpenAiKey: string | undefined;
 
   beforeEach(() => {
-    originalApiKey = process.env.GROK_API_KEY;
-    originalOpenAiKey = process.env.OPENAI_API_KEY;
+    stubAllProviderApiKeys();
     jest.clearAllMocks();
 
     // Create service with persistence disabled to avoid filesystem ops
@@ -58,16 +56,7 @@ describe('InterpreterService LLM Integration', () => {
   });
 
   afterEach(() => {
-    if (originalApiKey !== undefined) {
-      process.env.GROK_API_KEY = originalApiKey;
-    } else {
-      delete process.env.GROK_API_KEY;
-    }
-    if (originalOpenAiKey !== undefined) {
-      process.env.OPENAI_API_KEY = originalOpenAiKey;
-    } else {
-      delete process.env.OPENAI_API_KEY;
-    }
+    vi.unstubAllEnvs();
   });
 
   // ==========================================================================
@@ -324,15 +313,15 @@ describe('InterpreterService LLM Integration', () => {
       expect(cost).toBeCloseTo(3.0, 6);
     });
 
-    it('should fall back to grok-3-mini pricing for unknown models', () => {
+    it('should use the shared unknown-model estimate', () => {
       const cost = service.calculateCost('unknown-model-xyz', {
         input: 1_000_000,
         output: 1_000_000,
         total: 2_000_000,
       });
 
-      // Fallback: grok-3-mini: input=$0.30/1M, output=$0.50/1M
-      expect(cost).toBeCloseTo(0.80, 6);
+      // Shared unknown-model estimate: $3/M input and $15/M output.
+      expect(cost).toBeCloseTo(18, 6);
     });
 
     it('should return 0 for local models', () => {

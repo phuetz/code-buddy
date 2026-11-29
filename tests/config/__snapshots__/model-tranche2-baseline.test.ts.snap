@@ -1,0 +1,881 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`preserves tranche 1 capabilities, prices and provider defaults 1`] = `
+{
+  "defaults": {
+    "anthropic": {
+      "model": "claude-sonnet-5-5",
+      "provider": "anthropic",
+      "source": "fallback",
+    },
+    "deepseek": {
+      "model": "deepseek-chat",
+      "provider": "deepseek",
+      "source": "fallback",
+    },
+    "google": {
+      "model": "gemini-2.5-flash",
+      "provider": "gemini",
+      "source": "fallback",
+    },
+    "lmstudio": {
+      "model": "local-model",
+      "provider": "lmstudio",
+      "source": "fallback",
+    },
+    "mistral": {
+      "model": "devstral-latest",
+      "provider": "mistral",
+      "source": "fallback",
+    },
+    "ollama": {
+      "model": "llama3.2",
+      "provider": "ollama",
+      "source": "fallback",
+    },
+    "openai": {
+      "model": "gpt-4o",
+      "provider": "openai",
+      "source": "fallback",
+    },
+    "xai": {
+      "model": "grok-code-fast-1",
+      "provider": "grok",
+      "source": "fallback",
+    },
+  },
+  "models": {
+    "anthropic/claude-sonnet-4-20250514": {
+      "capabilities": {
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "model": "claude-sonnet-4*",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "code",
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "claude-haiku-4-5-20251001": {
+      "capabilities": {
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "model": "claude-haiku-4-5*",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "code",
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 1,
+        "outputPerMillion": 5,
+      },
+    },
+    "claude-opus-4-20250514": {
+      "capabilities": {
+        "contextWindow": 200000,
+        "maxOutputTokens": 32000,
+        "model": "claude-opus-4*",
+        "patchFormat": "search_replace",
+        "promptProfile": "rich",
+        "strengths": [
+          "code",
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 15,
+        "outputPerMillion": 75,
+      },
+    },
+    "claude-sonnet-4-20250514": {
+      "capabilities": {
+        "contextWindow": 200000,
+        "maxOutputTokens": 64000,
+        "model": "claude-sonnet-4*",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "code",
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "deepseek-chat": {
+      "capabilities": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 8192,
+        "model": "deepseek-chat",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "code",
+        ],
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "deepseek-r1:32b": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "disabledTools": [
+          "apply_patch",
+          "browser",
+          "computer_control",
+        ],
+        "maxOutputTokens": 2048,
+        "maxToolRounds": 10,
+        "model": "deepseek*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "supportsReasoning": false,
+        "supportsToolCalls": false,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "devstral-latest": {
+      "capabilities": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 16384,
+        "model": "devstral*",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "code",
+          "french",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "gemini-2.5-flash": {
+      "capabilities": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "model": "gemini-2.5*",
+        "patchFormat": "unified",
+        "strengths": [
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 0.3,
+        "outputPerMillion": 2.5,
+      },
+    },
+    "gemini-2.5-flash-lite": {
+      "capabilities": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "model": "gemini-2.5*",
+        "patchFormat": "unified",
+        "strengths": [
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 0.1,
+        "outputPerMillion": 0.4,
+      },
+    },
+    "gemini-2.5-pro": {
+      "capabilities": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 65536,
+        "model": "gemini-2.5*",
+        "patchFormat": "unified",
+        "strengths": [
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 1.25,
+        "outputPerMillion": 10,
+      },
+    },
+    "gemma4:12b": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "disabledTools": [
+          "apply_patch",
+          "browser",
+          "computer_control",
+        ],
+        "maxOutputTokens": 4096,
+        "maxToolRounds": 10,
+        "model": "gemma4*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "strengths": [
+          "french",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "gpt-4o": {
+      "capabilities": {
+        "contextWindow": 128000,
+        "maxOutputTokens": 16384,
+        "model": "gpt-4o*",
+        "patchFormat": "unified",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "cachedInputPerMillion": 1.25,
+        "inputPerMillion": 2.5,
+        "outputPerMillion": 10,
+      },
+    },
+    "gpt-4o-mini": {
+      "capabilities": {
+        "contextWindow": 128000,
+        "maxOutputTokens": 16384,
+        "model": "gpt-4o*",
+        "patchFormat": "unified",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "cachedInputPerMillion": 0.075,
+        "inputPerMillion": 0.15,
+        "outputPerMillion": 0.6,
+      },
+    },
+    "gpt-5.6-sol": {
+      "capabilities": {
+        "chatGptContextWindow": 372000,
+        "contextWindow": 1050000,
+        "maxOutputTokens": 128000,
+        "model": "gpt-5.6-sol*",
+        "patchFormat": "unified",
+        "promptProfile": "rich",
+        "strengths": [
+          "code",
+          "thinking",
+        ],
+        "supportedReasoningEfforts": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 5,
+        "outputPerMillion": 30,
+      },
+    },
+    "grok-3": {
+      "capabilities": {
+        "contextWindow": 131072,
+        "maxOutputTokens": 8192,
+        "model": "grok-3*",
+        "patchFormat": "search_replace",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "grok-4-latest": {
+      "capabilities": {
+        "contextWindow": 256000,
+        "maxOutputTokens": 16384,
+        "model": "grok-4*",
+        "patchFormat": "search_replace",
+        "promptProfile": "rich",
+        "strengths": [
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "grok-code-fast-1": {
+      "capabilities": {
+        "contextWindow": 256000,
+        "maxOutputTokens": 16384,
+        "model": "grok-code*",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "code",
+        ],
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 0.2,
+        "outputPerMillion": 1.5,
+      },
+    },
+    "llama3.1:8b": {
+      "capabilities": {
+        "contextWindow": 8192,
+        "disabledTools": [
+          "apply_patch",
+          "browser",
+          "computer_control",
+        ],
+        "maxOutputTokens": 2048,
+        "maxToolRounds": 10,
+        "model": "llama3*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "supportsReasoning": false,
+        "supportsToolCalls": false,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "llama3.2": {
+      "capabilities": {
+        "contextWindow": 8192,
+        "disabledTools": [
+          "apply_patch",
+          "browser",
+          "computer_control",
+        ],
+        "maxOutputTokens": 2048,
+        "maxToolRounds": 10,
+        "model": "llama3*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "supportsReasoning": false,
+        "supportsToolCalls": false,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "local-model": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "maxOutputTokens": 4096,
+        "model": "local-model",
+        "patchFormat": "search_replace",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "mistral-large-latest": {
+      "capabilities": {
+        "contextWindow": 128000,
+        "maxOutputTokens": 32768,
+        "model": "mistral-large*",
+        "patchFormat": "search_replace",
+        "strengths": [
+          "french",
+        ],
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 0.5,
+        "outputPerMillion": 1.5,
+      },
+    },
+    "mistral-small-latest": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "maxOutputTokens": 4096,
+        "model": "mistral*",
+        "patchFormat": "full_file",
+        "strengths": [
+          "french",
+        ],
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 0.15,
+        "outputPerMillion": 0.6,
+      },
+    },
+    "moondream": {
+      "capabilities": {
+        "contextWindow": 2048,
+        "enabledTools": [],
+        "maxOutputTokens": 512,
+        "maxToolRounds": 0,
+        "model": "moondream*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "strengths": [
+          "fast",
+          "cheap",
+        ],
+        "supportsReasoning": false,
+        "supportsToolCalls": false,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "o4-mini": {
+      "capabilities": {
+        "contextWindow": 200000,
+        "maxOutputTokens": 100000,
+        "model": "o4*",
+        "patchFormat": "unified",
+        "strengths": [
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "cachedInputPerMillion": 0.275,
+        "inputPerMillion": 1.1,
+        "outputPerMillion": 4.4,
+      },
+    },
+    "openai/gpt-4o": {
+      "capabilities": {
+        "contextWindow": 128000,
+        "maxOutputTokens": 16384,
+        "model": "gpt-4o*",
+        "patchFormat": "unified",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "phi4": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "maxOutputTokens": 4096,
+        "model": "phi4",
+        "patchFormat": "search_replace",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "qwen2.5:1.5b-instruct": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "disabledTools": [
+          "apply_patch",
+          "browser",
+          "computer_control",
+        ],
+        "maxOutputTokens": 2048,
+        "maxToolRounds": 10,
+        "model": "qwen2.5*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "strengths": [
+          "french",
+        ],
+        "supportsReasoning": false,
+        "supportsToolCalls": false,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "qwen3.8:27b": {
+      "capabilities": {
+        "contextWindow": 262144,
+        "maxOutputTokens": 16384,
+        "model": "qwen3.8*",
+        "patchFormat": "search_replace",
+        "promptProfile": "rich",
+        "strengths": [
+          "french",
+          "code",
+          "thinking",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": true,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "qwen3:4b": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "disabledTools": [
+          "apply_patch",
+          "browser",
+          "computer_control",
+        ],
+        "maxOutputTokens": 4096,
+        "maxToolRounds": 10,
+        "model": "qwen3*",
+        "patchFormat": "full_file",
+        "promptProfile": "lite",
+        "strengths": [
+          "french",
+        ],
+        "supportsReasoning": true,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+    "unknown-future-model": {
+      "capabilities": {
+        "contextWindow": 32768,
+        "maxOutputTokens": 4096,
+        "model": "unknown-future-model",
+        "patchFormat": "search_replace",
+        "supportsReasoning": false,
+        "supportsToolCalls": true,
+        "supportsVision": false,
+      },
+      "price": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+      },
+    },
+  },
+}
+`;
+
+exports[`preserves tranche 1 capability resolution for families, tags and the 32 768 fallback 1`] = `
+{
+  "MiniMaxAI/MiniMax-M3": {
+    "capabilities": {
+      "contextWindow": 1048576,
+      "maxOutputTokens": 65536,
+      "model": "MiniMaxAI/MiniMax-M3",
+      "patchFormat": "search_replace",
+      "strengths": [
+        "reasoning",
+        "code",
+        "long-context",
+        "cheap",
+        "vision",
+      ],
+      "supportsReasoning": true,
+      "supportsToolCalls": true,
+      "supportsVision": true,
+    },
+    "pattern": "MiniMaxAI/MiniMax-M3",
+    "strengths": [
+      "reasoning",
+      "vision",
+      "tool-calling",
+      "long-context",
+      "code",
+      "cheap",
+      "fast",
+    ],
+  },
+  "claude-opus-5-5": {
+    "capabilities": {
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "model": "claude-opus-5*",
+      "patchFormat": "search_replace",
+      "promptProfile": "rich",
+      "strengths": [
+        "code",
+        "thinking",
+      ],
+      "supportsReasoning": true,
+      "supportsToolCalls": true,
+      "supportsVision": true,
+    },
+    "pattern": "claude-opus-5*",
+    "strengths": [
+      "reasoning",
+      "vision",
+      "tool-calling",
+      "long-context",
+      "code",
+      "thinking",
+    ],
+  },
+  "fournisseur-inconnu/modele-x:free": {
+    "capabilities": {
+      "contextWindow": 32768,
+      "maxOutputTokens": 4096,
+      "model": "fournisseur-inconnu/modele-x:free",
+      "patchFormat": "search_replace",
+      "supportsReasoning": false,
+      "supportsToolCalls": true,
+      "supportsVision": false,
+    },
+    "pattern": null,
+    "strengths": [
+      "tool-calling",
+    ],
+  },
+  "gpt-5.5": {
+    "capabilities": {
+      "chatGptContextWindow": 272000,
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "model": "gpt-5.5*",
+      "patchFormat": "search_replace",
+      "promptProfile": "rich",
+      "strengths": [
+        "code",
+        "thinking",
+      ],
+      "supportsReasoning": true,
+      "supportsToolCalls": true,
+      "supportsVision": true,
+    },
+    "pattern": "gpt-5.5*",
+    "strengths": [
+      "reasoning",
+      "vision",
+      "tool-calling",
+      "long-context",
+      "code",
+      "thinking",
+    ],
+  },
+  "gpt-6.1-terra": {
+    "capabilities": {
+      "contextWindow": 500000,
+      "maxOutputTokens": 128000,
+      "model": "gpt-6.1-*",
+      "patchFormat": "unified",
+      "promptProfile": "rich",
+      "strengths": [
+        "code",
+        "thinking",
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ],
+      "supportsReasoning": true,
+      "supportsToolCalls": true,
+      "supportsVision": true,
+    },
+    "pattern": "gpt-6.1-*",
+    "strengths": [
+      "reasoning",
+      "vision",
+      "tool-calling",
+      "long-context",
+      "code",
+      "thinking",
+    ],
+  },
+  "lmstudio/qwen3-8b": {
+    "capabilities": {
+      "contextWindow": 8192,
+      "disabledTools": [
+        "apply_patch",
+        "browser",
+        "computer_control",
+      ],
+      "maxOutputTokens": 2048,
+      "maxToolRounds": 10,
+      "model": "lmstudio/*",
+      "patchFormat": "full_file",
+      "supportsReasoning": false,
+      "supportsToolCalls": false,
+      "supportsVision": false,
+    },
+    "pattern": "lmstudio/*",
+    "strengths": [
+      "fast",
+      "cheap",
+      "french",
+    ],
+  },
+  "moondream:1.8b": {
+    "capabilities": {
+      "contextWindow": 2048,
+      "enabledTools": [],
+      "maxOutputTokens": 512,
+      "maxToolRounds": 0,
+      "model": "moondream*",
+      "patchFormat": "full_file",
+      "promptProfile": "lite",
+      "strengths": [
+        "fast",
+        "cheap",
+      ],
+      "supportsReasoning": false,
+      "supportsToolCalls": false,
+      "supportsVision": true,
+    },
+    "pattern": "moondream*",
+    "strengths": [
+      "vision",
+      "fast",
+      "cheap",
+    ],
+  },
+  "moonshotai/kimi-k3": {
+    "capabilities": {
+      "contextWindow": 1048576,
+      "maxOutputTokens": 65536,
+      "model": "kimi-k3*",
+      "patchFormat": "search_replace",
+      "strengths": [
+        "code",
+        "french",
+      ],
+      "supportsReasoning": true,
+      "supportsToolCalls": true,
+      "supportsVision": false,
+    },
+    "pattern": "kimi-k3*",
+    "strengths": [
+      "reasoning",
+      "tool-calling",
+      "long-context",
+      "code",
+      "french",
+    ],
+  },
+  "nvidia/nemotron-3-super-120b-a12b:free": {
+    "capabilities": {
+      "contextWindow": 1000000,
+      "maxOutputTokens": 8192,
+      "model": "nvidia/nemotron-3-*:free",
+      "patchFormat": "search_replace",
+      "strengths": [
+        "thinking",
+        "cheap",
+      ],
+      "supportsReasoning": true,
+      "supportsToolCalls": true,
+      "supportsVision": false,
+    },
+    "pattern": "nvidia/nemotron-3-*:free",
+    "strengths": [
+      "reasoning",
+      "tool-calling",
+      "long-context",
+      "thinking",
+      "cheap",
+    ],
+  },
+  "qwen2.5:7b": {
+    "capabilities": {
+      "contextWindow": 32768,
+      "disabledTools": [
+        "apply_patch",
+        "browser",
+        "computer_control",
+      ],
+      "maxOutputTokens": 2048,
+      "maxToolRounds": 10,
+      "model": "qwen2.5*",
+      "patchFormat": "full_file",
+      "promptProfile": "lite",
+      "strengths": [
+        "french",
+      ],
+      "supportsReasoning": false,
+      "supportsToolCalls": false,
+      "supportsVision": false,
+    },
+    "pattern": "qwen2.5*",
+    "strengths": [
+      "french",
+      "fast",
+      "cheap",
+    ],
+  },
+}
+`;

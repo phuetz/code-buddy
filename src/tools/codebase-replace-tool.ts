@@ -11,6 +11,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
+import { rootForms } from '../security/protected-project-paths.js';
+import { checkSecretFileAccess } from '../security/secret-files.js';
+import { writeGuardRefusal } from '../security/write-guard.js';
+import { binaryRefusalMessage, decodeStrictUtf8 } from '../utils/edit-safety.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,6 +42,8 @@ export interface CodebaseReplaceResult {
   changes: { file: string; count: number }[];
   /** Preview text (for dryRun mode) */
   preview?: string;
+  /** Écritures refusées par la garde (chemin protégé ou test verrouillé). */
+  refusals?: string[];
 }
 
 // ============================================================================
@@ -68,36 +74,46 @@ export async function codebaseReplace(
     throw new Error('searchPattern is required');
   }
 
-  // Build ripgrep args to find matching files. Use execFile instead of a
-  // shell command so Windows quoting never changes the pattern/glob meaning.
-  const rgFlags: string[] = ['-l', '--no-messages'];
-
-  if (!isRegex) {
-    rgFlags.push('-F'); // Fixed string (literal)
-  }
-
-  // Add glob filter
+  // Enumerate names before asking ripgrep to inspect content. A direct `rg -l`
+  // over `.` would read secret files even if the returned names were filtered.
+  const rgGlobs: string[] = [];
   if (glob !== '**/*') {
-    rgFlags.push('--glob', glob);
+    rgGlobs.push('--glob', glob);
   }
 
   // Exclude common non-text directories
-  rgFlags.push('--glob', '!node_modules');
-  rgFlags.push('--glob', '!.git');
-  rgFlags.push('--glob', '!dist');
-  rgFlags.push('--glob', '!build');
-  rgFlags.push('--glob', '!*.min.*');
-  rgFlags.push('--glob', '!.codebuddy/screenshots');
-  rgFlags.push('--glob', '!.codebuddy/tool-results');
-  rgFlags.push('--', searchPattern, '.');
+  rgGlobs.push('--glob', '!node_modules');
+  rgGlobs.push('--glob', '!.git');
+  rgGlobs.push('--glob', '!dist');
+  rgGlobs.push('--glob', '!build');
+  rgGlobs.push('--glob', '!*.min.*');
+  rgGlobs.push('--glob', '!.codebuddy/screenshots');
+  rgGlobs.push('--glob', '!.codebuddy/tool-results');
 
   let matchingFiles: string[];
   try {
-    const { stdout } = await execFileAsync(getRipgrepPath(), rgFlags, {
-      cwd: process.cwd(),
-      maxBuffer: 1024 * 1024,
+    const cwd = process.cwd();
+    const rg = getRipgrepPath();
+    const { stdout: fileList } = await execFileAsync(rg, ['--files', '-0', '--no-messages', ...rgGlobs, '.'], {
+      cwd,
+      maxBuffer: 16 * 1024 * 1024,
     });
-    matchingFiles = stdout.trim().split('\n').filter(Boolean);
+    const safeFiles = fileList.split('\0').filter((file) =>
+      file.length > 0 && !checkSecretFileAccess(path.resolve(cwd, file), 'read').secret,
+    );
+    matchingFiles = [];
+    // Keep each argv below OS limits, and retain ripgrep's regex semantics.
+    for (let index = 0; index < safeFiles.length; index += 200) {
+      const flags = ['-l', '-0', '--no-messages'];
+      if (!isRegex) flags.push('-F');
+      flags.push('--', searchPattern, ...safeFiles.slice(index, index + 200));
+      try {
+        const { stdout } = await execFileAsync(rg, flags, { cwd, maxBuffer: 1024 * 1024 });
+        matchingFiles.push(...stdout.split('\0').filter(Boolean));
+      } catch (error: unknown) {
+        if ((error as { code?: number }).code !== 1) throw error;
+      }
+    }
   } catch (error: unknown) {
     // rg returns exit code 1 when no matches found
     const exitCode = (error as { code?: number }).code;
@@ -122,12 +138,15 @@ export async function codebaseReplace(
   const changes: { file: string; count: number }[] = [];
   let totalReplacements = 0;
   const previewLines: string[] = [];
+  const refusals: string[] = [];
+  const guardRoots = rootForms(process.cwd());
 
   // Build the regex for replacement
   let regex: RegExp;
   if (isRegex) {
     try {
-      regex = new RegExp(searchPattern, 'g');
+      // 'm': anchors are line-based, like ripgrep's file selection and the dry-run preview.
+      regex = new RegExp(searchPattern, 'gm');
     } catch (err) {
       throw new Error(`Invalid regex pattern: ${(err as Error).message}`);
     }
@@ -136,9 +155,14 @@ export async function codebaseReplace(
     const escaped = searchPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     regex = new RegExp(escaped, 'g');
   }
+  // Literal mode writes the replacement verbatim: a function bypasses the
+  // `$&`, `$'`, `` $` ``, `$$` and `$n` patterns of String.prototype.replace.
+  const applyReplacement = (text: string): string =>
+    isRegex ? text.replace(regex, replacement) : text.replace(regex, () => replacement);
 
   for (const file of matchingFiles) {
     const filePath = path.resolve(process.cwd(), file);
+    if (checkSecretFileAccess(filePath, 'read').secret) continue;
 
     // Skip binary files
     try {
@@ -151,15 +175,26 @@ export async function codebaseReplace(
       continue;
     }
 
-    let content: string;
+    let bytes: Buffer;
     try {
-      content = fs.readFileSync(filePath, 'utf-8');
+      bytes = fs.readFileSync(filePath);
     } catch {
       continue; // Skip files that can't be read (binary, permissions, etc.)
     }
 
     // Check if file is binary (contains null bytes)
-    if (content.includes('\0')) {
+    if (bytes.includes(0)) {
+      continue;
+    }
+
+    // Strict UTF-8 only: a lossy decode would rewrite invalid bytes as U+FFFD.
+    const content = decodeStrictUtf8(bytes);
+    if (content === null) {
+      regex.lastIndex = 0;
+      if (regex.test(bytes.toString('utf-8'))) {
+        refusals.push(binaryRefusalMessage(file));
+      }
+      regex.lastIndex = 0;
       continue;
     }
 
@@ -183,7 +218,7 @@ export async function codebaseReplace(
         if (regex.test(line)) {
           regex.lastIndex = 0; // Reset after test
           const before = line.trim();
-          const after = line.replace(regex, replacement).trim();
+          const after = applyReplacement(line).trim();
           previewLines.push(`  ${file}:${i + 1}`);
           previewLines.push(`    - ${before}`);
           previewLines.push(`    + ${after}`);
@@ -196,7 +231,18 @@ export async function codebaseReplace(
       }
     } else {
       // Actually perform replacement
-      const newContent = content.replace(regex, replacement);
+      if (checkSecretFileAccess(filePath, 'read').secret) continue;
+      const guard = writeGuardRefusal({
+        resolvedPath: filePath,
+        workspaceRoots: guardRoots,
+        access: 'write',
+        displayPath: file,
+      });
+      if (guard) {
+        refusals.push(guard.error);
+        continue;
+      }
+      const newContent = applyReplacement(content);
       fs.writeFileSync(filePath, newContent, 'utf-8');
     }
 
@@ -208,6 +254,7 @@ export async function codebaseReplace(
     filesChanged: changes.length,
     totalReplacements,
     changes,
+    ...(refusals.length > 0 ? { refusals } : {}),
   };
 
   if (dryRun) {
@@ -229,8 +276,10 @@ export function formatReplaceResult(result: CodebaseReplaceResult): string {
     return result.preview;
   }
 
+  const refusalBlock = result.refusals?.length ? result.refusals.join('\n') : '';
+
   if (result.filesChanged === 0) {
-    return 'No matches found.';
+    return refusalBlock || 'No matches found.';
   }
 
   const lines: string[] = [
@@ -240,6 +289,10 @@ export function formatReplaceResult(result: CodebaseReplaceResult): string {
 
   for (const change of result.changes) {
     lines.push(`  ${change.file}: ${change.count} replacement(s)`);
+  }
+
+  if (refusalBlock) {
+    lines.push('', refusalBlock);
   }
 
   return lines.join('\n');

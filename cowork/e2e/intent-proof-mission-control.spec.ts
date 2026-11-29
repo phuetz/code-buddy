@@ -499,7 +499,12 @@ test('Mission Control renders the active-session intent graph and expandable pro
   await expect(appPage.getByTestId('session-latency')).toContainText('420 ms');
   await appPage.getByTestId('session-latency').hover();
   await expect(appPage.getByRole('tooltip')).toContainText('p95 640 ms');
-  await expect(appPage.getByTestId('universal-preview-rail')).toBeVisible();
+  // E8 : dans Fils, le rail universel est remplacé par le panneau Résultat ; l'observatoire, la
+  // continuité et les preuves sont dans Résultat › Journal (section repliée « Continuité »).
+  await appPage.getByTestId('thread-header-result').click();
+  await expect(appPage.getByTestId('result-panel')).toBeVisible();
+  await appPage.getByTestId('result-tab-journal').click();
+  await appPage.getByTestId('result-journal-continuity').locator('summary').click();
   await expect(appPage.getByTestId('runtime-observatory')).toContainText('Mission voix temps réel');
   await expect(appPage.getByTestId('runtime-observatory')).toContainText('p95 640ms');
   await appPage.screenshot({ path: path.join('/tmp', 'codebuddy-runtime-observatory.png'), fullPage: false });
@@ -515,7 +520,6 @@ test('Mission Control renders the active-session intent graph and expandable pro
   await expect(appPage.getByTestId('session-intelligence-bar')).toContainText('cloud');
   await expect(appPage.getByTestId('runtime-observatory').getByRole('button').first()).toContainText('p95 —');
   await appPage.screenshot({ path: path.join('/tmp', 'codebuddy-adaptive-fast.png'), fullPage: false });
-  await appPage.getByTestId('preview-rail-tab-proofs').click();
   await expect(appPage.getByTestId('proof-aware-preview')).toContainText('Outcome Capsules');
   await appPage.screenshot({ path: path.join('/tmp', 'codebuddy-continuity-fabric.png'), fullPage: false });
   await appPage.evaluate(() => (window as unknown as { useAppStore?: { getState: () => { setPrimaryView: (view: string) => void } } }).useAppStore?.getState().setPrimaryView('os'));

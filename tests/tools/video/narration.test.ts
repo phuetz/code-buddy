@@ -23,6 +23,15 @@ import {
   muxNarration,
 } from '../../../src/tools/video/narration.js';
 import { logger } from '../../../src/utils/logger.js';
+import { repoScratchRoot } from '../../helpers/tmp.js';
+
+const temporaryDirectories: string[] = [];
+
+async function temporaryOutput(name: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'codebuddy-narration-'));
+  temporaryDirectories.push(directory);
+  return join(directory, name);
+}
 
 function makeSpawn(
   opts: {
@@ -53,7 +62,7 @@ function makeSpawn(
       copyFileSync(input, args[args.length - 1]!);
     }
     setImmediate(() => {
-      if (isPiper && opts.piperWrites !== false) {
+      if (isPiper && (opts.piperCode ?? 0) === 0 && opts.piperWrites !== false) {
         const output = args[args.indexOf('--output_file') + 1];
         if (output) writeFileSync(output, 'new wav');
       }
@@ -68,8 +77,13 @@ function makeSpawn(
   }) as unknown as typeof spawn;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  await Promise.all(
+    temporaryDirectories.splice(0).map((directory) =>
+      rm(directory, { recursive: true, force: true }),
+    ),
+  );
 });
 
 describe('resolvePiperVoice', () => {
@@ -126,15 +140,16 @@ describe('synthesizeNarration (injected)', () => {
 
   it('returns the path + probed duration on success', async () => {
     const seen: string[][] = [];
-    const r = await synthesizeNarration('Bonjour le monde', '/tmp/n.wav', {
+    const outputPath = await temporaryOutput('n.wav');
+    const r = await synthesizeNarration('Bonjour le monde', outputPath, {
       spawn: makeSpawn({ probeDur: '4.20', seen }),
       env,
     });
-    expect(r).toEqual({ path: '/tmp/n.wav', duration: 4.2 });
+    expect(r).toEqual({ path: outputPath, duration: 4.2 });
     // Piper was invoked with the resolved voice + output file.
     expect(seen.some((a) => a.includes('--model') && a.includes('/voice.onnx'))).toBe(true);
     expect(
-      seen.some((a) => a[a.indexOf('--output_file') + 1] === '/tmp/n.wav'),
+      seen.some((a) => a[a.indexOf('--output_file') + 1] === outputPath),
     ).toBe(false);
   });
 
@@ -152,13 +167,14 @@ describe('synthesizeNarration (injected)', () => {
   });
 
   it('fail-open: Piper error → null', async () => {
+    const outputPath = await temporaryOutput('n.wav');
     expect(
-      await synthesizeNarration('hello', '/tmp/n.wav', { spawn: makeSpawn({ piperCode: 1 }), env })
+      await synthesizeNarration('hello', outputPath, { spawn: makeSpawn({ piperCode: 1 }), env })
     ).toBeNull();
   });
 
   it('rejects a successful Piper exit that leaves an old WAV untouched', async () => {
-    const temporary = await mkdtemp(join(process.cwd(), '.narration-stale-'));
+    const temporary = await mkdtemp(join(repoScratchRoot(process.cwd()), '.narration-stale-'));
     try {
       const outputPath = join(temporary, 'narration.wav');
       await writeFile(outputPath, 'old wav');
@@ -175,7 +191,8 @@ describe('synthesizeNarration (injected)', () => {
 
   it('never selects paid ElevenLabs in auto mode', async () => {
     const fetchMock = vi.fn<typeof fetch>();
-    const result = await synthesizeNarration('Reste en local', '/tmp/n.wav', {
+    const outputPath = await temporaryOutput('n.wav');
+    const result = await synthesizeNarration('Reste en local', outputPath, {
       fetchImpl: fetchMock,
       spawn: makeSpawn(),
       env: {
@@ -184,7 +201,7 @@ describe('synthesizeNarration (injected)', () => {
       } as NodeJS.ProcessEnv,
     });
 
-    expect(result).toEqual({ path: '/tmp/n.wav', duration: 4.2 });
+    expect(result).toEqual({ path: outputPath, duration: 4.2 });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -265,7 +282,8 @@ describe('synthesizeNarration (injected)', () => {
     try {
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       const fetchMock = vi.fn<typeof fetch>();
-      const result = await synthesizeNarration('Fallback local', '/tmp/n.wav', {
+      const outputPath = join(temporary, 'n.wav');
+      const result = await synthesizeNarration('Fallback local', outputPath, {
         provider: 'elevenlabs',
         fetchImpl: fetchMock,
         mediaEnvPath: join(temporary, 'missing-media.env'),
@@ -273,7 +291,7 @@ describe('synthesizeNarration (injected)', () => {
         env: { CODEBUDDY_TTS_VOICE: '/voice.onnx' } as NodeJS.ProcessEnv,
       });
 
-      expect(result).toEqual({ path: '/tmp/n.wav', duration: 4.2 });
+      expect(result).toEqual({ path: outputPath, duration: 4.2 });
       expect(fetchMock).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('ELEVENLABS_API_KEY'));
     } finally {
@@ -287,7 +305,8 @@ describe('synthesizeNarration (injected)', () => {
       new Response('unauthorized', { status: 401 }),
     );
 
-    const result = await synthesizeNarration('Fallback après 401', '/tmp/n.wav', {
+    const outputPath = await temporaryOutput('n.wav');
+    const result = await synthesizeNarration('Fallback après 401', outputPath, {
       provider: 'elevenlabs',
       fetchImpl: fetchMock,
       spawn: makeSpawn(),
@@ -297,7 +316,7 @@ describe('synthesizeNarration (injected)', () => {
       } as NodeJS.ProcessEnv,
     });
 
-    expect(result).toEqual({ path: '/tmp/n.wav', duration: 4.2 });
+    expect(result).toEqual({ path: outputPath, duration: 4.2 });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 401'));
   });
 
@@ -345,10 +364,11 @@ describe('synthesizeNarration (injected)', () => {
 describe('synthesizeLocalizedNarration', () => {
   it('uses an explicit Piper profile instead of the global environment voice', async () => {
     const seen: string[][] = [];
+    const outputPath = await temporaryOutput('localized.wav');
     const result = await synthesizeLocalizedNarration(
       {
         text: 'Hello',
-        outputPath: '/tmp/localized.wav',
+        outputPath,
         locale: 'en-us',
         voiceProfileId: 'lisa-en-v1',
         fallbackPolicy: 'none',
@@ -377,10 +397,11 @@ describe('synthesizeLocalizedNarration', () => {
 
   it('passes the approved voice and language to Pocket', async () => {
     const seen: unknown[] = [];
+    const outputPath = await temporaryOutput('pocket-localized.wav');
     const result = await synthesizeLocalizedNarration(
       {
         text: 'Bonjour',
-        outputPath: '/tmp/pocket-localized.wav',
+        outputPath,
         locale: 'fr-FR',
         voiceProfileId: 'lisa-fr-v1',
         fallbackPolicy: 'none',
@@ -446,7 +467,7 @@ describe('synthesizeLocalizedNarration', () => {
   });
 
   it('rejects a localized Piper exit that leaves an old WAV untouched', async () => {
-    const temporary = await mkdtemp(join(process.cwd(), '.narration-localized-stale-'));
+    const temporary = await mkdtemp(join(repoScratchRoot(process.cwd()), '.narration-localized-stale-'));
     try {
       const outputPath = join(temporary, 'localized.wav');
       await writeFile(outputPath, 'old localized wav');
@@ -480,7 +501,7 @@ describe('synthesizeLocalizedNarration', () => {
 
 describe('muxNarration', () => {
   it('rejects a successful ffmpeg exit when no muxed file exists', async () => {
-    const temporary = await mkdtemp(join(process.cwd(), '.narration-mux-'));
+    const temporary = await mkdtemp(join(repoScratchRoot(process.cwd()), '.narration-mux-'));
     try {
       const outPath = join(temporary, 'muxed.mp4');
       const fakeSpawn = ((cmd: string) => {

@@ -6,6 +6,9 @@
  */
 
 import type { Command } from 'commander';
+import { registerFleetMissionCommands } from './fleet-mission-commands.js';
+import { registerFleetCollaborationCommands } from './fleet-collaboration-commands.js';
+import { registerFleetRoomsCommands } from './fleet-rooms-commands.js';
 import { createTokenCommand, registerFleetTokenCommand } from '../token.js';
 
 import {
@@ -72,11 +75,11 @@ async function fetchFleetEndpoint(
     const isAuth = /HTTP 40[13]\b/.test(detail);
     throw new Error(
       isAuth
-        ? `Serveur Fleet joignable sur ${baseUrl} mais il a refusé la requête (${detail}). ` +
-            'Il tourne avec authentification : passez un jeton avec `--token`, ' +
-            'que vous frappez via `JWT_SECRET=<secret du serveur> buddy fleet token --user <nom>`.'
-        : `Serveur Fleet indisponible sur ${baseUrl} (${detail}). ` +
-            'Lancez-le avec `buddy server` puis réessayez.',
+        ? `Fleet server reachable at ${baseUrl} but it refused the request (${detail}). ` +
+            'It runs with authentication: pass a token with `--token`, ' +
+            'minted with `JWT_SECRET=<the server secret> buddy fleet token --user <name>`.'
+        : `Fleet server unavailable at ${baseUrl} (${detail}). ` +
+            'Start it with `buddy server`, then try again.',
     );
   }
 }
@@ -98,6 +101,30 @@ export function registerFleetCommands(program: Command): void {
   const fleet = program
     .command('fleet')
     .description('Inspect Fleet routing, toolsets, and dispatch policy decisions');
+
+  registerFleetMissionCommands(fleet);
+  registerFleetRoomsCommands(fleet);
+  registerFleetCollaborationCommands(fleet);
+
+  fleet.command('supervise <manifest> <operation>')
+    .description('Run a fixed local fleet operation through the Code Buddy harness')
+    .option('--json', 'Output the structured harness result')
+    .action(async (manifest: string, operation: string, options: PolicyCommandOptions) => {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+      try {
+        const { runSupervisor } = await import('../../harness/fleet-supervisor.js');
+        const result = await runSupervisor(manifest, operation, { signal: controller.signal });
+        console.log(options.json ? JSON.stringify({ kind: 'fleet_supervisor_result', operation, ...result }) : result.output ?? result.error ?? '');
+        if (!result.success) process.exitCode = 1;
+      } catch (error) { printFleetServerError(error); }
+      finally {
+        process.removeListener('SIGINT', stop);
+        process.removeListener('SIGTERM', stop);
+      }
+    });
 
   fleet
     .command('status')

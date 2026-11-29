@@ -59,6 +59,8 @@ export interface MiddlewareContext {
   lastToolResults?: Array<{ toolName: string; success: boolean; output: string }>;
   /** Available tools (for tool-filter middleware) */
   tools?: Array<{ function: { name: string; description?: string }; [key: string]: unknown }>;
+  /** Automatic reasoning hint for this request; explicit operator settings win. */
+  autoThinkingLevel?: 'high' | 'xhigh';
   /** State bag for cross-middleware communication */
   state?: Record<string, unknown>;
   /** State setter for middleware that needs to persist state */
@@ -85,6 +87,13 @@ export interface ConversationMiddleware {
    * Called after each tool execution round completes.
    */
   afterTurn?(context: MiddlewareContext): Promise<MiddlewareResult> | MiddlewareResult;
+  /**
+   * Called once when the model answers with prose (no tool calls), before the
+   * turn is accepted as final. `afterTurn` only runs after a tool round, where
+   * the latest assistant entry always carries tool calls, so "the work is
+   * finished" can only be observed here.
+   */
+  beforeFinish?(context: MiddlewareContext): Promise<MiddlewareResult> | MiddlewareResult;
   /**
    * Reset any per-task latching state (counters, one-shot warnings). Called at
    * the start of every new user task so state from a previous task doesn't

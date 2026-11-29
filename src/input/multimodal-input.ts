@@ -103,8 +103,10 @@ export interface MultimodalCapabilities {
 // Default Configuration
 // ============================================================================
 
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 const DEFAULT_CONFIG: MultimodalConfig = {
-  tempDir: path.join(os.tmpdir(), 'grok-multimodal'),
+  tempDir: path.join(os.homedir(), '.codebuddy', 'clipboard'),
   maxImageSize: LIMIT_CONFIG.DEFAULT_MAX_IMAGE_SIZE,
   supportedFormats: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg'],
   ocrEnabled: true,
@@ -128,7 +130,7 @@ export class MultimodalInputManager extends EventEmitter {
 
     // Ensure temp directory exists
     if (!fs.existsSync(this.config.tempDir)) {
-      fs.mkdirSync(this.config.tempDir, { recursive: true });
+      fs.mkdirSync(this.config.tempDir, { recursive: true, mode: 0o700 });
     }
   }
 
@@ -304,7 +306,7 @@ export class MultimodalInputManager extends EventEmitter {
       throw new Error('Clipboard access is not available');
     }
 
-    const outputPath = path.join(this.config.tempDir, `clipboard-${Date.now()}.png`);
+    const outputPath = path.join(this.config.tempDir, `clipboard-${crypto.randomBytes(12).toString('hex')}.png`);
     const platform = os.platform();
 
     try {
@@ -316,18 +318,34 @@ export class MultimodalInputManager extends EventEmitter {
       } else if (platform === 'linux') {
         const hasXclip = await this.checkCommand('xclip', ['-version']);
         if (hasXclip) {
-          await this.execCommand('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o', '>', outputPath]);
+          await this.captureBinary('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o'], outputPath);
         } else {
-          await this.execCommand('wl-paste', ['--type', 'image/png', '>', outputPath]);
+          await this.captureBinary('wl-paste', ['--type', 'image/png'], outputPath);
         }
+      } else if (platform === 'win32') {
+        await this.execCommand('powershell', ['-NoProfile', '-STA', '-Command',
+          `Add-Type -AssemblyName System.Windows.Forms; $img = [Windows.Forms.Clipboard]::GetImage(); if ($null -eq $img) { exit 1 }; $img.Save('${outputPath.replace(/'/g, "''")}', [Drawing.Imaging.ImageFormat]::Png); $img.Dispose()`]);
       }
 
       if (!fs.existsSync(outputPath) || fs.statSync(outputPath).size === 0) {
         throw new Error('No image found in clipboard');
       }
 
-      return this.loadImageFile(outputPath, 'clipboard');
+      // Validate files written by every platform, including osascript/PowerShell.
+      const signature = Buffer.alloc(PNG_SIGNATURE.length);
+      const descriptor = fs.openSync(outputPath, 'r');
+      try {
+        fs.readSync(descriptor, signature, 0, signature.length, 0);
+      } finally {
+        fs.closeSync(descriptor);
+      }
+      if (!signature.equals(PNG_SIGNATURE)) {
+        throw new Error('Pas d\'image PNG dans le presse-papier.');
+      }
+      fs.chmodSync(outputPath, 0o600);
+      return await this.loadImageFile(outputPath, 'clipboard');
     } catch (error) {
+      fs.rmSync(outputPath, { force: true });
       throw new Error(`Failed to get clipboard image: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -670,6 +688,46 @@ export class MultimodalInputManager extends EventEmitter {
     }
   }
 
+  /** Keep binary clipboard data out of the UTF-8 command helper. */
+  private captureBinary(command: string, args: string[], outputPath: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const proc = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let failure: Error | undefined;
+      const timer = setTimeout(() => {
+        failure = new Error('Clipboard command timed out');
+        proc.kill();
+      }, TIMEOUT_CONFIG.DEFAULT_COMMAND_TIMEOUT);
+      proc.stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > this.config.maxImageSize) {
+          failure = new Error('Clipboard image exceeds maximum size');
+          proc.kill();
+        } else { chunks.push(chunk); }
+      });
+      proc.stderr.resume();
+      proc.on('error', error => { clearTimeout(timer); reject(error); });
+      proc.on('close', code => {
+        clearTimeout(timer);
+        if (failure || code !== 0 || size === 0) {
+          reject(failure ?? new Error('No PNG image found in clipboard'));
+          return;
+        }
+        try {
+          const bytes = Buffer.concat(chunks);
+          // xclip can exit 0 with text bytes when the requested target is absent.
+          if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+            reject(new Error('Pas d\'image PNG dans le presse-papier.'));
+            return;
+          }
+          fs.writeFileSync(outputPath, bytes, { mode: 0o600, flag: 'wx' });
+          resolve();
+        } catch (error) { reject(error); }
+      });
+    });
+  }
+
   private execCommand(command: string, args: string[], timeout: number = TIMEOUT_CONFIG.DEFAULT_COMMAND_TIMEOUT): Promise<string> {
     return new Promise((resolve, reject) => {
       const proc = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -720,9 +778,14 @@ export class MultimodalInputManager extends EventEmitter {
 // ============================================================================
 
 let managerInstance: MultimodalInputManager | null = null;
+let exitCleanupRegistered = false;
 
 export function getMultimodalInputManager(config?: Partial<MultimodalConfig>): MultimodalInputManager {
   if (!managerInstance) {
+    if (!exitCleanupRegistered) {
+      process.once('exit', resetMultimodalInputManager);
+      exitCleanupRegistered = true;
+    }
     managerInstance = new MultimodalInputManager(config);
   }
   return managerInstance;

@@ -3,6 +3,8 @@ import {
   CHATGPT_RESPONSES_BASE_URL,
   CodeBuddyClient,
 } from '../codebuddy/client.js';
+import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
+import { isAuxiliaryLocalOnly } from '../providers/auxiliary-llm.js';
 
 export interface GoalJudgeProviderInfo {
   apiKey: string;
@@ -12,11 +14,6 @@ export interface GoalJudgeProviderInfo {
 
 export interface GoalJudgeClientLike {
   getCurrentModel?: () => string | undefined;
-}
-
-export function isChatGptJudgeModel(model: string | undefined): boolean {
-  const normalized = model?.trim().toLowerCase() ?? '';
-  return normalized === 'gpt-5.5' || normalized.startsWith('gpt-5.5-');
 }
 
 export function isChatGptProvider(provider: GoalJudgeProviderInfo | undefined): boolean {
@@ -33,10 +30,11 @@ export function shouldUseStandaloneChatGptJudge(
   agentProvider?: GoalJudgeProviderInfo,
   currentClient?: GoalJudgeClientLike | null
 ): boolean {
-  if (!isChatGptJudgeModel(judgeModel)) return false;
+  if (isAuxiliaryLocalOnly()) return false;
+  if (!isChatGptSubscriptionModel(judgeModel ?? '')) return false;
   if (isChatGptProvider(agentProvider)) return false;
   const currentModel = currentClient?.getCurrentModel?.();
-  return !isChatGptJudgeModel(currentModel);
+  return !isChatGptSubscriptionModel(currentModel ?? '');
 }
 
 export async function createStandaloneChatGptJudgeClient(
@@ -44,7 +42,7 @@ export async function createStandaloneChatGptJudgeClient(
 ): Promise<CodeBuddyClient> {
   const { hasCodexCredentials } = await import('../providers/codex-oauth.js');
   if (!hasCodexCredentials()) {
-    throw new Error('ChatGPT judge model gpt-5.5 requires `buddy login chatgpt` first.');
+    throw new Error(`ChatGPT judge model ${judgeModel} requires \`buddy login chatgpt\` first.`);
   }
 
   return new CodeBuddyClient(CHATGPT_OAUTH_SENTINEL, judgeModel, CHATGPT_RESPONSES_BASE_URL);

@@ -1,3 +1,6 @@
+import { normalizeLocalV1BaseURL } from '../utils/base-url.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
+import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 /**
  * Runtime provider catalog.
  *
@@ -24,6 +27,7 @@ export type ProviderAuthMode =
 export type RuntimeProviderId =
   | 'chatgpt'
   | 'agy-cli'
+  | 'claude-cli'
   | 'ollama'
   | 'lemonade'
   | 'ollama-cloud'
@@ -142,6 +146,8 @@ export interface ProviderCatalogResolveOptions {
   requireConfigured?: boolean;
 }
 
+const providerModels = getStartupProviderModels();
+
 export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
   {
     id: 'chatgpt',
@@ -155,16 +161,26 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: [],
     modelEnvKeys: ['CHATGPT_MODEL'],
     defaultBaseURL: 'https://chatgpt.com/backend-api/codex',
-    defaultModel: 'gpt-5.6-sol',
+    defaultModel: providerModels['chatgpt'].defaultModel,
     apiKeyPlaceholder: 'oauth-chatgpt',
-    models: [
-      'gpt-5.6-sol',
-      'gpt-5.6-terra',
-      'gpt-5.6-luna',
-      'gpt-5.5',
-      'gpt-5.4',
-      'gpt-5.4-mini',
-    ],
+    models: providerModels['chatgpt'].models,
+  },
+  {
+    id: 'claude-cli',
+    aliases: ['claude-code'],
+    label: 'Claude Code CLI (subscription)',
+    authMode: 'oauth',
+    apiMode: 'openai-compatible',
+    runtimeSupport: 'direct',
+    priority: 12,
+    apiKeyEnvKeys: [],
+    baseUrlEnvKeys: [],
+    modelEnvKeys: ['CODEBUDDY_CLAUDE_CLI_MODEL'],
+    defaultBaseURL: 'claude-cli://local',
+    defaultModel: 'claude-cli/default',
+    apiKeyPlaceholder: 'claude-cli',
+    models: ['claude-cli/default'],
+    notes: 'Explicit opt-in; authentication and default model managed by Claude Code. Conversation only, no tools; cloud inference.',
   },
   {
     id: 'agy-cli',
@@ -178,9 +194,9 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: [],
     modelEnvKeys: ['AGY_MODEL'],
     defaultBaseURL: 'agy-cli://local',
-    defaultModel: 'Gemini 3.1 Pro (High)',
+    defaultModel: providerModels['agy-cli'].defaultModel,
     apiKeyPlaceholder: 'agy-cli',
-    models: ['Gemini 3.1 Pro (High)'],
+    models: providerModels['agy-cli'].models,
     notes: 'Subscription CLI bridge; availability and model names are discovered from `agy models`.',
   },
   {
@@ -192,12 +208,12 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     runtimeSupport: 'direct',
     priority: 20,
     apiKeyEnvKeys: [],
-    baseUrlEnvKeys: ['OLLAMA_HOST'],
+    baseUrlEnvKeys: ['OLLAMA_HOST', 'OLLAMA_BASE_URL'],
     modelEnvKeys: ['GROK_MODEL', 'OLLAMA_MODEL'],
-    defaultBaseURL: 'http://localhost:11434/v1',
-    defaultModel: 'qwen2.5-coder:7b',
+    defaultBaseURL: getOllamaV1BaseUrl({}),
+    defaultModel: providerModels['ollama'].defaultModel,
     apiKeyPlaceholder: 'ollama',
-    models: ['qwen2.5-coder:7b', 'llama3.2', 'mistral', 'devstral-small-2'],
+    models: providerModels['ollama'].models,
   },
   {
     id: 'lemonade',
@@ -212,9 +228,9 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['LEMONADE_HOST'],
     modelEnvKeys: ['LEMONADE_MODEL'],
     defaultBaseURL: 'http://127.0.0.1:13305/api/v1',
-    defaultModel: 'Qwen3.6-35B-A3B-MTP-GGUF',
+    defaultModel: providerModels['lemonade'].defaultModel,
     apiKeyPlaceholder: 'lemonade',
-    models: ['Qwen3.6-35B-A3B-MTP-GGUF'],
+    models: providerModels['lemonade'].models,
     notes: 'Local Ryzen AI runtime; installed models are discovered from /v1/models.',
   },
   {
@@ -230,9 +246,9 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['LMSTUDIO_HOST', 'LM_STUDIO_HOST', 'LMSTUDIO_BASE_URL', 'LM_STUDIO_BASE_URL'],
     modelEnvKeys: ['LMSTUDIO_MODEL', 'LM_STUDIO_MODEL'],
     defaultBaseURL: 'http://localhost:1234/v1',
-    defaultModel: 'local-model',
+    defaultModel: providerModels['lmstudio'].defaultModel,
     apiKeyPlaceholder: 'lm-studio',
-    models: ['local-model', 'qwen2.5-coder', 'meta-llama-3.1-8b-instruct', 'llama-3.1-8b', 'mistral-7b'],
+    models: providerModels['lmstudio'].models,
   },
   {
     id: 'grok',
@@ -246,8 +262,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['GROK_BASE_URL', 'XAI_BASE_URL'],
     modelEnvKeys: ['GROK_MODEL', 'XAI_MODEL'],
     defaultBaseURL: 'https://api.x.ai/v1',
-    defaultModel: 'grok-3-fast',
-    models: ['grok-4-1-fast', 'grok-code-fast-1', 'grok-3-fast', 'grok-3-mini'],
+    defaultModel: providerModels['grok'].defaultModel,
+    models: providerModels['grok'].models,
   },
   {
     id: 'gemini',
@@ -261,8 +277,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['GEMINI_BASE_URL', 'GOOGLE_AI_BASE_URL'],
     modelEnvKeys: ['GEMINI_MODEL', 'GOOGLE_MODEL'],
     defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.5-flash',
-    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro'],
+    defaultModel: providerModels['gemini'].defaultModel,
+    models: providerModels['gemini'].models,
   },
   {
     id: 'openai',
@@ -276,8 +292,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['OPENAI_BASE_URL'],
     modelEnvKeys: ['OPENAI_MODEL'],
     defaultBaseURL: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-5.6-sol', 'gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'o1', 'o3-mini'],
+    defaultModel: providerModels['openai'].defaultModel,
+    models: providerModels['openai'].models,
   },
   {
     id: 'anthropic',
@@ -291,8 +307,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['ANTHROPIC_BASE_URL'],
     modelEnvKeys: ['ANTHROPIC_MODEL', 'CLAUDE_MODEL'],
     defaultBaseURL: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-sonnet-4-20250514',
-    models: ['claude-sonnet-4-20250514', 'claude-opus-4-20250514', 'claude-3-5-sonnet-latest'],
+    defaultModel: providerModels['anthropic'].defaultModel,
+    models: providerModels['anthropic'].models,
   },
   {
     id: 'mistral',
@@ -305,16 +321,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['MISTRAL_BASE_URL'],
     modelEnvKeys: ['MISTRAL_MODEL'],
     defaultBaseURL: 'https://api.mistral.ai/v1',
-    defaultModel: 'mistral-large-latest',
-    models: [
-      'mistral-large-latest',
-      'mistral-medium-latest',
-      'mistral-small-latest',
-      'codestral-latest',
-      'devstral-latest',
-      'magistral-medium-latest',
-      'ministral-8b-latest',
-    ],
+    defaultModel: providerModels['mistral'].defaultModel,
+    models: providerModels['mistral'].models,
   },
   {
     id: 'deepseek',
@@ -327,8 +335,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['DEEPSEEK_BASE_URL'],
     modelEnvKeys: ['DEEPSEEK_MODEL'],
     defaultBaseURL: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v3.2'],
+    defaultModel: providerModels['deepseek'].defaultModel,
+    models: providerModels['deepseek'].models,
   },
   {
     id: 'groq',
@@ -341,16 +349,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['GROQ_BASE_URL'],
     modelEnvKeys: ['GROQ_MODEL'],
     defaultBaseURL: 'https://api.groq.com/openai/v1',
-    defaultModel: 'qwen/qwen3.8-27b',
-    models: [
-      'qwen/qwen3.8-27b',
-      'openai/gpt-oss-120b',
-      'openai/gpt-oss-20b',
-      'qwen/qwen3.6-27b',
-      'groq/compound',
-      'groq/compound-mini',
-      'whisper-large-v3',
-    ],
+    defaultModel: providerModels['groq'].defaultModel,
+    models: providerModels['groq'].models,
   },
   {
     id: 'together',
@@ -363,8 +363,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['TOGETHER_BASE_URL'],
     modelEnvKeys: ['TOGETHER_MODEL'],
     defaultBaseURL: 'https://api.together.xyz/v1',
-    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-    models: ['meta-llama/Llama-3.3-70B-Instruct-Turbo', 'mistralai/Mixtral-8x7B-Instruct-v0.1'],
+    defaultModel: providerModels['together'].defaultModel,
+    models: providerModels['together'].models,
   },
   {
     id: 'fireworks',
@@ -377,8 +377,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['FIREWORKS_BASE_URL'],
     modelEnvKeys: ['FIREWORKS_MODEL'],
     defaultBaseURL: 'https://api.fireworks.ai/inference/v1',
-    defaultModel: 'accounts/fireworks/models/llama-v3p1-70b-instruct',
-    models: ['accounts/fireworks/models/llama-v3p1-70b-instruct', 'accounts/fireworks/models/qwen2p5-coder-32b-instruct'],
+    defaultModel: providerModels['fireworks'].defaultModel,
+    models: providerModels['fireworks'].models,
   },
   {
     id: 'openrouter',
@@ -391,21 +391,10 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['OPENROUTER_BASE_URL'],
     modelEnvKeys: ['OPENROUTER_MODEL'],
     defaultBaseURL: 'https://openrouter.ai/api/v1',
-    defaultModel: 'openrouter/free',
+    defaultModel: providerModels['openrouter'].defaultModel,
     // Curated zero-cost council pool. Availability of a pinned :free endpoint
     // can fluctuate, so openrouter/free stays first as the resilient default.
-    models: [
-      'openrouter/free',
-      'openai/gpt-oss-20b:free',
-      'cohere/north-mini-code:free',
-      'qwen/qwen3-coder:free',
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'google/gemma-4-26b-a4b-it:free',
-      'nvidia/nemotron-3-super-120b-a12b:free',
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'meta-llama/llama-3.3-70b-instruct:free',
-      'poolside/laguna-xs-2.1:free',
-    ],
+    models: providerModels['openrouter'].models,
   },
   {
     id: 'novita',
@@ -419,8 +408,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['NOVITA_BASE_URL'],
     modelEnvKeys: ['NOVITA_MODEL'],
     defaultBaseURL: 'https://api.novita.ai/openai/v1',
-    defaultModel: 'moonshotai/kimi-k2.5',
-    models: ['moonshotai/kimi-k2.5', 'deepseek/deepseek-v3.2', 'qwen/qwen3-coder-480b-a35b-instruct'],
+    defaultModel: providerModels['novita'].defaultModel,
+    models: providerModels['novita'].models,
   },
   {
     id: 'zai',
@@ -434,8 +423,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['GLM_BASE_URL', 'ZAI_BASE_URL'],
     modelEnvKeys: ['GLM_MODEL', 'ZAI_MODEL'],
     defaultBaseURL: 'https://api.z.ai/api/paas/v4',
-    defaultModel: 'glm-5',
-    models: ['glm-5', 'glm-5-code', 'glm-4.7', 'glm-4.5-air'],
+    defaultModel: providerModels['zai'].defaultModel,
+    models: providerModels['zai'].models,
   },
   {
     id: 'kimi-coding',
@@ -449,8 +438,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['KIMI_BASE_URL', 'MOONSHOT_BASE_URL'],
     modelEnvKeys: ['KIMI_MODEL', 'MOONSHOT_MODEL'],
     defaultBaseURL: 'https://api.moonshot.ai/v1',
-    defaultModel: 'kimi-k2.5',
-    models: ['kimi-k2.5', 'kimi-k2-thinking', 'kimi-latest'],
+    defaultModel: providerModels['kimi-coding'].defaultModel,
+    models: providerModels['kimi-coding'].models,
   },
   {
     id: 'kimi-coding-cn',
@@ -464,8 +453,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['KIMI_CN_BASE_URL'],
     modelEnvKeys: ['KIMI_CN_MODEL'],
     defaultBaseURL: 'https://api.moonshot.cn/v1',
-    defaultModel: 'kimi-k2.5',
-    models: ['kimi-k2.5', 'kimi-k2-thinking', 'moonshot-v1-128k'],
+    defaultModel: providerModels['kimi-coding-cn'].defaultModel,
+    models: providerModels['kimi-coding-cn'].models,
   },
   {
     id: 'arcee',
@@ -479,8 +468,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['ARCEEAI_BASE_URL', 'ARCEE_BASE_URL'],
     modelEnvKeys: ['ARCEEAI_MODEL', 'ARCEE_MODEL'],
     defaultBaseURL: 'https://api.arcee.ai/api/v1',
-    defaultModel: 'trinity-large-thinking',
-    models: ['trinity-large-thinking', 'trinity-mini', 'afm-4.5b'],
+    defaultModel: providerModels['arcee'].defaultModel,
+    models: providerModels['arcee'].models,
   },
   {
     id: 'gmi',
@@ -494,8 +483,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['GMI_BASE_URL'],
     modelEnvKeys: ['GMI_MODEL'],
     defaultBaseURL: 'https://api.gmi-serving.com/v1',
-    defaultModel: 'deepseek-ai/DeepSeek-V3.2',
-    models: ['deepseek-ai/DeepSeek-V3.2', 'zai-org/GLM-5.1-FP8', 'google/gemini-3.1-flash-lite'],
+    defaultModel: providerModels['gmi'].defaultModel,
+    models: providerModels['gmi'].models,
   },
   {
     id: 'minimax',
@@ -508,8 +497,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['MINIMAX_BASE_URL'],
     modelEnvKeys: ['MINIMAX_MODEL'],
     defaultBaseURL: 'https://api.minimax.io/v1',
-    defaultModel: 'MiniMax-M2.7',
-    models: ['MiniMax-M2.7', 'MiniMax-M2.5', 'MiniMax-M2.1'],
+    defaultModel: providerModels['minimax'].defaultModel,
+    models: providerModels['minimax'].models,
   },
   {
     id: 'minimax-cn',
@@ -522,8 +511,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['MINIMAX_CN_BASE_URL'],
     modelEnvKeys: ['MINIMAX_CN_MODEL'],
     defaultBaseURL: 'https://api.minimaxi.com/v1',
-    defaultModel: 'MiniMax-M2.7',
-    models: ['MiniMax-M2.7', 'MiniMax-M2.5', 'MiniMax-M2.1'],
+    defaultModel: providerModels['minimax-cn'].defaultModel,
+    models: providerModels['minimax-cn'].models,
   },
   {
     id: 'alibaba',
@@ -537,8 +526,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['DASHSCOPE_BASE_URL', 'ALIBABA_BASE_URL'],
     modelEnvKeys: ['DASHSCOPE_MODEL', 'ALIBABA_MODEL'],
     defaultBaseURL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen3.5-plus',
-    models: ['qwen3.5-plus', 'qwen3-coder-plus', 'qwen-plus'],
+    defaultModel: providerModels['alibaba'].defaultModel,
+    models: providerModels['alibaba'].models,
   },
   {
     id: 'alibaba-coding-plan',
@@ -552,8 +541,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['ALIBABA_CODING_PLAN_BASE_URL', 'DASHSCOPE_CODING_BASE_URL'],
     modelEnvKeys: ['ALIBABA_CODING_PLAN_MODEL', 'DASHSCOPE_CODING_MODEL'],
     defaultBaseURL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen3-coder-plus',
-    models: ['qwen3-coder-plus', 'qwen3-coder-flash'],
+    defaultModel: providerModels['alibaba-coding-plan'].defaultModel,
+    models: providerModels['alibaba-coding-plan'].models,
   },
   {
     id: 'kilocode',
@@ -567,8 +556,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['KILOCODE_BASE_URL', 'KILO_BASE_URL'],
     modelEnvKeys: ['KILOCODE_MODEL', 'KILO_MODEL'],
     defaultBaseURL: 'https://api.kilo.ai/api/gateway',
-    defaultModel: 'kilocode-default',
-    models: ['kilocode-default'],
+    defaultModel: providerModels['kilocode'].defaultModel,
+    models: providerModels['kilocode'].models,
   },
   {
     id: 'xiaomi',
@@ -582,8 +571,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['XIAOMI_BASE_URL'],
     modelEnvKeys: ['XIAOMI_MODEL'],
     defaultBaseURL: 'https://api.xiaomimimo.com/v1',
-    defaultModel: 'mimo-v2-pro',
-    models: ['mimo-v2-pro', 'mimo-v2-flash'],
+    defaultModel: providerModels['xiaomi'].defaultModel,
+    models: providerModels['xiaomi'].models,
   },
   {
     id: 'tencent-tokenhub',
@@ -597,8 +586,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['TOKENHUB_BASE_URL', 'TENCENT_TOKENHUB_BASE_URL'],
     modelEnvKeys: ['TOKENHUB_MODEL', 'TENCENT_TOKENHUB_MODEL'],
     defaultBaseURL: 'https://tokenhub.tencentmaas.com/v1',
-    defaultModel: 'tencent-tokenhub/hy3-preview',
-    models: ['tencent-tokenhub/hy3-preview'],
+    defaultModel: providerModels['tencent-tokenhub'].defaultModel,
+    models: providerModels['tencent-tokenhub'].models,
   },
   {
     id: 'opencode-zen',
@@ -612,8 +601,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['OPENCODE_ZEN_BASE_URL', 'OPENCODE_BASE_URL'],
     modelEnvKeys: ['OPENCODE_ZEN_MODEL', 'OPENCODE_MODEL'],
     defaultBaseURL: 'https://opencode.ai/zen/v1',
-    defaultModel: 'opencode/claude-sonnet-4-5',
-    models: ['opencode/claude-sonnet-4-5', 'opencode/gpt-5.1', 'opencode/glm-5.1'],
+    defaultModel: providerModels['opencode-zen'].defaultModel,
+    models: providerModels['opencode-zen'].models,
   },
   {
     id: 'opencode-go',
@@ -627,8 +616,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['OPENCODE_GO_BASE_URL'],
     modelEnvKeys: ['OPENCODE_GO_MODEL'],
     defaultBaseURL: 'https://opencode.ai/zen/go/v1',
-    defaultModel: 'deepseek-v4-flash',
-    models: ['deepseek-v4-flash', 'glm-5.1'],
+    defaultModel: providerModels['opencode-go'].defaultModel,
+    models: providerModels['opencode-go'].models,
   },
   {
     id: 'huggingface',
@@ -642,8 +631,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['HF_BASE_URL', 'HUGGINGFACE_BASE_URL'],
     modelEnvKeys: ['HF_MODEL', 'HUGGINGFACE_MODEL'],
     defaultBaseURL: 'https://router.huggingface.co/v1',
-    defaultModel: 'openai/gpt-oss-120b',
-    models: ['openai/gpt-oss-120b', 'meta-llama/Llama-3.3-70B-Instruct', 'Qwen/Qwen3-Coder-480B-A35B-Instruct'],
+    defaultModel: providerModels['huggingface'].defaultModel,
+    models: providerModels['huggingface'].models,
   },
   {
     id: 'nvidia',
@@ -663,18 +652,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     // liste ~100 mais beaucoup sont en fin de vie (410 Gone : GLM 5.2, MiniMax M2.7, DeepSeek V4, Qwen 3.5,
     // Mistral Small 4/Large 3…) ou introuvables (404 : Kimi K2.6, Nemotron Ultra 253B). Kimi K3 = meilleur
     // compromis qualité (FR excellent, ~4 s) ; Nemotron 3 Nano/Super/Ultra = la famille récente (0,5-1,3 s).
-    defaultModel: 'moonshotai/kimi-k3',
-    models: [
-      'moonshotai/kimi-k3',
-      'nvidia/nemotron-3-ultra-550b-a55b',
-      'nvidia/nemotron-3-super-120b-a12b',
-      'nvidia/nemotron-3-nano-30b-a3b',
-      'nvidia/llama-3.3-nemotron-super-49b-v1',
-      'stepfun-ai/step-3.7-flash',
-      'openai/gpt-oss-20b',
-      'meta/llama-3.3-70b-instruct',
-      'mistralai/mistral-nemotron',
-    ],
+    defaultModel: providerModels['nvidia'].defaultModel,
+    models: providerModels['nvidia'].models,
   },
   {
     id: 'ollama-cloud',
@@ -688,8 +667,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['OLLAMA_CLOUD_BASE_URL'],
     modelEnvKeys: ['OLLAMA_CLOUD_MODEL'],
     defaultBaseURL: 'https://ollama.com/v1',
-    defaultModel: 'gpt-oss:120b',
-    models: ['gpt-oss:120b', 'deepseek-v3.1:671b-cloud'],
+    defaultModel: providerModels['ollama-cloud'].defaultModel,
+    models: providerModels['ollama-cloud'].models,
   },
   {
     id: 'stepfun',
@@ -703,8 +682,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['STEPFUN_BASE_URL', 'STEP_BASE_URL'],
     modelEnvKeys: ['STEPFUN_MODEL', 'STEP_MODEL'],
     defaultBaseURL: 'https://api.stepfun.ai/v1',
-    defaultModel: 'step-3.5-flash',
-    models: ['step-3.5-flash', 'step-3.5-mini'],
+    defaultModel: providerModels['stepfun'].defaultModel,
+    models: providerModels['stepfun'].models,
   },
   {
     id: 'omniroute',
@@ -727,9 +706,9 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     // Les « auto/* » sont des combos routés par OmniRoute (scoring 14 facteurs + cascade
     // abonnement→clé→pas cher→gratuit). `auto/best-free` = la doctrine flotte $0 par défaut ;
     // le catalogue complet (115 ids le 22/08) s'obtient via GET /v1/models sur le serveur.
-    defaultModel: 'auto/best-free',
+    defaultModel: providerModels['omniroute'].defaultModel,
     apiKeyPlaceholder: 'omniroute',
-    models: ['auto/best-free', 'auto/coding:free', 'auto/best-coding', 'auto/best-reasoning', 'auto/best-fast', 'auto/cheap'],
+    models: providerModels['omniroute'].models,
   },
   // ── Fournisseurs à PALIER GRATUIT importés du catalogue OmniRoute (22/08/2026) ────────────
   // Générés par scripts/providers/import-omniroute-free-catalog.py --curated --ts (liste curée :
@@ -748,8 +727,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['AI21_BASE_URL'],
     modelEnvKeys: ['AI21_MODEL'],
     defaultBaseURL: 'https://api.ai21.com/studio/v1',
-    defaultModel: 'jamba-large',
-    models: ['jamba-large', 'jamba-mini'],
+    defaultModel: providerModels['ai21'].defaultModel,
+    models: providerModels['ai21'].models,
   },
   {
     id: 'ant-ling',
@@ -763,8 +742,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['ANT_LING_BASE_URL'],
     modelEnvKeys: ['ANT_LING_MODEL'],
     defaultBaseURL: 'https://api.ant-ling.com/v1',
-    defaultModel: 'Ling-2.6-1T',
-    models: ['Ling-2.6-1T', 'Ring-2.6-1T', 'Ling-2.6-flash'],
+    defaultModel: providerModels['ant-ling'].defaultModel,
+    models: providerModels['ant-ling'].models,
   },
   {
     id: 'cerebras',
@@ -778,8 +757,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['CEREBRAS_BASE_URL'],
     modelEnvKeys: ['CEREBRAS_MODEL'],
     defaultBaseURL: 'https://api.cerebras.ai/v1',
-    defaultModel: 'gpt-oss-120b',
-    models: ['gpt-oss-120b', 'zai-glm-4.7', 'gemma-4-31b'],
+    defaultModel: providerModels['cerebras'].defaultModel,
+    models: providerModels['cerebras'].models,
   },
   {
     id: 'cohere',
@@ -793,8 +772,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['COHERE_BASE_URL'],
     modelEnvKeys: ['COHERE_MODEL'],
     defaultBaseURL: 'https://api.cohere.com/compatibility/v1',
-    defaultModel: 'command-a-reasoning-08-2025',
-    models: ['command-a-reasoning-08-2025', 'command-a-vision-07-2025', 'command-a-03-2025', 'command-r7b-12-2024', 'command-r-plus-08-2024', 'command-r-08-2024'],
+    defaultModel: providerModels['cohere'].defaultModel,
+    models: providerModels['cohere'].models,
   },
   {
     id: 'deepinfra',
@@ -808,8 +787,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['DEEPINFRA_BASE_URL'],
     modelEnvKeys: ['DEEPINFRA_MODEL'],
     defaultBaseURL: 'https://api.deepinfra.com/v1/openai',
-    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct',
-    models: ['meta-llama/Llama-3.3-70B-Instruct', 'Qwen/Qwen3-235B-A22B', 'deepseek-ai/DeepSeek-V3'],
+    defaultModel: providerModels['deepinfra'].defaultModel,
+    models: providerModels['deepinfra'].models,
   },
   {
     id: 'featherless-ai',
@@ -823,8 +802,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['FEATHERLESS_AI_BASE_URL'],
     modelEnvKeys: ['FEATHERLESS_AI_MODEL'],
     defaultBaseURL: 'https://api.featherless.ai/v1',
-    defaultModel: 'meta-llama/Meta-Llama-3.1-8B-Instruct',
-    models: ['meta-llama/Meta-Llama-3.1-8B-Instruct', 'Qwen/Qwen2.5-72B-Instruct'],
+    defaultModel: providerModels['featherless-ai'].defaultModel,
+    models: providerModels['featherless-ai'].models,
   },
   {
     id: 'friendliai',
@@ -838,8 +817,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['FRIENDLIAI_BASE_URL'],
     modelEnvKeys: ['FRIENDLIAI_MODEL'],
     defaultBaseURL: 'https://api.friendli.ai/serverless/v1',
-    defaultModel: 'meta-llama-3.3-70b-instruct',
-    models: ['meta-llama-3.3-70b-instruct', 'deepseek-r1'],
+    defaultModel: providerModels['friendliai'].defaultModel,
+    models: providerModels['friendliai'].models,
   },
   {
     id: 'hyperbolic',
@@ -853,8 +832,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['HYPERBOLIC_BASE_URL'],
     modelEnvKeys: ['HYPERBOLIC_MODEL'],
     defaultBaseURL: 'https://api.hyperbolic.xyz/v1',
-    defaultModel: 'Qwen/QwQ-32B',
-    models: ['Qwen/QwQ-32B', 'deepseek-ai/DeepSeek-R1', 'deepseek-ai/DeepSeek-V3', 'meta-llama/Llama-3.3-70B-Instruct', 'meta-llama/Llama-3.2-3B-Instruct', 'Qwen/Qwen2.5-72B-Instruct'],
+    defaultModel: providerModels['hyperbolic'].defaultModel,
+    models: providerModels['hyperbolic'].models,
   },
   {
     id: 'inception',
@@ -868,8 +847,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['INCEPTION_BASE_URL'],
     modelEnvKeys: ['INCEPTION_MODEL'],
     defaultBaseURL: 'https://api.inceptionlabs.ai/v1',
-    defaultModel: 'mercury-2',
-    models: ['mercury-2'],
+    defaultModel: providerModels['inception'].defaultModel,
+    models: providerModels['inception'].models,
   },
   {
     id: 'inference-net',
@@ -883,8 +862,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['INFERENCE_NET_BASE_URL'],
     modelEnvKeys: ['INFERENCE_NET_MODEL'],
     defaultBaseURL: 'https://api.inference.net/v1',
-    defaultModel: 'meta-llama/llama-3.2-3b-instruct',
-    models: ['meta-llama/llama-3.2-3b-instruct', 'deepseek/deepseek-v3'],
+    defaultModel: providerModels['inference-net'].defaultModel,
+    models: providerModels['inference-net'].models,
   },
   {
     id: 'internlm',
@@ -898,8 +877,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['INTERNLM_BASE_URL'],
     modelEnvKeys: ['INTERNLM_MODEL'],
     defaultBaseURL: 'https://chat.intern-ai.org.cn/api/v1',
-    defaultModel: 'intern-s1-pro',
-    models: ['intern-s1-pro', 'intern-s1', 'intern-s1-mini', 'internvl3.5-latest', 'intern-latest'],
+    defaultModel: providerModels['internlm'].defaultModel,
+    models: providerModels['internlm'].models,
   },
   {
     id: 'liquid',
@@ -913,8 +892,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['LIQUID_BASE_URL'],
     modelEnvKeys: ['LIQUID_MODEL'],
     defaultBaseURL: 'https://inference.liquid.ai/v1',
-    defaultModel: 'liquid-lfm-40b',
-    models: ['liquid-lfm-40b'],
+    defaultModel: providerModels['liquid'].defaultModel,
+    models: providerModels['liquid'].models,
   },
   {
     id: 'longcat',
@@ -928,8 +907,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['LONGCAT_BASE_URL'],
     modelEnvKeys: ['LONGCAT_MODEL'],
     defaultBaseURL: 'https://api.longcat.chat/openai/v1',
-    defaultModel: 'LongCat-2.0',
-    models: ['LongCat-2.0'],
+    defaultModel: providerModels['longcat'].defaultModel,
+    models: providerModels['longcat'].models,
   },
   {
     id: 'modelscope',
@@ -943,8 +922,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['MODELSCOPE_BASE_URL'],
     modelEnvKeys: ['MODELSCOPE_MODEL'],
     defaultBaseURL: 'https://api-inference.modelscope.cn/v1',
-    defaultModel: 'Qwen/Qwen3-235B-A22B',
-    models: ['Qwen/Qwen3-235B-A22B', 'deepseek-ai/DeepSeek-V3'],
+    defaultModel: providerModels['modelscope'].defaultModel,
+    models: providerModels['modelscope'].models,
   },
   {
     id: 'nscale',
@@ -958,8 +937,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['NSCALE_BASE_URL'],
     modelEnvKeys: ['NSCALE_MODEL'],
     defaultBaseURL: 'https://inference.api.nscale.com/v1',
-    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct',
-    models: ['meta-llama/Llama-3.3-70B-Instruct', 'Qwen/Qwen3-235B-A22B'],
+    defaultModel: providerModels['nscale'].defaultModel,
+    models: providerModels['nscale'].models,
   },
   {
     id: 'openadapter',
@@ -973,8 +952,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['OPENADAPTER_BASE_URL'],
     modelEnvKeys: ['OPENADAPTER_MODEL'],
     defaultBaseURL: 'https://api.openadapter.in/v1',
-    defaultModel: 'glm-4.7',
-    models: ['glm-4.7'],
+    defaultModel: providerModels['openadapter'].defaultModel,
+    models: providerModels['openadapter'].models,
   },
   {
     id: 'pioneer',
@@ -988,8 +967,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['PIONEER_BASE_URL'],
     modelEnvKeys: ['PIONEER_MODEL'],
     defaultBaseURL: 'https://api.pioneer.ai/v1',
-    defaultModel: 'Qwen/Qwen3-32B',
-    models: ['Qwen/Qwen3-32B', 'Qwen/Qwen3.6-27B', 'Qwen/Qwen3.5-9B', 'Qwen/Qwen3-8B', 'Qwen/Qwen3-4B-Base', 'Qwen/Qwen3-1.7B-Base'],
+    defaultModel: providerModels['pioneer'].defaultModel,
+    models: providerModels['pioneer'].models,
   },
   {
     id: 'reka',
@@ -1003,8 +982,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['REKA_BASE_URL'],
     modelEnvKeys: ['REKA_MODEL'],
     defaultBaseURL: 'https://api.reka.ai/v1',
-    defaultModel: 'reka-flash-3',
-    models: ['reka-flash-3', 'reka-flash', 'reka-edge-2603'],
+    defaultModel: providerModels['reka'].defaultModel,
+    models: providerModels['reka'].models,
   },
   {
     id: 'sambanova',
@@ -1018,8 +997,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['SAMBANOVA_BASE_URL'],
     modelEnvKeys: ['SAMBANOVA_MODEL'],
     defaultBaseURL: 'https://api.sambanova.ai/v1',
-    defaultModel: 'Meta-Llama-3.3-70B-Instruct',
-    models: ['Meta-Llama-3.3-70B-Instruct', 'DeepSeek-R1', 'Llama-4-Maverick-17B-128E-Instruct'],
+    defaultModel: providerModels['sambanova'].defaultModel,
+    models: providerModels['sambanova'].models,
   },
   {
     id: 'sarvam',
@@ -1033,8 +1012,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['SARVAM_BASE_URL'],
     modelEnvKeys: ['SARVAM_MODEL'],
     defaultBaseURL: 'https://api.sarvam.ai/v1',
-    defaultModel: 'sarvam-105b',
-    models: ['sarvam-105b', 'sarvam-30b'],
+    defaultModel: providerModels['sarvam'].defaultModel,
+    models: providerModels['sarvam'].models,
   },
   {
     id: 'scaleway',
@@ -1048,8 +1027,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['SCALEWAY_BASE_URL'],
     modelEnvKeys: ['SCALEWAY_MODEL'],
     defaultBaseURL: 'https://api.scaleway.ai/v1',
-    defaultModel: 'qwen3-235b-a22b-instruct-2507',
-    models: ['qwen3-235b-a22b-instruct-2507', 'llama-3.1-70b-instruct', 'llama-3.1-8b-instruct', 'mistral-small-3.2-24b-instruct-2506', 'deepseek-v3-0324', 'gpt-oss-120b'],
+    defaultModel: providerModels['scaleway'].defaultModel,
+    models: providerModels['scaleway'].models,
   },
   {
     id: 'tokenrouter',
@@ -1063,8 +1042,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['TOKENROUTER_BASE_URL'],
     modelEnvKeys: ['TOKENROUTER_MODEL'],
     defaultBaseURL: 'https://api.tokenrouter.com/v1',
-    defaultModel: 'minimax-3',
-    models: ['minimax-3', 'deepseek-v4-pro', 'deepseek-v4-flash'],
+    defaultModel: providerModels['tokenrouter'].defaultModel,
+    models: providerModels['tokenrouter'].models,
   },
   {
     id: 'typhoon',
@@ -1078,8 +1057,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['TYPHOON_BASE_URL'],
     modelEnvKeys: ['TYPHOON_MODEL'],
     defaultBaseURL: 'https://api.opentyphoon.ai/v1',
-    defaultModel: 'typhoon-v2.5-30b-a3b-instruct',
-    models: ['typhoon-v2.5-30b-a3b-instruct'],
+    defaultModel: providerModels['typhoon'].defaultModel,
+    models: providerModels['typhoon'].models,
   },
   {
     id: 'zenmux',
@@ -1093,8 +1072,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['ZENMUX_BASE_URL'],
     modelEnvKeys: ['ZENMUX_MODEL'],
     defaultBaseURL: 'https://zenmux.ai/api/v1',
-    defaultModel: 'google/gemini-3.1-pro-preview',
-    models: ['google/gemini-3.1-pro-preview', 'google/gemini-3-flash-preview', 'openai/gpt-5', 'anthropic/claude-sonnet-4.5', 'anthropic/claude-opus-4.5', 'deepseek/deepseek-chat'],
+    defaultModel: providerModels['zenmux'].defaultModel,
+    models: providerModels['zenmux'].models,
   },
   {
     id: 'vllm',
@@ -1108,9 +1087,9 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['VLLM_BASE_URL'],
     modelEnvKeys: ['VLLM_MODEL'],
     defaultBaseURL: 'http://localhost:8000/v1',
-    defaultModel: 'model',
+    defaultModel: providerModels['vllm'].defaultModel,
     apiKeyPlaceholder: 'vllm',
-    models: ['model'],
+    models: providerModels['vllm'].models,
   },
   {
     id: 'custom',
@@ -1124,8 +1103,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['CODEBUDDY_BASE_URL', 'CUSTOM_PROVIDER_BASE_URL'],
     modelEnvKeys: ['CODEBUDDY_MODEL', 'CUSTOM_PROVIDER_MODEL'],
     defaultBaseURL: 'http://localhost:8000/v1',
-    defaultModel: 'model',
-    models: ['model'],
+    defaultModel: providerModels['custom'].defaultModel,
+    models: providerModels['custom'].models,
   },
   {
     id: 'azure',
@@ -1139,8 +1118,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['AZURE_OPENAI_ENDPOINT'],
     modelEnvKeys: ['AZURE_OPENAI_DEPLOYMENT', 'AZURE_OPENAI_MODEL'],
     defaultBaseURL: 'https://<resource>.openai.azure.com',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4', 'gpt-35-turbo'],
+    defaultModel: providerModels['azure'].defaultModel,
+    models: providerModels['azure'].models,
     notes: 'Bundled plugin transport: src/plugins/bundled/azure-provider.ts',
   },
   {
@@ -1155,13 +1134,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: ['AWS_BEDROCK_REGION', 'AWS_REGION'],
     modelEnvKeys: ['AWS_BEDROCK_MODEL', 'BEDROCK_MODEL'],
     defaultBaseURL: 'https://bedrock-runtime.<region>.amazonaws.com',
-    defaultModel: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
-    models: [
-      'anthropic.claude-3-5-sonnet-20241022-v2:0',
-      'anthropic.claude-3-opus-20240229-v1:0',
-      'meta.llama3-1-70b-instruct-v1:0',
-      'mistral.mistral-large-2407-v1:0',
-    ],
+    defaultModel: providerModels['bedrock'].defaultModel,
+    models: providerModels['bedrock'].models,
     notes: 'Bundled plugin transport: src/plugins/bundled/bedrock-provider.ts',
   },
   {
@@ -1176,8 +1150,8 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     baseUrlEnvKeys: [],
     modelEnvKeys: ['COPILOT_MODEL'],
     defaultBaseURL: 'https://api.githubcopilot.com',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-4o', 'gpt-4.1', 'claude-sonnet-4'],
+    defaultModel: providerModels['copilot'].defaultModel,
+    models: providerModels['copilot'].models,
     notes: 'Bundled plugin transport: src/plugins/bundled/copilot-provider.ts',
   },
 ];
@@ -1371,21 +1345,8 @@ function normalizeProviderId(value: string | undefined | null): string {
 export const AUTO_DETECT_PRIORITY_CEILING = 300;
 
 function normalizeProviderBaseURL(value: string, entry: RuntimeProviderCatalogEntry): string {
-  let baseURL = value.trim();
-
-  // Local runtimes whose endpoint ends in /v1: accept HOST:PORT, add scheme + /v1 (lemonade keeps its /api/v1).
   const v1Local = entry.id === 'ollama' || entry.id === 'lmstudio' || entry.id === 'vllm' || entry.id === 'omniroute';
-  if (v1Local && !/^https?:\/\//i.test(baseURL)) {
-    baseURL = `http://${baseURL}`;
-  }
-
-  if (v1Local) {
-    const withoutSlash = baseURL.replace(/\/+$/, '');
-    if (/\/v1$/i.test(withoutSlash)) return withoutSlash;
-    return `${withoutSlash}/v1`;
-  }
-
-  return baseURL.replace(/\/+$/, '');
+  return v1Local ? normalizeLocalV1BaseURL(value) : value.trim().replace(/\/+$/, '');
 }
 
 function resolvePluginBaseURL(entry: RuntimeProviderCatalogEntry, env: EnvLike): string | undefined {

@@ -17,8 +17,11 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => ({
     async processUserMessage() {
       return [{ type: 'assistant', content: 'mock response' }];
     }
+    abortCurrentOperation(): void { /* mock */ }
+    releaseInstanceResources(): void { /* mock */ }
   },
 }));
+import '../../src/daemon/register-cron-agent.js';
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cron-precheck-test-'));

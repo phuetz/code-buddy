@@ -1,3 +1,4 @@
+import { safeGitCommand, withGitSafety } from '../../utils/git-safety.js';
 import { exec, execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -71,7 +72,7 @@ const TRANSIENT_CODEBUDDY_PATHS = new Set([
 ]);
 
 async function getOriginalBranch(repoPath: string): Promise<string> {
-  const { stdout } = await execAsync('git rev-parse --abbrev-ref HEAD', { cwd: repoPath });
+  const { stdout } = await execAsync(safeGitCommand('git rev-parse --abbrev-ref HEAD'), { cwd: repoPath });
   return stdout.trim();
 }
 
@@ -88,24 +89,24 @@ async function getGitDiff(repoPath: string, baseBranch?: string): Promise<string
 async function stashWorkingTree(repoPath: string, runId: string): Promise<string | undefined> {
   const { stdout } = await execFileAsync(
     'git',
-    ['stash', 'push', '--include-untracked', '--message', `codebuddy-self-improve-${runId}`],
+    withGitSafety(['stash', 'push', '--include-untracked', '--message', `codebuddy-self-improve-${runId}`], repoPath),
     { cwd: repoPath },
   );
   if (stdout.toLowerCase().includes('no local changes to save')) return undefined;
   const { stdout: stashOid } = await execFileAsync(
     'git',
-    ['rev-parse', '--verify', 'refs/stash'],
+    withGitSafety(['rev-parse', '--verify', 'refs/stash'], repoPath),
     { cwd: repoPath },
   );
   return stashOid.trim() || undefined;
 }
 
 async function restoreStashedWorkingTree(repoPath: string, stashOid: string): Promise<void> {
-  await execFileAsync('git', ['stash', 'apply', '--index', stashOid], { cwd: repoPath });
-  const { stdout } = await execFileAsync('git', ['stash', 'list', '--format=%H'], { cwd: repoPath });
+  await execFileAsync('git', withGitSafety(['stash', 'apply', '--index', stashOid], repoPath), { cwd: repoPath });
+  const { stdout } = await execFileAsync('git', withGitSafety(['stash', 'list', '--format=%H'], repoPath), { cwd: repoPath });
   const stashIndex = stdout.split('\n').findIndex((oid) => oid.trim() === stashOid);
   if (stashIndex >= 0) {
-    await execFileAsync('git', ['stash', 'drop', `stash@{${stashIndex}}`], { cwd: repoPath });
+    await execFileAsync('git', withGitSafety(['stash', 'drop', `stash@{${stashIndex}}`], repoPath), { cwd: repoPath });
   }
 }
 
@@ -1894,8 +1895,9 @@ async function readJsonFile(filePath: string): Promise<unknown> {
 }
 
 interface AgenticCodingObservabilitySession {
-  end(report: AgenticCodingRunReport): AgenticCodingRunReport;
-  fail(error: unknown): void;
+  /** Resolves once the run journal this cell owns is closed on disk. */
+  end(report: AgenticCodingRunReport): Promise<AgenticCodingRunReport>;
+  fail(error: unknown): Promise<void>;
   runId: string;
   stepEnd(stepId: string, data?: Record<string, unknown>): void;
   stepStart(stepId: string, data?: Record<string, unknown>): void;
@@ -1958,8 +1960,8 @@ function startAgenticCodingObservability(
 ): AgenticCodingObservabilitySession {
   if (options.recordObservability === false) {
     return {
-      end: (report) => withRecursiveImprovement(report, options),
-      fail: () => {},
+      end: async (report) => withRecursiveImprovement(report, options),
+      fail: async () => {},
       runId: '',
       stepEnd: () => {},
       stepStart: () => {},
@@ -1969,8 +1971,9 @@ function startAgenticCodingObservability(
   const activeStore = getActiveRunStore();
   const activeRunId = activeStore?.getCurrentRunId() ?? null;
   const ownsRun = !activeStore || !activeRunId;
+  const configuredHome = process.env.CODEBUDDY_HOME?.trim();
   const runsDir = process.env.CODEBUDDY_RUNS_DIR
-    ?? (process.env.CODEBUDDY_HOME ? path.join(process.env.CODEBUDDY_HOME, 'runs') : undefined);
+    ?? (configuredHome ? path.join(configuredHome, 'runs') : undefined);
   const store = ownsRun ? new RunStore(runsDir) : activeStore!;
   const runId = ownsRun
     ? store.startRun(contract?.task ?? `Agentic coding cell${taskFile ? `: ${taskFile}` : ''}`, {
@@ -1993,7 +1996,7 @@ function startAgenticCodingObservability(
   });
 
   return {
-    end(report: AgenticCodingRunReport): AgenticCodingRunReport {
+    async end(report: AgenticCodingRunReport): Promise<AgenticCodingRunReport> {
       const reportWithRecursiveImprovement = withRecursiveImprovement(report, options);
       const progress = buildAgenticCodingWorkflowProgressSnapshot(reportWithRecursiveImprovement);
       artifacts.report = store.saveArtifact(
@@ -2023,7 +2026,10 @@ function startAgenticCodingObservability(
         // The cell owns this store: release its SQLite artifact index and event
         // streams now. A leaked handle keeps `runs/artifact-index.sqlite` locked
         // on Windows (EBUSY on cleanup) and leaks a descriptor everywhere else.
+        // Then wait for the journal: endRun() returns before its file is released,
+        // and a caller removing the runs directory would hit ENOTEMPTY on Windows.
         store.dispose();
+        await store.whenStreamsClosed();
       }
 
       return {
@@ -2036,7 +2042,7 @@ function startAgenticCodingObservability(
         },
       };
     },
-    fail(error: unknown): void {
+    async fail(error: unknown): Promise<void> {
       store.emit(runId, {
         type: 'error',
         data: {
@@ -2047,6 +2053,7 @@ function startAgenticCodingObservability(
       if (ownsRun) {
         store.endRun(runId, 'failed');
         store.dispose();
+        await store.whenStreamsClosed();
       }
     },
     runId,
@@ -3447,7 +3454,7 @@ async function collectGitStatus(
   contract: AgenticCodingTaskContract | undefined,
 ): Promise<{ dirtyFiles: AgenticCodingDirtyFile[]; gitStatus?: string; reason?: string }> {
   try {
-    const result = await execFileAsync('git', ['status', '--short', '--branch', '--untracked-files=all'], {
+    const result = await execFileAsync('git', withGitSafety(['status', '--short', '--branch', '--untracked-files=all'], repo), {
       cwd: repo,
       timeout: 15000,
       windowsHide: true,
@@ -5798,7 +5805,7 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
         const runId = options.runId || 'default';
         sandboxBranch = `tmp-self-improve-${runId}`;
         selfImprovementWipStash = await stashWorkingTree(finalContract.repo, runId);
-        await execFileAsync('git', ['checkout', '-B', sandboxBranch], { cwd: finalContract.repo });
+        await execFileAsync('git', withGitSafety(['checkout', '-B', sandboxBranch], finalContract.repo), { cwd: finalContract.repo });
         sandboxInitialized = true;
       } catch (error) {
         blockedReasons.push(`Failed to initialize sandbox branch for self-improvement: ${error instanceof Error ? error.message : String(error)}`);
@@ -5894,9 +5901,10 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
       );
       const dispatch = buildAgenticCodingEditProposalProducerDispatch(tempReport, tempArtifacts);
 
+      // Self-correction proposes and writes edits: only with an explicit --apply-edits.
       const loopResult = await runVerificationAndSelfCorrectionLoop(
         finalContract,
-        options,
+        { ...options, applyEdits: options.applyEdits === true },
         dispatch
       );
 
@@ -5958,10 +5966,10 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
         let rollbackError: unknown;
         try {
           const diff = await getGitDiff(finalContract.repo);
-          await execFileAsync('git', ['reset', '--hard'], { cwd: finalContract.repo });
-          await execFileAsync('git', ['clean', '-fd'], { cwd: finalContract.repo });
-          await execFileAsync('git', ['checkout', '-f', originalBranch], { cwd: finalContract.repo });
-          await execFileAsync('git', ['branch', '-D', sandboxBranch], { cwd: finalContract.repo });
+          await execFileAsync('git', withGitSafety(['reset', '--hard'], finalContract.repo), { cwd: finalContract.repo });
+          await execFileAsync('git', withGitSafety(['clean', '-fd'], finalContract.repo), { cwd: finalContract.repo });
+          await execFileAsync('git', withGitSafety(['checkout', '-f', originalBranch], finalContract.repo), { cwd: finalContract.repo });
+          await execFileAsync('git', withGitSafety(['branch', '-D', sandboxBranch], finalContract.repo), { cwd: finalContract.repo });
           auditLogger.log({
             action: 'self_improvement',
             decision: 'block',

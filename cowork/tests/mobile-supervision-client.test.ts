@@ -49,7 +49,7 @@ describe('mobile-supervision-client', () => {
     const fetchImpl = fakeFetch({
       'POST /api/mobile/followup-draft/d1/approve': { body: { ok: true, draft: { id: 'd1', status: 'approved' } } },
     });
-    const res = await approveFollowupDraft(3000, 'd1', 'patrice', fetchImpl);
+    const res = await approveFollowupDraft(3000, 'd1', 'Auteur', fetchImpl);
     expect((res.draft as { status: string }).status).toBe('approved');
     expect(fetchImpl).toHaveBeenCalledWith(
       'http://127.0.0.1:3000/api/mobile/followup-draft/d1/approve',

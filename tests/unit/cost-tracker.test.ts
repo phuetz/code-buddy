@@ -44,6 +44,7 @@ import * as fs from 'fs-extra';
 import * as nodePath from 'path';
 import { CostTracker, getCostTracker, TokenUsage, CostConfig, CostReport } from '../../src/utils/cost-tracker.js';
 import { getAnalyticsRepository } from '../../src/database/repositories/analytics-repository.js';
+import { installCataloguePriceOverlays } from '../../src/config/model-pricing.js';
 
 describe('CostTracker', () => {
   let tracker: CostTracker;
@@ -67,6 +68,147 @@ describe('CostTracker', () => {
     if (tracker) {
       tracker.dispose();
     }
+  });
+
+  it('does not classify a hosted Qwen as a free subscription', () => {
+    const result = tracker.calculateCostExtended(1_000_000, 1_000_000, 'qwen/qwen3-coder', 0,
+      { promptTokens: 1_000_000, completionTokens: 1_000_000 });
+    expect(result.total).toBeGreaterThan(0);
+    expect(result.billing).toBe('pay-per-use');
+    expect(result.pricing).toBe('unknown');
+    expect(result.estimated).toBe(true);
+  });
+
+  it.each(['gpt-5.6-luna', 'gpt-6.1-sol', 'o1', 'codex-mini-latest'])(
+    'classifies %s as a zero-cost subscription unless the paid route is explicit', (model) => {
+      expect(tracker.calculateCostExtended(1000, 1000, model)).toMatchObject({
+        total: 0, billing: 'subscription', pricing: 'subscription',
+      });
+      tracker.setBillingContext({ local: false, subscription: false });
+      expect(tracker.calculateCostExtended(1000, 1000, model).billing).toBe('pay-per-use');
+      expect(tracker.calculateCost(1000, 1000, model)).toBeGreaterThan(0);
+    },
+  );
+
+  it('uses the actual route for local, subscription and paid variants of the same weights', () => {
+    tracker.setBillingContext({ local: false, subscription: false });
+    expect(tracker.calculateCostExtended(1000, 1000, 'qwen3:4b-instruct').billing).toBe('pay-per-use');
+    expect(tracker.calculateCost(1000, 1000, 'gpt-5.6-sol')).toBeGreaterThan(0);
+    tracker.setBillingContext({ local: true, subscription: false });
+    expect(tracker.calculateCostExtended(1000, 1000, 'some-model')).toMatchObject({ total: 0, billing: 'local', pricing: 'local' });
+    tracker.setBillingContext({ local: false, subscription: true });
+    expect(tracker.calculateCostExtended(1000, 1000, 'some-model')).toMatchObject({ total: 0, billing: 'subscription' });
+  });
+
+  it('uses the positive provider-reported cost exactly, including in history', () => {
+    const usage = { promptTokens: 191507, completionTokens: 1500, cost: 0.0320812 };
+    expect(tracker.calculateCostExtended(1, 1, 'openai/gpt-4.1-mini', 0, usage)).toMatchObject({
+      total: 0.0320812, estimated: false, pricing: 'reported', billing: 'pay-per-use',
+    });
+    expect(tracker.recordUsage(1, 1, 'openai/gpt-4.1-mini', usage).cost).toBe(0.0320812);
+    expect(tracker.getReport().sessionCost).toBe(0.0320812);
+  });
+
+  it('rejects invalid reported costs and keeps unknown pricing estimated', () => {
+    for (const cost of [-1, NaN, Infinity]) {
+      expect(tracker.calculateCostExtended(10, 10, 'unknown-paid-model', 0,
+        { promptTokens: 10, completionTokens: 10, cost }).estimated).toBe(true);
+    }
+  });
+
+  describe('cache read pricing', () => {
+    it.each([
+      // 60k total input = 40k uncached + 20k cache reads; 5k output.
+      ['claude-opus-5-5', 0.264], // 0.04 * 4 + 0.02 * 0.20 + 0.005 * 20
+      ['claude-haiku-5-5', 0.0067], // 0.04 * 0.10 + 0.02 * 0.01 + 0.005 * 0.50
+      ['grok-3-latest', 0.225], // No cache rate: 0.04 * 3 + 0.02 * 1.50 + 0.005 * 15
+    ])('prices cache reads for %s without counting them twice', (model, expected) => {
+      expect(tracker.calculateCost(60_000, 5_000, model, 20_000)).toBeCloseTo(expected, 10);
+      expect(tracker.calculateCostExtended(60_000, 5_000, model, 20_000).total)
+        .toBeCloseTo(expected, 10);
+    });
+
+    it('reports the full input token count rather than a discounted token estimate', () => {
+      expect(tracker.calculateCostExtended(60_000, 5_000, 'claude-opus-5-5', 20_000))
+        .toMatchObject({ inputTokens: 60_000, outputTokens: 5_000, estimated: true });
+    });
+
+    it('charges the cache rate alone for an entirely cached prompt', () => {
+      expect(tracker.calculateCost(60_000, 0, 'claude-opus-5-5', 60_000)).toBeCloseTo(0.012, 10);
+    });
+
+    it('respects zero cache prices and falls back to half the overridden input price when absent', () => {
+      const model = 'claude-opus-5-5';
+      try {
+        installCataloguePriceOverlays({ [model]: {
+          inputPerMillion: 8, outputPerMillion: 40, cachedInputPerMillion: 0,
+        } });
+        expect(tracker.calculateCost(60_000, 5_000, model, 20_000)).toBeCloseTo(0.52, 10);
+        installCataloguePriceOverlays({ [model]: { inputPerMillion: 8, outputPerMillion: 40 } });
+        expect(tracker.calculateCost(60_000, 5_000, model, 20_000)).toBeCloseTo(0.60, 10);
+      } finally {
+        installCataloguePriceOverlays(null);
+      }
+    });
+
+    it('keeps provider tokens authoritative even when local cache tokens are supplied', () => {
+      const usage = { promptTokens: 1000, completionTokens: 200 };
+      expect(tracker.calculateCostExtended(60_000, 5_000, 'claude-opus-5-5', 20_000, usage))
+        .toMatchObject({ total: 0.008, inputTokens: 1000, outputTokens: 200, estimated: false });
+      for (const cost of [0, 0.001]) {
+        expect(tracker.calculateCost(60_000, 5_000, 'claude-opus-5-5', 20_000, { ...usage, cost }))
+          .toBe(cost);
+      }
+    });
+  });
+
+  describe('long context pricing per request', () => {
+    it.each([
+      [50_000, 0.0057], // 30k * .10/M + 20k * .01/M + 5k * .50/M
+      [100_000, 0.0107],
+      [100_001, 0.0535005],
+      [150_000, 0.0785], // 130k * .50/M + 20k * .05/M + 5k * 2.50/M
+    ])('prices %i total input tokens including cache', (input, expected) => {
+      expect(tracker.calculateCost(input, 5_000, 'claude-haiku-5-5', 20_000)).toBeCloseTo(expected, 10);
+      expect(tracker.calculateCostExtended(input, 5_000, 'claude-haiku-5-5', 20_000).total)
+        .toBeCloseTo(expected, 10);
+    });
+
+    it('uses provider prompt totals for the tier and preserves reported costs', () => {
+      const model = 'claude-haiku-5-5';
+      const usage = { promptTokens: 150_000, completionTokens: 5_000 };
+      // Provider totals take precedence; the historical contract ignores local cache estimates here.
+      expect(tracker.calculateCost(50_000, 1, model, 20_000, usage)).toBeCloseTo(0.0875, 10);
+      expect(tracker.calculateCost(150_000, 1, model, 20_000,
+        { promptTokens: 50_000, completionTokens: 5_000 })).toBeCloseTo(0.0075, 10);
+      for (const cost of [0, 0.003]) {
+        expect(tracker.calculateCost(50_000, 1, model, 20_000, { ...usage, cost })).toBe(cost);
+      }
+      expect(tracker.recordUsage(1, 1, model, usage).cost).toBeCloseTo(0.0875, 10);
+    });
+
+    it('keeps the threshold per request rather than per session', () => {
+      tracker.recordUsage(60_000, 5_000, 'claude-haiku-5-5');
+      tracker.recordUsage(60_000, 5_000, 'claude-haiku-5-5');
+      expect(tracker.getReport().sessionCost).toBeCloseTo(0.017, 10);
+    });
+
+    it('uses the selected tier for the half-price cache fallback, including explicit zero', () => {
+      const model = 'tier-cache-test';
+      const longContext = { thresholdTokens: 100_000, inputPerMillion: 2, outputPerMillion: 4 };
+      try {
+        installCataloguePriceOverlays({ [model]: { inputPerMillion: 1, outputPerMillion: 2,
+          cachedInputPerMillion: 0.1, longContext } });
+        expect(tracker.calculateCost(150_000, 5_000, model, 20_000)).toBeCloseTo(0.3, 10);
+        installCataloguePriceOverlays({ [model]: { inputPerMillion: 1, outputPerMillion: 2,
+          longContext: { ...longContext, cachedInputPerMillion: 0 } } });
+        expect(tracker.calculateCost(150_000, 5_000, model, 20_000)).toBeCloseTo(0.28, 10);
+      } finally { installCataloguePriceOverlays(null); }
+    });
+
+    it('keeps the cache fallback and model without a tier unchanged', () => {
+      expect(tracker.calculateCost(150_000, 5_000, 'grok-3-latest', 20_000)).toBeCloseTo(0.495, 10);
+    });
   });
 
   describe('Constructor and Initialization', () => {
@@ -203,8 +345,8 @@ describe('CostTracker', () => {
 
     it('should calculate cost for grok-code-fast-1 model', () => {
       const cost = tracker.calculateCost(1000, 1000, 'grok-code-fast-1');
-      // inputPer1k: 0.00015, outputPer1k: 0.0006
-      expect(cost).toBeCloseTo(0.00075, 6);
+      // xAI published $0.20 input and $1.50 output per million tokens.
+      expect(cost).toBeCloseTo(0.0017, 6);
     });
 
     it('should calculate cost for grok-2-latest model', () => {
@@ -919,6 +1061,12 @@ describe('CostTracker', () => {
         expect(result.total).toBeCloseTo(expectedCost, 6);
         expect(result.pricing).toBe('unknown'); // modèle non connu
         expect(result.estimated).toBe(true); // pas d'usage provider
+      });
+
+      it('recognizes the shared price behind a model alias', () => {
+        const result = tracker.calculateCostExtended(1_000_000, 1_000_000, 'grok');
+        expect(result.total).toBeCloseTo(1.7);
+        expect(result.pricing).toBe('known');
       });
 
       it('COST1-VERT-7: ChatGPT subscription models have correct metadata', () => {

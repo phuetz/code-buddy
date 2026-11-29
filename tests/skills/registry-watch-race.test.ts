@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { SkillRegistry } from '../../src/skills/registry.js';
+import { requireSkillWatchers } from './watch-health.js';
+import { tmpdir as osTmpdirForTests } from 'node:os';
+import { realpathSync as fsRealpathForTmp } from 'node:fs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const registries: SkillRegistry[] = [];
@@ -59,7 +62,7 @@ afterEach(async () => {
 
 describe('SkillRegistry watcher directory races', () => {
   it('watches the root and each first-level directory with error handlers', async () => {
-    const skillsRoot = mkdtempSync(path.join(repoRoot, '.r32-skills-watch-'));
+    const skillsRoot = fsRealpathForTmp(mkdtempSync(path.join(osTmpdirForTests(), 'r32-skills-watch-')));
     tempRoots.push(skillsRoot);
     mkdirSync(path.join(skillsRoot, 'existing-skill'));
 
@@ -72,6 +75,7 @@ describe('SkillRegistry watcher directory races', () => {
     registries.push(registry);
 
     await registry.load();
+    requireSkillWatchers(registry, 2, 'root + first-level skill directory after load');
 
     const watchers = [
       ...(registry as unknown as { watchers: Map<string, FSWatcher> }).watchers.values(),
@@ -90,7 +94,7 @@ describe('SkillRegistry watcher directory races', () => {
   });
 
   it('survives transient first-level directories and still loads a later skill', async () => {
-    const skillsRoot = mkdtempSync(path.join(repoRoot, '.r32-skills-watch-'));
+    const skillsRoot = fsRealpathForTmp(mkdtempSync(path.join(osTmpdirForTests(), 'r32-skills-watch-')));
     tempRoots.push(skillsRoot);
 
     const registry = new SkillRegistry({
@@ -109,6 +113,7 @@ describe('SkillRegistry watcher directory races', () => {
 
     try {
       await registry.load();
+      requireSkillWatchers(registry, 1, 'empty skills root after load');
 
       for (let index = 0; index < 50; index += 1) {
         const transientDir = path.join(skillsRoot, `transient-${index}`);
@@ -126,7 +131,7 @@ describe('SkillRegistry watcher directory races', () => {
       await waitForSkill(registry, 'watcher-survivor');
       expect(registry.get('watcher-survivor')).toBeDefined();
       await waitForWatcherCount(registry, 2);
-      expect(watcherCount(registry)).toBe(2);
+      requireSkillWatchers(registry, 2, 'after surviving skill appeared');
       expect(uncaughtExceptions).toEqual([]);
 
       rmSync(survivingSkillDir, { recursive: true });

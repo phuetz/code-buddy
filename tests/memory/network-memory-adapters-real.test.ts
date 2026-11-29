@@ -15,6 +15,25 @@ import {
 import { ByteRoverMemoryProvider } from '../../src/memory/adapters/cli-memory-adapters.js';
 import { probeMemoryProvider } from '../../src/agent/hermes-memory-providers.js';
 import { resetMemoryProviderRegistry } from '../../src/memory/memory-provider.js';
+import { getMemoryManager, resetMemoryManagerForTests } from '../../src/memory/persistent-memory.js';
+
+let fallbackDirectory: string;
+
+beforeEach(() => {
+  fallbackDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'network-memory-fallback-'));
+  resetMemoryProviderRegistry();
+  resetMemoryManagerForTests();
+  getMemoryManager({
+    projectMemoryPath: path.join(fallbackDirectory, 'project.md'),
+    userMemoryPath: path.join(fallbackDirectory, 'user.md'),
+  });
+});
+
+afterEach(() => {
+  resetMemoryProviderRegistry();
+  resetMemoryManagerForTests();
+  fs.rmSync(fallbackDirectory, { recursive: true, force: true });
+});
 
 /**
  * Real-HTTP shape tests: each adapter is pointed at a real local HTTP server

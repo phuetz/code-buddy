@@ -32,6 +32,7 @@
  *   directory `src/agent/multi-agent/agents/`.
  */
 
+import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
 import { CommandHandlerResult } from './branch-handlers.js';
 import { logger } from '../../utils/logger.js';
 import type {
@@ -44,6 +45,7 @@ import type {
 } from '../../agent/multi-agent/types.js';
 import type { PersistedWorkflow } from '../../agent/multi-agent/workflow-persistence.js';
 import { resolveProviderFromCatalog } from '../../providers/provider-catalog.js';
+import { failureFlag } from '../slash-failure.js';
 
 const VALID_ACTIONS = new Set([
   'enable', 'disable', 'status', 'run', 'plan', 'stop', 'strategy',
@@ -130,7 +132,7 @@ export function _resolveAgentsCredentials(): { apiKey: string; baseURL?: string 
     const resolved = resolveProviderFromCatalog({ providerOverride: 'ollama' });
     return {
       apiKey: resolved?.apiKey || 'ollama',
-      baseURL: resolved?.baseURL || 'http://localhost:11434/v1',
+      baseURL: resolved?.baseURL || getOllamaV1BaseUrl(),
     };
   }
   return {
@@ -210,6 +212,7 @@ let lastResult: LastResult | null = null;
 function textResult(content: string): CommandHandlerResult {
   return {
     handled: true,
+    ...failureFlag(content),
     entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }

@@ -7,6 +7,7 @@
 import type { Command } from 'commander';
 import { resolve } from 'path';
 import { buildOllamaUpdatePlan, fetchOllamaStatus, runOllamaUpdatePlan } from '../ollama.js';
+import { getOllamaBaseUrl } from '../../utils/ollama-url.js';
 
 function resolveCommandDirectory(program: Command): string {
   const directory = (program.opts() as { directory?: string }).directory;
@@ -23,11 +24,35 @@ export function registerUtilityCommands(program: Command): void {
     .description('Diagnose Code Buddy environment, dependencies, and configuration')
     .option('-v, --verbose', 'Show all checks including passing ones')
     .option('--fix', 'Auto-fix issues that can be resolved automatically')
-    .action(async (options: { verbose?: boolean; fix?: boolean }) => {
+    .option('--json', 'Print a stable JSON report (includes the Integrations section)')
+    .option('--offline', 'Skip every network call (live key checks, OAuth refresh, local runtime probes)')
+    .option('--integrations', 'Also check LM Resizer, Code Explorer, MCP config, resource catalog and skills (no network)')
+    .action(async (options: { verbose?: boolean; fix?: boolean; json?: boolean; offline?: boolean; integrations?: boolean }) => {
+      const print = (message = '') => process.stdout.write(message + '\n');
       const { runDoctorChecks, runFixes, summarizeDoctorChecks } = await import('../../doctor/index.js');
-      const checks = await runDoctorChecks(resolveCommandDirectory(program));
+      const cwd = resolveCommandDirectory(program);
+      const offline = options.offline === true;
+      const coreChecks = await runDoctorChecks(cwd, { offline });
+      const withIntegrations = options.json === true || options.integrations === true;
+      const integrationChecks = withIntegrations
+        ? await (await import('../../doctor/integrations.js')).runIntegrationChecks(cwd)
+        : [];
+      const checks = [...coreChecks, ...integrationChecks];
 
-      console.log('\n🔍 Code Buddy Doctor\n');
+      if (options.json) {
+        const { buildDoctorJsonReport } = await import('../../doctor/integrations.js');
+        const fixes = options.fix ? await runFixes(checks.filter((c) => c.fixable)) : undefined;
+        const summary = summarizeDoctorChecks(checks);
+        const report = buildDoctorJsonReport(checks, summary, { offline, ...(fixes ? { fixes } : {}) });
+        print(JSON.stringify(report, null, 2));
+        const readinessJson = checks.find((c) => c.name === 'AI provider ready');
+        if (summary.errors > 0 || (readinessJson && readinessJson.status !== 'ok') || fixes?.some((f) => !f.success)) {
+          process.exitCode = 1;
+        }
+        return;
+      }
+
+      print('\n🔍 Code Buddy Doctor\n');
 
       const icons = { ok: '✅', warn: '⚠️', error: '❌' };
 
@@ -35,19 +60,23 @@ export function registerUtilityCommands(program: Command): void {
       const readiness = checks.find((c) => c.name === 'AI provider ready');
       if (readiness) {
         if (readiness.status === 'ok') {
-          console.log(`  ✅ Ready to chat — a provider is configured (${readiness.message})`);
-          console.log('     Start now:  buddy         (or try the demo:  buddy try)');
+          print(`  ✅ Ready to chat — a provider is configured (${readiness.message})`);
+          print('     Start now:  buddy         (or try the demo:  buddy try)');
         } else {
-          console.log(`  ⚠️  Not ready to chat yet — ${readiness.message}`);
+          print(`  ⚠️  Not ready to chat yet — ${readiness.message}`);
         }
-        console.log('');
+        print('');
       }
 
       for (const check of checks) {
         if (check.name === 'AI provider ready') continue; // already shown as the headline
-        if (options.verbose || check.status !== 'ok') {
+        if (integrationChecks.length > 0 && check === integrationChecks[0]) print('\n  Integrations (no network):');
+        if (options.verbose || integrationChecks.some(integration => integration === check) || check.status !== 'ok') {
           const fixTag = check.fixable ? ' [fixable]' : '';
-          console.log(`  ${icons[check.status]} ${check.name}: ${check.message}${fixTag}`);
+          // An absent optional tool is not a warning (the summary does not
+          // count it): do not give it the warning icon either.
+          const icon = check.status === 'warn' && check.optional ? '○' : icons[check.status];
+          print(`  ${icon} ${check.name}: ${check.message}${fixTag}`);
         }
       }
 
@@ -56,33 +85,36 @@ export function registerUtilityCommands(program: Command): void {
       const fixable = checks.filter(c => c.fixable).length;
       const readinessNeedsAttention = readiness !== undefined && readiness.status !== 'ok';
 
-      console.log(`\n  Summary: ${oks} passed, ${warns} warnings, ${errors} errors`);
+      const verdict = errors > 0 || readinessNeedsAttention ? 'Not ready to work (exit 1)' : 'Ready to work';
+      print(`\n  ${options.fix && fixable > 0 ? 'Summary before fixes' : 'Summary'}: ${verdict} — ${oks} passed, ${warns} warnings, ${errors} errors`);
       if (optionalNotInstalled > 0) {
-        console.log(`  ${optionalNotInstalled} optional tool(s) not installed (not a problem)`);
+        print(`  ${optionalNotInstalled} optional item(s) unavailable (not required for basic chat)`);
       }
       if (fixable > 0 && !options.fix) {
-        console.log(`  ${fixable} issue(s) can be auto-fixed with --fix`);
+        print(`  ${fixable} issue(s) can be auto-fixed with --fix`);
       }
-      console.log('');
+      print('');
 
       if (options.fix && fixable > 0) {
-        console.log('🔧 Running auto-fixes...\n');
+        print('🔧 Running auto-fixes...\n');
         const fixResults = await runFixes(checks);
 
         for (const result of fixResults) {
           const icon = result.success ? '✅' : '❌';
-          console.log(`  ${icon} [${result.action}] ${result.message}`);
+          print(`  ${icon} [${result.action}] ${result.message}`);
         }
 
         const fixed = fixResults.filter(r => r.success).length;
         const failed = fixResults.filter(r => !r.success).length;
-        console.log(`\n  Fix summary: ${fixed} fixed, ${failed} failed\n`);
+        print(`\n  Fix summary: ${fixed} fixed, ${failed} failed\n`);
 
         // A successful fix can resolve a fixable readiness warning (for
         // example, selecting an already-running Ollama). A missing provider
         // remains a real failure even if unrelated housekeeping was fixed.
         const unresolvedReadiness = readinessNeedsAttention && !readiness?.fixable;
-        if (failed > 0 || errors > 0 || unresolvedReadiness) process.exitCode = 1;
+        const notReady = failed > 0 || errors > 0 || unresolvedReadiness;
+        print(`  Result after fixes: ${notReady ? 'Not ready to work (exit 1)' : 'Ready to work (exit 0)'}`);
+        if (notReady) process.exitCode = 1;
       } else if (errors > 0 || readinessNeedsAttention) {
         // `doctor` is also useful in CI and scripts: a clear "not ready"
         // verdict must not look successful merely because the warnings are
@@ -140,7 +172,7 @@ export function registerUtilityCommands(program: Command): void {
   ollamaCommand
     .command('status')
     .description('Show local Ollama version and models')
-    .option('--url <url>', 'Ollama base URL', process.env.OLLAMA_HOST ?? 'http://localhost:11434')
+    .option('--url <url>', 'Ollama base URL', getOllamaBaseUrl())
     .option('--json', 'Output JSON')
     .action(async (options: { url: string; json?: boolean }) => {
       const status = await fetchOllamaStatus(options.url);

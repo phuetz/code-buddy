@@ -13,7 +13,6 @@
 import {
   type ProviderKey,
   MODEL_DEFAULTS,
-  FALLBACK_MODEL,
   FALLBACK_PROVIDER,
   getProviderDefaultModel,
 } from './model-defaults.js';
@@ -27,20 +26,8 @@ import {
  *
  * Returns `null` when the model name doesn't match any known prefix.
  */
-export function inferProvider(modelId: string): ProviderKey | null {
-  if (!modelId) return null;
-  const lower = modelId.toLowerCase();
-
-  if (lower.startsWith('grok-')) return 'xai';
-  if (lower.startsWith('gpt-') || lower.startsWith('o1') || lower.startsWith('o3') || lower.startsWith('o4')) return 'openai';
-  if (lower.startsWith('claude-')) return 'anthropic';
-  if (lower.startsWith('gemini-')) return 'google';
-  if (lower.startsWith('deepseek')) return 'deepseek';
-  if (lower.startsWith('devstral') || lower.startsWith('mistral') || lower.startsWith('mixtral')) return 'mistral';
-  if (lower.startsWith('llama') || lower.startsWith('phi') || lower.startsWith('gemma') || lower.startsWith('command-r') || lower.startsWith('qwen')) return 'ollama';
-
-  return null;
-}
+export { inferProvider } from './model-provider-key.js';
+import { inferProvider } from './model-provider-key.js';
 
 // ============================================================================
 // Model Resolution
@@ -83,7 +70,7 @@ export interface ResolvedModel {
  *   2. `savedModel` (user settings)
  *   3. Provider env var (GROK_MODEL, OPENAI_MODEL, etc.)
  *   4. Provider default from MODEL_DEFAULTS
- *   5. FALLBACK_MODEL
+ *   5. MODEL_DEFAULTS.xai
  *
  * The `provider` hint is used when no model is explicitly given,
  * to look up the correct provider default.
@@ -114,7 +101,7 @@ export function resolveModel(input: ResolveModelInput = {}): ResolvedModel {
 
   // 5. Ultimate fallback
   return {
-    model: FALLBACK_MODEL,
+    model: MODEL_DEFAULTS.xai,
     provider: FALLBACK_PROVIDER,
     source: 'fallback',
   };

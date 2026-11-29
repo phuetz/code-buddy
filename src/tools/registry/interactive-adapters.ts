@@ -22,91 +22,13 @@
  */
 
 import {
-  createTextEditorTools,
-  createBashTools,
-  createLsTools,
-  createSelfDescribeTools,
-  createSelfEvolutionTools,
-  createRemindTools,
-  createSearchTools,
-  createWorkspaceTools,
-  createWebTools,
-  createResearchTools,
-  createMeetingTools,
-  createComfyRecipeTools,
-  createTodoTools,
-  createCronjobTools,
-  createDockerTools,
-  createKubernetesTools,
-  createGitTools,
-  createMiscTools,
-  createBrowserTools,
-  createProcessTools,
-  createVisionTools,
-  createScriptTools,
-  createCodeExecTools,
-  createPlanTools,
-  createKnowledgeTools,
-  createRelationshipIntelligenceTools,
-  createInternetScoutTools,
-  createLeadScoutTools,
-  createBrowserOperatorTools,
-  createWindowsTools,
-  createMemoryTools,
-  createParallelTools,
-  createAttentionTools,
-  createSkillsInspectionTools,
-  createLessonsTools,
-  createUserModelTools,
   createAliasTools,
-  createMultimodalTools,
-  createAdvancedTools,
-  createCanvasTools,
-  createLspTools,
-  createMergeConflictTools,
-  createVulnScannerTools,
-  createCodebaseReplaceTools,
-  createAdvisorTools,
-  createVerifyTools,
-  createFleetTools,
-  createAskUserQuestionTools,
-  createExitPlanModeTools,
-  createGuiTools,
-  createSessionTools,
-  createCodeExplorerTools,
-  createScreenpipeTools,
-  createKanbanTools,
-  createSendMessageTools,
-  createDiscordTools,
-  createHomeAssistantTools,
-  createFeishuTools,
-  createYuanbaoTools,
-  createMixtureOfAgentsTools,
-  createSpotifyTools,
-  createXSearchTools,
-  createSecretsTools,
-  createFirecrawlTools,
-  createBugFinderTools,
-  createDocumentGeneratorTools,
-  createDelegateAgentTools,
-  createContextExpandTools,
-  createDesignTools,
+  createBuiltinPrimaryTools,
+  type BuiltinToolFactoryOptions,
 } from './index.js';
 import type { ITool } from './types.js';
-import { createAuthoredExtraTools } from './authored-extra-tools.js';
-import { createExtensionForgeTools } from '../extension-forge-tool.js';
-import { createRegisterToolTool } from '../register-tool-handler.js';
-import { ToolSearchTool } from '../tool-search.js';
-import { isContextZoomEnabled } from '../../context/segment-archive.js';
 
-export interface InteractiveAdapterOptions {
-  /** Include the Windows-only tools. Default: `process.platform === 'win32'`. */
-  includeWindowsTools?: boolean;
-  /** Include register_tool (self-improvement). Default: `CODEBUDDY_SELF_IMPROVE === 'true'`. */
-  includeSelfImproveTools?: boolean;
-  /** Include context_expand (context zoom). Default: `CODEBUDDY_CONTEXT_ZOOM === 'true'`. */
-  includeContextZoomTools?: boolean;
-}
+export type InteractiveAdapterOptions = Omit<BuiltinToolFactoryOptions, 'includeControlTools'>;
 
 /**
  * Build the complete interactive dispatch list (base adapters + canonical
@@ -114,85 +36,7 @@ export interface InteractiveAdapterOptions {
  * registry mutation, no I/O.
  */
 export function createInteractiveToolAdapters(options: InteractiveAdapterOptions = {}): ITool[] {
-  const includeWindows = options.includeWindowsTools ?? process.platform === 'win32';
-  const includeSelfImprove =
-    options.includeSelfImproveTools ?? process.env.CODEBUDDY_SELF_IMPROVE === 'true';
-  const includeContextZoom = options.includeContextZoomTools ?? isContextZoomEnabled();
-
-  const allTools: ITool[] = [
-    new ToolSearchTool(),
-    ...(includeContextZoom ? createContextExpandTools() : []),
-    ...createDesignTools(),
-    ...createTextEditorTools(),
-    ...createBashTools(),
-    ...createLsTools(),
-    ...createSelfDescribeTools(),
-    ...createSelfEvolutionTools(),
-    ...createRemindTools(),
-    ...createSearchTools(),
-    ...createWorkspaceTools(),
-    ...createWebTools(),
-    ...createResearchTools(),
-    ...createMeetingTools(),
-    ...createComfyRecipeTools(),
-    ...createTodoTools(),
-    ...createCronjobTools(),
-    ...createDockerTools(),
-    ...createKubernetesTools(),
-    ...createGitTools(),
-    ...createMiscTools(),
-    ...createBrowserTools(),
-    ...createProcessTools(),
-    ...createVisionTools(),
-    ...createScriptTools(),
-    ...createCodeExecTools(),
-    ...createPlanTools(),
-    ...createKnowledgeTools(),
-    ...createRelationshipIntelligenceTools(),
-    ...createInternetScoutTools(),
-    ...createLeadScoutTools(),
-    ...createBrowserOperatorTools(),
-    ...(includeWindows ? createWindowsTools() : []),
-    ...createMemoryTools(),
-    ...createParallelTools(),
-    ...createAttentionTools(),
-    ...createSkillsInspectionTools(),
-    ...createLessonsTools(),
-    ...createUserModelTools(),
-    ...createMultimodalTools(),
-    ...createAdvancedTools(),
-    ...createCanvasTools(),
-    ...createLspTools(),
-    ...createMergeConflictTools(),
-    ...createVulnScannerTools(),
-    ...createCodebaseReplaceTools(),
-    ...createAdvisorTools(),
-    ...createVerifyTools(),
-    ...createFleetTools(),
-    ...createAskUserQuestionTools(),
-    ...createExitPlanModeTools(),
-    ...createGuiTools(),
-    ...createSessionTools(),
-    ...createCodeExplorerTools(),
-    ...createScreenpipeTools(),
-    ...createKanbanTools(),
-    ...createSendMessageTools(),
-    ...createDiscordTools(),
-    ...createHomeAssistantTools(),
-    ...createFeishuTools(),
-    ...createYuanbaoTools(),
-    ...createMixtureOfAgentsTools(),
-    ...createSpotifyTools(),
-    ...createXSearchTools(),
-    ...createSecretsTools(),
-    ...createFirecrawlTools(),
-    ...createBugFinderTools(),
-    ...createDocumentGeneratorTools(),
-    ...createDelegateAgentTools(),
-    ...createExtensionForgeTools(),
-    ...createAuthoredExtraTools(),
-    ...(includeSelfImprove ? [createRegisterToolTool()] : []),
-  ];
+  const allTools: ITool[] = createBuiltinPrimaryTools(options);
 
   // Canonical-prefix alias tools (shell_exec→bash, file_read→view_file, …).
   allTools.push(...createAliasTools(allTools));

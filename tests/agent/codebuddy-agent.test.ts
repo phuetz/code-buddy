@@ -12,6 +12,8 @@
 // ---------------------------------------------------------------------------
 
 import { EventEmitter } from 'events';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent';
 import type { ChatEntry, StreamingChunk } from '../../src/agent/types';
 import { findSkill } from '../../src/skills/index.js';
@@ -19,6 +21,8 @@ import { PromptBuilder } from '../../src/services/prompt-builder.js';
 import { createContextManager } from '../../src/context/context-manager-v2.js';
 import { resetLocalRuntimeContextProbeCache } from '../../src/config/local-runtime-context.js';
 import { resetRuntimeModelContextCache } from '../../src/config/model-tools.js';
+import { createIsolatedHome } from '../helpers/isolated-home.js';
+import { makeTmpDir, removeTestDirAsync } from '../helpers/tmp.js';
 
 const mockChat = jest.fn();
 const mockChatStream = jest.fn();
@@ -33,6 +37,8 @@ jest.mock('../../src/codebuddy/client.js', () => ({
     getCurrentModel: mockGetCurrentModel,
     setModel: mockSetModel,
     probeToolSupport: mockProbeToolSupport,
+    isEffectiveTargetLocal: jest.fn().mockReturnValue(false),
+    isSubscriptionAuth: jest.fn().mockReturnValue(false),
   }; }),
   // Re-exported from message-guards.js; consumed by auto-observation middleware
   // in the runTurnLoop path. Mirror the real type guard so the loop doesn't throw.
@@ -130,6 +136,8 @@ jest.mock('../../src/checkpoints/checkpoint-manager.js', () => ({
 jest.mock('../../src/persistence/session-store.js', () => ({
   getSessionStore: jest.fn().mockReturnValue({
     updateCurrentSession: jest.fn(),
+    detachCurrentSession: jest.fn(),
+    isEphemeral: jest.fn().mockReturnValue(false),
     getCurrentSessionId: jest.fn().mockReturnValue('session-123'),
     loadSession: jest.fn().mockReturnValue(null),
     saveSession: jest.fn(),
@@ -185,6 +193,8 @@ jest.mock('../../src/prompts/index.js', () => ({
 jest.mock('../../src/utils/cost-tracker.js', () => ({
   getCostTracker: jest.fn().mockReturnValue({
     calculateCost: jest.fn().mockReturnValue(0.001),
+    calculateCostExtended: jest.fn().mockReturnValue({ total: 0.001, estimated: true, pricing: 'unknown', billing: 'pay-per-use' }),
+    setBillingContext: jest.fn(),
     recordUsage: jest.fn(),
     getTotalCost: jest.fn().mockReturnValue(0.05),
     formatCostSummary: jest.fn().mockReturnValue('Total: $0.05'),
@@ -298,6 +308,7 @@ jest.mock('../../src/hooks/lifecycle-hooks.js', () => ({
 }));
 
 jest.mock('../../src/optimization/model-routing.js', () => ({
+  GROK_MODELS: { 'grok-code-fast-1': {}, 'grok-2-fast': {} },
   getModelRouter: jest.fn().mockReturnValue({
     route: jest.fn().mockReturnValue({
       recommendedModel: 'grok-2-fast',
@@ -305,6 +316,7 @@ jest.mock('../../src/optimization/model-routing.js', () => ({
       estimatedCost: 0.001,
     }),
     recordUsage: jest.fn(),
+    updateConfig: jest.fn(),
     getStats: jest.fn().mockReturnValue({}),
     formatStats: jest.fn().mockReturnValue('Router: idle'),
   }),
@@ -345,6 +357,7 @@ jest.mock('../../src/services/prompt-builder.js', () => ({
   PromptBuilder: jest.fn().mockImplementation(function() { return {
     buildSystemPrompt: jest.fn().mockResolvedValue('You are a helpful AI coding assistant.'),
     updateConfig: jest.fn(),
+    setPersistentMemory: jest.fn(),
   }; }),
 }));
 
@@ -417,6 +430,24 @@ jest.mock('../../src/tools/hooks/index.js', () => ({
 // Tests
 // ---------------------------------------------------------------------------
 
+// Every CodeBuddyAgent fires initializeMemory() without awaiting, creating ~/.codebuddy/memory.md:
+// run this file with a throwaway HOME and wait for that in-flight init before cleaning up.
+const isolatedHome = createIsolatedHome('codebuddy-agent-home-');
+beforeAll(() => {
+  isolatedHome.enter();
+});
+afterAll(async () => {
+  process.env.HOME = isolatedHome.path;
+  process.env.USERPROFILE = isolatedHome.path;
+  const { getMemoryManager, resetMemoryManagerForTests } = await import('../../src/memory/persistent-memory.js');
+  await getMemoryManager().initialize().catch(() => undefined);
+  resetMemoryManagerForTests();
+  const { getPersonaManager, resetPersonaManager } = await import('../../src/personas/persona-manager.js');
+  await getPersonaManager().ready();
+  resetPersonaManager();
+  isolatedHome.leave();
+});
+
 describe('CodeBuddyAgent', () => {
   let agent: CodeBuddyAgent;
   const originalEnv = { ...process.env };
@@ -424,7 +455,12 @@ describe('CodeBuddyAgent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetCurrentModel.mockReset().mockReturnValue('grok-2-fast');
+    mockSetModel.mockReset();
     process.env = { ...originalEnv };
+    // originalEnv was captured before the isolated home existed: re-apply it.
+    process.env.HOME = isolatedHome.path;
+    process.env.USERPROFILE = isolatedHome.path;
     delete process.env.YOLO_MODE;
     delete process.env.MAX_COST;
     delete process.env.MORPH_API_KEY;
@@ -530,7 +566,7 @@ describe('CodeBuddyAgent', () => {
 
       agent = new CodeBuddyAgent(
         'ollama',
-        'http://localhost:11434/v1',
+        'http://127.0.0.1:11434/v1',
         'x7-agent-local:latest',
       );
       await agent.systemPromptReady;
@@ -589,6 +625,21 @@ describe('CodeBuddyAgent', () => {
   // agent's .codebuddy/-backed tools target the active project rather than the
   // process directory. Uses lessons_propose (the Hermes self-improvement path).
   describe('Working Directory (Cowork project scoping)', () => {
+    it('binds the prompt reader when switching project or restoring a conversation', async () => {
+      const { getMemoryManager } = await import('../../src/memory/persistent-memory.js');
+      agent = new CodeBuddyAgent('test-api-key');
+      const builder = (PromptBuilder as jest.Mock).mock.results.at(-1)?.value;
+      const root = process.cwd();
+      const a = `${root}/_qa/scope-a`, b = `${root}/_qa/scope-b`;
+      agent.setWorkingDirectory(a);
+      expect(builder.setPersistentMemory).toHaveBeenLastCalledWith(getMemoryManager(undefined, undefined, a));
+      const state = agent.exportConversationState();
+      agent.setWorkingDirectory(b);
+      expect(builder.setPersistentMemory).toHaveBeenLastCalledWith(getMemoryManager(undefined, undefined, b));
+      agent.importConversationState(state);
+      expect(builder.setPersistentMemory).toHaveBeenLastCalledWith(getMemoryManager(undefined, undefined, a));
+    });
+
     it('routes .codebuddy tools to setWorkingDirectory(), not process.cwd()', async () => {
       const os = await import('os');
       const path = await import('path');
@@ -621,8 +672,8 @@ describe('CodeBuddyAgent', () => {
       } finally {
         cwdSpy.mockRestore();
         resetLessonCandidateQueues();
-        await fs.remove(procDir);
-        await fs.remove(projectDir);
+        await removeTestDirAsync(procDir);
+        await fs.rm(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     });
 
@@ -653,7 +704,7 @@ describe('CodeBuddyAgent', () => {
       } finally {
         cwdSpy.mockRestore();
         resetLessonCandidateQueues();
-        await fs.remove(procDir);
+        await removeTestDirAsync(procDir);
       }
     });
 
@@ -685,7 +736,12 @@ describe('CodeBuddyAgent', () => {
 
         expect(FormalToolRegistry.getInstance().has(toolName)).toBe(true);
         const result = await FormalToolRegistry.getInstance().execute(toolName, { text: 'loaded' });
-        expect(result.output).toContain('loaded');
+        if (process.platform === 'linux') {
+          expect(result.output).toContain('loaded');
+        } else {
+          expect(result.success).toBe(false);
+          expect(result.error).toContain('Compute confinement requires Linux');
+        }
       } finally {
         FormalToolRegistry.getInstance().unregister(toolName);
         getToolRegistry().removeTool(toolName);
@@ -881,6 +937,7 @@ describe('CodeBuddyAgent', () => {
         false,
         'telegram',
         'Test message',
+        undefined, // locationContext
       );
       expect(entries).toEqual([
         expect.objectContaining({ type: 'user', content: 'Test message' }),
@@ -1056,6 +1113,7 @@ describe('CodeBuddyAgent', () => {
         false,
         'voice',
         'Stream test',
+        undefined, // locationContext
       );
       expect(review).toHaveBeenCalledTimes(1);
     });
@@ -1135,6 +1193,32 @@ describe('CodeBuddyAgent', () => {
   // =========================================================================
 
   describe('Model Routing', () => {
+    it.each(['stream', 'sequential'])('public routing setter drives %s and exposes the decision actually used', async (mode) => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      agent.setModelRouting(true);
+      const decision = { recommendedModel: 'grok-2-fast', tier: 'standard', reason: 'fixture', estimatedCost: 0.01 } as const;
+      const route = jest.spyOn(agent.getModelRouter(), 'route').mockReturnValue(decision);
+      let currentModel = 'grok-code-fast-1';
+      mockGetCurrentModel.mockImplementation(() => currentModel);
+      mockSetModel.mockImplementation((model: string) => { currentModel = model; });
+      const models: string[] = [];
+      mockChatStream.mockImplementation(async function* () {
+        models.push(currentModel);
+        yield { choices: [{ delta: { content: 'done' } }] };
+      });
+      if (mode === 'stream') {
+        for await (const _ of agent.processUserMessageStream('Analyze a complex problem')) { /* consume */ }
+      } else {
+        await agent.processUserMessage('Analyze a complex problem');
+      }
+      expect(route).toHaveBeenCalled();
+      expect(models).toEqual(['grok-2-fast']);
+      expect(agent.getLastRoutingDecision()).toEqual(decision);
+      expect(agent.isModelRoutingEnabled()).toBe(true);
+      expect(agent.getCurrentModel()).toBe('grok-code-fast-1');
+    });
+
     it('should not route by default (useModelRouting is false)', async () => {
       agent = new CodeBuddyAgent('test-api-key');
       await agent.systemPromptReady;
@@ -1191,14 +1275,9 @@ describe('CodeBuddyAgent', () => {
       });
 
       const setModelCalls: string[] = [];
-      mockSetModel.mockImplementation((model: string) => setModelCalls.push(model));
-      // Simulate: first calls return original model, then after switch returns the new model
-      mockGetCurrentModel
-        .mockReturnValueOnce('grok-code-fast-1') // cost prediction
-        .mockReturnValueOnce('grok-code-fast-1') // routing context
-        .mockReturnValueOnce('grok-code-fast-1') // routing comparison
-        .mockReturnValueOnce('grok-code-fast-1') // save original
-        .mockReturnValue('grok-2-fast'); // after switch (for restore check)
+      let current = 'grok-code-fast-1';
+      mockGetCurrentModel.mockImplementation(() => current);
+      mockSetModel.mockImplementation((model: string) => { setModelCalls.push(model); current = model; });
 
       for await (const _ of agent.processUserMessageStream('Complex')) { /* consume */ }
 
@@ -1566,6 +1645,30 @@ describe('CodeBuddyAgent', () => {
   // =========================================================================
 
   describe('History Management', () => {
+    it.each(['clear', 'hydrate', 'import'] as const)('clears approval grants on %s while preserving transport', async (action) => {
+      const { ConfirmationService } = await import('../../src/utils/confirmation-service.js');
+      const service = ConfirmationService.getInstance();
+      agent = new CodeBuddyAgent('test-api-key');
+      const bridge = vi.fn(async () => ({ confirmed: false }));
+      service.setWsApprovalBridge(bridge);
+      // The mobile bridge is process-owned; only its owner may reinstall it.
+      service.setWsBridgeRestorer(() => service.setWsApprovalBridge(bridge));
+      service.setSessionFlag('bashCommands', true);
+      if (action === 'clear') agent.clearChat();
+      else if (action === 'import') agent.importConversationState(agent.exportConversationState());
+      else {
+        const store = (agent as unknown as { sessionStore: Record<string, unknown> }).sessionStore;
+        store.convertMessagesToChatEntries = () => [];
+        try { agent.hydratePersistedSession({ messages: [] } as never); }
+        finally { delete store.convertMessagesToChatEntries; }
+      }
+      expect(service.getSessionFlags().bashCommands).toBe(false);
+      expect(service.getWsApprovalBridge()).toBe(bridge);
+      service.setWsBridgeRestorer(null);
+      service.resetSession();
+    });
+
+
     it('round-trips HTTP conversation costs and context-manager state', () => {
       agent = new CodeBuddyAgent('test-api-key');
       const state = agent.exportConversationState();
@@ -1596,6 +1699,57 @@ describe('CodeBuddyAgent', () => {
       agent.on('chat:cleared', clearHandler);
       agent.clearChat();
       expect(clearHandler).toHaveBeenCalled();
+    });
+
+    describe('previous-session handoff', () => {
+      let project: string;
+      beforeEach(() => {
+        project = makeTmpDir('codebuddy-agent-handoff-');
+        fs.mkdirSync(path.join(project, '.codebuddy'));
+        fs.writeFileSync(path.join(project, '.codebuddy', 'HANDOFF.md'), 'Goal: remember the blue lamp');
+      });
+      afterEach(async () => {
+        await removeTestDirAsync(project);
+      });
+
+      // Both execution paths reach the provider through chatStream.
+      const handoffSent = (): boolean => {
+        const messages = (mockChatStream.mock.calls.at(-1)?.[0] ?? []) as Array<{ content?: unknown }>;
+        return messages.some(m => typeof m.content === 'string' && m.content.includes('remember the blue lamp'));
+      };
+
+      it('is sent on the first turn only, and again after clearChat', async () => {
+        agent = new CodeBuddyAgent('test-api-key');
+        await agent.systemPromptReady;
+        agent.setWorkingDirectory(project);
+
+        await agent.processUserMessage('First');
+        expect(handoffSent()).toBe(true);
+        await agent.processUserMessage('Second');
+        expect(handoffSent()).toBe(false);
+
+        agent.clearChat();
+        await agent.processUserMessage('Third');
+        expect(handoffSent()).toBe(true);
+      });
+
+      it('is sent again on the first turn after a persisted session is hydrated', async () => {
+        agent = new CodeBuddyAgent('test-api-key');
+        await agent.systemPromptReady;
+        agent.setWorkingDirectory(project);
+        await agent.processUserMessage('First');
+        expect(handoffSent()).toBe(true);
+
+        const store = (agent as unknown as { sessionStore: Record<string, unknown> }).sessionStore;
+        store.convertMessagesToChatEntries = () => [];
+        try {
+          agent.hydratePersistedSession({ messages: [], workingDirectory: project } as never);
+        } finally {
+          delete store.convertMessagesToChatEntries;
+        }
+        await agent.processUserMessage('Resumed');
+        expect(handoffSent()).toBe(true);
+      });
     });
 
     it('should accumulate entries across multiple messages', async () => {

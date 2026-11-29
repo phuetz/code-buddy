@@ -426,6 +426,7 @@ export class CodeBuddyEngineRunner {
       if (this.postProcessingControllers.get(session.id) === postProcessingController) {
         this.postProcessingControllers.delete(session.id);
       }
+      await this.completeTurnCheckpoint(session, snapshot);
       sendToRenderer({
         type: 'session.status',
         payload: { sessionId: session.id, status: 'idle' },
@@ -466,6 +467,7 @@ export class CodeBuddyEngineRunner {
       if (this.postProcessingControllers.get(session.id) === postProcessingController) {
         this.postProcessingControllers.delete(session.id);
       }
+      await this.completeTurnCheckpoint(session, snapshot);
       sendToRenderer({
         type: 'session.status',
         payload: { sessionId: session.id, status: 'idle' },
@@ -614,6 +616,7 @@ export class CodeBuddyEngineRunner {
       }
     };
     try {
+      const yoloConfig = configStore.getAll();
       await this.adapter.runSession(
         session.id,
         engineMessages,
@@ -898,6 +901,9 @@ export class CodeBuddyEngineRunner {
           model: effectiveModel,
           thinkingLevel: session.intelligence?.thinkingLevel,
           permissionMode: session.permissionModeOverride ?? session.permissionMode ?? 'default',
+          yoloMode: yoloConfig.yoloMode === true,
+          maxCostUsd: yoloConfig.yoloMaxCostUsd,
+          maxToolRounds: yoloConfig.yoloMode ? yoloConfig.yoloMaxRounds : undefined,
           systemPromptAppend,
           ...(turnContext ? { currentTurnContext: turnContext } : {}),
           ...(relationshipSafety ? { relationshipSafety: true } : {}),
@@ -926,8 +932,12 @@ export class CodeBuddyEngineRunner {
       };
       log('[EngineRunner] turn options', { sessionId: session.id, cwd: session.cwd ?? '(undefined)' });
 
-      if (runtimeError && !fullContent && contentBlocks.length === 0) {
-        fullContent = `**Error**: ${runtimeError}`;
+      if (!runtimeError && !fullContent.trim() && contentBlocks.length === 0) {
+        runtimeError = '[EMPTY_RESPONSE] The model returned an empty response. Retry or check model/protocol compatibility.';
+        sendToRenderer({ type: 'error', payload: { sessionId: session.id, message: runtimeError } });
+      }
+      if (runtimeError) {
+        fullContent = [fullContent.trim(), `**Error**: ${runtimeError}`].filter(Boolean).join('\n\n');
       }
 
       if (semanticReviewPending) {
@@ -1048,14 +1058,26 @@ export class CodeBuddyEngineRunner {
         return;
       }
       logError('[CodeBuddyEngineRunner] session error', error);
+      const errorText = error instanceof Error ? error.message : String(error);
+      const assistantMessage: Message = {
+        id: uuidv4(),
+        sessionId: session.id,
+        role: 'assistant',
+        // A buffered draft may not have passed the semantic review yet.
+        content: [{ type: 'text', text: `**Error**: ${errorText}` }],
+        timestamp: Date.now(),
+      };
+      saveMessage(assistantMessage);
+      sendToRenderer({ type: 'stream.message', payload: { sessionId: session.id, message: assistantMessage } });
       sendToRenderer({
         type: 'error',
         payload: {
-          message: error instanceof Error ? error.message : String(error),
+          message: errorText,
           sessionId: session.id,
         },
       } as ServerEvent);
     } finally {
+      if (!postProcessingController.signal.aborted) emitStreamDone();
       await cognitiveTurn?.fail().catch(() => undefined);
       if (this.cognitiveTurns.get(session.id) === cognitiveTurn) {
         this.cognitiveTurns.delete(session.id);
@@ -1067,6 +1089,8 @@ export class CodeBuddyEngineRunner {
         this.postProcessingControllers.delete(session.id);
       }
       reasoningCapture.complete(fullContent || undefined);
+      // The turn's end state makes it undoable (« Undo this turn », E8) before the idle signal.
+      await this.completeTurnCheckpoint(session, snapshot);
       // Notify session is idle
       sendToRenderer({
         type: 'session.status',
@@ -1257,7 +1281,7 @@ export class CodeBuddyEngineRunner {
       const { loadCoreModule } = await import('../utils/core-loader');
       type GhostSnapshotMod = {
         getGhostSnapshotManager: (cwd: string) => {
-          createSnapshot: (desc: string) => Promise<
+          createSnapshot: (desc: string, options?: { sessionId?: string }) => Promise<
             (Omit<TurnCheckpoint, 'timestamp'> & { timestamp: number | Date }) | null
           >;
         };
@@ -1266,7 +1290,7 @@ export class CodeBuddyEngineRunner {
       if (!mod) return null;
       const snapshot = await mod
         .getGhostSnapshotManager(session.cwd)
-        .createSnapshot(`Turn: ${prompt.slice(0, 60)}`);
+        .createSnapshot(`Turn: ${prompt.slice(0, 60)}`, { sessionId: session.id });
       if (!snapshot) return null;
       return {
         ...snapshot,
@@ -1277,6 +1301,35 @@ export class CodeBuddyEngineRunner {
     } catch {
       // Checkpoint creation is best-effort, but its attempt remains ahead of tools.
       return null;
+    }
+  }
+
+  /**
+   * Close the turn opened by `createTurnCheckpoint`: the engine captures the end state, which is
+   * what makes « Undo this turn » possible for this session. Best-effort, never throws.
+   */
+  private async completeTurnCheckpoint(
+    session: Session,
+    snapshot: TurnCheckpoint | null
+  ): Promise<void> {
+    if (!snapshot || !session.cwd) return;
+    try {
+      const { loadCoreModule } = await import('../utils/core-loader');
+      type GhostSnapshotMod = {
+        getGhostSnapshotManager: (cwd: string) => {
+          completeTurn?: (snapshotId: string) => Promise<unknown>;
+        };
+      };
+      const mod = await loadCoreModule<GhostSnapshotMod>('checkpoints/ghost-snapshot.js');
+      const turn = await mod?.getGhostSnapshotManager(session.cwd).completeTurn?.(snapshot.id);
+      if (turn) {
+        this.callbacks.sendToRenderer({
+          type: 'checkpoint.completed',
+          payload: { sessionId: session.id, snapshotId: snapshot.id },
+        } as ServerEvent);
+      }
+    } catch {
+      // The turn simply stays non-undoable; the reply itself is unaffected.
     }
   }
 

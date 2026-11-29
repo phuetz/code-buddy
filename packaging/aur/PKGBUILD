@@ -1,14 +1,15 @@
-# Maintainer: Patrice Huetz <ton-email@example.com>
+# Candidate recipe; publish and verify the release checksum before distribution.
+# Maintainer: Patrice Huetz
 # Contributor: Code Buddy Team
 
 pkgname=code-buddy
-pkgver=1.0.0
+pkgver=2.3.0
 pkgrel=1
 pkgdesc="An AI-powered coding agent that brings AI power directly into your terminal"
 arch=('x86_64' 'aarch64')
 url="https://github.com/phuetz/code-buddy"
-license=('MIT')
-depends=('nodejs>=18.0.0')
+license=('BUSL-1.1')
+depends=('nodejs>=22.23.4')
 makedepends=('npm' 'git')
 optdepends=(
     'ripgrep: fast file searching'

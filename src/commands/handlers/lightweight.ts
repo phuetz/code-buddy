@@ -15,6 +15,7 @@ import type { CommandHandlerResult } from './branch-handlers.js';
 import { getLessonsTracker, renderLessonConceptGraph } from '../../agent/lessons-tracker.js';
 import type { LessonGraphRenderFormat } from '../../agent/lessons-tracker.js';
 import { getTrackCommands } from '../../tracks/track-commands.js';
+import { failureFlag } from '../slash-failure.js';
 
 // ─── /quota ──────────────────────────────────────────────────────────────────
 
@@ -27,6 +28,7 @@ export async function handleQuota(): Promise<CommandHandlerResult> {
 
   return {
     handled: true,
+...failureFlag(output),
     entry: { type: 'assistant', content: output, timestamp: new Date() },
   };
 }
@@ -43,6 +45,7 @@ export function handleLessonsCommand(args: string): CommandHandlerResult {
     const output = block ?? 'No lessons recorded yet.';
     return {
       handled: true,
+...failureFlag(output),
       entry: { type: 'assistant', content: output, timestamp: new Date() },
     };
   }
@@ -57,15 +60,28 @@ export function handleLessonsCommand(args: string): CommandHandlerResult {
     if (stats.newestAt) lines.push(`Newest: ${new Date(stats.newestAt).toISOString().slice(0, 10)}`);
     return {
       handled: true,
+...failureFlag(lines.join('\n')),
       entry: { type: 'assistant', content: lines.join('\n'), timestamp: new Date() },
     };
   }
 
   if (sub === 'add' && parts.length > 1) {
     const content = parts.slice(1).join(' ');
-    const item = tracker.add('INSIGHT', content, 'manual');
+    let item: ReturnType<typeof tracker.add>;
+    try {
+      item = tracker.add('INSIGHT', content, 'manual');
+    } catch (error) {
+      // The interactive dispatcher has no catch: report the rejection instead of throwing.
+      const output = `❌ Lesson rejected: ${error instanceof Error ? error.message : String(error)}`;
+      return {
+        handled: true,
+        ...failureFlag(output),
+        entry: { type: 'assistant', content: output, timestamp: new Date() },
+      };
+    }
     return {
       handled: true,
+...failureFlag(`Lesson added [${item.id}]`),
       entry: {
         type: 'assistant',
         content: `Lesson added [${item.id}]`,
@@ -84,6 +100,7 @@ export function handleLessonsCommand(args: string): CommandHandlerResult {
           results.map(r => `  [${r.id}] ${r.category}: ${r.content}`).join('\n');
     return {
       handled: true,
+...failureFlag(output),
       entry: { type: 'assistant', content: output, timestamp: new Date() },
     };
   }
@@ -93,6 +110,7 @@ export function handleLessonsCommand(args: string): CommandHandlerResult {
     const graph = tracker.buildConceptGraph({ query, concept, includeKeywords });
     return {
       handled: true,
+...failureFlag(renderLessonConceptGraph(graph, format)),
       entry: { type: 'assistant', content: renderLessonConceptGraph(graph, format), timestamp: new Date() },
     };
   }
@@ -100,6 +118,7 @@ export function handleLessonsCommand(args: string): CommandHandlerResult {
   // Unknown sub-command → show help
   return {
     handled: true,
+...failureFlag('Usage: /lessons [list|add <content>|search <query>|graph [query] [--concept <concept>] [--no-keywords] [--json|--markdown|--mermaid]|stats]'),
     entry: {
       type: 'assistant',
       content: 'Usage: /lessons [list|add <content>|search <query>|graph [query] [--concept <concept>] [--no-keywords] [--json|--markdown|--mermaid]|stats]',
@@ -193,6 +212,7 @@ export async function handleCoverage(args: string[]): Promise<CommandHandlerResu
 
       return {
         handled: true,
+...failureFlag(lines.join('\n')),
         entry: { type: 'assistant', content: lines.join('\n'), timestamp: new Date() },
       };
     } catch (err) {
@@ -209,6 +229,7 @@ export async function handleCoverage(args: string[]): Promise<CommandHandlerResu
       const targets = await getCoverageTargets(process.cwd());
       return {
         handled: true,
+...failureFlag(`Coverage targets: lines=${targets.lines}%, functions=${targets.functions}%, branches=${targets.branches}%, statements=${targets.statements}%`),
         entry: {
           type: 'assistant',
           content: `Coverage targets: lines=${targets.lines}%, functions=${targets.functions}%, branches=${targets.branches}%, statements=${targets.statements}%`,
@@ -218,6 +239,7 @@ export async function handleCoverage(args: string[]): Promise<CommandHandlerResu
     } catch (err) {
       return {
         handled: true,
+...failureFlag(`Failed to read coverage targets: ${err instanceof Error ? err.message : String(err)}`),
         entry: { type: 'assistant', content: `Failed to read coverage targets: ${err instanceof Error ? err.message : String(err)}`, timestamp: new Date() },
       };
     }
@@ -225,6 +247,7 @@ export async function handleCoverage(args: string[]): Promise<CommandHandlerResu
 
   return {
     handled: true,
+...failureFlag('Usage: /coverage check|targets'),
     entry: {
       type: 'assistant',
       content: 'Usage: /coverage check|targets',
@@ -246,43 +269,51 @@ export async function handleTelemetry(args: string[]): Promise<CommandHandlerRes
     setTelemetryEnabled,
     setTelemetryLevel,
     isTelemetryEnabled,
+    isDoNotTrack,
   } = await import('../../utils/telemetry-config.js');
 
   switch (action) {
     case 'on': {
       setTelemetryEnabled(true);
-      return telemetryResult('Telemetry enabled. Error reports and tracing data will be collected.\nRestart may be needed for changes to take full effect.');
+      if (isDoNotTrack()) {
+        return telemetryResult('Telemetry preference saved as on, but DO_NOT_TRACK=1 disables all collection until that variable is unset.\nRestart may be needed for changes to take full effect.');
+      }
+      // The first line must not contain "error": headless slash commands
+      // treat that word as a failure and exit 1 (slash-failure.ts).
+      return telemetryResult('Telemetry enabled.\nError reports and tracing data will be collected.\nRestart may be needed for changes to take full effect.');
     }
 
     case 'off': {
       setTelemetryEnabled(false);
-      return telemetryResult('Telemetry disabled. No error reports or tracing data will be collected.\nRestart may be needed for changes to take full effect.');
+      return telemetryResult('Telemetry disabled.\nNo error reports or tracing data will be collected.\nRestart may be needed for changes to take full effect.');
     }
 
     case 'errors-only': {
       setTelemetryLevel('errors-only');
-      return telemetryResult('Telemetry set to errors-only mode. Only error reports will be sent (no tracing).');
+      return telemetryResult('Telemetry set to errors-only mode.\nOnly error reports will be sent (no tracing).');
     }
 
     case 'full': {
       setTelemetryLevel('full');
-      return telemetryResult('Telemetry set to full mode. Error reports and tracing data will be collected.');
+      return telemetryResult('Telemetry set to full mode.\nError reports and tracing data will be collected.');
     }
 
     case 'status':
     default: {
       const config = getTelemetryConfig();
       const enabled = isTelemetryEnabled();
+      const doNotTrack = isDoNotTrack();
       const sentryDsn = process.env.SENTRY_DSN ? 'configured' : 'not set';
       const otelEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT ? 'configured' : 'not set';
 
       return telemetryResult(
         `Telemetry status:\n` +
-        `  Enabled: ${enabled ? 'yes' : 'no'}\n` +
+        `  Enabled: ${enabled ? 'yes' : 'no'}${doNotTrack ? ' (DO_NOT_TRACK=1)' : ''}\n` +
         `  Level:   ${config.level}\n` +
         `  Sentry:  ${sentryDsn}\n` +
         `  OTEL:    ${otelEndpoint}\n\n` +
-        `Use /telemetry on|off|errors-only|full to change settings.`
+        `Use /telemetry on|off|errors-only|full to change settings.` +
+        (doNotTrack ? '\nDO_NOT_TRACK=1 disables collection even when the saved setting is on.' : '')
       );
     }
   }
@@ -291,6 +322,7 @@ export async function handleTelemetry(args: string[]): Promise<CommandHandlerRes
 function telemetryResult(content: string): CommandHandlerResult {
   return {
     handled: true,
+    ...failureFlag(content),
     entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }
@@ -315,6 +347,7 @@ export async function handleVulns(args: string[]): Promise<CommandHandlerResult>
 
   return {
     handled: true,
+...failureFlag(result.output || result.error || 'Scan complete.'),
     entry: {
       type: 'assistant',
       content: result.output || result.error || 'Scan complete.',
@@ -340,6 +373,7 @@ export async function handleTrack(args: string[]): Promise<CommandHandlerResult>
     if (result.prompt) {
       return {
         handled: true,
+...failureFlag(result.message),
         passToAI: true,
         prompt: result.prompt,
         entry: {
@@ -353,6 +387,9 @@ export async function handleTrack(args: string[]): Promise<CommandHandlerResult>
     // Otherwise just display the result
     return {
       handled: true,
+...failureFlag(result.success
+          ? result.message
+          : `Error: ${result.message}`),
       entry: {
         type: 'assistant',
         content: result.success
@@ -364,6 +401,7 @@ export async function handleTrack(args: string[]): Promise<CommandHandlerResult>
   } catch (error) {
     return {
       handled: true,
+...failureFlag(`Error executing track command: ${error instanceof Error ? error.message : 'Unknown error'}`),
       entry: {
         type: 'assistant',
         content: `Error executing track command: ${error instanceof Error ? error.message : 'Unknown error'}`,

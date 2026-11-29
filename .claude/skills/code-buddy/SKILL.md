@@ -49,7 +49,7 @@ CODEBUDDY_PROVIDER=ollama OLLAMA_HOST=http://localhost:11434 GROK_MODEL=qwen3.6:
 
 - `--permission-mode <mode>` — `default` | `plan` (read-only research) | `acceptEdits` (auto-apply edits) | `dontAsk` | `bypassPermissions`.
 - `--yolo` — full autonomy (400 tool rounds, cost cap). Only with a contained workspace.
-- `--allowedTools "<glob,...>"` / `--disallowedTools "<glob,...>"` — restrict the tool surface.
+- `--allowed-tools "<glob,...>"` / `--disallowed-tools "<glob,...>"` — restrict the tool surface.
 - Run risky autonomous prompts with `cwd` set to a throwaway/sandbox dir so the agent can't touch unintended files.
 
 ## 5. Common recipes

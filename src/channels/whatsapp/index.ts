@@ -3,7 +3,7 @@
  *
  * WhatsApp integration via Baileys (@whiskeysockets/baileys).
  * Supports QR code pairing, text/media messaging, and group chats.
- * Baileys is an optional dependency loaded dynamically at runtime.
+ * Baileys is installed separately by the operator and loaded dynamically at runtime.
  */
 
 import type {
@@ -19,6 +19,7 @@ import { ReconnectionManager } from '../reconnection-manager.js';
 import { logger } from '../../utils/logger.js';
 import { mkdirSync, existsSync } from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'node:url';
 
 // ============================================================================
 // Types
@@ -102,6 +103,37 @@ interface BaileysSocket {
 }
 
 const BAILEYS_SPECIFIER = '@whiskeysockets/baileys';
+const BAILEYS_INSTALL_SPEC = '@whiskeysockets/baileys@6.7.23';
+
+/**
+ * A source checkout ships `src/index.ts`. The published package does not
+ * (`package.json` `files` excludes `src`). `--omit=dev` is required on a
+ * packaged tree so the activation does not pull devDependencies, and harmful
+ * in a checkout because npm then removes tools such as tsx and vitest.
+ */
+export function isWhatsAppSourceCheckout(
+  installationRoot: string,
+  fileExists: (candidate: string) => boolean = existsSync,
+): boolean {
+  return fileExists(path.join(installationRoot, 'src', 'index.ts'));
+}
+
+export function whatsAppConnectorInstallCommand(sourceCheckout: boolean): string {
+  const omitDev = sourceCheckout ? '' : ' --omit=dev';
+  return `npm install --no-save${omitDev} --ignore-scripts ${BAILEYS_INSTALL_SPEC}`;
+}
+
+export function whatsAppConnectorMissingMessage(installationRoot: string, sourceCheckout: boolean): string {
+  const command = whatsAppConnectorInstallCommand(sourceCheckout);
+  const caution = sourceCheckout
+    ? 'This directory is a source checkout: do not add --omit=dev, it removes already installed development tools such as tsx and vitest. Use --omit=dev only in a packaged or global install.'
+    : 'This directory is a packaged install: --omit=dev keeps development tools out of it. In a source checkout, drop --omit=dev.';
+  return (
+    `WhatsApp channel requires @whiskeysockets/baileys. Open a terminal in the Code Buddy installation directory: ${installationRoot}\n` +
+    `Install it there with: ${command}\n` +
+    caution
+  );
+}
 
 // ============================================================================
 // Channel Implementation
@@ -161,8 +193,9 @@ export class WhatsAppChannel extends BaseChannel {
         ?? (async () => await import(BAILEYS_SPECIFIER) as unknown as BaileysModule);
       baileys = await loader();
     } catch {
+      const installationRoot = fileURLToPath(new URL('../../../', import.meta.url));
       throw new Error(
-        'WhatsApp channel requires @whiskeysockets/baileys. Install it with: npm install @whiskeysockets/baileys'
+        whatsAppConnectorMissingMessage(installationRoot, isWhatsAppSourceCheckout(installationRoot)),
       );
     }
 
@@ -465,7 +498,7 @@ export class WhatsAppChannel extends BaseChannel {
     parsed.sessionKey = getSessionKey(parsed);
 
     // DM pairing check
-    const pairingStatus = await checkDMPairing(parsed);
+    const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
     if (!pairingStatus.approved) {
       const { getDMPairing } = await import('../dm-pairing.js');
       const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);

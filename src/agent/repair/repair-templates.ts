@@ -389,6 +389,7 @@ export class TemplateRepairEngine {
         confidence: this.calculateConfidence(template, fault),
         explanation: template.description,
         generatedBy: "template",
+        templateId: template.id,
         validated: false,
       };
 

@@ -269,7 +269,9 @@ def open_arecord() -> subprocess.Popen:
     CURRENT_DEVICE = device
     cmd = ["arecord", "-D", device, "-f", "S16_LE", "-r", str(RATE), "-c", "1", "-t", "raw", "-q", "-"]
     log(f"starting capture: {' '.join(cmd)}")
-    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=FRAME_BYTES)
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=None if os.environ.get("CODEBUDDY_VOICE_CONVERSATION") == "true" else subprocess.DEVNULL,
+                            bufsize=FRAME_BYTES)
 
 
 def read_frame(proc: subprocess.Popen) -> bytes | None:
@@ -282,6 +284,36 @@ def read_frame(proc: subprocess.Popen) -> bytes | None:
     return buf
 
 
+def conversation_capture(bridge: Bridge) -> None:
+    """Opt-in transport only: TS owns calibration, pre-roll and turn boundaries."""
+    import base64
+    import uuid
+    session = uuid.uuid4().hex
+    sequence = 0
+    proc = open_arecord()
+    try:
+        while True:
+            frames = []
+            for _ in range(5):
+                raw = read_frame(proc)
+                if raw is None:
+                    raise RuntimeError("conversation capture ended; restart the ear explicitly")
+                frames.append(raw)
+            bridge.emit("conversation_pcm", 0, {
+                "session": session, "seq": sequence,
+                "pcm": base64.b64encode(b"".join(frames)).decode("ascii"),
+            })
+            sequence += 1
+    finally:
+        bridge.emit("conversation_stop", 0, {"session": session})
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Code Buddy live microphone sidecar")
     parser.add_argument("--diagnose", action="store_true", help="print ALSA microphone diagnostics and exit")
@@ -290,6 +322,12 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if args.diagnose or args.list_devices:
         print_diagnostics(args.json)
+        return
+
+    if os.environ.get("CODEBUDDY_VOICE_CONVERSATION") == "true":
+        bridge = Bridge(BRIDGE_URL, TOKEN)
+        bridge.connect()
+        conversation_capture(bridge)
         return
 
     ensure_runtime_imports()

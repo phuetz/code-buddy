@@ -80,7 +80,13 @@ import type {
   Session,
   Message,
 } from '../renderer/types';
-import type { DiagnosticInput, DiagnosticResult } from '../renderer/types';
+import type {
+  CheckpointListResult,
+  CheckpointOpResult,
+  CheckpointRestoreResult,
+  DiagnosticInput,
+  DiagnosticResult,
+} from '../renderer/types';
 import type {
   MissionCreateInput,
   MissionFilter,
@@ -88,11 +94,15 @@ import type {
   SubTask,
 } from '../main/missions/mission-types';
 import type { Studio2Result } from '../main/studio2/archive-utils';
+import type { StudioVersion, VersionsResult } from '../main/studio/studio-versions-service';
+import type { SiteExportOutcome } from '../main/studio/site-export-service';
+import type { CoworkResourceCatalogView } from '../main/fleet/resource-catalog-view';
 import type {
   DeployRequest,
   DeployResult,
   DeployTarget,
 } from '../main/studio2/deploy-service';
+import type { OneClickReport } from '../../../src/deploy/one-click-types';
 import type {
   ExportProjectRequest,
   ExportProjectResult,
@@ -121,6 +131,7 @@ import type {
   WorkflowRunComparison,
   WorkflowRunRecord,
 } from '../shared/workflow-supervision';
+import type { WorkflowApprovalAnswer } from '../shared/workflow-types';
 import type {
   AgentBaseAuditEvent,
   AgentBaseCodeBuddyDiscoveryResult,
@@ -726,7 +737,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     start: (): Promise<{ success: boolean; error?: string }> =>
       ipcRenderer.invoke('workflow.start'),
     stop: (): Promise<{ success: boolean; error?: string }> => ipcRenderer.invoke('workflow.stop'),
-    status: (): Promise<{ running: boolean; port: number }> =>
+    status: (): Promise<{ running: boolean; port: number; url?: string; managed?: boolean; external?: boolean; starting?: boolean; embeddable?: boolean; error?: string }> =>
       ipcRenderer.invoke('workflow.status'),
     logs: (limit?: number): Promise<{ lines: string[] }> =>
       ipcRenderer.invoke('workflow.logs', limit),
@@ -1288,8 +1299,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
   studio: {
     exportZip: (
       root: string
-    ): Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string }> =>
+    ): Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string; code?: 'secretLeak'; files?: string[] }> =>
       ipcRenderer.invoke('studio.exportZip', { root }),
+    exportSite: (root: string): Promise<SiteExportOutcome> => ipcRenderer.invoke('studio.exportSite', { root }),
+    preview: {
+      probe: (request: { cwd: string; url: string; build?: boolean; settleMs?: number }) =>
+        ipcRenderer.invoke('studio.preview.probe', request),
+      watch: (request: { url: string; root: string }) => ipcRenderer.invoke('studio.preview.watch', request),
+      inspect: (request: { url: string; enable: boolean }) => ipcRenderer.invoke('studio.preview.inspect', request),
+      locate: (root: string, element: unknown) => ipcRenderer.invoke('studio.preview.locate', root, element),
+      onConsole: (listener: (entry: StudioPreviewConsoleEntry) => void): (() => void) => {
+        const wrapped = (_event: Electron.IpcRendererEvent, entry: StudioPreviewConsoleEntry) => listener(entry);
+        ipcRenderer.on('studio.preview.console', wrapped);
+        return () => {
+          ipcRenderer.removeListener('studio.preview.console', wrapped);
+        };
+      },
+    },
+    context: {
+      candidates: (root: string) => ipcRenderer.invoke('studio.context.candidates', root),
+      read: (root: string, paths: string[]) => ipcRenderer.invoke('studio.context.read', root, paths),
+    },
+    secrets: {
+      list: (root: string) => ipcRenderer.invoke('studio.secrets.list', root),
+      set: (root: string, key: string, value: string) => ipcRenderer.invoke('studio.secrets.set', root, key, value),
+      remove: (root: string, key: string) => ipcRenderer.invoke('studio.secrets.remove', root, key),
+      redact: (root: string, text: string) => ipcRenderer.invoke('studio.secrets.redact', root, text),
+    },
     devServer: {
       start: (request: { cwd: string; command: string; url: string; timeoutMs?: number }) =>
         ipcRenderer.invoke('studio.dev.start', request),
@@ -1357,6 +1393,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       push: (request: { root: string; name?: string; private?: boolean }) =>
         ipcRenderer.invoke('studio.github.push', request),
     },
+    versions: {
+      snapshot: (root: string, label: string) => ipcRenderer.invoke('studio.versions.snapshot', root, label),
+      list: (root: string) => ipcRenderer.invoke('studio.versions.list', root),
+      restore: (root: string, id: string) => ipcRenderer.invoke('studio.versions.restore', root, id),
+      revertPaths: (root: string, id: string, paths: string[]) =>
+        ipcRenderer.invoke('studio.versions.revertPaths', root, id, paths),
+      changedSince: (root: string, id: string) => ipcRenderer.invoke('studio.versions.changedSince', root, id),
+    },
+    locks: {
+      get: (root: string) => ipcRenderer.invoke('studio.locks.get', root),
+      set: (root: string, paths: string[]) => ipcRenderer.invoke('studio.locks.set', root, paths),
+    },
   },
 
   // App Studio V2 deploy, archive, and Git operations.
@@ -1395,12 +1443,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
 
+  oneClickDeploy: {
+    run: (request: {
+      projectRoot: string;
+      apply?: boolean;
+      dryRun?: boolean;
+    }): Promise<OneClickReport> => ipcRenderer.invoke('oneClickDeploy.run', request),
+  },
+
   // Checkpoint operations
   checkpoint: {
-    list: () => ipcRenderer.invoke('checkpoint.list'),
-    undo: () => ipcRenderer.invoke('checkpoint.undo'),
-    redo: () => ipcRenderer.invoke('checkpoint.redo'),
-    restore: (snapshotId: string) => ipcRenderer.invoke('checkpoint.restore', snapshotId),
+    // E8: every timeline call names its session; the main process refuses a missing/unknown id.
+    list: (sessionId: string): Promise<CheckpointListResult> =>
+      ipcRenderer.invoke('checkpoint.list', sessionId),
+    undo: (sessionId: string): Promise<CheckpointOpResult> =>
+      ipcRenderer.invoke('checkpoint.undo', sessionId),
+    redo: (sessionId: string): Promise<CheckpointOpResult> =>
+      ipcRenderer.invoke('checkpoint.redo', sessionId),
+    restore: (sessionId: string, turnId: string): Promise<CheckpointRestoreResult> =>
+      ipcRenderer.invoke('checkpoint.restore', sessionId, turnId),
     compare: (
       cwd: string,
       fromCommit: string,
@@ -1442,6 +1503,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
       contextWindow: number;
       maxOutputTokens: number;
     }> => ipcRenderer.invoke('model.capabilities', model),
+  },
+
+  officeExport: {
+    save: (payload: {
+      markdown: string;
+      title?: string;
+      format: 'docx' | 'pptx';
+      sessionId?: string;
+      suggestedName?: string;
+    }): Promise<{
+      success: boolean;
+      path?: string;
+      canceled?: boolean;
+      error?: string;
+      warnings?: string[];
+    }> => ipcRenderer.invoke('officeExport.save', payload),
   },
 
   // Session export, background sessions, settings update
@@ -1501,11 +1578,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         model: string;
         messageCount: number;
         lastAccessedAt: string;
+        origin?: 'cli' | 'cowork' | 'mobile';
         source: 'cli';
       }>
     > => ipcRenderer.invoke('session.externalList'),
     externalImport: (id: string): Promise<Session> =>
       ipcRenderer.invoke('session.externalImport', id),
+    exportToCli: (
+      sessionId: string
+    ): Promise<{ id: string; path: string; command: string; messageCount: number; redactions: number }> =>
+      ipcRenderer.invoke('session.exportToCli', sessionId),
     // Branching (Claude Cowork parity Phase 2)
     branches: (
       sessionId: string
@@ -2094,6 +2176,58 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('desktopSnapshot.status'),
     capture: (input?: DesktopSnapshotCaptureOptions): Promise<DesktopSnapshotCaptureResult> =>
       ipcRenderer.invoke('desktopSnapshot.capture', input),
+  },
+
+  quickask: {
+    hide: () => ipcRenderer.invoke('quickask.hide') as Promise<{ ok: boolean }>,
+    submit: (text: string) =>
+      ipcRenderer.invoke('quickask.submit', text) as Promise<{ ok: boolean; error?: string }>,
+    publishTasks: (tasks: Array<{ id: string; label: string }>) =>
+      ipcRenderer.invoke('quickask.publish-tasks', tasks) as Promise<{ ok: boolean }>,
+    getTasks: () =>
+      ipcRenderer.invoke('quickask.get-tasks') as Promise<Array<{ id: string; label: string }>>,
+    onTasks: (callback: (tasks: Array<{ id: string; label: string }>) => void) => {
+      const listener = (_event: unknown, tasks: Array<{ id: string; label: string }>) => callback(tasks);
+      ipcRenderer.on('quickask:tasks', listener);
+      return () => ipcRenderer.removeListener('quickask:tasks', listener);
+    },
+    onIncomingSubmit: (callback: (payload: { text: string }) => void) => {
+      const listener = (_event: unknown, payload: { text: string }) => callback(payload);
+      ipcRenderer.on('quickask:submit', listener);
+      return () => ipcRenderer.removeListener('quickask:submit', listener);
+    },
+  },
+
+  appshot: {
+    capture: () => ipcRenderer.invoke('appshot.capture') as Promise<{ ok: boolean; windowName?: string }>,
+    confirm: () =>
+      ipcRenderer.invoke('appshot.confirm') as Promise<{ ok: boolean; filePath?: string; error?: string }>,
+    cancel: () => ipcRenderer.invoke('appshot.cancel') as Promise<{ ok: boolean }>,
+    onPreview: (
+      callback: (preview: { dataUrl: string; windowName: string; filePath: string } | null) => void,
+    ) => {
+      const listener = (
+        _event: unknown,
+        preview: { dataUrl: string; windowName: string; filePath: string } | null,
+      ) => callback(preview);
+      ipcRenderer.on('appshot:preview', listener);
+      return () => ipcRenderer.removeListener('appshot:preview', listener);
+    },
+    onAttach: (
+      callback: (payload: {
+        filePath: string;
+        dataUrl: string;
+        windowName: string;
+        sessionId: string;
+      }) => void,
+    ) => {
+      const listener = (
+        _event: unknown,
+        payload: { filePath: string; dataUrl: string; windowName: string; sessionId: string },
+      ) => callback(payload);
+      ipcRenderer.on('appshot:attach', listener);
+      return () => ipcRenderer.removeListener('appshot:attach', listener);
+    },
   },
 
   // Auto-update
@@ -2780,8 +2914,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('workflow.replay', runId),
     compare: (leftRunId: string, rightRunId: string): Promise<WorkflowRunComparison | null> =>
       ipcRenderer.invoke('workflow.compare', leftRunId, rightRunId),
-    approve: (stepId: string, approved: boolean): Promise<boolean> =>
-      ipcRenderer.invoke('workflow.approve', stepId, approved),
+    approve: (answer: WorkflowApprovalAnswer): Promise<boolean> =>
+      ipcRenderer.invoke('workflow.approve', answer),
   },
 
   /**
@@ -2952,6 +3086,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     hermesDoctor: {
       get: (): Promise<HermesDoctorReviewPayload | null> =>
         ipcRenderer.invoke('tools.hermesDoctor.get'),
+    },
+    resourceCatalog: {
+      list: (): Promise<CoworkResourceCatalogView> => ipcRenderer.invoke('tools.resourceCatalog.list'),
     },
     hermesClaw: {
       status: (options?: {
@@ -5363,6 +5500,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('identityFiles.set', name, content, projectId),
   },
 
+  folderInstructions: {
+    inspect: (input?: { cwd?: string; projectId?: string }) =>
+      ipcRenderer.invoke('folderInstructions.inspect', input),
+    read: (input: { cwd?: string; projectId?: string; fileName: string }) =>
+      ipcRenderer.invoke('folderInstructions.read', input),
+    save: (input: { cwd?: string; projectId?: string; fileName: string; content: string }) =>
+      ipcRenderer.invoke('folderInstructions.save', input),
+  },
+
   // C3: read-only view of paired device nodes (pairing stays on the CLI)
   deviceNodes: {
     list: () => ipcRenderer.invoke('deviceNodes.list'),
@@ -5512,6 +5658,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
 });
 
 // Type declaration for the renderer process
+type StudioResult<T> = { ok: true; data: T } | { ok: false; error: string };
+interface StudioPreviewConsoleEntry {
+  level: 'debug' | 'info' | 'warning' | 'error';
+  message: string;
+  source: string;
+  line: number;
+  at: number;
+}
+interface StudioElementLocation {
+  file: string;
+  startLine: number;
+  endLine: number;
+  excerpt: string;
+  method: 'source' | 'composant' | 'texte' | 'classe' | 'id';
+}
+
 declare global {
   interface Window {
     electronAPI: {
@@ -5819,7 +5981,7 @@ declare global {
       workflowBuilder: {
         start: () => Promise<{ success: boolean; error?: string }>;
         stop: () => Promise<{ success: boolean; error?: string }>;
-        status: () => Promise<{ running: boolean; port: number }>;
+        status: () => Promise<{ running: boolean; port: number; url?: string; managed?: boolean; external?: boolean; starting?: boolean; embeddable?: boolean; error?: string }>;
         logs: (limit?: number) => Promise<{ lines: string[] }>;
       };
       window: {
@@ -6098,7 +6260,25 @@ declare global {
       studio: {
         exportZip: (
           root: string
-        ) => Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string }>;
+        ) => Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string; code?: 'secretLeak'; files?: string[] }>;
+        exportSite?: (root: string) => Promise<SiteExportOutcome>;
+        preview?: {
+          probe: (request: { cwd: string; url: string; build?: boolean; settleMs?: number }) => Promise<unknown>;
+          watch?: (request: { url: string; root: string }) => Promise<{ ok: boolean; error?: string }>;
+          inspect?: (request: { url: string; enable: boolean }) => Promise<{ ok: boolean; error?: string; code?: 'not-loopback' | 'frame-missing' | 'script-failed' }>;
+          locate?: (root: string, element: unknown) => Promise<StudioResult<StudioElementLocation | null>>;
+          onConsole?: (listener: (entry: StudioPreviewConsoleEntry) => void) => () => void;
+        };
+        context?: {
+          candidates: (root: string) => Promise<StudioResult<{ path: string; bytes: number; tokens: number }[]>>;
+          read: (root: string, paths: string[]) => Promise<StudioResult<{ path: string; content: string; tokens: number }[]>>;
+        };
+        secrets?: {
+          list: (root: string) => Promise<StudioResult<{ key: string; length: number }[]>>;
+          set: (root: string, key: string, value: string) => Promise<StudioResult<{ key: string; length: number }[]>>;
+          remove: (root: string, key: string) => Promise<StudioResult<{ key: string; length: number }[]>>;
+          redact: (root: string, text: string) => Promise<StudioResult<string>>;
+        };
         devServer: {
           start: (request: {
             cwd: string;
@@ -6147,6 +6327,17 @@ declare global {
             private?: boolean;
           }) => Promise<unknown>;
         };
+        versions?: {
+          snapshot: (root: string, label: string) => Promise<VersionsResult<{ id: string; changed: boolean }>>;
+          list: (root: string) => Promise<VersionsResult<StudioVersion[]>>;
+          restore: (root: string, id: string) => Promise<VersionsResult<{ id: string; backupId: string }>>;
+          revertPaths: (root: string, id: string, paths: string[]) => Promise<VersionsResult<string[]>>;
+          changedSince: (root: string, id: string) => Promise<VersionsResult<string[]>>;
+        };
+        locks?: {
+          get: (root: string) => Promise<VersionsResult<string[]>>;
+          set: (root: string, paths: string[]) => Promise<VersionsResult<string[]>>;
+        };
       };
       studio2: {
         deploy: {
@@ -6171,11 +6362,18 @@ declare global {
           log: (projectRoot: string, limit?: number) => Promise<Studio2Result<GitLogEntry[]>>;
         };
       };
+      oneClickDeploy: {
+        run: (request: {
+          projectRoot: string;
+          apply?: boolean;
+          dryRun?: boolean;
+        }) => Promise<OneClickReport>;
+      };
       checkpoint: {
-        list: () => Promise<unknown>;
-        undo: () => Promise<unknown>;
-        redo: () => Promise<unknown>;
-        restore: (snapshotId: string) => Promise<unknown>;
+        list: (sessionId: string) => Promise<CheckpointListResult>;
+        undo: (sessionId: string) => Promise<CheckpointOpResult>;
+        redo: (sessionId: string) => Promise<CheckpointOpResult>;
+        restore: (sessionId: string, turnId: string) => Promise<CheckpointRestoreResult>;
         compare: (
           cwd: string,
           fromCommit: string,
@@ -6208,6 +6406,21 @@ declare global {
           supportsToolCalls: boolean;
           contextWindow: number;
           maxOutputTokens: number;
+        }>;
+      };
+      officeExport: {
+        save: (payload: {
+          markdown: string;
+          title?: string;
+          format: 'docx' | 'pptx';
+          sessionId?: string;
+          suggestedName?: string;
+        }) => Promise<{
+          success: boolean;
+          path?: string;
+          canceled?: boolean;
+          error?: string;
+          warnings?: string[];
         }>;
       };
       session: {
@@ -6261,10 +6474,14 @@ declare global {
             model: string;
             messageCount: number;
             lastAccessedAt: string;
+            origin?: 'cli' | 'cowork' | 'mobile';
             source: 'cli';
           }>
         >;
         externalImport: (id: string) => Promise<Session>;
+        exportToCli: (
+          sessionId: string
+        ) => Promise<{ id: string; path: string; command: string; messageCount: number; redactions: number }>;
         branches: (sessionId: string) => Promise<
           Array<{
             id: string;
@@ -6749,6 +6966,30 @@ declare global {
           error?: string;
         }>;
         capture: (input?: DesktopSnapshotCaptureOptions) => Promise<DesktopSnapshotCaptureResult>;
+      };
+      quickask: {
+        hide: () => Promise<{ ok: boolean }>;
+        submit: (text: string) => Promise<{ ok: boolean; error?: string }>;
+        publishTasks: (tasks: Array<{ id: string; label: string }>) => Promise<{ ok: boolean }>;
+        getTasks: () => Promise<Array<{ id: string; label: string }>>;
+        onTasks: (callback: (tasks: Array<{ id: string; label: string }>) => void) => () => void;
+        onIncomingSubmit: (callback: (payload: { text: string }) => void) => () => void;
+      };
+      appshot: {
+        capture: () => Promise<{ ok: boolean; windowName?: string }>;
+        confirm: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+        cancel: () => Promise<{ ok: boolean }>;
+        onPreview: (
+          callback: (preview: { dataUrl: string; windowName: string; filePath: string } | null) => void,
+        ) => () => void;
+        onAttach: (
+          callback: (payload: {
+            filePath: string;
+            dataUrl: string;
+            windowName: string;
+            sessionId: string;
+          }) => void,
+        ) => () => void;
       };
       update: {
         check: () => Promise<unknown>;
@@ -7330,7 +7571,7 @@ declare global {
           runId?: string;
         }>;
         compare: (leftRunId: string, rightRunId: string) => Promise<WorkflowRunComparison | null>;
-        approve: (stepId: string, approved: boolean) => Promise<boolean>;
+        approve: (answer: WorkflowApprovalAnswer) => Promise<boolean>;
       };
       tools: {
         list: () => Promise<Array<{ name: string; description: string; category: string }>>;
@@ -7487,6 +7728,9 @@ declare global {
         };
         hermesDoctor: {
           get: () => Promise<HermesDoctorReviewPayload | null>;
+        };
+        resourceCatalog: {
+          list: () => Promise<CoworkResourceCatalogView>;
         };
         hermesClaw: {
           status: (options?: {
@@ -9815,6 +10059,33 @@ declare global {
           content: string,
           projectId?: string
         ) => Promise<{ ok: boolean; error?: string }>;
+      };
+      folderInstructions: {
+        inspect: (input?: { cwd?: string; projectId?: string }) => Promise<{
+          ok: boolean;
+          error?: string;
+          snapshot?: import('../shared/folder-instructions').FolderInstructionsSnapshot;
+        }>;
+        read: (input: {
+          cwd?: string;
+          projectId?: string;
+          fileName: string;
+        }) => Promise<{
+          ok: boolean;
+          error?: string;
+          file?: import('../shared/folder-instructions').FolderInstructionFileState;
+        }>;
+        save: (input: {
+          cwd?: string;
+          projectId?: string;
+          fileName: string;
+          content: string;
+        }) => Promise<{
+          ok: boolean;
+          error?: string;
+          file?: import('../shared/folder-instructions').FolderInstructionFileState;
+          snapshot?: import('../shared/folder-instructions').FolderInstructionsSnapshot;
+        }>;
       };
       mobileSupervision: {
         status: () => Promise<{

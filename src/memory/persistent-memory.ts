@@ -2,6 +2,7 @@ import fs from "fs-extra";
 import * as path from "path";
 import * as os from "os";
 import { EventEmitter } from "events";
+import { createHash } from "crypto";
 import { getHooksManager } from "../hooks/lifecycle-hooks.js";
 import { Fact, FactCategory, FactsExtractionError } from "./facts-memory.js";
 import { logger } from "../utils/logger.js";
@@ -15,6 +16,12 @@ import {
 } from "./memory-forgetting.js";
 import { withSessionLock } from "../persistence/session-lock.js";
 import { readTextAtomic, writeFileAtomic } from '../utils/atomic-write.js';
+import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
+import {
+  formatProvenance, memoryPromptScanText, normalizeProvenance, provenanceEnabled,
+  unsafeMemoryPromptText,
+  type MemoryKind, type MemoryProvenance,
+} from './memory-provenance.js';
 
 function mapMemoryCategoryToFactCategory(cat: MemoryCategory): FactCategory {
   switch (cat) {
@@ -59,6 +66,8 @@ export interface Memory {
   lastAccessedAt?: Date;
   accessCount: number;
   tags?: string[];
+  kind?: MemoryKind;
+  provenance?: MemoryProvenance;
 }
 
 export type MemoryCategory =
@@ -80,11 +89,12 @@ export interface MemoryConfig {
   userCharLimit: number;       // USER.md-equivalent budget
   securityScan: boolean;       // Reject prompt-injection/exfiltration patterns before durable writes
   rejectExactDuplicates: boolean;
+  provenanceEnabled: boolean;
 }
 
 const DEFAULT_CONFIG: MemoryConfig = {
   projectMemoryPath: ".codebuddy/CODEBUDDY_MEMORY.md",
-  userMemoryPath: path.join(os.homedir(), ".codebuddy", "memory.md"),
+  get userMemoryPath() { return getCodeBuddyPath("memory.md"); },
   autoCapture: true,
   maxMemories: 100,
   relevanceThreshold: 0.5,
@@ -93,6 +103,7 @@ const DEFAULT_CONFIG: MemoryConfig = {
   userCharLimit: parsePositiveInt(process.env.CODEBUDDY_MEMORY_USER_CHAR_LIMIT, 1375),
   securityScan: process.env.CODEBUDDY_MEMORY_SECURITY_SCAN !== 'false',
   rejectExactDuplicates: process.env.CODEBUDDY_MEMORY_REJECT_DUPLICATES !== 'false',
+  provenanceEnabled: false,
 };
 
 export type MemoryScope = "project" | "user";
@@ -106,6 +117,16 @@ export interface ArchivedMemory {
   /** ISO timestamp of the `## Forgotten <ISO>` section it was archived under. */
   forgottenAt: string;
   scope: MemoryScope;
+  kind?: MemoryKind;
+  provenance?: MemoryProvenance;
+}
+
+function archiveAttribution(memory: Memory, enabled: boolean): string {
+  if (!enabled && !memory.kind && !memory.provenance) return '';
+  const encoded = Buffer.from(JSON.stringify({
+    kind: memory.kind ?? 'hypothesis', provenance: normalizeProvenance(memory.provenance),
+  })).toString('base64url');
+  return `, attribution ${encoded}`;
 }
 
 export interface MemoryUsage {
@@ -124,6 +145,12 @@ export interface MemoryWriteResult {
   category?: MemoryCategory;
   usage: MemoryUsage;
   message: string;
+  /**
+   * Outcome of the optional LLM fact reconciliation, separate from the primary
+   * write: `failed` means the memory was still written directly and existing
+   * memories were restored unchanged.
+   */
+  reconciliation?: { status: 'applied' | 'skipped' | 'failed'; reason?: string };
 }
 
 export class MemoryWriteRejectedError extends Error {
@@ -157,6 +184,8 @@ interface MemoryMeta {
   updatedAt?: Date;
   lastAccessedAt?: Date;
   accessCount?: number;
+  kind?: MemoryKind;
+  provenance?: MemoryProvenance;
 }
 
 function parseMemoryMeta(body: string): MemoryMeta {
@@ -168,17 +197,35 @@ function parseMemoryMeta(body: string): MemoryMeta {
     return Number.isNaN(parsed.getTime()) ? undefined : parsed;
   };
   const accessed = Number.parseInt(field("accessed") ?? "", 10);
+  let provenance: MemoryProvenance | undefined;
+  const encoded = field('provenance');
+  if (encoded && /^[A-Za-z0-9_-]+$/.test(encoded)) {
+    try {
+      const decoded: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+        provenance = normalizeProvenance(decoded as MemoryProvenance);
+      }
+    } catch { /* Malformed optional metadata never replaces the memory value. */ }
+  }
+  const kind = field('kind');
   return {
     createdAt: date(field("created")),
     updatedAt: date(field("updated")),
     lastAccessedAt: date(field("last")),
     accessCount: Number.isFinite(accessed) && accessed >= 0 ? accessed : undefined,
+    ...(kind === 'preference' || kind === 'observation' || kind === 'hypothesis' || kind === 'report'
+      ? { kind } : {}),
+    ...(provenance ? { provenance } : {}),
   };
 }
 
-function renderMemoryMeta(memory: Memory): string {
+function renderMemoryMeta(memory: Memory, withProvenance: boolean): string {
   const last = memory.lastAccessedAt ? ` last=${memory.lastAccessedAt.toISOString()}` : "";
-  return `  <!-- meta: accessed=${memory.accessCount} created=${memory.createdAt.toISOString()} updated=${memory.updatedAt.toISOString()}${last} -->`;
+  const attributed = withProvenance || Boolean(memory.kind || memory.provenance);
+  const kind = attributed ? ` kind=${memory.kind ?? 'hypothesis'}` : '';
+  const provenance = attributed
+    ? ` provenance=${Buffer.from(JSON.stringify(normalizeProvenance(memory.provenance))).toString('base64url')}` : '';
+  return `  <!-- meta: accessed=${memory.accessCount} created=${memory.createdAt.toISOString()} updated=${memory.updatedAt.toISOString()}${last}${kind}${provenance} -->`;
 }
 
 function cloneMemoryMap(memories: Map<string, Memory>): Map<string, Memory> {
@@ -190,6 +237,7 @@ function cloneMemoryMap(memories: Map<string, Memory>): Map<string, Memory> {
       updatedAt: new Date(memory.updatedAt),
       lastAccessedAt: memory.lastAccessedAt ? new Date(memory.lastAccessedAt) : undefined,
       tags: memory.tags ? [...memory.tags] : undefined,
+      provenance: memory.provenance ? { ...memory.provenance } : undefined,
     },
   ]));
 }
@@ -229,8 +277,19 @@ function memoryEquals(left: Memory | undefined, right: Memory | undefined): bool
     && left.updatedAt.getTime() === right.updatedAt.getTime()
     && left.lastAccessedAt?.getTime() === right.lastAccessedAt?.getTime()
     && left.accessCount === right.accessCount
+    && left.kind === right.kind
+    && JSON.stringify(left.provenance) === JSON.stringify(right.provenance)
     && leftTags.length === rightTags.length
     && leftTags.every((tag, index) => tag === rightTags[index]);
+}
+
+/** Same entry apart from the recall reinforcement (accessCount, lastAccessedAt). */
+function memoryContentEquals(left: Memory | undefined, right: Memory | undefined): boolean {
+  if (!left || !right) return left === right;
+  return memoryEquals(
+    { ...left, accessCount: 0, lastAccessedAt: undefined },
+    { ...right, accessCount: 0, lastAccessedAt: undefined },
+  );
 }
 
 function mergeMemoryMaps(
@@ -243,9 +302,28 @@ function mergeMemoryMaps(
   // Apply only local additions/updates. Unchanged entries were loaded from
   // the same snapshot and must not overwrite a newer process' changes.
   for (const [key, memory] of localMemories) {
-    if (!memoryEquals(memory, persistedSnapshot.get(key))) {
-      merged.set(key, cloneMemoryMap(new Map([[key, memory]])).get(key)!);
+    const snapshot = persistedSnapshot.get(key);
+    if (memoryEquals(memory, snapshot)) continue;
+    const disk = merged.get(key);
+    if (snapshot && !disk && memoryContentEquals(memory, snapshot)) {
+      // Only a recall reinforcement happened here while another process
+      // deleted (or archived) the entry: its deletion wins.
+      continue;
     }
+    if (snapshot && disk && memoryContentEquals(memory, snapshot) && !memoryContentEquals(disk, snapshot)) {
+      // Only a recall reinforcement happened here while another process
+      // rewrote the entry: keep its content, carry our accesses over.
+      const lastAccessedAt = [disk.lastAccessedAt, memory.lastAccessedAt]
+        .filter((date): date is Date => date instanceof Date)
+        .sort((x, y) => y.getTime() - x.getTime())[0];
+      merged.set(key, {
+        ...disk,
+        accessCount: disk.accessCount + Math.max(0, memory.accessCount - snapshot.accessCount),
+        ...(lastAccessedAt ? { lastAccessedAt: new Date(lastAccessedAt) } : {}),
+      });
+      continue;
+    }
+    merged.set(key, cloneMemoryMap(new Map([[key, memory]])).get(key)!);
   }
 
   // Propagate local deletions only when the disk entry is still the version
@@ -257,6 +335,51 @@ function mergeMemoryMaps(
   }
 
   return merged;
+}
+
+/**
+ * Stable key for a hand-written bullet (`- text`, no `**key**:`). Derived from
+ * the text so a reload finds the same key; the next save rewrites the entry in
+ * the canonical `- **key**: value` form.
+ */
+function bareBulletKey(text: string): string {
+  const slug = text
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .split("-")
+    .slice(0, 5)
+    .join("-");
+  return `note-${slug || "entree"}-${createHash("sha256").update(text).digest("hex").slice(0, 6)}`;
+}
+
+/** Lines that carry no memory: template prose, headings, comments, footer. */
+const MEMORY_SCAFFOLD_TEXT = new Set([
+  "# Code Buddy Memory",
+  "This file stores persistent memory for the Code Buddy agent.",
+  "It is automatically managed but can be manually edited.",
+  "---",
+]);
+
+function isMemoryScaffoldLine(line: string): boolean {
+  const trimmed = line.trim();
+  return (
+    trimmed === "" ||
+    MEMORY_SCAFFOLD_TEXT.has(trimmed) ||
+    /^#{1,2} /.test(trimmed) ||
+    /^<!--.*-->$/.test(trimmed) ||
+    /^\*Last updated: .*\*$/.test(trimmed)
+  );
+}
+
+interface ParsedMemoryFile {
+  memories: Memory[];
+  /** Hand-written `- text` bullets recovered as entries. */
+  recoveredBare: number;
+  /** Non-empty lines the parser could not account for (lost on the next save). */
+  unrecognized: string[];
 }
 
 const MEMORY_TEMPLATE = `# Code Buddy Memory
@@ -316,7 +439,11 @@ export class PersistentMemoryManager extends EventEmitter {
 
   constructor(config: Partial<MemoryConfig> = {}) {
     super();
-    this.config = { ...DEFAULT_CONFIG, ...config };
+    this.config = { ...DEFAULT_CONFIG, provenanceEnabled: provenanceEnabled(), ...config };
+    // Freeze relative paths at construction; later process/session cwd changes
+    // must not redirect a delayed metadata flush to another project.
+    this.config.projectMemoryPath = path.resolve(this.config.projectMemoryPath);
+    this.config.userMemoryPath = path.resolve(this.config.userMemoryPath);
   }
 
   /**
@@ -375,12 +502,11 @@ export class PersistentMemoryManager extends EventEmitter {
 
     try {
       const content = await fs.readFile(filePath, "utf-8");
-      const parsed = this.parseMemoryFile(content);
+      const detailed = this.parseMemoryFileDetailed(content);
       // Un fichier vide (0 octet ou blancs) n'a rien à protéger : magasin neuf,
       // pas magasin corrompu (garde R28, alignée le 2026-09-02).
-      if (parsed.length === 0 && content.trim() !== '' && !this.isCanonicalEmptyMemoryFile(content)) {
-        throw new Error('non-canonical memory markdown contains no recoverable entries');
-      }
+      this.assertRecoverableMemoryFile(content, detailed);
+      const parsed = detailed.memories;
 
       memories.clear();
       for (const memory of parsed) {
@@ -439,7 +565,35 @@ export class PersistentMemoryManager extends EventEmitter {
   }
 
   private parseMemoryFile(content: string): Memory[] {
+    return this.parseMemoryFileDetailed(content).memories;
+  }
+
+  /**
+   * One rule for "can this file be loaded and later rewritten safely?".
+   * Without hand-written bullets the historical guard is unchanged. With them,
+   * the bullets are recovered, unless other unrecognized lines sit beside them:
+   * a save would then silently drop those lines, so the file stays blocked.
+   */
+  private assertRecoverableMemoryFile(content: string, parsed: ParsedMemoryFile): void {
+    if (parsed.recoveredBare > 0 && parsed.unrecognized.length > 0) {
+      throw new Error(
+        `non-canonical memory markdown: ${parsed.unrecognized.length} unrecognized line(s) would be lost on save (first: ${JSON.stringify(parsed.unrecognized[0]!.slice(0, 80))})`,
+      );
+    }
+    if (parsed.memories.length === 0 && content.trim() !== '' && !this.isCanonicalEmptyMemoryFile(content)) {
+      throw new Error('non-canonical memory markdown contains no recoverable entries');
+    }
+    if (parsed.recoveredBare > 0) {
+      logger.warn(
+        `[persistent-memory] recovered ${parsed.recoveredBare} hand-written bullet(s); the next save rewrites them as \`- **key**: value\``,
+      );
+    }
+  }
+
+  private parseMemoryFileDetailed(content: string): ParsedMemoryFile {
     const memories: Memory[] = [];
+    let recoveredBare = 0;
+    const unrecognized: string[] = [];
     const categoryMap: Record<string, MemoryCategory> = {
       "Project Context": "project",
       "User Preferences": "preferences",
@@ -477,8 +631,9 @@ export class PersistentMemoryManager extends EventEmitter {
         continue;
       }
 
-      // Check for memory entries (format: - **key**: value)
-      const memoryMatch = line.match(/^-\s*\*\*([^*]+)\*\*:\s*(.*)$/);
+      // Check for memory entries (format: - **key**: value). `[^\n]*`, not `.*`:
+      // a value may hold `\r` or U+2028/2029, which `.` refuses to match.
+      const memoryMatch = line.match(/^-\s*\*\*([^*]+)\*\*:\s*([^\n]*)$/);
       if (memoryMatch) {
         pushCurrent();
         // Group 1 (`[^*]+`) always matches at least one char; group 2 (`.*`) defaults to "" when empty.
@@ -486,6 +641,19 @@ export class PersistentMemoryManager extends EventEmitter {
         currentKey = matchedKey;
         currentValue = matchedValue;
         inMemoryBlock = true;
+        continue;
+      }
+
+      // Hand-written bullet without a key (`- text`). Canonical continuation
+      // lines always start with two spaces, so a column-0 bullet is never one.
+      const bareMatch = line.match(/^-\s+(\S[^\n]*)$/);
+      if (bareMatch) {
+        pushCurrent();
+        const text = (bareMatch[1] ?? "").trim();
+        currentKey = bareBulletKey(text);
+        currentValue = text;
+        inMemoryBlock = true;
+        recoveredBare += 1;
         continue;
       }
 
@@ -502,7 +670,7 @@ export class PersistentMemoryManager extends EventEmitter {
       // sans cette branche, la ligne était refondue dans la valeur au 1er
       // reload puis détruite au 2e — `pinned` ne protégeait plus rien après
       // un redémarrage.
-      const tagsMatch = line.match(/^ {2}Tags:\s*(.*)$/);
+      const tagsMatch = line.match(/^ {2}Tags:\s*([^\n]*)$/);
       if (tagsMatch && inMemoryBlock && currentTags === undefined) {
         currentTags = (tagsMatch[1] ?? "")
           .split(",")
@@ -527,13 +695,15 @@ export class PersistentMemoryManager extends EventEmitter {
         // End of memory block
         pushCurrent();
         inMemoryBlock = false;
+      } else if (!isMemoryScaffoldLine(line)) {
+        unrecognized.push(line);
       }
     }
 
     // Don't forget last memory
     pushCurrent();
 
-    return memories;
+    return { memories, recoveredBare, unrecognized };
   }
 
   private createMemory(key: string, value: string, category: MemoryCategory, meta?: MemoryMeta, tags?: string[]): Memory {
@@ -546,6 +716,8 @@ export class PersistentMemoryManager extends EventEmitter {
       ...(meta?.lastAccessedAt ? { lastAccessedAt: meta.lastAccessedAt } : {}),
       accessCount: meta?.accessCount ?? 0,
       ...(tags && tags.length > 0 ? { tags } : {}),
+      ...(meta?.kind ? { kind: meta.kind } : {}),
+      ...(meta?.provenance ? { provenance: meta.provenance } : {}),
     };
   }
 
@@ -559,17 +731,27 @@ export class PersistentMemoryManager extends EventEmitter {
       scope?: MemoryScope;
       category?: MemoryCategory;
       tags?: string[];
+      kind?: MemoryKind;
+      provenance?: MemoryProvenance;
     } = {}
   ): Promise<MemoryWriteResult> {
-    const { scope = "project", category = "context", tags } = options;
+    const { scope = "project" } = options;
     const memories = scope === "project" ? this.projectMemories : this.userMemories;
     const normalizedKey = key.trim();
     const normalizedValue = value.trim();
 
     this.assertMemoryWriteSafe(normalizedKey, normalizedValue);
+    this.assertProvenanceWriteSafe(normalizedKey, normalizedValue, options.provenance);
 
     const existing = memories.get(normalizedKey);
-    if (this.config.rejectExactDuplicates && existing?.value === normalizedValue) {
+    // An update without options keeps the entry's category and tags: falling
+    // back to the `context` default dropped `preferences` / `pinned`, which
+    // the forgetting pass never deletes, so an ordinary update made the entry
+    // forgettable. Explicit options still win.
+    const category: MemoryCategory = options.category ?? existing?.category ?? "context";
+    const tags = options.tags ?? existing?.tags;
+    if (this.config.rejectExactDuplicates && existing?.value === normalizedValue
+      && !(this.config.provenanceEnabled && (options.kind || options.provenance))) {
       return {
         status: 'duplicate',
         key: normalizedKey,
@@ -582,72 +764,84 @@ export class PersistentMemoryManager extends EventEmitter {
 
     const previousMemories = cloneMemoryMap(memories);
     let resultKey = normalizedKey;
+    let reconciliation: NonNullable<MemoryWriteResult['reconciliation']> = { status: 'skipped', reason: 'no LLM provider available' };
 
     try {
-      const { FactsMemoryService } = await import('./facts-memory.js');
-      const service = new FactsMemoryService();
-
-      if (await service.isAvailable()) {
-        const newFact: Fact = {
-          category: mapMemoryCategoryToFactCategory(category),
-          text: `${normalizedKey}: ${normalizedValue}`,
-          source: tags?.join(', ') || 'manual',
-          updatedAt: new Date()
-        };
-
-        const currentFacts: Fact[] = Array.from(memories.entries()).map(([k, m]) => ({
-          category: mapMemoryCategoryToFactCategory(m.category),
-          text: `${k}: ${m.value}`,
-          source: m.tags?.join(', ') || 'persistent-memory',
-          updatedAt: m.updatedAt
-        }));
-
-        const reconciledFacts = await service.reconcileFacts(currentFacts, [newFact]);
-
-        memories.clear();
-        for (const fact of reconciledFacts) {
-          let fKey = `fact-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-          let fValue = fact.text;
-          const parsed = parseReconciledFactText(fact.text);
-          if (parsed) {
-            fKey = parsed.key;
-            fValue = parsed.value;
-          }
-
-          // The map was cleared above — prior metadata lives in previousMemories.
-          const prior = previousMemories.get(fKey);
-          memories.set(fKey, {
-            key: fKey,
-            value: fValue,
-            category: mapFactCategoryToMemoryCategory(fact.category),
-            createdAt: prior?.createdAt || fact.updatedAt || new Date(),
-            updatedAt: fact.updatedAt || new Date(),
-            ...(prior?.lastAccessedAt ? { lastAccessedAt: prior.lastAccessedAt } : {}),
-            accessCount: prior?.accessCount || 0,
-            tags: mergeMemoryTags(prior?.tags, fact.source, tags)
-          });
-        }
-
-        if (!memories.has(normalizedKey)) {
-          const newKeys = Array.from(memories.keys()).filter((memoryKey) => !previousMemories.has(memoryKey));
-          const reconciledKey = newKeys[newKeys.length - 1];
-          if (!reconciledKey) {
-            throw new Error(`Reconciliation did not retain the new memory "${normalizedKey}"`);
-          }
-          resultKey = reconciledKey;
-        }
+      if (this.config.provenanceEnabled) {
+        // An LLM reconciliation could merge two claims and silently transfer
+        // the source of one to the other. Keep attributed writes exact.
+        this.setMemoryDirect(memories, normalizedKey, normalizedValue, category, tags, options);
       } else {
-        // Fallback to default direct write
-        this.setMemoryDirect(memories, normalizedKey, normalizedValue, category, tags);
+        const { FactsMemoryService } = await import('./facts-memory.js');
+        const service = new FactsMemoryService();
+
+        if (await service.isAvailable()) {
+          const newFact: Fact = {
+            category: mapMemoryCategoryToFactCategory(category),
+            text: `${normalizedKey}: ${normalizedValue}`,
+            source: tags?.join(', ') || 'manual',
+            updatedAt: new Date()
+          };
+
+          const currentFacts: Fact[] = Array.from(memories.entries()).map(([k, m]) => ({
+            category: mapMemoryCategoryToFactCategory(m.category),
+            text: `${k}: ${m.value}`,
+            source: m.tags?.join(', ') || 'persistent-memory',
+            updatedAt: m.updatedAt
+          }));
+
+          const reconciledFacts = await service.reconcileFacts(currentFacts, [newFact]);
+
+          memories.clear();
+          for (const fact of reconciledFacts) {
+            let fKey = `fact-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+            let fValue = fact.text;
+            const parsed = parseReconciledFactText(fact.text);
+            if (parsed) {
+              fKey = parsed.key;
+              fValue = parsed.value;
+            }
+
+            // The map was cleared above — prior metadata lives in previousMemories.
+            const prior = previousMemories.get(fKey);
+            memories.set(fKey, {
+              key: fKey,
+              value: fValue,
+              category: mapFactCategoryToMemoryCategory(fact.category),
+              createdAt: prior?.createdAt || fact.updatedAt || new Date(),
+              updatedAt: fact.updatedAt || new Date(),
+              ...(prior?.lastAccessedAt ? { lastAccessedAt: prior.lastAccessedAt } : {}),
+              accessCount: prior?.accessCount || 0,
+              tags: mergeMemoryTags(prior?.tags, fact.source, tags)
+            });
+          }
+
+          await this.guardReconciliation(previousMemories, memories, scope, normalizedKey);
+
+          if (!memories.has(normalizedKey)) {
+            const newKeys = Array.from(memories.keys()).filter((memoryKey) => !previousMemories.has(memoryKey));
+            const reconciledKey = newKeys[newKeys.length - 1];
+            if (!reconciledKey) {
+              throw new Error(`Reconciliation did not retain the new memory "${normalizedKey}"`);
+            }
+            resultKey = reconciledKey;
+          }
+          reconciliation = { status: 'applied' };
+        } else {
+          // Fallback to default direct write
+          this.setMemoryDirect(memories, normalizedKey, normalizedValue, category, tags);
+        }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      reconciliation = { status: 'failed', reason: message };
+      resultKey = normalizedKey;
       logger.warn(`[FactsMemory] Failed to reconcile remember, falling back to default behavior: ${message}`);
       memories.clear();
       for (const [memoryKey, memory] of previousMemories) {
         memories.set(memoryKey, memory);
       }
-      this.setMemoryDirect(memories, normalizedKey, normalizedValue, category, tags);
+      this.setMemoryDirect(memories, normalizedKey, normalizedValue, category, tags, options);
     }
 
     try {
@@ -688,6 +882,7 @@ export class PersistentMemoryManager extends EventEmitter {
       message: status === 'updated'
         ? `Updated "${resultKey}" in ${scope} memory.`
         : `Stored "${resultKey}" in ${scope} memory.`,
+      reconciliation,
     };
   }
 
@@ -698,6 +893,8 @@ export class PersistentMemoryManager extends EventEmitter {
       scope?: MemoryScope;
       category?: MemoryCategory;
       tags?: string[];
+      kind?: MemoryKind;
+      provenance?: MemoryProvenance;
     } = {},
   ): Promise<MemoryWriteResult> {
     const { scope = 'project', category, tags } = options;
@@ -719,6 +916,7 @@ export class PersistentMemoryManager extends EventEmitter {
     }
 
     this.assertMemoryWriteSafe(normalizedKey, normalizedValue);
+    this.assertProvenanceWriteSafe(normalizedKey, normalizedValue, options.provenance);
 
     const previousMemories = cloneMemoryMap(memories);
     memories.set(normalizedKey, {
@@ -727,6 +925,10 @@ export class PersistentMemoryManager extends EventEmitter {
       category: category ?? existing.category,
       updatedAt: new Date(),
       tags: tags ?? existing.tags,
+      ...(this.config.provenanceEnabled || options.kind || options.provenance ? {
+        kind: options.kind ?? (category === 'preferences' ? 'preference' : 'hypothesis'),
+        provenance: normalizeProvenance(options.provenance),
+      } : {}),
     });
 
     try {
@@ -739,7 +941,13 @@ export class PersistentMemoryManager extends EventEmitter {
       throw err;
     }
 
-    await this.saveMemories(scope);
+    try {
+      await this.saveMemories(scope);
+    } catch (error) {
+      memories.clear();
+      for (const [key, memory] of previousMemories) memories.set(key, memory);
+      throw error;
+    }
     this.emit("memory:replaced", { key: normalizedKey, scope, category: category ?? existing.category });
 
     return {
@@ -758,6 +966,7 @@ export class PersistentMemoryManager extends EventEmitter {
     value: string,
     category: MemoryCategory,
     tags?: string[],
+    attribution?: { kind?: MemoryKind; provenance?: MemoryProvenance },
   ): void {
     const existing = memories.get(key);
     const memory: Memory = {
@@ -769,6 +978,10 @@ export class PersistentMemoryManager extends EventEmitter {
       ...(existing?.lastAccessedAt ? { lastAccessedAt: existing.lastAccessedAt } : {}),
       accessCount: existing?.accessCount || 0,
       tags,
+      ...(this.config.provenanceEnabled || attribution?.kind || attribution?.provenance ? {
+        kind: attribution?.kind ?? (category === 'preferences' ? 'preference' : 'hypothesis'),
+        provenance: normalizeProvenance(attribution?.provenance),
+      } : {}),
     };
     memories.set(key, memory);
   }
@@ -781,10 +994,21 @@ export class PersistentMemoryManager extends EventEmitter {
       );
     }
 
+    // The canonical line is `- **key**: value`: a `*` or a line break in the
+    // key cannot be read back, and the entry would reappear under a generated
+    // `note-…` key. Refuse it instead of storing something unrecallable.
+    if (/[*\r\n\u2028\u2029]/u.test(key)) {
+      throw new MemoryWriteRejectedError(
+        'Memory key cannot contain "*" or a line break (it is stored as **key** on one markdown line).',
+        'memory_security_rejected',
+      );
+    }
+
     if (!this.config.securityScan) return;
 
     const content = `${key}\n${value}`;
-    if (/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u.test(content)) {
+    if (/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/u.test(content)
+      || (this.config.provenanceEnabled && /[\u115F\u1160\u2800\u3164\uFFA0]/u.test(content))) {
       throw new MemoryWriteRejectedError(
         'Memory write rejected: invisible Unicode control characters are not allowed in prompt-injected memory.',
         'memory_security_rejected',
@@ -810,14 +1034,22 @@ export class PersistentMemoryManager extends EventEmitter {
       },
     ];
 
+    const scanned = this.config.provenanceEnabled ? memoryPromptScanText(content) : content;
     for (const { pattern, reason } of threatPatterns) {
-      if (pattern.test(content)) {
+      if (pattern.test(scanned)) {
         throw new MemoryWriteRejectedError(
           `Memory write rejected: ${reason} detected.`,
           'memory_security_rejected',
         );
       }
     }
+  }
+
+  private assertProvenanceWriteSafe(key: string, value: string, provenance?: MemoryProvenance): void {
+    if (!provenance) return;
+    const details = Object.values(provenance).filter((item): item is string => typeof item === 'string')
+      .join(' ').replace(/\s+/g, ' ');
+    this.assertMemoryWriteSafe(key, `${value} ${details}`);
   }
 
   private assertScopeWithinLimit(scope: MemoryScope): void {
@@ -842,9 +1074,29 @@ export class PersistentMemoryManager extends EventEmitter {
       .join('\n§\n');
   }
 
+  /** Prompt view only: memory age never follows recall reinforcement. */
+  formatMemoryForPrompt(memory: Memory, withProvenance: boolean = this.config.provenanceEnabled): string {
+    const entry = `${memory.key}: ${memory.value}`;
+    if (!withProvenance) return entry;
+    const visibleEntry = unsafeMemoryPromptText(entry) ? '[contenu non fiable masqué]' : entry;
+    return `${visibleEntry} [${formatProvenance(
+      memory.kind ?? (memory.category === 'preferences' ? 'preference' : 'hypothesis'),
+      memory.provenance,
+    )}]`;
+  }
+
+  isProvenanceEnabled(): boolean {
+    return this.config.provenanceEnabled;
+  }
+
+  private renderAttributedEntries(memories: Map<string, Memory>): string {
+    return Array.from(memories.values()).map((memory) => this.formatMemoryForPrompt(memory)).join('\n§\n');
+  }
+
   getMemoryUsage(scope: MemoryScope): MemoryUsage {
     const memories = scope === 'project' ? this.projectMemories : this.userMemories;
-    const used = this.renderScopeEntries(memories).length;
+    const used = (this.config.provenanceEnabled
+      ? this.renderAttributedEntries(memories) : this.renderScopeEntries(memories)).length;
     const limit = this.getMemoryLimit(scope);
     return {
       scope,
@@ -859,6 +1111,28 @@ export class PersistentMemoryManager extends EventEmitter {
       project: this.getMemoryUsage('project'),
       user: this.getMemoryUsage('user'),
     };
+  }
+
+  /** Refresh the shared user file before a command reads or deletes it.
+   * Merge against the previous snapshot so pending local edits are retained,
+   * but an access-count update cannot resurrect a remotely deleted entry.
+   */
+  async refreshUserMemory(): Promise<void> {
+    const disk = new Map<string, Memory>();
+    try {
+      const content = await fs.readFile(this.config.userMemoryPath, 'utf-8');
+      const parsed = this.parseMemoryFileDetailed(content);
+      this.assertRecoverableMemoryFile(content, parsed);
+      for (const memory of parsed.memories) disk.set(memory.key, memory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw new MemoryPersistenceError('user', `could not refresh user memory: ${String(error)}`);
+      }
+    }
+    const merged = mergeMemoryMaps(disk, this.userMemories, this.persistedMemorySnapshots.get('user') ?? new Map());
+    this.userMemories.clear();
+    for (const [key, memory] of merged) this.userMemories.set(key, memory);
+    this.persistedMemorySnapshots.set('user', cloneMemoryMap(disk));
   }
 
   /**
@@ -964,10 +1238,17 @@ export class PersistentMemoryManager extends EventEmitter {
   async forget(key: string, scope: "project" | "user" = "project"): Promise<boolean> {
     this.assertScopeReadable(scope);
     const memories = scope === "project" ? this.projectMemories : this.userMemories;
+    const previousMemories = cloneMemoryMap(memories);
     const deleted = memories.delete(key);
 
     if (deleted) {
-      await this.saveMemories(scope);
+      try {
+        await this.saveMemories(scope);
+      } catch (error) {
+        memories.clear();
+        for (const [memoryKey, memory] of previousMemories) memories.set(memoryKey, memory);
+        throw error;
+      }
       this.emit("memory:forgotten", { key, scope });
     }
 
@@ -981,7 +1262,8 @@ export class PersistentMemoryManager extends EventEmitter {
     this.assertScopeReadable('project');
     this.assertScopeReadable('user');
     const queryLower = query.toLowerCase();
-    const queryWords = queryLower.split(/\s+/);
+    // `"alpha ".split(/\s+/)` yields an empty word that every text "includes".
+    const queryWords = queryLower.split(/\s+/).filter((word) => word.length > 0);
 
     const allMemories: Array<{ memory: Memory; scope: MemoryScope }> = [
       ...Array.from(this.projectMemories.values(), (memory) => ({ memory, scope: "project" as const })),
@@ -999,8 +1281,9 @@ export class PersistentMemoryManager extends EventEmitter {
         }
       }
 
-      // Boost by access count
-      score += memory.accessCount * 0.1;
+      // Boost by access count, among matches only: otherwise a memory recalled
+      // once is returned (and reinforced again) for every unrelated query.
+      if (score > 0) score += memory.accessCount * 0.1;
 
       return { memory, scope, score };
     });
@@ -1034,6 +1317,37 @@ export class PersistentMemoryManager extends EventEmitter {
     }));
   }
 
+  /** Guard the result, including model renames/omissions, rather than trusting DELETE alone. */
+  private async guardReconciliation(previous: Map<string, Memory>, next: Map<string, Memory>, scope: MemoryScope, explicitKey?: string): Promise<void> {
+    const removed: Memory[] = [];
+    const protection = resolveForgettingConfig();
+    for (const [key, memory] of previous) {
+      const replacement = next.get(key);
+      if (isProtectedMemory(memory, protection)) {
+        if (key !== explicitKey || !replacement) next.set(key, memory);
+        else next.set(key, { ...replacement, category: memory.category, tags: mergeMemoryTags(memory.tags, undefined, replacement.tags) });
+      } else if (!replacement || replacement.value !== memory.value || replacement.category !== memory.category) {
+        removed.push(memory);
+      }
+    }
+    if (!removed.length) return;
+    const archivePath = this.getArchivePath(scope);
+    const now = new Date();
+    const lines = removed.map(memory => {
+      const tags = memory.tags?.length ? ` [${memory.tags.join(', ')}]` : '';
+      const ageDays = Math.max(0, Math.round((now.getTime() - memory.createdAt.getTime()) / 86_400_000));
+      return `- **${memory.key}** (${memory.category}${tags}, accessed ${memory.accessCount}×, age ${ageDays}d, retention 1.000${archiveAttribution(memory, this.config.provenanceEnabled)}): ${escapeArchiveValue(memory.value)}`;
+    });
+    // Same recoverable format as forgetting. Durable archive precedes deletion;
+    // failures propagate to the caller's snapshot rollback/direct-write fallback.
+    await withSessionLock(archivePath, async () => {
+      let existing = '';
+      try { existing = await fs.readFile(archivePath, 'utf8'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      await writeFileAtomic(archivePath, `${existing}\n## Forgotten ${now.toISOString()}\n${lines.join('\n')}\n`, { mode: 0o600 });
+    });
+  }
+
   /**
    * Ebbinghaus forgetting pass (recoverable): memories whose retention decayed
    * below the threshold are appended to a sibling `*.archive.md`, then removed.
@@ -1057,13 +1371,17 @@ export class PersistentMemoryManager extends EventEmitter {
       const tags = memory.tags?.length ? ` [${memory.tags.join(", ")}]` : "";
       return (
         `- **${memory.key}** (${memory.category}${tags}, accessed ${memory.accessCount}×, ` +
-        `age ${Math.round(candidate.ageDays)}d, retention ${candidate.retention.toFixed(3)}): ${escapeArchiveValue(memory.value)}`
+        `age ${Math.round(candidate.ageDays)}d, retention ${candidate.retention.toFixed(3)}${archiveAttribution(memory, this.config.provenanceEnabled)}): ${escapeArchiveValue(memory.value)}`
       );
     });
 
     try {
       await fs.ensureDir(path.dirname(archivePath));
-      await fs.appendFile(archivePath, `\n## Forgotten ${now.toISOString()}\n${lines.join("\n")}\n`);
+      // Same lock as the restore cleanup, whose read-modify-write would
+      // otherwise drop a section appended between its read and its write.
+      await withSessionLock(archivePath, () =>
+        fs.appendFile(archivePath, `\n## Forgotten ${now.toISOString()}\n${lines.join("\n")}\n`),
+      );
     } catch (err) {
       logger.warn(
         `[persistent-memory] forgetting aborted — archive write failed, keeping all ${scope} memories: ${err instanceof Error ? err.message : String(err)}`,
@@ -1100,7 +1418,7 @@ export class PersistentMemoryManager extends EventEmitter {
     const out: ArchivedMemory[] = [];
     for (const s of scopes) {
       const parsed = await this.parseArchive(s);
-      out.push(...parsed.map(({ lineIndex: _lineIndex, ...entry }) => entry));
+      out.push(...parsed.map(({ lineIndex: _lineIndex, rawLine: _rawLine, ...entry }) => entry));
     }
     return out.sort((a, b) => (a.forgottenAt < b.forgottenAt ? 1 : a.forgottenAt > b.forgottenAt ? -1 : 0));
   }
@@ -1131,13 +1449,15 @@ export class PersistentMemoryManager extends EventEmitter {
         scope: s,
         category: entry.category,
         ...(entry.tags?.length ? { tags: entry.tags } : {}),
+        ...(entry.kind ? { kind: entry.kind } : {}),
+        ...(entry.provenance ? { provenance: entry.provenance } : {}),
       });
       if (result.status === "stored" || result.status === "updated") {
         await this.verifyPersistedMemory(s, result.key, entry.value);
-        await this.removeArchiveLine(s, entry.lineIndex);
+        await this.removeArchiveLine(s, entry.lineIndex, entry.rawLine);
         this.emit("memory:restored", { key: entry.key, scope: s });
       }
-      const { lineIndex: _lineIndex, ...restored } = entry;
+      const { lineIndex: _lineIndex, rawLine: _rawLine, ...restored } = entry;
       return { result, restored };
     }
     return null;
@@ -1162,7 +1482,7 @@ export class PersistentMemoryManager extends EventEmitter {
   }
 
   /** Parse one scope's archive file into entries carrying their raw line index. */
-  private async parseArchive(scope: MemoryScope): Promise<Array<ArchivedMemory & { lineIndex: number }>> {
+  private async parseArchive(scope: MemoryScope): Promise<Array<ArchivedMemory & { lineIndex: number; rawLine: string }>> {
     const archivePath = this.getArchivePath(scope);
     let content: string;
     try {
@@ -1176,7 +1496,7 @@ export class PersistentMemoryManager extends EventEmitter {
         `${scope} memory archive is unreadable (${reason}); it is not empty`,
       );
     }
-    const entries: Array<ArchivedMemory & { lineIndex: number }> = [];
+    const entries: Array<ArchivedMemory & { lineIndex: number; rawLine: string }> = [];
     let forgottenAt = "";
     const lines = content.split("\n");
     for (let i = 0; i < lines.length; i++) {
@@ -1187,10 +1507,10 @@ export class PersistentMemoryManager extends EventEmitter {
         continue;
       }
       const entry = line.match(
-        /^- \*\*(.+?)\*\* \((\w+)(?: \[([^\]]*)\])?, accessed \d+×, age \d+d, retention [\d.]+\): (.*)$/,
+        /^- \*\*(.+?)\*\* \((\w+)(?: \[([^\]]*)\])?, accessed \d+×, age \d+d, retention [\d.]+(?:, attribution ([A-Za-z0-9_-]+))?\): ([^\n]*)$/,
       );
       if (!entry) continue;
-      const [, entryKey, rawCategory, rawTags, value] = entry;
+      const [, entryKey, rawCategory, rawTags, encodedAttribution, value] = entry;
       if (entryKey === undefined || value === undefined) continue;
       const category: MemoryCategory = (
         ["project", "preferences", "decisions", "patterns", "context", "custom"] as const
@@ -1201,6 +1521,18 @@ export class PersistentMemoryManager extends EventEmitter {
         ?.split(",")
         .map((t) => t.trim())
         .filter(Boolean);
+      let attribution: { kind?: MemoryKind; provenance?: MemoryProvenance } = {};
+      if (encodedAttribution && encodedAttribution.length <= 4096) {
+        try {
+          const decoded: unknown = JSON.parse(Buffer.from(encodedAttribution, 'base64url').toString('utf8'));
+          if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+            const value = decoded as { kind?: unknown; provenance?: MemoryProvenance };
+            if (value.kind === 'preference' || value.kind === 'observation'
+              || value.kind === 'hypothesis' || value.kind === 'report') attribution.kind = value.kind;
+            attribution.provenance = normalizeProvenance(value.provenance);
+          }
+        } catch { /* A damaged annotation never discards the archived value. */ }
+      }
       entries.push({
         key: entryKey,
         value: unescapeArchiveValue(value),
@@ -1208,37 +1540,46 @@ export class PersistentMemoryManager extends EventEmitter {
         ...(tags?.length ? { tags } : {}),
         forgottenAt,
         scope,
+        ...attribution,
         lineIndex: i,
+        rawLine: line,
       });
     }
     return entries;
   }
 
   /** Drop one restored line from the archive (and any now-empty section), atomically. */
-  private async removeArchiveLine(scope: MemoryScope, lineIndex: number): Promise<void> {
+  private async removeArchiveLine(scope: MemoryScope, lineIndex: number, rawLine: string): Promise<void> {
     const archivePath = this.getArchivePath(scope);
     try {
-      const lines = (await fs.readFile(archivePath, "utf-8")).split("\n");
-      lines.splice(lineIndex, 1);
-      // Remove sections left with no entry lines before the next section.
-      const cleaned: string[] = [];
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (/^## Forgotten /.test(line)) {
-          let j = i + 1;
-          let hasEntry = false;
-          while (j < lines.length && !/^## Forgotten /.test(lines[j]!)) {
-            if (lines[j]!.startsWith("- ")) hasEntry = true;
-            j++;
+      // The index was computed when the archive was parsed; a concurrent
+      // restore or forgetting pass may have shifted the lines since. Re-read
+      // under the archive lock and remove the line by content, never blindly.
+      await withSessionLock(archivePath, async () => {
+        const lines = (await fs.readFile(archivePath, "utf-8")).split("\n");
+        const target = lines[lineIndex] === rawLine ? lineIndex : lines.lastIndexOf(rawLine);
+        if (target < 0) return; // already removed by a concurrent restore
+        lines.splice(target, 1);
+        // Remove sections left with no entry lines before the next section.
+        const cleaned: string[] = [];
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i]!;
+          if (/^## Forgotten /.test(line)) {
+            let j = i + 1;
+            let hasEntry = false;
+            while (j < lines.length && !/^## Forgotten /.test(lines[j]!)) {
+              if (lines[j]!.startsWith("- ")) hasEntry = true;
+              j++;
+            }
+            if (!hasEntry) {
+              i = j - 1; // skip the empty section (header + blank filler)
+              continue;
+            }
           }
-          if (!hasEntry) {
-            i = j - 1; // skip the empty section (header + blank filler)
-            continue;
-          }
+          cleaned.push(line);
         }
-        cleaned.push(line);
-      }
-      await writeFileAtomic(archivePath, cleaned.join("\n"), { mode: 0o600 });
+        await writeFileAtomic(archivePath, cleaned.join("\n"), { mode: 0o600 });
+      });
     } catch (err) {
       logger.warn(
         `[persistent-memory] archive cleanup after restore failed (restore itself succeeded): ${err instanceof Error ? err.message : String(err)}`,
@@ -1333,15 +1674,9 @@ export class PersistentMemoryManager extends EventEmitter {
       const diskMemories = new Map<string, Memory>();
       try {
         const diskContent = await fs.readFile(filePath, "utf-8");
-        const parsed = this.parseMemoryFile(diskContent);
-        if (
-          parsed.length === 0 &&
-          diskContent.trim() !== '' &&
-          !this.isCanonicalEmptyMemoryFile(diskContent)
-        ) {
-          throw new Error('non-canonical memory markdown contains no recoverable entries');
-        }
-        for (const memory of parsed) diskMemories.set(memory.key, memory);
+        const detailed = this.parseMemoryFileDetailed(diskContent);
+        this.assertRecoverableMemoryFile(diskContent, detailed);
+        for (const memory of detailed.memories) diskMemories.set(memory.key, memory);
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           throw new MemoryPersistenceError(
@@ -1397,7 +1732,7 @@ export class PersistentMemoryManager extends EventEmitter {
           if (memory.tags && memory.tags.length > 0) {
             content += `  Tags: ${memory.tags.join(", ")}\n`;
           }
-          content += `${renderMemoryMeta(memory)}\n`;
+          content += `${renderMemoryMeta(memory, this.config.provenanceEnabled)}\n`;
         }
       }
       content += `\n`;
@@ -1454,8 +1789,10 @@ export class PersistentMemoryManager extends EventEmitter {
       return `<memory-store-error>MEMORY STORE ERROR: ${details}. The affected store is unavailable, not empty; do not infer that memories are absent.</memory-store-error>`;
     }
     const sections: string[] = [];
-    const projectEntries = this.renderScopeEntries(this.projectMemories);
-    const userEntries = this.renderScopeEntries(this.userMemories);
+    const projectEntries = this.config.provenanceEnabled
+      ? this.renderAttributedEntries(this.projectMemories) : this.renderScopeEntries(this.projectMemories);
+    const userEntries = this.config.provenanceEnabled
+      ? this.renderAttributedEntries(this.userMemories) : this.renderScopeEntries(this.userMemories);
 
     if (projectEntries) {
       const usage = this.getMemoryUsage('project');
@@ -1495,6 +1832,7 @@ export class PersistentMemoryManager extends EventEmitter {
   async autoCapture(message: string, response: string): Promise<void> {
     if (!this.config.autoCapture) return;
 
+    const beforeCapture = cloneMemoryMap(this.projectMemories);
     try {
       const { FactsMemoryService } = await import('./facts-memory.js');
       const service = new FactsMemoryService();
@@ -1543,12 +1881,20 @@ export class PersistentMemoryManager extends EventEmitter {
           updatedAt: fact.updatedAt || new Date(),
           ...(prior?.lastAccessedAt ? { lastAccessedAt: prior.lastAccessedAt } : {}),
           accessCount: prior?.accessCount || 0,
-          tags: mergeMemoryTags(prior?.tags, fact.source, ['auto-captured'])
+          tags: mergeMemoryTags(prior?.tags, fact.source, ['auto-captured']),
+          ...(this.config.provenanceEnabled ? {
+            kind: prior?.value === value ? prior.kind ?? 'hypothesis' : 'hypothesis',
+            provenance: prior?.value === value ? prior.provenance ?? {} : {},
+          } : {})
         });
       }
 
+      await this.guardReconciliation(priorProjectMemories, this.projectMemories, 'project');
+      this.assertScopeWithinLimit('project');
       await this.saveMemories("project");
     } catch (err) {
+      this.projectMemories.clear();
+      for (const [key, memory] of beforeCapture) this.projectMemories.set(key, memory);
       const reason = err instanceof Error ? err.message : String(err);
       if (err instanceof FactsExtractionError) {
         logger.warn(`[FactsMemory] Failed to autoCapture facts: ${reason}`);
@@ -1663,7 +2009,10 @@ export class PersistentMemoryManager extends EventEmitter {
         output += `   (empty)\n`;
       } else {
         for (const [key, memory] of memories) {
-          output += `   • ${key}: ${memory.value.slice(0, 50)}${memory.value.length > 50 ? "..." : ""}\n`;
+          const preview = memory.value.slice(0, 50) + (memory.value.length > 50 ? '...' : '');
+          output += this.config.provenanceEnabled
+            ? `   • ${this.formatMemoryForPrompt({ ...memory, value: preview })}\n`
+            : `   • ${key}: ${preview}\n`;
           output += `     Category: ${memory.category} | Accessed: ${memory.accessCount}x\n`;
         }
       }
@@ -1678,7 +2027,7 @@ export class PersistentMemoryManager extends EventEmitter {
     }
 
     output += `${"═".repeat(50)}\n`;
-    output += `💡 Commands: /remember <key> <value>, /memory replace <key> <value>, /recall <key>, /forget <key>\n`;
+    output += `💡 Commands: /remember <key> <value>, /memory replace <key> <value>, /memory recall <key>, /memory forget <key>\n`;
 
     return output;
   }
@@ -1717,46 +2066,39 @@ function unescapeArchiveValue(value: string): string {
     .replace(/\\(\\|n)/g, (_match, escaped: string) => escaped === "n" ? "\n" : "\\");
 }
 
-// Default singleton instance (no bot scope) + per-bot instances.
-let memoryManagerInstance: PersistentMemoryManager | null = null;
-const memoryManagerByBot = new Map<string, PersistentMemoryManager>();
+// A project manager is shared by its tools, prompt reader and review queue.
+const memoryManagers = new Map<string, PersistentMemoryManager>();
 
-/**
- * Get the memory manager. With no `botId`, returns the global singleton (default
- * — CLI / desktop / server behavior unchanged). With a `botId` (multi-bot
- * channels), returns a per-bot instance whose memory files live under
- * `~/.codebuddy/bots/<botId>/`, so bots never share each other's `remember` facts.
- */
 export function getMemoryManager(
   config?: Partial<MemoryConfig>,
   botId?: string,
+  cwd: string = process.cwd(),
 ): PersistentMemoryManager {
-  if (!botId) {
-    if (!memoryManagerInstance) {
-      memoryManagerInstance = new PersistentMemoryManager(config);
-    }
-    return memoryManagerInstance;
-  }
-  let inst = memoryManagerByBot.get(botId);
-  if (!inst) {
-    const botDir = path.join(os.homedir(), '.codebuddy', 'bots', botId);
-    inst = new PersistentMemoryManager({
-      ...(config ?? {}),
-      userMemoryPath: path.join(botDir, 'memory.md'),
-      projectMemoryPath: path.join(botDir, 'CODEBUDDY_MEMORY.md'),
+  const root = path.resolve(cwd);
+  // Bot memory deliberately remains per-bot (historical channel contract).
+  const key = botId ? `bot:${botId}` : `project:${root}`;
+  let manager = memoryManagers.get(key);
+  if (!manager) {
+    const botDir = botId ? getCodeBuddyPath('bots', botId) : undefined;
+    manager = new PersistentMemoryManager({
+      projectMemoryPath: path.join(root, '.codebuddy', 'CODEBUDDY_MEMORY.md'),
+      ...config,
+      ...(botDir ? {
+        userMemoryPath: path.join(botDir, 'memory.md'),
+        projectMemoryPath: path.join(botDir, 'CODEBUDDY_MEMORY.md'),
+      } : {}),
     });
-    memoryManagerByBot.set(botId, inst);
+    memoryManagers.set(key, manager);
   }
-  return inst;
+  return manager;
 }
 
 export function resetMemoryManagerForTests(): void {
-  memoryManagerInstance = null;
-  memoryManagerByBot.clear();
+  memoryManagers.clear();
 }
 
-export async function initializeMemory(config?: Partial<MemoryConfig>): Promise<PersistentMemoryManager> {
-  const manager = getMemoryManager(config);
+export async function initializeMemory(config?: Partial<MemoryConfig>, cwd?: string): Promise<PersistentMemoryManager> {
+  const manager = getMemoryManager(config, undefined, cwd);
   await manager.initialize();
   return manager;
 }

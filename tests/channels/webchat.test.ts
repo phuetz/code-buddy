@@ -15,6 +15,7 @@ import { WebChatChannel } from '../../src/channels/webchat/index.js';
 import type { WebChatConfig } from '../../src/channels/webchat/index.js';
 import type { OutboundMessage } from '../../src/channels/index.js';
 import http from 'http';
+import { driveWebChatPage } from './webchat-page-drive.js';
 
 jest.mock('../../src/utils/logger.js', () => ({
   logger: {
@@ -28,6 +29,8 @@ jest.mock('../../src/utils/logger.js', () => ({
 // Mock dm-pairing (imported dynamically inside handleWsMessage)
 jest.mock('../../src/channels/dm-pairing.js', () => ({
   getDMPairing: jest.fn(function() { return {
+    isApproved: () => true, // This fixture represents an already paired sender.
+    isBlocked: () => false,
     requiresPairing: jest.fn(() => false),
     checkSender: jest.fn(async () => ({ approved: true })),
     getPairingMessage: jest.fn(() => ''),
@@ -201,6 +204,87 @@ function simulateConnection(
 // Tests
 // ---------------------------------------------------------------------------
 
+describe('page WebChat', () => {
+  it('sans authToken, la saisie envoie un message dès l\'ouverture', () => {
+    const channel = new WebChatChannel(createConfig());
+    const page = driveWebChatPage((channel as unknown as { getChatHtml: () => string }).getChatHtml());
+    expect(page.inputDisabled()).toBe(false);
+    page.sendText('bonjour');
+    expect(page.frames).toEqual([{ type: 'message', content: 'bonjour' }]);
+  });
+
+  it('avec authToken, la page n\'active pas la saisie et envoie d\'abord auth', () => {
+    const channel = new WebChatChannel(createConfig({ authToken: 'secret123', title: 'Catalogue WebChat' }));
+    const html = (channel as unknown as { getChatHtml: () => string }).getChatHtml();
+    expect(html, 'le jeton ne doit pas être dans la page').not.toContain('secret123');
+    const page = driveWebChatPage(html);
+    expect(page.inputDisabled(), 'champ activé sans auth').toBe(true);
+    page.sendText('bonjour');
+    expect(page.frames.some((frame) => frame.type === 'message'), 'message sans trame auth').toBe(false);
+    page.submitToken('secret123');
+    expect(page.frames, 'aucune trame auth').toContainEqual({ type: 'auth', token: 'secret123' });
+    page.deliver({
+      type: 'system',
+      content: 'Welcome to Catalogue WebChat! You are connected as User.',
+    });
+    expect(page.inputDisabled(), 'champ encore bloqué après auth').toBe(false);
+    page.sendText('bonjour');
+    expect(page.frames.at(-1)).toEqual({ type: 'message', content: 'bonjour' });
+  });
+
+  it('après un refus, le jeton saisi pendant la reconnexion remplace l\'ancien', () => {
+    const channel = new WebChatChannel(createConfig({ authToken: 'bon-jeton', title: 'Catalogue WebChat' }));
+    const html = (channel as unknown as { getChatHtml: () => string }).getChatHtml();
+    expect(html, 'le jeton ne doit pas être dans la page').not.toContain('bon-jeton');
+    const page = driveWebChatPage(html);
+    page.submitToken('mauvais');
+    expect(page.frames, 'le mauvais jeton n\'est pas parti').toEqual([{ type: 'auth', token: 'mauvais' }]);
+    page.deliver({ type: 'system', content: 'Authentication failed' });
+    page.closeSocket();
+    page.submitToken('bon-jeton');
+    page.reconnect();
+    const authFrames = page.frames.filter((frame) => frame.type === 'auth');
+    expect(authFrames, 'jeton corrigé ignoré pendant la reconnexion').toEqual([
+      { type: 'auth', token: 'mauvais' },
+      { type: 'auth', token: 'bon-jeton' },
+    ]);
+    page.deliver({
+      type: 'system',
+      content: 'Welcome to Catalogue WebChat! You are connected as User.',
+    });
+    expect(page.inputDisabled(), 'champ encore bloqué après le jeton corrigé').toBe(false);
+  });
+
+  it('un jeton refusé n\'est pas renvoyé quand aucun nouveau jeton n\'est saisi', () => {
+    const channel = new WebChatChannel(createConfig({ authToken: 'bon-jeton', title: 'Catalogue WebChat' }));
+    const page = driveWebChatPage((channel as unknown as { getChatHtml: () => string }).getChatHtml());
+    page.submitToken('mauvais');
+    page.deliver({ type: 'system', content: 'Authentication failed' });
+    page.closeSocket();
+    page.reconnect();
+    const authFrames = page.frames.filter((frame) => frame.type === 'auth');
+    expect(authFrames, 'jeton refusé réutilisé').toEqual([{ type: 'auth', token: 'mauvais' }]);
+  });
+
+  it('une coupure sans refus renvoie le jeton déjà accepté', () => {
+    const channel = new WebChatChannel(createConfig({ authToken: 'secret123', title: 'Catalogue WebChat' }));
+    const page = driveWebChatPage((channel as unknown as { getChatHtml: () => string }).getChatHtml());
+    page.submitToken('secret123');
+    page.deliver({
+      type: 'system',
+      content: 'Welcome to Catalogue WebChat! You are connected as User.',
+    });
+    expect(page.inputDisabled(), 'accueil ignoré').toBe(false);
+    page.closeSocket();
+    page.reconnect();
+    const authFrames = page.frames.filter((frame) => frame.type === 'auth');
+    expect(authFrames.map((frame) => frame.token), 'jeton accepté perdu après une coupure').toEqual([
+      'secret123',
+      'secret123',
+    ]);
+  });
+});
+
 describe('WebChatChannel', () => {
   let channel: WebChatChannel;
 
@@ -242,14 +326,15 @@ describe('WebChatChannel', () => {
       expect((channel as any).config.port).toBe(3001);
     });
 
-    it('should apply default host 0.0.0.0', () => {
+    // Secure defaults since the 2026-10-21 security audit (finding 7).
+    it('should apply default host 127.0.0.1', () => {
       channel = new WebChatChannel(createConfig());
-      expect((channel as any).config.host).toBe('0.0.0.0');
+      expect((channel as any).config.host).toBe('127.0.0.1');
     });
 
-    it('should apply default corsOrigins ["*"]', () => {
+    it('should apply no extra CORS origin by default', () => {
       channel = new WebChatChannel(createConfig());
-      expect((channel as any).config.corsOrigins).toEqual(['*']);
+      expect((channel as any).config.corsOrigins).toEqual([]);
     });
 
     it('should apply default title', () => {
@@ -324,8 +409,21 @@ describe('WebChatChannel', () => {
       expect(status.authenticated).toBe(true);
     });
 
+    it('annonce le port lié plutôt que le port demandé 0', async () => {
+      (mockServerInstance as { address?: () => { port: number } }).address = () => ({ port: 4321 });
+      try {
+        channel = new WebChatChannel(createConfig({ port: 0, host: '127.0.0.1' }));
+        await channel.connect();
+        expect(channel.getStatus().info?.port, 'webchat annonce le port 0').toBe(4321);
+        expect(channel.getStatus().info?.url).toBe('http://127.0.0.1:4321');
+      } finally {
+        delete (mockServerInstance as { address?: () => { port: number } }).address;
+      }
+    });
+
     it('should set status.info with port/host/url', async () => {
-      channel = new WebChatChannel(createConfig({ port: 3001, host: '0.0.0.0' }));
+      // A network bind requires a token (audit 2026-10-21, finding 7).
+      channel = new WebChatChannel(createConfig({ port: 3001, host: '0.0.0.0', authToken: 'jeton-factice' }));
       await channel.connect();
 
       const status = channel.getStatus();
@@ -337,7 +435,7 @@ describe('WebChatChannel', () => {
     });
 
     it('should use host in URL when not 0.0.0.0', async () => {
-      channel = new WebChatChannel(createConfig({ port: 4000, host: '192.168.1.5' }));
+      channel = new WebChatChannel(createConfig({ port: 4000, host: '192.168.1.5', authToken: 'jeton-factice' }));
       await channel.connect();
 
       expect(channel.getStatus().info?.url).toBe('http://192.168.1.5:4000');
@@ -980,6 +1078,33 @@ describe('WebChatChannel', () => {
       expect(body.clients).toBe(2);
     });
 
+    it('refuse l\'historique HTTP sans jeton quand authToken est défini', async () => {
+      channel = new WebChatChannel(createConfig({ authToken: 'secret123' }));
+      await channel.connect();
+      (channel as any).addToHistory({
+        id: '1',
+        content: 'CONFIDENTIEL',
+        user: { id: 'u' },
+        timestamp: '2026-09-24T00:00:00Z',
+      });
+
+      const handler = getHttpHandler();
+      const anonymous = fakeRes();
+      handler(fakeReq('/api/history', 'GET'), anonymous);
+      expect(anonymous._status, 'historique anonyme malgré authToken').toBe(401);
+      expect(anonymous._body, 'fuite du message sans jeton').not.toContain('CONFIDENTIEL');
+
+      const wrong = fakeRes();
+      handler(fakeReq('/api/history', 'GET', { authorization: 'Bearer mauvais' }), wrong);
+      expect(wrong._status, 'mauvais jeton accepté').toBe(401);
+      expect(wrong._body, 'fuite du message avec un mauvais jeton').not.toContain('CONFIDENTIEL');
+
+      const allowed = fakeRes();
+      handler(fakeReq('/api/history', 'GET', { authorization: 'Bearer secret123' }), allowed);
+      expect(allowed._status).toBe(200);
+      expect(JSON.parse(allowed._body).messages[0].content).toBe('CONFIDENTIEL');
+    });
+
     it('should serve history endpoint', async () => {
       channel = new WebChatChannel(createConfig());
       await channel.connect();
@@ -1075,7 +1200,8 @@ describe('WebChatChannel', () => {
     });
 
     it('should set CORS method and header headers', async () => {
-      channel = new WebChatChannel(createConfig());
+      // CORS headers are only sent for an origin the operator listed.
+      channel = new WebChatChannel(createConfig({ corsOrigins: ['*'] }));
       await channel.connect();
 
       const handler = getHttpHandler();

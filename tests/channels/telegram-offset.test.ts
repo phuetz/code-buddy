@@ -3,14 +3,12 @@
  * lastUpdateId has to survive process death (offset file under HOME).
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TelegramChannel } from '../../src/channels/telegram/index.js';
-import { listenFakeTelegram, pushTextMessage } from '../../_qa/gk10/fake-telegram.mjs';
+import { listenFakeTelegram, pushTextMessage } from '../fixtures/telegram/fake-telegram.mjs';
 
 const TOKEN = '123456:gk10-fake-token';
-const QA_HOME_ROOT = path.join(process.cwd(), '_qa', 'gk10', 'home');
 
 describe('Telegram polling offset persistence', () => {
   const previousHome = process.env.HOME;
@@ -20,8 +18,7 @@ describe('Telegram polling offset persistence', () => {
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
 
   beforeEach(() => {
-    fs.mkdirSync(QA_HOME_ROOT, { recursive: true });
-    home = fs.mkdtempSync(path.join(QA_HOME_ROOT, 'e3-'));
+    home = makeTmpDir('gk10-e3-');
     process.env.HOME = home;
     process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = home;
   });
@@ -29,6 +26,7 @@ describe('Telegram polling offset persistence', () => {
   afterEach(async () => {
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     if (previousBase === undefined) delete process.env.TELEGRAM_API_BASE;

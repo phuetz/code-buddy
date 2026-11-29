@@ -10,22 +10,26 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Prevent onnxruntime-node from downloading unused Linux CUDA 12 binaries
+  # from api.nuget.org during npm ci; bundled CPU binaries are sufficient.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   test:
     name: Test on Node.js ${{ matrix.node-version }} and ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
 
-    # Ubuntu is Code Buddy's primary, gating target: the ubuntu legs are BLOCKING.
-    # macOS and Windows run best-effort (continue-on-error below) — a handful of
-    # fs/path-behaviour tests are macOS-specific and are being stabilised
-    # separately; we surface those results without letting them block a green CI.
-    # This is deliberately visible, not a silent removal of coverage: the non-Linux
-    # jobs still run the full suite and report pass/fail.
-    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+    # All three operating systems are gating since 2026-09-08: the macOS and Windows
+    # legs went green end-to-end (6/6 shards on Node 20 and 22) after the portability
+    # campaign of that day, so they now block the merge like the Ubuntu legs.
 
     env:
       # Inherited by CLI subprocesses too; Vitest execArgv only caps its forks.
       NODE_OPTIONS: --max-old-space-size=${{ matrix.os == 'ubuntu-latest' && '8192' || '4096' }}
+      # This suite remains mandatory, but gets a fresh parent on both Windows versions.
+      # Repeated shard-4 runs lost its fork after 14 tests; native standalone 26/26 passed.
+      SEMANTIC_SEARCH_SHARD_FILTER: ${{ matrix.os == 'windows-latest' && '--exclude=tests/unit/hybrid-search-semantic.test.ts' || '' }}
 
     strategy:
       # Never cancel the other legs when one fails — otherwise a non-Linux failure
@@ -33,16 +37,16 @@ jobs:
       # the blocking target actually passed.
       fail-fast: false
       matrix:
-        # Node 20.x + 22.x (both current LTS). Node 18 was dropped: the test
-        # toolchain no longer runs on it — Vitest 4 requires Node "^20 || ^22 ||
-        # >=24" and Vite 7 requires "^20.19 || >=22.12", so the suite cannot pass on
-        # 18.x (it produced ~1.3k ESM/module-load failures there while 20.x was
-        # green apart from env-specific cases). Testing on unsupported-by-the-runner
-        # Node versions is not meaningful; the package still declares engines
-        # >=18 for the shipped CLI runtime, which is a separate concern from the
-        # dev/test toolchain. Revisit if the toolchain restores 18.x support.
-        node-version: [20.x, 22.x]
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Supported CI toolchain versions; the runtime engine requirement is in package.json.
+        node-version: [22.x, 24.x]
+        # macOS runners sont facturés dix fois le tarif Linux, Windows deux fois.
+        # Sur une pull request, la matrice se limite donc à Ubuntu — la cible
+        # bloquante — et à Windows, où vivent de vraies différences de chemins et
+        # d'arrêt de processus. macOS, non bloquant par construction
+        # (continue-on-error ci-dessus), s'exécute à la fusion sur main et
+        # develop, là où sa couverture sert encore à quelque chose.
+        # Coût observé : environ 0,25 $ par pull request au lieu de 1 $.
+        os: ${{ (github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]')) || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
 
     steps:
     - name: Checkout code
@@ -61,6 +65,15 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: npm ci
 
+    - name: Ensure optional dependencies needed to compile are present
+      # `optionalDependencies` can be skipped silently — npm logs no error line.
+      # On run 35615398145 the Windows/Node 22 leg installed 1831 packages where
+      # the Windows/Node 20 leg of the SAME run installed 1842; only the former
+      # went red, with a TS2307 blaming src/embeddings/embedding-provider.ts for
+      # a package npm had quietly dropped. This names the package and repairs it
+      # once, instead of letting the type check accuse the source code.
+      run: node scripts/check-optional-deps.mjs --install
+
     - name: Install Chromium for blocking Ubuntu browser tests
       if: matrix.os == 'ubuntu-latest'
       run: npx playwright install --with-deps chromium
@@ -70,8 +83,14 @@ jobs:
       # Node version and the entire database test suite (~200 tests) is skipped.
       run: npm rebuild better-sqlite3
 
+    - name: Configure public-source name guard
+      run: node scripts/ci/prepare-personal-name-guard.mjs
+
     - name: Run type check
       run: npm run typecheck
+
+    - name: Check for hardcoded model identifiers
+      run: npm run check:no-hardcoded-models
 
     - name: Run linter
       run: npm run lint
@@ -79,42 +98,51 @@ jobs:
     - name: Build project
       run: npm run build
 
+    # Une seule cellule Linux : Pillow + ffprobe + OCR hors ligne, puis gitleaks figé.
+    # Hors de `npm test` pour ne pas allonger les autres jambes.
+    - name: Scan personal data and pinned gitleaks
+      if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22.x'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y python3-pil ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra
+        bash scripts/ci/gitleaks.sh
+        npm run check:personal-data
+
     - name: Run tests
       if: runner.os != 'Windows' && runner.os != 'macOS'
       run: npm test
 
-    # Windows/macOS: run the suite as six consecutive shards (fresh vitest parent +
-    # fresh forks each time). On windows-latest the Node 20 job kept dying with
-    # "[vitest-pool]: Worker forks emitted error … Worker exited unexpectedly"
-    # (0 red tests, 1 file unreported — always the same file, the one the fork
-    # was on ~#377 of the size-ordered queue): a fork that has already run
-    # hundreds of files accumulates off-heap memory that --max-old-space-size
-    # cannot bound, and the OS kills it silently. Sharding caps how many files
-    # any single fork lives through (~270 with 6 shards — 3 shards of ~535 still
-    # lost a fork on Node 20) without changing
-    # what runs; Linux keeps the single invocation. macOS also hit heap OOMs.
+    # Windows/macOS use six consecutive shards with fresh Vitest parents/forks.
+    # A shared Windows fork has repeatedly exited without a failed assertion;
+    # the native/process cause is not established. The isolated semantic suite
+    # below remains a required step and is excluded only from Windows shards.
+    # Linux keeps one invocation; no test is removed from any matrix entry.
+    - name: Run semantic search in an isolated parent (Windows)
+      if: matrix.os == 'windows-latest'
+      run: npm test -- tests/unit/hybrid-search-semantic.test.ts
+
     - name: Run tests (shard 1/6)
       if: runner.os == 'Windows' || runner.os == 'macOS'
-      # One retry: a fork can still be killed off-heap on windows-latest (0 red tests).
-      run: npm test -- --shard=1/6 || npm test -- --shard=1/6
+      # One retry for a worker exit; a second failure still fails the required job.
+      run: npm test -- --shard=1/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=1/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 2/6)
       if: runner.os == 'Windows' || runner.os == 'macOS'
-      run: npm test -- --shard=2/6 || npm test -- --shard=2/6
+      run: npm test -- --shard=2/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=2/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 3/6)
       if: runner.os == 'Windows' || runner.os == 'macOS'
-      run: npm test -- --shard=3/6 || npm test -- --shard=3/6
+      run: npm test -- --shard=3/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=3/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 4/6)
       if: runner.os == 'Windows' || runner.os == 'macOS'
-      run: npm test -- --shard=4/6 || npm test -- --shard=4/6
+      run: npm test -- --shard=4/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=4/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 5/6)
       if: runner.os == 'Windows' || runner.os == 'macOS'
-      run: npm test -- --shard=5/6 || npm test -- --shard=5/6
+      run: npm test -- --shard=5/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=5/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 6/6)
       if: runner.os == 'Windows' || runner.os == 'macOS'
-      run: npm test -- --shard=6/6 || npm test -- --shard=6/6
+      run: npm test -- --shard=6/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=6/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
 
     - name: Upload coverage to Codecov
-      if: matrix.os == 'ubuntu-latest' && matrix.node-version == '20.x'
+      if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22.x'
       uses: codecov/codecov-action@v4
       with:
         file: ./coverage/lcov.info
@@ -132,7 +160,7 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '22.x'
 
     - name: Install dependencies
       env:
@@ -165,7 +193,7 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '22.x'
         cache: 'npm'
 
     - name: Install dependencies
@@ -174,6 +202,15 @@ jobs:
         # rate-limit 403s during postinstall on CI runners.
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: npm ci
+
+    - name: Ensure optional dependencies needed to compile are present
+      # `optionalDependencies` can be skipped silently — npm logs no error line.
+      # On run 35615398145 the Windows/Node 22 leg installed 1831 packages where
+      # the Windows/Node 20 leg of the SAME run installed 1842; only the former
+      # went red, with a TS2307 blaming src/embeddings/embedding-provider.ts for
+      # a package npm had quietly dropped. This names the package and repairs it
+      # once, instead of letting the type check accuse the source code.
+      run: node scripts/check-optional-deps.mjs --install
 
     - name: Build
       run: npm run build

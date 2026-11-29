@@ -1,3 +1,6 @@
+import * as voiceLatency from '../../../src/sensory/voice-latency.js';
+import { FactsMemoryService, setFactsMemorySessionClient } from '../../../src/memory/facts-memory.js';
+import { protectedUserDataPaths } from '../../../src/security/user-data-scope.js';
 /**
  * Comprehensive Tests for AgentExecutor
  *
@@ -6,7 +9,7 @@
  * middleware pipeline integration, and message queue steering.
  */
 
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { AgentExecutor, ExecutorDependencies, ExecutorConfig } from '../../../src/agent/execution/agent-executor';
@@ -22,6 +25,15 @@ import {
 } from '../../../src/optimization/latency-optimizer.js';
 import { MiddlewarePipeline } from '../../../src/agent/middleware/pipeline.js';
 import { CostLimitMiddleware } from '../../../src/agent/middleware/cost-limit.js';
+import {
+  getFleetRegistry,
+  _resetFleetRegistryForTests,
+  type ActiveListenerEntry,
+} from '../../../src/fleet/fleet-registry.js';
+import {
+  getProgressTracker,
+  _resetForTests as _resetProgressTrackerForTests,
+} from '../../../src/agent/planner/progress-default-sink.js';
 
 // ---------------------------------------------------------------------------
 // Mock modules
@@ -230,9 +242,137 @@ describe('AgentExecutor', () => {
     executor = new AgentExecutor(deps, config);
   });
 
+  it('measures the first raw provider delta without counting the context warning', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_ACT_SHORT', 'true');
+    const trace = vi.spyOn(voiceLatency, 'traceVoiceLatency');
+    const observed = () => trace.mock.calls.filter(([phase]) => phase === 'act_provider_first_delta');
+    (deps.contextManager.shouldWarn as jest.Mock).mockReturnValue({ warn: true, message: 'CONTEXT_WARNING_SENTINEL' });
+    (deps.streamingHandler.accumulateChunk as jest.Mock)
+      .mockReturnValueOnce({ displayContent: '', rawContent: '', hasNewToolCalls: false, shouldEmitTokenCount: false })
+      .mockReturnValueOnce({ displayContent: 'Test response', rawContent: 'Test response', hasNewToolCalls: false, shouldEmitTokenCount: false });
+    (deps.client.chatStream as jest.Mock).mockImplementation(async function* () {
+      expect(observed()).toHaveLength(0);
+      yield { choices: [{ delta: { role: 'assistant' } }] };
+      expect(observed()).toHaveLength(0);
+      yield { choices: [{ delta: { content: 'Test response' } }] };
+    });
+    try {
+      const events = await collectChunks(executor.processUserMessageStream('Hello', [], [], null,
+        Date.now(), undefined, false, 'voice'));
+      expect(observed()).toHaveLength(1);
+      const warning = events.find(event => event.content?.includes('CONTEXT_WARNING_SENTINEL'));
+      expect(warning).toBeDefined();
+      expect(warning?.origin).toBeUndefined();
+      expect(events.some(event => event.origin === 'provider' && event.content?.includes('Test response'))).toBe(true);
+    } finally { trace.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
+  it('passes sequential transport cancellation to the provider and runs no tool after abort', async () => {
+    const controller = new AbortController();
+    let providerSignal: AbortSignal | undefined;
+    const remove = jest.spyOn(controller.signal, 'removeEventListener');
+    (deps.client.chatStream as jest.Mock).mockImplementation(async function* (_messages, _tools, options) {
+      providerSignal = options.signal;
+      await new Promise((_resolve, reject) => {
+        providerSignal!.addEventListener('abort', () => reject(new Error('transport aborted')), { once: true });
+      });
+      yield { choices: [{ delta: { content: 'must never arrive' } }] };
+    });
+    const pending = executor.processUserMessage('Hello', [], [], Date.now(), undefined, false, 'slack', undefined, undefined, undefined, controller.signal);
+    await vi.waitFor(() => expect(providerSignal).toBeDefined());
+    controller.abort();
+    await pending;
+    expect(providerSignal?.aborted).toBe(true);
+    expect(deps.client.chatStream).toHaveBeenCalledTimes(1);
+    expect(deps.toolHandler.executeTool).not.toHaveBeenCalled();
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('keeps concurrent sequential and streaming memory work on each agent client', async () => {
+    const globalClient = createMockDeps().client;
+    setFactsMemorySessionClient(globalClient);
+    const currentClient = () => (new FactsMemoryService() as unknown as {
+      getClient(): Promise<ExecutorDependencies['client'] | null>;
+    }).getClient();
+    try {
+      await Promise.all(['sequential', 'streaming'].map(async mode => {
+        const local = createMockDeps();
+        const agent = new AgentExecutor(local, createMockConfig());
+        setupLLMFlow(local, [
+          { content: '', tool_calls: [makeToolCall('remember', { key: mode, value: 'fixture' })] },
+          { content: 'done' },
+        ]);
+        const observed: unknown[] = [];
+        (local.toolHandler.executeTool as jest.Mock).mockImplementation(async () => {
+          await new Promise(resolve => setTimeout(resolve, mode === 'streaming' ? 5 : 1));
+          observed.push(await currentClient());
+          return { success: true, output: 'stored' };
+        });
+        if (mode === 'sequential') await agent.processUserMessage('Remember a fact', [], []);
+        else {
+          for await (const _event of agent.processUserMessageStream('Remember a fact', [], [], null)) {
+            expect(await currentClient()).toBe(globalClient);
+          }
+        }
+        expect(observed).toEqual([local.client]);
+      }));
+      expect(await currentClient()).toBe(globalClient);
+    } finally { setFactsMemorySessionClient(null); }
+  });
+
   // =========================================================================
   // Constructor
   // =========================================================================
+
+  it('binds user-data protection to sequential and streaming tool execution without leaking it', async () => {
+    await Promise.all(['sequential', 'streaming'].map(async mode => {
+      const root = await mkdtemp(path.join(os.tmpdir(), `data-wiring-${mode}-`));
+      try {
+        const original = path.join(root, 'courses.txt');
+        await writeFile(original, 'pain\n');
+        const local = createMockDeps();
+        local.toolHandler.getWorkingDirectory = jest.fn(() => root);
+        const agent = new AgentExecutor(local, createMockConfig());
+        setupLLMFlow(local, [
+          { content: '', tool_calls: [makeToolCall('view_file', { path: original })] },
+          { content: 'done' },
+        ]);
+        const observed: string[][] = [];
+        (local.toolHandler.executeTool as jest.Mock).mockImplementation(async () => {
+          await new Promise(resolve => setTimeout(resolve, mode === 'streaming' ? 5 : 1));
+          observed.push([...protectedUserDataPaths()]);
+          return { success: true, output: 'pain' };
+        });
+        const query = 'Ajoute dans liste.mjs une commande ajouter et un test.';
+        if (mode === 'sequential') await agent.processUserMessage(query, [], []);
+        else await collectChunks(agent.processUserMessageStream(query, [], [], null));
+        expect(observed).toEqual([[await realpath(original)]]);
+      } finally { await rm(root, { recursive: true, force: true }); }
+    }));
+    expect(protectedUserDataPaths()).toEqual([]);
+  });
+
+  it('HTTP provider failures reject both collectors instead of becoming assistant text', async () => {
+    const failure = Object.assign(new Error('invalid x-api-key'), { status: 401 });
+    vi.mocked(deps.client.chatStream).mockImplementation(async function* () { throw failure; });
+    const history: ChatEntry[] = [];
+    const messages: CodeBuddyMessage[] = [{ role: 'user', content: 'Bonjour' }];
+    await expect(executor.processUserMessage('Bonjour', history, messages, Date.now(), undefined, false, 'http'))
+      .rejects.toBe(failure);
+    const consume = async () => {
+      for await (const _event of executor.processUserMessageStream('Bonjour', history, messages, null, Date.now(), undefined, false, 'http')) { /* consume */ }
+    };
+    await expect(consume()).rejects.toBe(failure);
+    expect(history.some(entry => entry.turnError)).toBe(false);
+  });
+
+  it('forwards a per-request output limit to the provider', async () => {
+    await executor.processUserMessage('Bonjour', [], [{ role: 'user', content: 'Bonjour' }],
+      Date.now(), undefined, false, 'http', undefined, undefined, undefined, undefined, 2048);
+    expect(deps.client.chatStream).toHaveBeenCalledWith(
+      expect.any(Array), expect.any(Array), expect.objectContaining({ maxTokens: 2048 }), expect.anything(),
+    );
+  });
 
   describe('Constructor', () => {
     it('should create an AgentExecutor instance', () => {
@@ -804,6 +944,136 @@ describe('AgentExecutor', () => {
       }
     });
 
+    it('requires a confined observation before answering an explicit CLI code inspection', async () => {
+      const reader = { type: 'function', function: { name: 'self_describe', description: 'Read core', parameters: { type: 'object', properties: {} } } };
+      (deps.client.getCurrentModel as jest.Mock).mockReturnValue('qwen3:4b-instruct');
+      (deps.toolSelectionStrategy.selectToolsForQuery as jest.Mock).mockResolvedValue({ tools: [reader], selection: null, fromCache: false });
+      setupLLMFlow(deps, [{ content: 'Observation du code.' }]);
+      await executor.processUserMessage('Lis ton propre code', [], [], Date.now(), undefined, false, 'cli');
+      expect((deps.client.chatStream as jest.Mock).mock.calls[0][1]).toEqual([reader]);
+      expect((deps.client.chatStream as jest.Mock).mock.calls[0][2]).toMatchObject({ tool_choice: 'required' });
+    });
+
+    it('keeps fleet probes available after applying a lite model profile', async () => {
+      (deps.client.getCurrentModel as jest.Mock).mockReturnValue('qwen3:4b-instruct');
+      setupLLMFlow(deps, [{ content: 'Je vérifie les pairs configurés.' }]);
+      const query = "Y a-t-il d'autres Code Buddy actifs avec lesquels tu peux travailler ?";
+      await executor.processUserMessage(query, [], [], Date.now(), undefined, false, 'cli');
+      expect(deps.toolSelectionStrategy.selectToolsForQuery).toHaveBeenCalledWith(
+        query,
+        expect.objectContaining({
+          alwaysInclude: expect.arrayContaining(['list_peers', 'route_peer', 'peer_delegate', 'peer_tool_invoke']),
+        }),
+      );
+    });
+
+    it('does not force-include peer_tool_invoke on a non-fleet query with no peers', async () => {
+      _resetFleetRegistryForTests();
+      (deps.client.getCurrentModel as jest.Mock).mockReturnValue('qwen3:4b-instruct');
+      setupLLMFlow(deps, [{ content: 'ok' }]);
+      const query = 'read package.json and summarize it';
+      await executor.processUserMessage(query, [], [], Date.now(), undefined, false, 'cli');
+      const options = (deps.toolSelectionStrategy.selectToolsForQuery as jest.Mock).mock.calls[0][1];
+      expect(options.alwaysInclude ?? []).not.toContain('peer_tool_invoke');
+    });
+
+    it('force-includes peer_tool_invoke when a fleet peer is registered', async () => {
+      _resetFleetRegistryForTests();
+      getFleetRegistry().register({
+        id: 'B',
+        url: 'ws://example/B',
+        startedAt: new Date(),
+        eventCount: 0,
+        autoReconnect: false,
+        maxAttempts: 5,
+        listener: {
+          disconnect: async () => undefined,
+          getReconnectAttempts: () => 0,
+          isReconnecting: () => false,
+          request: async () => ({}),
+          getLastSeen: () => ({ at: null, reason: null, ageMs: null }),
+          isStale: () => false,
+          getPeerCompactionState: () => ({
+            active: false,
+            startedAt: null,
+            ageMs: null,
+            lastResult: null,
+          }),
+          getEventHistory: () => [],
+        },
+      } as ActiveListenerEntry);
+      try {
+        (deps.client.getCurrentModel as jest.Mock).mockReturnValue('qwen3:4b-instruct');
+        setupLLMFlow(deps, [{ content: 'ok' }]);
+        const query = 'read package.json and summarize it';
+        await executor.processUserMessage(query, [], [], Date.now(), undefined, false, 'cli');
+        const options = (deps.toolSelectionStrategy.selectToolsForQuery as jest.Mock).mock.calls[0][1] as {
+          alwaysInclude?: string[];
+        };
+        expect(options.alwaysInclude?.slice(0, 4)).toEqual([
+          'list_peers',
+          'route_peer',
+          'peer_delegate',
+          'peer_tool_invoke',
+        ]);
+        expect(deps.toolSelectionStrategy.selectToolsForQuery).toHaveBeenCalledWith(
+          query,
+          expect.objectContaining({
+            alwaysInclude: expect.arrayContaining(['peer_tool_invoke', 'list_peers']),
+          }),
+        );
+      } finally {
+        _resetFleetRegistryForTests();
+      }
+    });
+
+    it('keeps create_file and apply_patch when a peer is registered on a standard model', async () => {
+      _resetFleetRegistryForTests();
+      getFleetRegistry().register({
+        id: 'B',
+        url: 'ws://example/B',
+        startedAt: new Date(),
+        eventCount: 0,
+        autoReconnect: false,
+        maxAttempts: 5,
+        listener: {
+          disconnect: async () => undefined,
+          getReconnectAttempts: () => 0,
+          isReconnecting: () => false,
+          request: async () => ({}),
+          getLastSeen: () => ({ at: null, reason: null, ageMs: null }),
+          isStale: () => false,
+          getPeerCompactionState: () => ({
+            active: false,
+            startedAt: null,
+            ageMs: null,
+            lastResult: null,
+          }),
+          getEventHistory: () => [],
+        },
+      } as ActiveListenerEntry);
+      try {
+        (deps.client.getCurrentModel as jest.Mock).mockReturnValue('gpt-5.5');
+        setupLLMFlow(deps, [{ content: 'ok' }]);
+        const query = 'read package.json and summarize it';
+        await executor.processUserMessage(query, [], [], Date.now(), undefined, false, 'cli');
+        const options = (deps.toolSelectionStrategy.selectToolsForQuery as jest.Mock).mock.calls[0][1] as {
+          alwaysInclude?: string[];
+        };
+        expect(options.alwaysInclude?.slice(0, 4)).toEqual([
+          'list_peers',
+          'route_peer',
+          'peer_delegate',
+          'peer_tool_invoke',
+        ]);
+        expect(options.alwaysInclude).toEqual(
+          expect.arrayContaining(['create_file', 'apply_patch', 'peer_tool_invoke', 'list_peers']),
+        );
+      } finally {
+        _resetFleetRegistryForTests();
+      }
+    });
+
     it('keeps normal effectful schemas available for an explicit self-improvement request', async () => {
       setupLLMFlow(deps, [{ content: 'Je commence par établir les preuves.' }]);
 
@@ -864,6 +1134,24 @@ describe('AgentExecutor', () => {
   // =========================================================================
 
   describe('processUserMessage', () => {
+    it('requests the handoff only on the first user turn of a session', async () => {
+      const spy = injectInitialContextMock as unknown as jest.Mock;
+      spy.mockClear();
+      const history: ChatEntry[] = [{ type: 'user', content: 'first', timestamp: new Date() }];
+      const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'System' }];
+      await executor.processUserMessage('first', history, messages);
+      expect(spy.mock.calls.at(-1)?.[1].includeSessionHandoff).toBe(true);
+      history.push({ type: 'user', content: 'second', timestamp: new Date() });
+      await executor.processUserMessage('second', history, messages);
+      expect(spy.mock.calls.at(-1)?.[1].includeSessionHandoff).toBe(false);
+      const trimmed: ChatEntry[] = [{ type: 'user', content: 'third', timestamp: new Date() }];
+      await executor.processUserMessage('third', trimmed, messages);
+      expect(spy.mock.calls.at(-1)?.[1].includeSessionHandoff).toBe(false);
+      executor.resetSessionHandoff();
+      await executor.processUserMessage('new session', trimmed, messages);
+      expect(spy.mock.calls.at(-1)?.[1].includeSessionHandoff).toBe(true);
+    });
+
     it('should return assistant entry for simple message with no tool calls', async () => {
       const history: ChatEntry[] = [];
       const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'System' }];
@@ -873,6 +1161,39 @@ describe('AgentExecutor', () => {
       expect(entries.length).toBe(1);
       expect(entries[0].type).toBe('assistant');
       expect(entries[0].content).toBe('Test response');
+    });
+
+    it('lets a sequential caller observe the streamed events without changing the entries', async () => {
+      const streamed = (displayContent: string) => ({
+        displayContent,
+        rawContent: displayContent,
+        hasNewToolCalls: false,
+        shouldEmitTokenCount: false,
+      });
+      (deps.streamingHandler.accumulateChunk as jest.Mock)
+        .mockReturnValueOnce(streamed('Test '))
+        .mockReturnValueOnce(streamed('response'))
+        .mockReturnValueOnce(streamed('Test '))
+        .mockReturnValueOnce(streamed('response'));
+      const seen: string[] = [];
+
+      const observed = await executor.processUserMessage(
+        'Hello', [], [], Date.now(), undefined, false, 'telegram', undefined, undefined,
+        (event: { type: string; content?: string }) => {
+          if (event.type === 'content') seen.push(event.content ?? '');
+        },
+      );
+      // The observer sees every event, including the terminal usage footer
+      // chunk that the entries never contain (consumers must filter it).
+      expect(seen.join('')).toMatch(/^Test response\n\[tokens: [^\]]*\]$/);
+      expect(observed.map((entry) => entry.content)).toEqual(['Test response']);
+
+      // A throwing observer is a display concern: it never breaks the turn.
+      const unaffected = await executor.processUserMessage(
+        'Hello', [], [], Date.now(), undefined, false, 'telegram', undefined, undefined,
+        () => { throw new Error('observer down'); },
+      );
+      expect(unaffected.map((entry) => entry.content)).toEqual(['Test response']);
     });
 
     it('should add assistant response to history', async () => {
@@ -1308,8 +1629,7 @@ describe('AgentExecutor', () => {
     });
 
     it('should handle empty/missing assistant content gracefully', async () => {
-      // Empty provider reply without tools is an honest failure, not a
-      // fabricated "Using tools to help you..." assistant message.
+      // An empty reply is retried once; only the real second reply is returned.
       (deps.client.chatStream as jest.Mock).mockImplementationOnce(async function* () {
         // No content delta at all
       });
@@ -1329,7 +1649,8 @@ describe('AgentExecutor', () => {
 
       const joined = entries.map((entry) => entry.content).join('\n');
       expect(entries.length).toBeGreaterThanOrEqual(1);
-      expect(joined).toMatch(/réponse vide du fournisseur/i);
+      expect(joined).toContain('Test response');
+      expect(deps.client.chatStream).toHaveBeenCalledTimes(2);
       expect(joined).not.toContain('Using tools to help you');
     });
 
@@ -1411,6 +1732,24 @@ describe('AgentExecutor', () => {
   // =========================================================================
 
   describe('processUserMessageStream', () => {
+    it.each([false, true])('keeps token accounting out of Cowork replies (Lisa=%s)', async (relationshipSafety) => {
+      setupLLMFlow(deps, [{ content: 'Bonjour toi.' }]);
+      (deps.streamingHandler.accumulateChunk as jest.Mock).mockReturnValueOnce({
+        displayContent: 'Bonjour toi.', rawContent: 'Bonjour toi.',
+        hasNewToolCalls: false, shouldEmitTokenCount: false,
+      });
+      const chunks: StreamingChunk[] = [];
+      for await (const chunk of executor.processUserMessageStream(
+        'Bonjour', [], [{ role: 'system', content: 'Reply briefly.' }], null,
+        Date.now(), undefined, relationshipSafety, 'cowork',
+      )) chunks.push(chunk);
+      const text = chunks.filter(chunk => chunk.type === 'content').map(chunk => chunk.content ?? '').join('');
+      expect(text).toContain('Bonjour toi.');
+      expect(text).not.toContain('[tokens:');
+      expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Token usage:'));
+      expect(config.recordSessionCost).toHaveBeenCalled();
+    });
+
     it('should yield token_count as first chunk', async () => {
       const history: ChatEntry[] = [];
       const messages: CodeBuddyMessage[] = [];
@@ -1997,6 +2336,43 @@ describe('AgentExecutor', () => {
       expect(maxRoundChunk).toBeDefined();
     });
 
+    it('advances progress per tool ROUND, not per tool call', async () => {
+      // Regression for the 2026-10-04 headless bug: a round carrying two
+      // parallel calls reported completed=2 against total=1 (maxToolRounds),
+      // i.e. "150% (225/150 done, ETA ~-1162s)". Progress must count rounds.
+      _resetProgressTrackerForTests();
+      config.maxToolRounds = 1;
+      executor = new AgentExecutor(deps, config);
+
+      const callA = makeToolCall('read_file', { path: '/a.txt' }, 'call_a');
+      const callB = makeToolCall('read_file', { path: '/b.txt' }, 'call_b');
+
+      (deps.streamingHandler.getAccumulatedMessage as jest.Mock).mockReturnValue({
+        content: 'Running...',
+        tool_calls: [callA, callB],
+      });
+      (deps.streamingHandler.extractToolCalls as jest.Mock).mockReturnValue({
+        toolCalls: [],
+        remainingContent: '',
+      });
+      (deps.client.chatStream as jest.Mock).mockImplementation(async function* () {
+        yield { choices: [{ delta: { content: 'Run...' } }] };
+      });
+
+      await collectChunks(
+        executor.processUserMessageStream('Loop', [], [], null)
+      );
+
+      // Both calls ran, but only one round was consumed.
+      expect(deps.toolHandler.executeTool).toHaveBeenCalledTimes(2);
+      const progress = getProgressTracker().getProgress();
+      expect(progress.total).toBe(1);
+      expect(progress.completed).toBe(1);
+      expect(progress.percentage).toBeLessThanOrEqual(100);
+      expect(progress.eta ?? 0).toBeGreaterThanOrEqual(0);
+      _resetProgressTrackerForTests();
+    });
+
     it('should stop when cost limit reached in streaming mode', async () => {
       const toolCall = makeToolCall('bash', { command: 'echo test' }, 'call_1');
 
@@ -2222,6 +2598,15 @@ describe('AgentExecutor', () => {
       executor = new AgentExecutor(deps, config);
     });
 
+    it('passes per-turn thinking selected by middleware to the provider', async () => {
+      mockPipeline.runBeforeTurn.mockImplementation(async (ctx: { autoThinkingLevel?: string }) => {
+        ctx.autoThinkingLevel = 'high';
+        return { action: 'continue' };
+      });
+      await collectChunks(executor.processUserMessageStream('complex', [], [], null));
+      expect((deps.client.chatStream as jest.Mock).mock.calls[0][2]).toMatchObject({ autoThinkingLevel: 'high' });
+    });
+
     it('should run before_turn middleware', async () => {
       const history: ChatEntry[] = [];
       const messages: CodeBuddyMessage[] = [];
@@ -2313,6 +2698,35 @@ describe('AgentExecutor', () => {
       );
 
       expect(mockPipeline.runAfterTurn).toHaveBeenCalled();
+    });
+
+    it.each([false, true])('passes after-turn repair advice to the next model request (streaming=%s)', async (streaming) => {
+      const toolCall = makeToolCall('read_file', { path: '/test.txt' }, 'call_repair');
+      const advice = 'Correct the failing import and rerun the tests before finishing.';
+      mockPipeline.runAfterTurn.mockResolvedValueOnce({ action: 'warn', message: advice });
+      (deps.streamingHandler.getAccumulatedMessage as jest.Mock)
+        .mockReturnValueOnce({ content: 'Checking...', tool_calls: [toolCall] })
+        .mockReturnValueOnce({ content: 'Done.', tool_calls: undefined });
+      (deps.streamingHandler.extractToolCalls as jest.Mock).mockReturnValue({
+        toolCalls: [], remainingContent: '',
+      });
+      const sentMessages: CodeBuddyMessage[][] = [];
+      (deps.client.chatStream as jest.Mock).mockImplementation(async function* (request: CodeBuddyMessage[]) {
+        sentMessages.push(structuredClone(request));
+        yield { choices: [{ delta: { content: sentMessages.length === 1 ? 'Checking...' : 'Done.' } }] };
+      });
+      const history: ChatEntry[] = [];
+      const messages: CodeBuddyMessage[] = [];
+      if (streaming) {
+        await collectChunks(executor.processUserMessageStream('Read file', history, messages, null));
+      } else {
+        await executor.processUserMessage('Read file', history, messages);
+      }
+      expect(sentMessages).toHaveLength(2);
+      expect(sentMessages[0].some(message => String(message.content).includes(advice))).toBe(false);
+      expect(sentMessages[1]).toContainEqual({
+        role: 'system', content: `<context type="middleware-hint">\n${advice}\n</context>`,
+      });
     });
 
     it('should stop when after_turn middleware returns stop', async () => {
@@ -2619,6 +3033,7 @@ describe('AgentExecutor', () => {
       });
       expect(deps.client.chatStream).toHaveBeenCalledTimes(2);
       expect(messages.map((entry) => [entry.role, entry.content])).toEqual([
+        ['system', '<context type="lessons">\nPHASE_A_LESSONS_SENTINEL\n</context>'],
         ['assistant', 'Partial answer'],
         ['user', 'Redirect the answer'],
         ['assistant', 'Redirected answer'],
@@ -2734,7 +3149,30 @@ describe('AgentExecutor', () => {
   // Cost Tracking
   // =========================================================================
 
+  it('sends image mentions as multimodal user parts through the full turn loop', async () => {
+    // A fresh clone has no `_qa/`: the fixture lives under the isolated temporary directory.
+    const root = await mkdtemp(path.join(os.tmpdir(), 'image-turn-'));
+    try {
+      const file = path.join(root, 'an image.png');
+      await writeFile(file, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9N0AAAAASUVORK5CYII=', 'base64'));
+      (deps.client.getCurrentModel as jest.Mock).mockReturnValue('gpt-4o');
+      const messages: CodeBuddyMessage[] = [{ role: 'user', content: `Inspect @image:${encodeURIComponent(file)}` }];
+      await executor.processUserMessage(`Inspect @image:${encodeURIComponent(file)}`, [], messages);
+      expect(messages.some(message => message.role === 'user' && Array.isArray(message.content) &&
+        message.content.some(part => part.type === 'image_url' && part.image_url.url.startsWith('data:image/png;base64,')))).toBe(true);
+      expect(messages.filter(message => message.role === 'system').some(message => String(message.content).includes('base64,'))).toBe(false);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   describe('Cost Tracking', () => {
+    it('displays the cost actually recorded for the turn', async () => {
+      let sessionCost = 0.05;
+      config.getSessionCost = jest.fn(() => sessionCost);
+      config.recordSessionCost = jest.fn(() => { sessionCost += 0.003819; });
+      const chunks = await collectChunks(new AgentExecutor(deps, config).processUserMessageStream('Hello', [], [], null));
+      const output = chunks.filter(chunk => chunk.type === 'content').map(chunk => chunk.content).join('');
+      expect(output).toContain('cost: $0.003819');
+    });
     it('records a tool-using turn exactly once with the default cost middleware', async () => {
       const toolCall = makeToolCall('read_file', { path: '/x' }, 'cost_once');
       setupLLMFlow(deps, [
@@ -2765,8 +3203,10 @@ describe('AgentExecutor', () => {
 
       await executor.processUserMessage('start', [], messages);
 
-      // Round 1 sees one message; round 2 sees assistant call + result too.
-      expect(config.recordSessionCost).toHaveBeenCalledWith(1 + 3, 100);
+      // Round 1 sees the user message only (context is sealed after the count).
+      // Round 2 also sees that sealed lessons block, the assistant call and
+      // its result: 4 messages. Cumulative input is 1 + 4.
+      expect(config.recordSessionCost).toHaveBeenCalledWith(1 + 4, 100);
     });
 
     it('should record session cost after processing', async () => {
@@ -2851,8 +3291,7 @@ describe('AgentExecutor', () => {
     });
 
     it('should handle null content in assistant message', async () => {
-      // Null provider content without tools is an honest failure, not a
-      // fabricated assistant placeholder.
+      // Null content is retried once without a fabricated assistant placeholder.
       (deps.client.chatStream as jest.Mock).mockImplementationOnce(async function* () {
         // No content
       });
@@ -2871,7 +3310,8 @@ describe('AgentExecutor', () => {
       const entries = await executor.processUserMessage('Hello', history, messages);
 
       expect(entries.length).toBe(1);
-      expect(entries[0].content).toMatch(/réponse vide du fournisseur/i);
+      expect(entries[0].content).toContain('Test response');
+      expect(deps.client.chatStream).toHaveBeenCalledTimes(2);
     });
 
     it('should handle tool returning no output', async () => {
@@ -3396,6 +3836,7 @@ describe('AgentExecutor', () => {
       );
       const streamAskUser = streamChunks.find(c => c.type === 'ask_user');
       expect(streamAskUser).toBeDefined();
+      expect(streamAskUser?.askUser).toHaveProperty('interactiveShell');
     });
 
     it('abort during streaming does not double-record session cost', async () => {
@@ -3524,4 +3965,105 @@ describe('AgentExecutor', () => {
       }
     });
   });
+});
+
+
+describe('M-017 plan tool surface', () => {
+  it.each([['sequential', 'permission'], ['streaming', 'permission'], ['sequential', 'operating'], ['streaming', 'operating']])('sends only read-only schemas on every %s round in %s plan mode', async (adapter, mode) => {
+    const { getPermissionModeManager } = await import('../../../src/security/permission-modes.js');
+    const manager = getPermissionModeManager();
+    const previous = manager.getMode();
+    const { getOperatingModeManager } = await import('../../../src/agent/operating-modes.js');
+    const operating = getOperatingModeManager();
+    const previousOperating = operating.getMode();
+    if (mode === 'permission') manager.setMode('plan');
+    else operating.setMode('plan');
+    const d = createMockDeps();
+    const tools = ['view_file', 'restore_context', 'create_file', 'apply_patch', 'bash', 'shell_exec', 'remember', 'code_exec'];
+    (d.toolSelectionStrategy.selectToolsForQuery as jest.Mock).mockResolvedValue({
+      tools: tools.map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } })),
+    });
+    setupLLMFlow(d, [
+      { content: '', tool_calls: [makeToolCall('view_file', { path: 'fixture.md' }, 'call_plan_read')] },
+      { content: 'plan completed' },
+    ]);
+    const executor = new AgentExecutor(d, createMockConfig());
+    const messages: CodeBuddyMessage[] = [{ role: 'user', content: 'inspect files and propose a plan' }];
+    try {
+      if (adapter === 'streaming') {
+        await collectChunks(executor.processUserMessageStream('inspect files and propose a plan', [], messages, null, Date.now()));
+      } else {
+        await executor.processUserMessage('inspect files and propose a plan', [], messages, Date.now());
+      }
+      const calls = (d.client.chatStream as jest.Mock).mock.calls;
+      expect(calls.length).toBe(2);
+      for (const call of calls) {
+        expect(call[1].map((tool: { function: { name: string } }) => tool.function.name)).toEqual(['view_file', 'restore_context']);
+      }
+      expect((d.toolHandler.executeTool as jest.Mock).mock.calls.map(call => call[0].function.name)).toEqual(['view_file']);
+    } finally {
+      manager.setMode(previous);
+      operating.setMode(previousOperating);
+    }
+  });
+});
+
+describe('reprise B3 — /plan et retour au code', () => {
+  it.each([['sequential', 'surface'], ['streaming', 'surface'], ['sequential', 'cache'], ['streaming', 'cache']])('préserve les interactions puis restaure le cache complet (%s, %s)', async (adapter, check) => {
+    const { handleChangeMode } = await import('../../../src/commands/handlers/missing-handlers.js');
+    const { getOperatingModeManager } = await import('../../../src/agent/operating-modes.js');
+    const { getPermissionModeManager } = await import('../../../src/security/permission-modes.js');
+    const operating = getOperatingModeManager();
+    const permissions = getPermissionModeManager();
+    const previous = operating.getMode();
+    const previousPermission = permissions.getMode();
+    const names = ['view_file', 'restore_context', 'mixture_of_agents', 'ask_human', 'exit_plan_mode', 'submit_plan', 'plan', 'todo_update', 'create_file', 'apply_patch', 'bash', 'code_exec'];
+    let cached = names.map(name => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } }));
+    const d = createMockDeps();
+    (d.toolSelectionStrategy.selectToolsForQuery as jest.Mock).mockImplementation(async () => ({ tools: cached }));
+    (d.toolSelectionStrategy.cacheTools as jest.Mock).mockImplementation(tools => { cached = tools; });
+    setupLLMFlow(d, [{ content: 'plan proposé' }, { content: 'mode code' }]);
+    const executor = new AgentExecutor(d, createMockConfig());
+    const query = 'inspect files and propose a plan';
+    const run = async () => {
+      const messages: CodeBuddyMessage[] = [{ role: 'user', content: query }];
+      if (adapter === 'streaming') await collectChunks(executor.processUserMessageStream(query, [], messages, null, Date.now()));
+      else await executor.processUserMessage(query, [], messages, Date.now());
+    };
+    try {
+      permissions.setMode('default');
+      await handleChangeMode(['plan']); // Le même gestionnaire que la commande /plan.
+      expect(permissions.getMode()).toBe('default');
+      await run();
+      const offered = (d.client.chatStream as jest.Mock).mock.calls[0][1].map(tool => tool.function.name);
+      if (check === 'cache') expect(cached.map(tool => tool.function.name)).toEqual(names);
+      expect(offered).toEqual(names.slice(0, 6));
+      await handleChangeMode(['code']);
+      await run();
+      const codeOffered = (d.client.chatStream as jest.Mock).mock.calls[1][1].map(tool => tool.function.name);
+      expect(codeOffered).toEqual(names);
+      expect(d.toolHandler.executeTool).not.toHaveBeenCalled();
+    } finally {
+      operating.setMode(previous);
+      permissions.setMode(previousPermission);
+    }
+  });
+});
+
+it.each(['sequential', 'streaming'])('passes the voice origin to weather execution in %s turns', async (adapter) => {
+  const deps = createMockDeps();
+  setupLLMFlow(deps, [
+    { content: '', tool_calls: [makeToolCall('weather', { location: 'Épinay' })] },
+    { content: 'Il fait 7 degrés.' },
+  ]);
+  const executor = new AgentExecutor(deps, createMockConfig());
+  if (adapter === 'streaming') {
+    await collectChunks(executor.processUserMessageStream('la météo ?', [], [], null, Date.now(), undefined, false, 'voice'));
+  } else {
+    await executor.processUserMessage('la météo ?', [], [], Date.now(), undefined, false, 'voice');
+  }
+  expect(deps.toolHandler.executeTool).toHaveBeenCalledWith(
+    expect.objectContaining({ function: expect.objectContaining({ name: 'weather' }) }),
+    expect.objectContaining({ surface: 'voice' }),
+  );
 });

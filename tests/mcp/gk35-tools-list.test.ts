@@ -5,11 +5,17 @@ import { fileURLToPath } from 'node:url';
 
 import { handleTools } from '../../src/commands/handlers/vibe-handlers.js';
 import { resetMCPManager } from '../../src/codebuddy/tools.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const fixturePath = path.resolve(__dirname, '../fixtures/mcp-delay-fixture.mjs');
-const workRoot = path.resolve(__dirname, '../../_qa/gk35/tools-list');
+const repoRoot = path.resolve(__dirname, '../..');
+let workRoot = '';
 
 describe('GK35 /tools lists MCP tools', () => {
   const previousCwd = process.cwd();
@@ -19,6 +25,7 @@ describe('GK35 /tools lists MCP tools', () => {
   const previousTimeout = process.env.CODEBUDDY_MCP_INIT_TIMEOUT_MS;
 
   beforeEach(async () => {
+    workRoot = makeTmpDir('gk35-tools-', repoScratchRoot(repoRoot));
     await fs.mkdir(workRoot, { recursive: true });
     await fs.mkdir(path.join(workRoot, '.codebuddy'), { recursive: true });
     await fs.mkdir(path.join(workRoot, 'home'), { recursive: true });
@@ -52,6 +59,7 @@ describe('GK35 /tools lists MCP tools', () => {
   afterEach(async () => {
     await resetMCPManager();
     process.chdir(previousCwd);
+    removeTestDir(workRoot);
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     if (previousDisable === undefined) delete process.env.CODEBUDDY_DISABLE_MCP;

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { repoScratchRoot } from '../helpers/tmp.js';
 
 const CLI_TIMEOUT_MS = 30_000;
 
@@ -75,6 +76,16 @@ function getCommandsBlock(stdout: string): string {
 }
 
 describe('CLI help output', () => {
+  it('keeps default help short and exposes the complete reference explicitly', async () => {
+    const short = await runRootHelp();
+    expect(short.stdout.split('\n').length).toBeLessThan(130);
+    expect(short.stdout).not.toMatch(/^\s+film\s/m);
+    expect(short.stdout).toContain('--help-all');
+    const full = await runCli(['--help-all']);
+    expect(full.exitCode).toBe(0);
+    expect(full.stdout).toMatch(/^\s+film\s/m);
+  }, CLI_TIMEOUT_MS + 5_000);
+
   it('shows the canonical headless output flag and hides the legacy alias', async () => {
     const result = await runRootHelp();
 
@@ -96,23 +107,22 @@ describe('CLI help output', () => {
     expect(result.stdout.endsWith('\n')).toBe(true);
   }, CLI_TIMEOUT_MS + 5_000);
 
-  it('starts with six focused demos before the exhaustive reference', async () => {
+  it('starts with Usage and includes the five getting-started commands', async () => {
     const result = await runRootHelp();
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe('');
-    expect(result.stdout.startsWith('Pour commencer — 6 démos')).toBe(true);
-    expect(result.stdout.indexOf('Pour commencer')).toBeLessThan(result.stdout.indexOf('Usage:'));
-    expect(result.stdout).toContain('1. buddy try');
-    expect(result.stdout).toContain('/loop "Corrige les tests en échec"');
-    expect(result.stdout).toContain('buddy research "Cartographie ce dépôt"');
-    expect(result.stdout).toContain('buddy dev pr "Ajoute une petite fonctionnalité"');
-    expect(result.stdout).toContain('/think deep "Propose le refactoring le plus sûr"');
-    expect(result.stdout).toContain('/share create demo');
+    expect(result.stdout.startsWith('Usage:')).toBe(true);
+    expect(result.stdout.indexOf('Getting started')).toBeGreaterThan(result.stdout.indexOf('Usage:'));
+    expect(result.stdout.indexOf('Getting started')).toBeLessThan(result.stdout.indexOf('Options:'));
+    for (const command of ['buddy onboard', 'buddy doctor', 'buddy whoami', 'buddy try', 'Start a conversation']) {
+      expect(result.stdout).toContain(command);
+    }
+    expect(result.stdout).not.toMatch(/mistral-vibe|Manus AI-inspired/);
   }, CLI_TIMEOUT_MS + 5_000);
 
   it('keeps help free of startup telemetry when persisted authored tools are reloaded', async () => {
-    const workDir = await mkdtemp(path.join(process.cwd(), '.tmp-help-output-'));
+    const workDir = await mkdtemp(path.join(repoScratchRoot(process.cwd()), '.tmp-help-output-'));
     const storeDir = path.join(workDir, '.codebuddy', 'self-improvement');
     await mkdir(storeDir, { recursive: true });
     await writeFile(path.join(storeDir, 'authored-tools.json'), JSON.stringify({
@@ -153,7 +163,7 @@ describe('CLI help output', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe('');
-    expect(result.stdout.startsWith('Pour commencer — 6 démos')).toBe(true);
+    expect(result.stdout.startsWith('Usage:')).toBe(true);
     expect(result.stdout).not.toContain('Applied config profile');
   }, CLI_TIMEOUT_MS + 5_000);
 

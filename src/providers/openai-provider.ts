@@ -1,3 +1,6 @@
+import { fallbackData } from '../config/model-fallbacks.js';
+import { getPricingPer1M } from '../config/model-pricing.js';
+
 /**
  * OpenAI Provider (GPT)
  *
@@ -26,7 +29,7 @@ import type {
 export class OpenAIProvider extends BaseProvider {
   readonly type: ProviderType = 'openai';
   readonly name = 'GPT (OpenAI)';
-  readonly defaultModel = 'gpt-4o';
+  readonly defaultModel = fallbackData.defaults.openai;
 
   private client: unknown = null;
 
@@ -181,12 +184,11 @@ export class OpenAIProvider extends BaseProvider {
   }
 
   async getModels(): Promise<string[]> {
-    return ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'o1', 'o1-mini', 'o3-mini'];
+    return [...fallbackData.offlineProviderModels.openai];
   }
 
   getPricing(): { input: number; output: number } {
-    // GPT-4o pricing per 1M tokens
-    return { input: 2.5, output: 10 };
+    return getPricingPer1M(this.config?.model ?? this.defaultModel);
   }
 
   supports(feature: ProviderFeature): boolean {

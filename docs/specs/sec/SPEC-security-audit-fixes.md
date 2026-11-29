@@ -105,7 +105,7 @@ confirmée dans le code réel — mais **RE-VÉRIFIE chaque ligne** avant d'édi
 ## P1g — Rollback self-improve détruit le WIP non commité
 - **Fichier** : `src/agent/autonomous/agentic-coding-runner.ts:5769` (`git checkout -B` emporte le
   working tree) et ~l.5909-5913 (`git reset --hard` + `git clean -fd` dans le finally).
-- **Impact** : un run self-improve approuvé qui échoue efface le WIP et les fichiers non suivis de Patrice.
+- **Impact** : un run self-improve approuvé qui échoue efface le WIP et les fichiers non suivis de l’utilisateur.
 - **Fix** : `git stash -u` (inclut les non-suivis) AVANT la création de la branche sandbox, et
   `git stash pop`/restore dans le finally APRÈS le reset — OU restreins le nettoyage aux seuls chemins
   de `contract.edits`. Ne détruis jamais du contenu hors du périmètre du contrat.

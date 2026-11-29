@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildConnectedGreeting, buildGatewayStatus } from '../../src/server/websocket/handler';
+import { buildConnectedGreeting, buildGatewayStatus, WS_METHODS_BEFORE_AUTH } from '../../src/server/websocket/handler';
 
 describe('buildConnectedGreeting', () => {
   const base = {
@@ -20,7 +20,12 @@ describe('buildConnectedGreeting', () => {
   });
 
   it('advertises server identity, protocol, pairing, and sorted/deduped capabilities', () => {
-    const greeting = buildConnectedGreeting({ ...base, pairingRequired: true, methods: ['chat', 'chat', 'authenticate', 'ping'] });
+    const greeting = buildConnectedGreeting({
+      ...base,
+      authRequired: false,
+      pairingRequired: true,
+      methods: ['chat', 'chat', 'authenticate', 'ping'],
+    });
     const payload = greeting.payload as {
       server: { version: string };
       protocolVersion: number;
@@ -31,6 +36,13 @@ describe('buildConnectedGreeting', () => {
     expect(payload.protocolVersion).toBe(2);
     expect(payload.pairingRequired).toBe(true);
     expect(payload.capabilities.methods).toEqual(['authenticate', 'chat', 'ping']);
+  });
+
+  it('advertises only authenticate and ping while auth is required', () => {
+    const greeting = buildConnectedGreeting(base);
+    const payload = greeting.payload as { capabilities: { methods: string[] } };
+    expect([...WS_METHODS_BEFORE_AUTH]).toEqual(['authenticate', 'ping']);
+    expect(payload.capabilities.methods).toEqual([...WS_METHODS_BEFORE_AUTH]);
   });
 });
 

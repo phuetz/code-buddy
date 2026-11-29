@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * PR Handlers
  *
@@ -10,9 +11,11 @@
 
 import { execFileSync, spawnSync } from 'child_process';
 import { logger } from '../../utils/logger.js';
+import { failureFlag } from '../slash-failure.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
+  failed?: boolean;
   entry?: {
     type: 'assistant' | 'user';
     content: string;
@@ -51,7 +54,7 @@ function detectPRCli(): 'gh' | 'glab' | null {
  */
 function getCurrentBranch(cwd: string): string | null {
   try {
-    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    return execFileSync('git', withGitSafety(['rev-parse', '--abbrev-ref', 'HEAD'], cwd), {
       cwd,
       encoding: 'utf-8',
       timeout: 5000,
@@ -69,7 +72,7 @@ function detectBaseBranch(cwd: string): string {
 
   for (const branch of candidates) {
     try {
-      const result = spawnSync('git', ['rev-parse', '--verify', branch], {
+      const result = spawnSync('git', withGitSafety(['rev-parse', '--verify', branch], cwd), {
         cwd,
         encoding: 'utf-8',
         timeout: 5000,
@@ -84,7 +87,7 @@ function detectBaseBranch(cwd: string): string {
   // Also try origin references
   for (const branch of candidates) {
     try {
-      const result = spawnSync('git', ['rev-parse', '--verify', `origin/${branch}`], {
+      const result = spawnSync('git', withGitSafety(['rev-parse', '--verify', `origin/${branch}`], cwd), {
         cwd,
         encoding: 'utf-8',
         timeout: 5000,
@@ -104,7 +107,7 @@ function detectBaseBranch(cwd: string): string {
  */
 function getDiffSummary(cwd: string, baseBranch: string): string {
   try {
-    const stat = execFileSync('git', ['diff', `${baseBranch}...HEAD`, '--stat'], {
+    const stat = execFileSync('git', withGitSafety(['diff', `${baseBranch}...HEAD`, '--stat'], cwd), {
       cwd,
       encoding: 'utf-8',
       timeout: 10000,
@@ -121,7 +124,7 @@ function getDiffSummary(cwd: string, baseBranch: string): string {
  */
 function getCommitMessages(cwd: string, baseBranch: string): string[] {
   try {
-    const log = execFileSync('git', ['log', `${baseBranch}..HEAD`, '--oneline', '--max-count=20'], {
+    const log = execFileSync('git', withGitSafety(['log', `${baseBranch}..HEAD`, '--oneline', '--max-count=20'], cwd), {
       cwd,
       encoding: 'utf-8',
       timeout: 5000,
@@ -164,10 +167,11 @@ export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
 
   // Verify we're in a git repo
   try {
-    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, stdio: 'pipe', timeout: 5000 });
+    execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree'], cwd), { cwd, stdio: 'pipe', timeout: 5000 });
   } catch {
     return {
       handled: true,
+...failureFlag('Not inside a git repository. Navigate to a git project first.'),
       entry: {
         type: 'assistant',
         content: 'Not inside a git repository. Navigate to a git project first.',
@@ -181,6 +185,7 @@ export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
   if (!currentBranch) {
     return {
       handled: true,
+...failureFlag('Could not determine the current branch.'),
       entry: {
         type: 'assistant',
         content: 'Could not determine the current branch.',
@@ -196,6 +201,7 @@ export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
   if (currentBranch === baseBranch) {
     return {
       handled: true,
+...failureFlag(`Cannot create PR: you are on the base branch (${baseBranch}). Switch to a feature branch first.\n\nUsage: git checkout -b my-feature`),
       entry: {
         type: 'assistant',
         content: `Cannot create PR: you are on the base branch (${baseBranch}). Switch to a feature branch first.\n\nUsage: git checkout -b my-feature`,
@@ -227,6 +233,25 @@ export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
 
     return {
       handled: true,
+...failureFlag([
+          'Neither `gh` (GitHub CLI) nor `glab` (GitLab CLI) was found.',
+          '',
+          'Install one of:',
+          '  GitHub: https://cli.github.com/',
+          '  GitLab: https://gitlab.com/gitlab-org/cli',
+          '',
+          'Then run manually:',
+          '',
+          '**GitHub:**',
+          '```',
+          ghCmd,
+          '```',
+          '',
+          '**GitLab:**',
+          '```',
+          glabCmd,
+          '```',
+        ].join('\n')),
       entry: {
         type: 'assistant',
         content: [
@@ -283,6 +308,18 @@ export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
 
     return {
       handled: true,
+...failureFlag([
+          `${typeLabel} created${draftLabel}!`,
+          '',
+          `  Branch: ${currentBranch} -> ${baseBranch}`,
+          `  Title:  ${title}`,
+          prUrl ? `  URL:    ${prUrl}` : '',
+          '',
+          'Output:',
+          '```',
+          result,
+          '```',
+        ].filter(Boolean).join('\n')),
       entry: {
         type: 'assistant',
         content: [

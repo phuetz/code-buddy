@@ -16,12 +16,14 @@
 // Mock confirmation service - auto-approve all operations
 
 import { BashTool } from '../../src/tools/bash';
+import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
 import { TextEditorTool } from '../../src/tools/text-editor';
 import { GitTool, GitStatus } from '../../src/tools/git-tool';
 import { SearchTool } from '../../src/tools/search';
 import * as fs from 'fs-extra';
 import * as path from 'path';
 import os from 'os';
+import { repoScratchRoot } from '../helpers/tmp.js';
 
 jest.mock('../../src/utils/confirmation-service', () => ({
   ConfirmationService: {
@@ -98,14 +100,6 @@ jest.mock('../../src/utils/cache', () => ({
   createCacheKey: jest.fn((...args: unknown[]) => args.join('-')),
 }));
 
-// Mock config constants
-jest.mock('../../src/config/constants', () => ({
-  SEARCH_CONFIG: {
-    CACHE_TTL: 60000,
-    MAX_DEPTH: 10,
-  },
-}));
-
 // Mock input validator
 jest.mock('../../src/utils/input-validator', () => ({
   bashToolSchemas: {
@@ -124,14 +118,16 @@ jest.mock('../../src/utils/input-validator', () => ({
 // =============================================================================
 
 const isWindows = process.platform === 'win32';
+const shellConfiguration = getShellConfiguration();
 // BashTool runs its commands through PowerShell on Windows (getShellConfiguration):
 // `ls -la` and `echo -e` are POSIX-only spellings there.
 const listDirectoryCommand = isWindows ? 'Get-ChildItem -Force' : 'ls -la';
 const multilineOutputCommand = isWindows
   ? "Write-Output 'line1','line2','line3'"
   : 'echo -e "line1\nline2\nline3"';
+const noOutputSuccessCommand = shellConfiguration.shell === 'powershell' ? '$null' : 'true';
 
-const TEST_DIR = path.join(os.tmpdir(), 'grok-cli-tests-' + Date.now());
+const TEST_DIR = path.join(repoScratchRoot(process.cwd()), 'grok-cli-tests-' + Date.now());
 
 beforeAll(async () => {
   await fs.ensureDir(TEST_DIR);
@@ -196,7 +192,7 @@ describe('BashTool', () => {
     });
 
     test('should handle empty output gracefully', async () => {
-      const result = await bashTool.execute('true');
+      const result = await bashTool.execute(noOutputSuccessCommand);
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined(); // Should have success message
     });

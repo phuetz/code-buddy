@@ -1,5 +1,44 @@
 # Configuration
 
+## Fichier TOML
+
+`buddy config set`, `buddy config patch` et `buddy config unset` modifient le fichier utilisateur hors session. `--dry-run --json` imprime un rapport `ok`, `operations`, `checks`, `errors` et passe par les mêmes contrôles que l'écriture. Une clé inconnue est refusée. `buddy config validate` vérifie les variables d'environnement et le TOML actif. `buddy config schema` imprime le schéma JSON du TOML et des variables d'environnement. L'exemple commenté, généré depuis ce schéma, est `docs/config.toml.example`. Une référence `${env:NOM}` est enregistrée telle quelle et résolue seulement à l'usage. Chaque écriture valide tourne `.bak`, `.bak.1` et `.last-good`. Une écriture refusée laisse le fichier actif en place et dépose `.rejected.*`. `buddy doctor --fix` restaure `.last-good` quand le fichier actif est illisible ou refusé.
+
+## Sortie de recherche dans le code
+
+La pagination et les extraits de l'outil `search` utilisent le gestionnaire TOML
+existant : fichier utilisateur, projet, puis profil actif. Réglages facultatifs :
+
+```toml
+[tool_config.search.settings]
+pageSize = 20
+excerptMaxChars = 200
+fileNameLimit = 100
+```
+
+Sans réglage, les trois bornes réutilisent `SEARCH_CONFIG.MAX_RESULTS` (100),
+sans nouvelle constante ni second fichier utilisateur. L'exemple ci-dessus
+réduit la taille des pages et augmente la longueur des extraits. Ces trois réglages sont validés à l'usage :
+entiers positifs sûrs, clés inconnues refusées ; une table invalide est ignorée
+en entier avec un avertissement. Redémarrer la session après une modification.
+`max_results` remplace la taille de page pour un appel, dans la limite existante
+`SEARCH_CONFIG.MAX_RESULTS`. `offset` poursuit les résultats capturés. Le plafond
+des noms et une capture texte incomplète sont annoncés ; dans ce cas le total est
+une borne inférieure et il faut réduire le périmètre pour obtenir les résultats
+non capturés. `search_multi` et les recherches de dépôts gardent leur format.
+
+## Politiques par domaine
+
+`buddy policy check`, `buddy policy repair` et le constat `Domain policy` de `buddy doctor` comparent la configuration à un fichier de politique. Le résultat est un DIAGNOSTIC NON APPLIQUÉ : il ne change ni la passerelle, ni les canaux, ni l'écriture MCP, ni le bac à sable, ni les approbations. Réparer n'écrit que des clés ; ces clés ne sont pas lues par les exécuteurs.
+
+| Domaine | Statut |
+| --- | --- |
+| gateway | diagnostic |
+| channels | diagnostic |
+| mcp | diagnostic |
+| sandbox | diagnostic |
+| exec | diagnostic |
+
 ## Environment Variables
 
 ### Required
@@ -55,7 +94,8 @@
 
 | Variable | Description | Default |
 |:---------|:------------|:--------|
-| `CODEBUDDY_IMAGE_PROVIDER` | Backend `image_generate` (`comfyui`, `openai`, `xai`, `fal`, …) | provider-dependent |
+| `CODEBUDDY_IMAGE_PROVIDER` | Backend `image_generate` (`chatgpt`, `comfyui`, `openai`, `xai`, `fal`) — sélection automatique : `comfyui` si URL/fallback configuré, sinon `chatgpt` ($0, backend Codex `gpt-image-2`) si connecté via `/login chatgpt` sans clés cloud, sinon repli `openai` | provider-dependent |
+| `CODEBUDDY_CHATGPT_IMAGE_TIMEOUT_MS` | Timeout en ms pour la génération d'images ChatGPT / Codex | `180000` (3 min) |
 | `COMFYUI_URL` | Endpoint ComfyUI pour génération | `http://127.0.0.1:8188` |
 | `COMFYUI_ROOT` | Racine ComfyUI (install LoRA `models/loras`) | auto-detect |
 | `CODEBUDDY_LORA_TRAIN` | Opt-in train cloud LoRA Krea 2 (upload + coût fal) | unset (off) |
@@ -68,6 +108,15 @@
 | `CODEBUDDY_COMFYUI_LORA_STRENGTH` | Intensité LoRA modèle+CLIP | `0.85` |
 | `CODEBUDDY_LISA_SELFIE_COOLDOWN_MS` | Cooldown entre selfies (ms) | `45000` |
 | `CODEBUDDY_SENSORY_ALERT_TOKEN` / `_CHAT` | Bot Telegram pour alertes, notes vocales **et selfies** Lisa | unset |
+
+#### Fournisseur d'images `chatgpt` (backend Codex / gpt-image-2)
+
+Code Buddy supporte la génération et l'édition d'images à 0 $ via l'abonnement ChatGPT / Codex :
+- **Activation** : `CODEBUDDY_IMAGE_PROVIDER=chatgpt` ou auto-sélectionné quand aucune clé `OPENAI_API_KEY` / `XAI_API_KEY` n'est définie et qu'une session ChatGPT active existe (`~/.codebuddy/codex-auth.json` ou `~/.codex/auth.json`).
+- **Connexion** : `buddy login` ou `/login chatgpt`. Si le jeton expire, un rafraîchissement OAuth automatique est tenté sur 401.
+- **Backend & Modèle** : Endpoint `/responses` du backend Codex avec outil `image_generation`, modèle effectif `gpt-image-2`.
+- **Édition** : Supportée via `editImage` avec préservation de contexte par `input_image` (sans masque alpha direct ; délimitation par indications de régions normalisées).
+- **Sortie** : Fichiers PNG sauvés dans `.codebuddy/media-generation/images/` avec sidecar `.meta.json` (`provider: 'chatgpt'`, `model: 'gpt-image-2.5-flare'`).
 
 Doc LoRA : [krea-lora.md](./krea-lora.md).
 
@@ -163,9 +212,11 @@ remote endpoint's retention policy.
 | `CODEBUDDY_RTK_REWRITE` | Alias flag for RTK shell command rewriting | false |
 | `CODEBUDDY_RTK_TIMEOUT_MS` | Timeout for `rtk rewrite` before fallback | 1000 |
 | `CODEBUDDY_LM_RESIZER` | Enable recoverable post-execution compression of large tool outputs | false (Cowork: auto) |
+| `CODEBUDDY_LM_RESIZER_MAX_INPUT_BYTES` | Memory ceiling (UTF-16 units, despite the name) for a tool output handed whole to lm-resizer (the provider cap of ~100 KB is only applied afterwards, as a fallback and to the display copy); ignored when `CODEBUDDY_LM_RESIZER` is off | `16777216` |
 | `CODEBUDDY_LM_RESIZER_BIN` | Override path to the `lm-resizer` binary | local release build, then PATH |
 | `CODEBUDDY_LM_RESIZER_STORE` | Override the CCR SQLite store used by Code Buddy | `~/.codebuddy/lm-resizer.db` |
 | `CODEBUDDY_LM_RESIZER_URL` / `LM_RESIZER_URL` | HTTP sidecar URL (preferred low-latency transport; CLI is the fallback) | `http://127.0.0.1:8787` |
+| *(contrat CLI, 04/10/2026)* | Le repli CLI exige `lm-resizer` >= 0.2.4 : `tool-output --command <cmd> --exit-code <n> --json --store <db>` avec le texte sur stdin (la forme `--request-json` des anciennes branches est reconnue si l'aide l'annonce). La forme est détectée une fois par processus (`tool-output --help`). Un échec est journalisé en `warn` une seule fois, puis la sortie reste brute. `buddy doctor --integrations` signale un binaire incompatible. Le sidecar HTTP de 0.2.4 n'annonce pas `tool-output-v1` : le CLI sert alors de transport. Une commande de lecture (`cat`, `view_file`) reste littérale par conception ; la compression porte sur les sorties de journaux, de builds, de tests. | — |
 | `CODEBUDDY_LM_RESIZER_TOKEN_FILE` | Private sidecar-token file; rejected when group/world-readable on Unix | `~/.codebuddy/lm-resizer/server-token` |
 | `CODEBUDDY_LM_RESIZER_SERVER_TOKEN` / `CODEBUDDY_LM_RESIZER_TOKEN` | Direct sidecar-token override (sensitive; prefer the token file) | unset |
 | `CODEBUDDY_FALLBACK_PROVIDERS` | Comma-separated provider/model fallbacks, for example `openai:gpt-4o,glm:glm-5-code` | unset |
@@ -211,8 +262,9 @@ pending candidates in `.codebuddy/memory-candidates.json`; approve them with
 | `CACHE_TRACE` | Debug prompt construction | false |
 | `PERF_TIMING` | Startup phase profiling | false |
 | `VERBOSE` | Verbose output | false |
-| `SENTRY_DSN` | Sentry error reporting | - |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry OTLP endpoint | - |
+| `SENTRY_DSN` | Sentry error reporting. Ignored until `/telemetry on`. | - |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry OTLP endpoint. Ignored until `/telemetry on`. | - |
+| `DO_NOT_TRACK` | `1` disables telemetry even if the saved setting is on. | unset |
 | `LOG_MAX_SIZE` | Max log file size | 10MB |
 | `LOG_MAX_FILES` | Max rotated log files | 5 |
 
@@ -236,10 +288,95 @@ maxTokens = 4096
 # Legacy pre-execution command rewriting; explicit opt-in only.
 rtk_enabled = false
 
+# Messaging sessions (Telegram, webchat, and the other channel adapters).
+# mode none is the default and keeps the current transcript.
+# both resets on the first of idle_minutes or the local at_hour boundary.
+# Each store the reset clears (agent cache, disk session, companion file,
+# in-memory companion map) is archived and read back on its own.
+# A later reset writes a new epoch file and does not replace the previous one.
+# A failed read is not an empty archive: the reset is cancelled.
+# A failed archive, or a failed companion-history wipe, cancels the clear.
+# CODEBUDDY_SESSION_RESET_ARCHIVE_DIR relocates the archive directory.
+# It must be absolute; a symlink or a non-directory at that path is refused.
+# A config file that is present but unreadable or unparseable cancels the reset.
+# So does a session_reset the files no longer describe since the config was
+# loaded (another current directory, an edit): restart to apply the new one.
+# The policy is read again right before the archive and before each erase;
+# an edit made while the reset runs stops it at that step.
+# The disk session is archived as a byte-for-byte copy of its file, read once
+# under the session lock: an encrypted file gives an encrypted copy. When the
+# session store would encrypt the session (encrypted flag, encrypted messages,
+# or SESSION_ENCRYPTION=true), the other stores are sealed with the same key
+# and reopened before anything is cleared; none is kept in clear. A session
+# still in clear on disk while encryption is required is neither archived nor
+# cleared until its next save encrypts it. The clear only runs if the file
+# still holds the archived bytes and the same encryption rule applies.
+[session_reset]
+mode = "none"
+idle_minutes = 1440
+at_hour = 4
+
 [profiles.fast]
 model = "grok-code-fast-1"
 temperature = 0.3
+
+[tool_loop_guardrails]
+warnings_enabled = true
+hard_stop_enabled = true
+
+[tool_loop_guardrails.warn_after]
+# Defaults: identical failed arguments warn at 2 and stop at 3 (one retry,
+# then one chance to react). Explicit 0 turns either failure threshold off. It does not turn the
+# historical guard off: idempotent_no_progress of 0 keeps the default (warn at
+# 5, stop at 8) and cannot go below 2. same_tool_failure counts every failure
+# of that tool during the turn, even when the arguments change — keep it high
+# if a search is allowed to retry. exact_failure can also stop a legitimate
+# retry of the same arguments after a changing external error.
+exact_failure = 2
+same_tool_failure = 0
+idempotent_no_progress = 5
+
+[tool_loop_guardrails.hard_stop_after]
+exact_failure = 3
+same_tool_failure = 0
+idempotent_no_progress = 8
+
+# warnings_enabled and hard_stop_enabled default to true. Setting both to
+# false disables warn and stop. That is an operator choice. repeatSafe tools
+# (process, gpu_media_job) are never counted. A result that changes does not
+# trip the historical identical-result mode. The section is read from the
+# profile config.toml, not from a named [profiles.<name>] overlay.
+# A fifo, directory, or other non-regular config.toml is not read: the guard
+# keeps its default thresholds and the security audit fails that path.
+# The read is capped at 512 KiB. A symlink is followed only when its target
+# is a regular file inside that cap.
+
+[[security.audit.suppressions]]
+checkId = "skills.firewall.review"
+reason = "reviewed before this profile was shared"
 ```
+
+### Cache and context
+
+The compatible OpenAI prompt keeps application instructions before runtime
+context, memory and intro hooks. Daily prompt variation is disabled by default.
+`CODEBUDDY_OPENAI_STABLE_CONTEXT=true` additionally preserves successive system
+snapshots after the existing turns, including when resuming an old session.
+This mode is opt-in: current compactors pin system snapshots, so long sessions
+can exhaust their context budget. The default replaces the current system
+snapshot while preserving user, assistant and tool turns. Native Anthropic
+chronology is unchanged.
+
+MCP schemas are deferred above **10 tools**, with selected schemas hydrated by
+RAG or `tool_search`. Set `CODEBUDDY_MCP_DEFER_THRESHOLD=30` to retain the previous
+threshold (`0` defers every nonempty MCP catalog). `/mcp` shows the connected
+servers' full schema token estimates before selection; `buddy mcp audit` gives
+the detailed existing report. These estimates use characters/4, not provider
+billing token counts.
+
+`CODEBUDDY_CONTEXT_ZOOM=true` stays opt-in. It makes compacted tool outputs
+recoverable with `context_expand`; the existing compactor provides the token
+reduction. Offline measurements and limitations: Internal validation record (not included in the public tree).
 
 ### Config Profiles
 

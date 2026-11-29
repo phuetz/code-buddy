@@ -14,7 +14,7 @@ auth headers or request transports.
 
 | Provider | Runtime path | Env / credential | Models (examples) |
 |:---------|:-------------|:-----------------|:------------------|
-| **ChatGPT OAuth** | direct Responses Lite | `buddy login chatgpt` | gpt-5.6-sol (default), gpt-5.6-terra, gpt-5.6-luna |
+| **ChatGPT OAuth** | direct Responses Lite | `buddy login chatgpt` | gpt-6-sol (CLI catalog default), gpt-5.6-terra, gpt-5.6-luna |
 | **Ollama** | direct OpenAI-compatible | `OLLAMA_HOST` | qwen2.5-coder, llama3, devstral |
 | **LM Studio** | direct OpenAI-compatible | `LMSTUDIO_HOST` / `LM_STUDIO_HOST` | Any local served model |
 | **Grok** (xAI) | direct OpenAI-compatible | `GROK_API_KEY` / `XAI_API_KEY` | grok-4, grok-code-fast-1 |
@@ -61,7 +61,7 @@ Code Buddy keeps subscription authentication separate from metered API keys:
 
 - `buddy login xai` stores and refreshes the Grok/xAI subscription OAuth token;
 - ChatGPT OAuth discovers the account's live Codex model catalog and uses
-  `gpt-5.6-sol` by default. The catalog is cached with its ETag, so newly
+  a CLI catalog default of `gpt-6-sol`; Fleet defaults to `gpt-5.5` and Cowork to `gpt-5.6-sol`. The catalog is cached with its ETag, so newly
   available models do not require another hard-coded registry update;
 - ChatGPT OAuth and Gemini CLI use their existing subscription transports;
 - Antigravity is opt-in with `CODEBUDDY_PEER_PROVIDER=agy-cli`. The provider
@@ -131,7 +131,7 @@ For local providers the catalog normalizes host-only values to OpenAI-compatible
 
 Three things decide whether a free local model can actually *drive the
 agent* (edit files, call tools) instead of just chatting. All three were
-validated end-to-end in the [1.0.0 QA campaign](qa/v1.0.0-validation.md):
+validated end-to-end in the Internal validation record (not included in the public tree):
 
 1. **Force the provider.** Auto-detection prefers an active ChatGPT
    login over `OLLAMA_HOST` — set `CODEBUDDY_PROVIDER=ollama`
@@ -365,7 +365,12 @@ OPENROUTER_PROVIDER_ALLOW_FALLBACKS=false
 
 `CODEBUDDY_OPENROUTER_PROVIDER_*` aliases are also accepted. These options only
 affect OpenRouter; direct Anthropic, Gemini, OpenAI, local, and custom endpoints
-ignore them.
+ignore them. All of them are opt-in: unset, the request is unchanged.
+
+OpenRouter may serve the same model from a different sub-provider on the next
+request. That hop drops the prompt cache even when the prompt is identical.
+`OPENROUTER_PROVIDER_ORDER` (for example `Together`) pins the sub-provider so
+the cache can hit. Leave it unset unless you want that pin.
 
 ## Provider Onboarding
 

@@ -4,30 +4,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DeployTool, resetDeployTool, getDeployTool } from '../../src/tools/deploy-tool.js';
 
-// Mock child_process
-vi.mock('child_process', () => ({
-  execFile: vi.fn((_cmd: string, _args: string[], _opts: unknown, cb?: Function) => {
-    if (cb) cb(null, { stdout: 'deployed ok', stderr: '' });
-  }),
-}));
-
-vi.mock('util', async (importOriginal) => {
-  const orig = await importOriginal() as Record<string, unknown>;
-  return {
-    ...orig,
-    promisify: (fn: Function) => {
-      return async (...args: unknown[]) => {
-        return new Promise((resolve, reject) => {
-          fn(...args, (err: Error | null, result: unknown) => {
-            if (err) reject(err);
-            else resolve(result);
-          });
-        });
-      };
-    },
-  };
-});
-
 describe('DeployTool', () => {
   beforeEach(() => {
     resetDeployTool();

@@ -10,6 +10,7 @@
  * one-shot hooks, and a registry for CRUD operations.
  */
 
+import { buildHookEnv, canExecuteLoadedHook } from './project-hook-config.js';
 import { spawn } from 'child_process';
 import { logger } from '../utils/logger.js';
 
@@ -80,6 +81,7 @@ export class AdvancedHookRunner {
    * Run a hook and return a decision
    */
   async runHook(hook: AdvancedHook, context: HookContext): Promise<HookDecision> {
+    if (!canExecuteLoadedHook(hook)) return { action: 'allow' };
     switch (hook.type) {
       case 'command':
         return this.runCommandHook(hook, context);
@@ -136,7 +138,7 @@ export class AdvancedHookRunner {
         cwd: this.workingDirectory,
         shell: true,
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           HOOK_EVENT: context.event,
           HOOK_TOOL: context.toolName || '',
           HOOK_INPUT: JSON.stringify(context.input || {}),

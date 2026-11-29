@@ -1,3 +1,4 @@
+a2a_call
 a2ui
 advisor
 app_server
@@ -40,6 +41,7 @@ create_file
 create_skill
 create_todo_list
 cronjob
+csv_analyze
 csv_preview
 deep_research
 delegate_agent
@@ -64,6 +66,7 @@ feishu_drive_add_comment
 feishu_drive_list_comment_replies
 feishu_drive_list_comments
 feishu_drive_reply_comment
+figma_import
 file_search
 find_bugs
 find_definition
@@ -71,6 +74,8 @@ find_references
 find_symbols
 firecrawl_scrape
 firecrawl_search
+flag_inconsistent_test
+fleet_room
 forget
 format_project
 generate_document
@@ -137,11 +142,13 @@ patch
 pdf
 peer_chain
 peer_delegate
+peer_tool_invoke
 plan
 port_check
 process
 project_map
 qr
+ragchat_search
 read_file
 reason
 recall
@@ -150,6 +157,7 @@ remember
 remind
 replace_memory
 resolve_conflicts
+resource_catalog
 restore_context
 route_peer
 run_script
@@ -188,6 +196,7 @@ str_replace_editor
 submit_plan
 task_verify
 terminal
+terminate
 test_runner
 text_to_speech
 todo_scan

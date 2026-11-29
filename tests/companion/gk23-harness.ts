@@ -8,11 +8,36 @@ import { mkdtemp } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const GK23_ROOT = path.join(REPO_ROOT, '_qa', 'gk23');
-export const APLAY_BIN = path.join(GK23_ROOT, 'bin', 'aplay');
-export const PIPER_BIN = '/usr/local/bin/piper';
+/**
+ * Racine du banc GK23, unique par fichier de test (chaque fichier charge son propre module) :
+ * créée à la première demande sous `tmp/` du dépôt (ignoré, jamais `_qa/`), supprimée par
+ * `removeGk23Root()` dans l'`afterAll`/`afterEach` du fichier. Dans le dépôt et non dans
+ * os.tmpdir() : `runBuddy` lance le vrai CLI avec cwd = dépôt, et le PATH factice y pointe.
+ */
+let gk23Root: string | undefined;
+
+export function gk23RootDir(): string {
+  if (!gk23Root) gk23Root = makeTmpDir('gk23-', repoScratchRoot(REPO_ROOT));
+  return gk23Root;
+}
+
+export function aplayBin(): string {
+  return path.join(gk23RootDir(), 'bin', 'aplay');
+}
+
+/** Supprime la racine du banc ; à appeler après fermeture des serveurs et attente des écritures. */
+export function removeGk23Root(): void {
+  const root = gk23Root;
+  gk23Root = undefined;
+  removeTestDir(root);
+}
+
+/** Tracked fake player; copied into the ignored gk23RootDir()/bin at run time. */
+export const APLAY_FIXTURE = path.join(REPO_ROOT, 'tests', 'fixtures', 'audio', 'fake-aplay.py');
+export const PIPER_BIN = process.env.CODEBUDDY_PIPER_BIN ?? 'piper';
 export const PIPER_MODEL = path.join(os.homedir(), 'DEV/ai-stack/voice/voices/fr_FR-siwis-medium.onnx');
 export const REAL_REMINDERS = path.join(os.homedir(), '.codebuddy/reminders.json');
 export const REAL_PENDING = path.join(os.homedir(), '.codebuddy/companion/pending-acks.json');
@@ -21,6 +46,7 @@ export const REAL_SNOOZES = path.join(os.homedir(), '.codebuddy/companion/snooze
 
 const KEYS = [
   'HOME',
+  'USERPROFILE',
   'TMPDIR',
   'PATH',
   'CODEBUDDY_REMINDERS_FILE',
@@ -63,19 +89,23 @@ export function restoreEnv(snap: Record<string, string | undefined>): void {
 }
 
 export function ensureFakeAplay(): void {
-  chmodSync(APLAY_BIN, 0o755);
+  const aplay = aplayBin();
+  mkdirSync(path.dirname(aplay), { recursive: true });
+  // Copy once: rewriting a script another fork is executing fails with ETXTBSY.
+  if (!existsSync(aplay)) copyFileSync(APLAY_FIXTURE, aplay);
+  chmodSync(aplay, 0o755);
   for (const alias of ['paplay', 'ffplay', 'play']) {
-    const dest = path.join(GK23_ROOT, 'bin', alias);
-    if (!existsSync(dest)) copyFileSync(APLAY_BIN, dest);
+    const dest = path.join(gk23RootDir(), 'bin', alias);
+    if (!existsSync(dest)) copyFileSync(aplay, dest);
     chmodSync(dest, 0o755);
   }
 }
 
 export async function makeWorkDir(prefix: string): Promise<string> {
-  const base = path.join(GK23_ROOT, 'work');
+  const base = path.join(gk23RootDir(), 'work');
   mkdirSync(base, { recursive: true });
-  mkdirSync(path.join(GK23_ROOT, 'tmp'), { recursive: true });
-  mkdirSync(path.join(GK23_ROOT, 'artifacts'), { recursive: true });
+  mkdirSync(path.join(gk23RootDir(), 'tmp'), { recursive: true });
+  mkdirSync(path.join(gk23RootDir(), 'artifacts'), { recursive: true });
   return mkdtemp(path.join(base, prefix));
 }
 
@@ -106,8 +136,9 @@ export function isolateStores(workDir: string, opts: { pendingEnv?: boolean } = 
   const snoozeFile = path.join(store, 'companion', 'snoozes.json');
 
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   process.env.TMPDIR = tmp;
-  process.env.PATH = `${path.join(GK23_ROOT, 'bin')}:${process.env.PATH ?? ''}`;
+  process.env.PATH = [path.join(gk23RootDir(), 'bin'), process.env.PATH].filter(Boolean).join(path.delimiter);
   process.env.GK23_APLAY_LOG_DIR = artifacts;
   process.env.CODEBUDDY_REMINDERS_FILE = remindersFile;
   process.env.CODEBUDDY_REMINDER_LOG_FILE = logFile;
@@ -149,7 +180,9 @@ export function runBuddy(
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [path.join(REPO_ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(REPO_ROOT, 'src/index.ts'), ...args],
+      // Load TypeScript in the CLI process; the tsx executable creates an IPC
+      // socket whose path can exceed OS limits in a long isolated TMPDIR.
+      ['--import', 'tsx/esm', path.join(REPO_ROOT, 'src/index.ts'), ...args],
       {
         cwd: REPO_ROOT,
         env: { ...cleanEnv, CODEBUDDY_DISABLE_MCP: 'true', NO_COLOR: '1' },

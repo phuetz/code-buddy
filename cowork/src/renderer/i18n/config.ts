@@ -6,6 +6,15 @@ import enTranslations from './locales/en.json';
 import frTranslations from './locales/fr.json';
 import zhTranslations from './locales/zh.json';
 
+function syncDocumentLanguage(): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = i18n.resolvedLanguage ?? 'en';
+  }
+}
+
+i18n.on('initialized', syncDocumentLanguage);
+i18n.on('languageChanged', syncDocumentLanguage);
+
 i18n
   .use(LanguageDetector) // detect browser language
   .use(initReactI18next) // initialize react-i18next

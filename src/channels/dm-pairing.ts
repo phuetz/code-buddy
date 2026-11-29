@@ -77,6 +77,12 @@ export interface PairingStatus {
   blocked?: boolean;
   /** Timestamp (ms) until which the sender remains blocked */
   blockedUntil?: number;
+  /**
+   * Refused without any reply: an unpaired sender in a group, guild or
+   * channel. No pairing code is generated and nothing is posted into the
+   * shared conversation (audit 2026-10-21, finding 8).
+   */
+  silent?: boolean;
 }
 
 /**
@@ -314,7 +320,7 @@ export class DMPairingManager extends EventEmitter {
    * Get the pairing message for an unapproved sender
    */
   getPairingMessage(status: PairingStatus): string {
-    if (status.approved) return '';
+    if (status.approved || status.silent) return '';
     if (status.blocked) {
       return 'This assistant has temporarily blocked this sender after too many pairing attempts. Try again later.';
     }
@@ -392,6 +398,9 @@ export class DMPairingManager extends EventEmitter {
     approvedBy = 'owner',
     displayName?: string
   ): Promise<ApprovedSender> {
+    // Load the persisted allowlist first: persistAllowlist() rewrites every
+    // channel file from memory, so approving before loading would erase them.
+    await this.ensureAllowlistLoaded();
     const sender: ApprovedSender = {
       channelType,
       senderId,
@@ -475,6 +484,15 @@ export class DMPairingManager extends EventEmitter {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Whether a sender is pairing-approved, after the persisted allowlist is
+   * loaded. Never generates a pairing code.
+   */
+  async isSenderApproved(channelType: ChannelType, senderId: string): Promise<boolean> {
+    await this.ensureAllowlistLoaded();
+    return this.isApproved(channelType, senderId);
   }
 
   /**

@@ -53,7 +53,7 @@
 
 | Command | Description |
 |:--------|:------------|
-| `/memory [list|recent|context|remember|replace|forget|recall|candidates|accept|reject]` | Bounded Hermes-style persistent memory management and review-gated long-term memory candidates |
+| `/memory [list|recent|context|remember|replace|forget|recall|find|candidates|accept|reject]` | Persistent memory management: `recall <key> [project|user]` selects an exact key; `find <query>` searches semantically |
 | `/lessons list\|add\|search\|graph\|stats` | Lessons management |
 | `/tools [list\|info]` | List available tools |
 
@@ -294,8 +294,7 @@ model scoreboard by task type. `--fleet` adds connected Code Buddy peers as more
 exact same prompt, and `--no-synthesis` keeps only the judge-selected best
 answer. `buddy council --scoreboard` also shows role specialists when the ledger
 has role history, so future runs can put stronger models on reviewer, verifier,
-architect, and related roles. The research notes live in
-[`docs/research/council-scientific-notes.md`](research/council-scientific-notes.md).
+architect, and related roles.
 
 `buddy hermes plan` prints a short Hermes integration checklist for a
 selected Fleet dispatch profile. The JSON form includes schema version,
@@ -489,9 +488,12 @@ buddy config show | validate | get
 ### Security
 
 ```bash
+buddy security audit [--fix] [--json] [--profile-dir <dir>] [--project <dir>]
 buddy security-audit [--deep] [--fix] [--json]
 buddy secrets list | set | get | remove | rotate | audit | import-env
-buddy approvals list | approve | deny | policy
+buddy approvals [list] [--granted|--denied] [--limit N] [--json]   # decisions read from the audit log
+buddy approvals test "<command>" [--cwd <dir>] [--json]           # dry-run: allowed / sandboxed / asked / blocked, and by which rule
+buddy approvals policy                                            # active permission mode
 buddy execpolicy check | check-argv | add-prefix | dashboard
 ```
 
@@ -697,7 +699,8 @@ buddy run replay <run-id>           # Re-execute recorded view_file reads and te
 Runs are persisted as JSONL under `CODEBUDDY_RUNS_DIR` (default `~/.codebuddy/runs`).
 Each run captures the message thread, tool calls, results, errors, and timing. Combine
 with `OTEL_EXPORTER_OTLP_ENDPOINT` for remote traces or `SENTRY_DSN`
-for error reporting (see `docs/configuration.md`).
+for error reporting, and only after `/telemetry on` (see `docs/configuration.md`).
+`DO_NOT_TRACK=1` disables that collection.
 
 `buddy run doctor [--json]` is read-only. It reports stale running run IDs,
 ages, event counts, artifact counts, and only generic run sources; arbitrary
@@ -775,13 +778,13 @@ own local operator review draft.
 | `--profile <name>` | | Named config profile | - |
 | `--max-tool-rounds <n>` | | Max tool execution rounds | 400 |
 | `--max-price <dollars>` | | Session cost limit | $10 |
-| `--security-mode <mode>` | `-s` | `suggest`, `auto-edit`, or `full-auto` | `suggest` |
+| `--security-mode <mode>` | `-s` | Legacy alias of `--permission-mode`: `suggest`=`default`, `auto-edit` and `full-auto`=`acceptEdits` (shell commands outside the sandbox still ask); an explicit `--permission-mode` wins. In-session: `/security mode [suggest\|auto-edit\|full-auto\|read-only]` (`read-only`=`plan`) | - |
 | `--permission-mode <mode>` | | `default`, `plan`, `acceptEdits`, `dontAsk`, `bypassPermissions` | `default` |
 | `--output-format <fmt>` | `-o` | `json`, `stream-json`, `text`, `markdown` | `json` |
 | `--context <patterns>` | `-c` | Glob patterns to load into context | - |
 | `--continue` | | Resume most recent session | - |
 | `--resume <id>` | | Resume specific session | - |
-| `--auto-approve` | | Auto-approve all tool executions | false |
+| `--auto-approve` | | Session-wide approval flag; headless file edits still need `--permission-mode acceptEdits` | false |
 | `--dangerously-skip-permissions` | | Bypass permission checks (CI only) | false |
 | `--yolo` | | Full autonomy mode | false |
 | `--disallowed-tools <list>` | | Comma-separated tool blacklist | - |

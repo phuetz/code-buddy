@@ -1,0 +1,30 @@
+{
+  "scanLimit": 100000,
+  "skipDirectories": [
+    ".git",
+    ".codebuddy",
+    ".codex",
+    ".agents",
+    ".codeexplorer",
+    "node_modules",
+    "dist",
+    "build",
+    ".cache",
+    "_qa",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".tox",
+    ".nox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "target",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".gradle"
+  ]
+}

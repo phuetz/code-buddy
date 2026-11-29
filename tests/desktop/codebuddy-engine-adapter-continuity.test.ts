@@ -22,9 +22,14 @@ let observedStreamOptions: Array<
 > = [];
 let snapshotSuspensions = 0;
 let snapshotResumptions = 0;
+let waitForProvider: Promise<void> | undefined;
+let releaseProvider: (() => void) | undefined;
+let promptReady: Promise<void> | undefined;
+let abortCalls = 0;
 
 class FakeCodeBuddyAgent {
   private history: RecordedMessage[] = [];
+  systemPromptReady = promptReady;
 
   constructor() {
     constructorCount += 1;
@@ -52,6 +57,11 @@ class FakeCodeBuddyAgent {
 
   dispose(): void {}
 
+  abortCurrentOperation(): void {
+    abortCalls += 1;
+    releaseProvider?.();
+  }
+
   replaceLastAssistantResponse(expected: string, replacement: string): boolean {
     const index = this.history.findLastIndex(
       (message) => message.role === 'assistant' && message.content === expected,
@@ -70,6 +80,10 @@ class FakeCodeBuddyAgent {
     },
   ) {
     observedStreamOptions.push(options);
+    if (waitForProvider) {
+      await waitForProvider;
+      return;
+    }
     this.history.push({ role: 'user', content: prompt });
     const modelTurn = this.history.map((message) => ({ ...message }));
     if (options?.transientContext) {
@@ -114,6 +128,10 @@ describe('CodeBuddyEngineAdapter warm-session continuity', () => {
     observedStreamOptions = [];
     snapshotSuspensions = 0;
     snapshotResumptions = 0;
+    waitForProvider = undefined;
+    releaseProvider = undefined;
+    promptReady = undefined;
+    abortCalls = 0;
   });
 
   it('registers cancellation before lazy setup can start the agent turn', async () => {
@@ -130,6 +148,39 @@ describe('CodeBuddyEngineAdapter warm-session continuity', () => {
 
     expect(observedModelTurns).toHaveLength(0);
     expect(events).toHaveLength(0);
+  });
+
+  it('interrupts a provider that is waiting without emitting another chunk', async () => {
+    waitForProvider = new Promise<void>((resolve) => { releaseProvider = resolve; });
+    const adapter = new CodeBuddyEngineAdapter({ apiKey: 'test', model: 'test-model' });
+    const events: unknown[] = [];
+    const running = adapter.runSession('stalled', [{ role: 'user', content: 'Attend.' }],
+      (event) => events.push(event));
+    try {
+      await vi.waitFor(() => expect(observedStreamOptions).toHaveLength(1), { timeout: 15_000 });
+      adapter.cancel('stalled');
+      expect(abortCalls).toBe(1);
+      await running;
+      expect(events).toHaveLength(0);
+    } finally {
+      releaseProvider?.();
+      await running;
+      adapter.dispose();
+    }
+  }, 25_000);
+
+  it('does not start a model turn after cancellation during prompt initialization', async () => {
+    let finishPrompt!: () => void;
+    promptReady = new Promise<void>((resolve) => { finishPrompt = resolve; });
+    const adapter = new CodeBuddyEngineAdapter({ apiKey: 'test', model: 'test-model' });
+    const running = adapter.runSession('initializing', [{ role: 'user', content: 'Attend.' }],
+      () => undefined);
+    await vi.waitFor(() => expect(constructorCount).toBe(1));
+    adapter.cancel('initializing');
+    finishPrompt();
+    await running;
+    expect(observedModelTurns).toHaveLength(0);
+    adapter.dispose();
   });
 
   it('holds snapshots for a buffered response until the host releases them', async () => {

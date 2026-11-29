@@ -70,9 +70,9 @@ describe('SpecStore', () => {
       const p = store.createProject('p');
       const s = newStory(store, p.id);
 
-      const approved = store.approveStory(p.id, s.id, 'Patrice');
+      const approved = store.approveStory(p.id, s.id, 'Auteur');
       expect(approved.status).toBe('approved');
-      expect(approved.reviewedBy).toBe('Patrice');
+      expect(approved.reviewedBy).toBe('Auteur');
 
       const started = store.startStory(p.id, s.id, { runId: 'run-1' });
       expect(started.status).toBe('in_progress');
@@ -210,11 +210,11 @@ describe('SpecStore', () => {
     it('records a per-phase reviewer and persists it on the manifest', () => {
       const store = new SpecStore(tmpDir);
       const p = store.createProject('p', 'prd');
-      store.recordPlanApproval(p.id, 'prd', 'Patrice');
+      store.recordPlanApproval(p.id, 'prd', 'Auteur');
       expect(() => store.recordPlanApproval(p.id, 'architecture', '  ')).toThrow(/reviewer/i);
 
       const reloaded = new SpecStore(tmpDir);
-      expect(reloaded.getProject(p.id)?.planApprovals?.prd?.by).toBe('Patrice');
+      expect(reloaded.getProject(p.id)?.planApprovals?.prd?.by).toBe('Auteur');
     });
   });
 

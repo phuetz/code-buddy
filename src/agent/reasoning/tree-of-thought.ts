@@ -393,8 +393,9 @@ Rate this thought (0-1):`;
   private async executeCodeSafely(code: string): Promise<ExecutionResult> {
     if (!this.config.executeCode || !this.executeCommand) {
       return {
-        success: true,
-        output: "[Code execution disabled]",
+        success: false,
+        skipped: true,
+        output: '[Code execution disabled]',
       };
     }
 

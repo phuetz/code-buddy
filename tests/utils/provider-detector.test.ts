@@ -3,7 +3,7 @@
  *
  * Verifies the priority chain: chatgpt OAuth > ollama > grok > gemini >
  * openai > anthropic > null. The chatgpt-vs-ollama priority is the
- * critical one Patrice asked for: an explicit `buddy login chatgpt`
+ * critical one Auteur asked for: an explicit `buddy login chatgpt`
  * should NOT be hijacked by a stale OLLAMA_HOST in the user's shell rc.
  */
 
@@ -74,27 +74,27 @@ describe('detectProviderFromEnv — priority chain', () => {
 
   it('chatgpt OAuth credentials beat ambient OLLAMA_HOST', async () => {
     writeAuth();
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     process.env.GROK_API_KEY = 'should-not-be-used';
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');
     const detected = detectProviderFromEnv();
     expect(detected?.provider).toBe('chatgpt');
     expect(detected?.apiKey).toBe('oauth-chatgpt');
     expect(detected?.baseURL).toBe('https://chatgpt.com/backend-api/codex');
-    expect(detected?.defaultModel).toBe('gpt-5.6-sol');
+    expect(detected?.defaultModel).toBe('gpt-6-sol');
   });
 
   it('CODEBUDDY_PROVIDER override always wins (forces ollama even if chatgpt OAuth file exists)', async () => {
     writeAuth();
     process.env.CODEBUDDY_PROVIDER = 'ollama';
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');
     const detected = detectProviderFromEnv();
     expect(detected?.provider).toBe('ollama');
   });
 
   it('falls back to ollama when no chatgpt OAuth + OLLAMA_HOST set', async () => {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     process.env.GROK_API_KEY = 'should-not-be-used';
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');
     expect(detectProviderFromEnv()?.provider).toBe('ollama');
@@ -138,19 +138,19 @@ describe('detectProviderFromEnv — priority chain', () => {
 
   it('skips chatgpt path when codex-auth.json exists but has no access_token', async () => {
     writeAuth({ tokens: {} });
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');
     expect(detectProviderFromEnv()?.provider).toBe('ollama');
   });
 
   it('skips chatgpt path when codex-auth.json is malformed JSON', async () => {
     writeAuth('not-json{{{');
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');
     expect(detectProviderFromEnv()?.provider).toBe('ollama');
   });
 
-  it('CHATGPT_MODEL env overrides the default GPT-5.6 Sol model', async () => {
+  it('CHATGPT_MODEL env overrides the default GPT-6 Sol model', async () => {
     writeAuth();
     process.env.CHATGPT_MODEL = 'gpt-5.1-codex';
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');

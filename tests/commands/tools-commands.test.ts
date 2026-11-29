@@ -1,3 +1,4 @@
+import { getSkillsHub, resetSkillsHub } from '../../src/skills/hub.js';
 import { Command } from 'commander';
 import fs from 'fs/promises';
 import os from 'os';
@@ -12,6 +13,7 @@ import {
 } from '../../src/agent/research-script-skill-candidate.js';
 import { registerToolsCommands } from '../../src/commands/cli/tools-commands.js';
 
+let hubHome: string;
 let consoleLogSpy: ReturnType<typeof vi.spyOn>;
 
 function createProgram(): Command {
@@ -130,12 +132,23 @@ async function materializeLearningSkillCandidate(rootDir: string, candidateDirec
   return path.relative(rootDir, candidateDir).replace(/\\/g, '/');
 }
 describe('Tools CLI commands', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    hubHome = await fs.mkdtemp(path.join(os.tmpdir(), 'tools-cli-hub-'));
+    resetSkillsHub();
+    getSkillsHub({
+      lockfilePath: path.join(hubHome, 'lock.json'),
+      cacheDir: path.join(hubHome, 'cache'),
+      skillsDir: path.join(hubHome, 'managed'),
+      tapsPath: path.join(hubHome, 'taps.json'),
+      trustedKeysPath: path.join(hubHome, 'keys.json'),
+    });
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     consoleLogSpy.mockRestore();
+    resetSkillsHub();
+    await fs.rm(hubHome, { recursive: true, force: true });
   });
 
   it('lists the tool catalog with C5 effect classes', async () => {
@@ -245,7 +258,7 @@ describe('Tools CLI commands', () => {
       'local',
       '--consent-granted',
       '--granted-by',
-      'Patrice',
+      'Auteur',
       '--generated-at',
       '2026-05-18T21:10:00.000Z',
       '--json',
@@ -282,7 +295,7 @@ describe('Tools CLI commands', () => {
     expect(output.draft.consent).toMatchObject({
       required: true,
       granted: true,
-      grantedBy: 'Patrice',
+      grantedBy: 'Auteur',
     });
     expect(output.draft.consent.scopes).toContain('browser_interaction');
     expect(output.draft.actionLog.every((entry) => entry.requiresConsent)).toBe(true);
@@ -437,7 +450,7 @@ describe('Tools CLI commands', () => {
         'install',
         candidateDir,
         '--approved-by',
-        'Patrice',
+        'Auteur',
         '--json',
       ]);
 
@@ -450,13 +463,13 @@ describe('Tools CLI commands', () => {
       };
 
       expect(output.installed).toMatchObject({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         installedPath: '.codebuddy/skills/research-cli-reviewed-workflow/SKILL.md',
         skillName: 'research-cli-reviewed-workflow',
       });
       await expect(
         fs.readFile(path.join(rootDir, '.codebuddy', 'skills', 'research-cli-reviewed-workflow', 'SKILL.md'), 'utf8'),
-      ).resolves.toContain('- Approved by: Patrice');
+      ).resolves.toContain('- Approved by: Auteur');
     } finally {
       process.chdir(previousCwd);
       await fs.rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -556,7 +569,7 @@ describe('Tools CLI commands', () => {
         'install',
         candidateDir,
         '--approved-by',
-        'Patrice',
+        'Auteur',
         '--json',
       ]);
       const installOutput = JSON.parse(getLogOutput()) as {
@@ -567,13 +580,13 @@ describe('Tools CLI commands', () => {
         };
       };
       expect(installOutput.installed).toMatchObject({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         installedPath: '.codebuddy/skills/learned-real-review/SKILL.md',
         skillName: 'learned-real-review',
       });
       await expect(
         fs.readFile(path.join(rootDir, '.codebuddy', 'skills', 'learned-real-review', 'SKILL.md'), 'utf8'),
-      ).resolves.toContain('- Approved by: Patrice');
+      ).resolves.toContain('- Approved by: Auteur');
     } finally {
       process.chdir(previousCwd);
       await fs.rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

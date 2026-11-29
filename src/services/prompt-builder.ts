@@ -11,19 +11,21 @@
  */
 
 import { logger } from "../utils/logger.js";
+import { withUserDataPreservation } from '../prompts/user-data-preservation.js';
 import { getErrorMessage } from "../errors/index.js";
 import { createHash } from "node:crypto";
+import { buildStableDynamicSplit, type StableDynamicSplit } from '../optimization/cache-breakpoints.js';
 import {
   getSystemPromptForMode,
   getPromptManager,
   autoSelectPromptId,
   getChatOnlySystemPrompt,
 } from "../prompts/index.js";
-import { EnhancedMemory, PersistentMemoryManager } from "../memory/index.js";
+import type { EnhancedMemory, PersistentMemoryManager } from "../memory/index.js";
 import { PromptCacheManager } from "../optimization/prompt-cache.js";
 import { MoltbotHooksManager } from "../hooks/moltbot-hooks.js";
 import { getModelToolConfig } from "../config/model-tools.js";
-import { resolveProjectContext, createContextRegistry, setActiveContextRegistry, type ContextRegistry } from "../context/project-context.js";
+import { resolveProjectContext, createContextRegistry, setActiveContextRegistry, STARTUP_PROJECT_CONTEXT_FILES, type ContextRegistry } from "../context/project-context.js";
 import { classifyQuery, type QueryComplexity } from "../agent/execution/query-classifier.js";
 import {
   filterToolNames,
@@ -33,8 +35,9 @@ import {
 } from "../utils/tool-filter.js";
 import {
   HEADLESS_LOCAL_COMPACT_MAX_TOKENS,
-  isHeadlessLocalPromptCompact,
+  isHeadlessPromptCompact,
 } from "../config/headless-local-prompt.js";
+import { splitVolatileSuffix } from "../prompts/cache-stable-prefix.js";
 
 export interface PromptBuilderConfig {
   yoloMode: boolean;
@@ -44,8 +47,8 @@ export interface PromptBuilderConfig {
 }
 
 /**
- * Per-block gating options for `buildSystemPrompt()`. All flags default
- * to `true` (preserves V1.0 behavior). `buildForQuery()` derives a custom
+ * Per-block gating options for `buildSystemPrompt()`. Instruction flags default
+ * to `true`; variation defaults off. `buildForQuery()` derives a custom
  * set from query complexity + model `promptProfile`.
  */
 export interface BuildOptions {
@@ -107,6 +110,7 @@ export interface PromptBlockTruncation {
 export function truncatePromptBlocksByPriority(
   blocks: ReadonlyArray<PromptBlockForTruncation>,
   budgetChars: number,
+  fitBlock?: (block: PromptBlockForTruncation, available: number) => string | undefined,
 ): PromptBlockTruncation {
   if (budgetChars <= 0) {
     return { prompt: '', removed: blocks.map(block => block.id) };
@@ -117,6 +121,7 @@ export function truncatePromptBlocksByPriority(
     .sort((left, right) => left.block.priority - right.block.priority || left.index - right.index);
   const selected = new Set<number>();
   const removed: number[] = [];
+  const replacements = new Map<number, string>();
   let used = 0;
 
   for (const { block, index } of ranked) {
@@ -126,17 +131,23 @@ export function truncatePromptBlocksByPriority(
       selected.add(index);
       used = candidateSize;
     } else {
+      const fitted = fitBlock?.(block, budgetChars - used - separator);
+      if (fitted && fitted.length <= budgetChars - used - separator) {
+        selected.add(index);
+        replacements.set(index, fitted);
+        used += separator + fitted.length;
+      }
       removed.push(index);
     }
   }
 
   const prompt = blocks
-    .filter((_block, index) => selected.has(index))
-    .map(block => block.content)
+    .map((block, index) => selected.has(index) ? (replacements.get(index) ?? block.content) : null)
+    .filter((content): content is string => content !== null)
     .join('\n\n');
   return {
     prompt,
-    removed: blocks.filter((_block, index) => removed.includes(index)).map(block => block.id),
+    removed: blocks.flatMap((block, index) => removed.includes(index) ? [replacements.has(index) ? `${block.id} (partial)` : block.id] : []),
   };
 }
 
@@ -156,7 +167,7 @@ const ALL_BLOCKS: Required<BuildOptions> = {
   includeCodingStyle: true,
   includeWorkflowRules: true,
   includeExecutionDiscipline: true,
-  includeVariation: true,
+  includeVariation: false,
 };
 
 const CODING_STYLE_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -171,10 +182,20 @@ const EXTERNAL_PROMPT_MANAGER_TOOLS = [
   'reason',
 ] as const;
 
-const STARTUP_PROJECT_CONTEXT_FILES = ['AGENTS.md', 'CODEBUDDY.md'] as const;
-
 function hasActiveToolFilter(config: ToolFilterConfig): boolean {
-  return config.enabledPatterns.length > 0 || config.disabledPatterns.length > 0;
+  return config.enabledPatterns.length > 0 || config.disabledPatterns.length > 0 || !!config.localEnabledPatterns?.length;
+}
+
+/**
+ * CODEBUDDY_LOCAL_TOOLS selects model-facing tool schemas. A chat-only model receives none
+ * (tool-selection-strategy drops them under the same condition), so the selection must not
+ * touch its prompt either: no directive, no knowledge/memory gate change. Measured before:
+ * +94 prompt tokens on buddy server with qwen2.5:3b-instruct and no tool sent (C5).
+ */
+function withoutLocalSelectionForChatOnly(config: ToolFilterConfig, chatOnly: boolean): ToolFilterConfig {
+  if (!chatOnly || !config.localEnabledPatterns?.length) return config;
+  const { localEnabledPatterns: _ignored, ...rest } = config;
+  return rest;
 }
 
 function buildActiveToolFilterDirective(config: ToolFilterConfig): string | null {
@@ -188,7 +209,7 @@ function buildActiveToolFilterDirective(config: ToolFilterConfig): string | null
   return `<active_tool_filter>
 The actual model-facing tool schema for this turn has an active filter.
 - Enabled patterns: ${enabled}
-- Disabled patterns: ${disabled}
+- Disabled patterns: ${disabled}${config.localEnabledPatterns?.length ? `\n- Explicit local selection (intersection): ${config.localEnabledPatterns.join(', ')}` : ''}
 - Trust the schema over generic prompt text. If a tool name appears elsewhere in this prompt but is absent from the schema, that instruction is inactive.
 - Do not claim unavailable tools exist, suggest calling them, or emit calls for them.
 </active_tool_filter>`;
@@ -285,8 +306,8 @@ export class PromptBuilder {
 
   /**
    * Build the system prompt for the agent. The optional `options`
-   * parameter gates per-block injection. All gates default to `true`
-   * so existing callers see V1.0 behavior unchanged.
+   * parameter gates per-block injection. Instruction gates default to `true`;
+   * variation requires an explicit opt-in.
    */
   async buildSystemPrompt(
     systemPromptId: string | undefined,
@@ -296,7 +317,7 @@ export class PromptBuilder {
     query?: string,
   ): Promise<string> {
     const gates: Required<BuildOptions> = { ...ALL_BLOCKS, ...options };
-    if (isHeadlessLocalPromptCompact()) {
+    if (isHeadlessPromptCompact()) {
       Object.assign(gates, gatesForComplexity('trivial'));
     }
     this.lastPromptBlocks = [];
@@ -305,8 +326,11 @@ export class PromptBuilder {
     // OpenAI tool_calls support), the auto-memory + lessons directives just
     // confuse the LLM into hallucinating JSON tool calls. Force-off here.
     const toolCfg = getModelToolConfig(modelName);
-    const activeToolFilter = getToolFilter();
     const forceTools = process.env.GROK_FORCE_TOOLS === 'true';
+    const activeToolFilter = withoutLocalSelectionForChatOnly(
+      getToolFilter(),
+      toolCfg.supportsToolCalls === false && !forceTools,
+    );
     if (toolCfg.supportsToolCalls === false && !forceTools) {
       gates.includeMemoryDirective = false;
       gates.includeLessonsDirective = false;
@@ -351,10 +375,14 @@ export class PromptBuilder {
         let enhancedMemoryContext = "";
         if (this.memory) {
           try {
+            // Opt-in: rank recalled memories by the current request. Flag unset
+            // => exactly the historical call (no `query`, no `rankByQuery`).
+            const queryRecall = process.env.CODEBUDDY_MEMORY_QUERY_RECALL === 'true' && !!query?.trim();
             enhancedMemoryContext = await this.memory.buildContext({
               includeProject: true,
               includePreferences: true,
-              includeRecentSummaries: true
+              includeRecentSummaries: true,
+              ...(queryRecall ? { query, rankByQuery: true } : {}),
             });
           } catch (err) {
             logger.warn("Failed to build enhanced memory context", { error: getErrorMessage(err) });
@@ -436,8 +464,15 @@ export class PromptBuilder {
           promptMode,
           this.config.morphEditorEnabled,
           this.config.cwd,
-          customInstructions || undefined
+          customInstructions || undefined,
+          isHeadlessPromptCompact(),
         );
+      }
+
+      // Built-in agent prompts already contain this security rule. External
+      // Markdown prompts need it in their atomic base too, before budgeting.
+      if (systemPromptId && (toolCfg.supportsToolCalls !== false || forceTools)) {
+        systemPrompt = withUserDataPreservation(systemPrompt);
       }
 
       const baseSource = systemPromptId && systemPromptId !== 'auto'
@@ -677,17 +712,20 @@ export class PromptBuilder {
             const { getCodeExplorerManager } = await import('../plugins/code-explorer/CodeExplorerManager.js');
             const fresh = getCodeExplorerManager(this.config.cwd).getFreshness();
             if (fresh.stale) {
-              const behind =
-                fresh.commitsBehind !== undefined ? `${fresh.commitsBehind} commit(s)` : 'some commits';
+              const state = fresh.unverified
+                ? 'could not be verified against Git HEAD'
+                : 'does not match Git HEAD';
               staleNote =
-                `\n⚠️ The Code Explorer index is STALE — built at commit ${fresh.lastCommit?.slice(0, 8) ?? '?'}, ` +
-                `now ${behind} behind HEAD. Its answers may miss recent code; treat relationship results as ` +
-                `approximate and suggest re-running \`code-explorer analyze --incremental\` if they look wrong.`;
+                `\n⚠️ The Code Explorer index ${state}. Its answers may miss current code; ` +
+                `treat relationship results as approximate and suggest re-running ` +
+                `\`code-explorer analyze --incremental\` if they look wrong.`;
             }
           } catch { /* freshness best-effort */ }
           const codeExplorerBlock =
             `<code_explorer_priority>\n` +
-            `Code Explorer is connected. For ANY question about code relationships — ` +
+            `Code Explorer is connected through MCP on the host. Use these MCP tools directly; ` +
+            `do not run the host code-explorer binary through Bash, which may execute inside an isolated container. ` +
+            `For questions about code relationships — ` +
             `callers/callees, blast radius / impact ("what breaks if I change X"), dead code, cycles, ` +
             `coupling, complexity — PREFER its MCP tools (\`${p}impact\`, ` +
             `\`${p}context\`, \`${p}query\`, \`${p}find_cycles\`, …) ` +
@@ -777,7 +815,9 @@ export class PromptBuilder {
               `provider status, or list_peers() for a quick status. Then ` +
               `peer_delegate can ask the chosen peer a question; reuse the ` +
               `dispatchProfile returned by route_peer so the peer receives ` +
-              `matching guidance. For ordered specialist collaboration, pass ` +
+              `matching guidance. To read a file on a peer, call ` +
+              `peer_tool_invoke({"peer":"<id>","tool":"view_file","args":{"path":"oracle.txt"}}) ` +
+              `after list_peers — always pass peer and tool. For ordered specialist collaboration, pass ` +
               `chainRoles such as ["code","review","safe"] to route_peer and ` +
               `then run the returned nextCalls in order, or call peer_chain ` +
               `to route and execute the chain with stage handoffs. The peer answers ` +
@@ -1052,32 +1092,62 @@ Output formatting discipline:
       let budgetTokens = leftover > 0
         ? Math.min(rawBudget, 32_000)
         : Math.max(256, Math.min(rawBudget, 32_000));
-      if (isHeadlessLocalPromptCompact()) {
+      if (isHeadlessPromptCompact()) {
         budgetTokens = Math.min(budgetTokens, HEADLESS_LOCAL_COMPACT_MAX_TOKENS);
       }
       const budgetChars = budgetTokens * 4; // ~4 chars per token
       if (systemPrompt.length > budgetChars) {
         const originalChars = systemPrompt.length;
-        const truncated = truncatePromptBlocksByPriority(this.lastPromptParts, budgetChars);
+        const truncated = truncatePromptBlocksByPriority(this.lastPromptParts, budgetChars,
+          isHeadlessPromptCompact() && this.persistentMemory ? (block, available) => {
+            if (block.id !== 'persistent-memory') return undefined;
+            const prefix = '<persistent_memory>\n';
+            const suffix = '\n[Some memories omitted due to budget.]\n</persistent_memory>';
+            const entries: string[] = [];
+            try {
+              for (const scope of ['project', 'user'] as const) {
+                for (const memory of this.persistentMemory!.listMemories(scope)) {
+                  const line = `[${scope}] ${this.persistentMemory!.formatMemoryForPrompt(memory)}`;
+                  if (prefix.length + entries.join('\n').length + (entries.length ? 1 : 0) + line.length + suffix.length <= available) entries.push(line);
+                }
+              }
+            } catch { return undefined; }
+            return entries.length ? prefix + entries.join('\n') + suffix : undefined;
+          } : undefined);
         const removed = truncated.removed.length > 0 ? truncated.removed.join(', ') : 'aucun';
+        // Dire quand le budget n'est PAS tenu.
+        //
+        // La troncature retire des blocs entiers par priorité et s'arrête quand
+        // il ne reste que des blocs non retirables — c'est le bon comportement,
+        // on ne mutile pas le prompt. Mais le message annonçait le budget visé
+        // sans jamais signaler qu'il restait au-dessus : mesuré à 8 893
+        // caractères pour un budget de 1 500 jetons, soit 6 000 caractères.
+        // Un chiffre affiché qu'on ne tient pas est pire qu'un chiffre absent.
+        const depassement = truncated.prompt.length > budgetChars
+          ? ` — budget NON tenu, ${truncated.prompt.length - budgetChars} caractères de blocs non retirables au-delà`
+          : '';
         logger.warn(
           `System prompt truncated for ${modelName}: ${originalChars} chars → ${truncated.prompt.length} ` +
-          `(budget: ${budgetTokens} tokens, 32K hard cap); blocs retirés : ${removed}`,
+          `(budget: ${budgetTokens} tokens, 32K hard cap); blocs retirés : ${removed}${depassement}`,
         );
         systemPrompt = truncated.prompt;
       }
 
-      // Manus AI structured variation — shuffle reminder blocks to prevent
-      // the model from falling into brittle repetition patterns. It runs only
-      // after budget selection, so variation can reorder complete blocks but
-      // can never cause the truncator to cut one in half.
+      // Date, folder and the `Project:` line are pulled out before variation.
+      // Variation shuffles the tail; leaving them in would move the facts
+      // back into the cached prefix (or rephrase them). They are appended
+      // again afterwards, so the model still receives them on every request.
+      const detached = gates.includeVariation
+        ? splitVolatileSuffix(systemPrompt)
+        : { stable: systemPrompt, volatile: '' };
+      let stablePrompt = detached.stable;
       if (gates.includeVariation) {
         try {
           const { varySystemPrompt } = await import('../prompts/variation-injector.js');
           // Use a daily seed so the variation is stable within a single day
           // (same day → same order → consistent cache), but rotates across days.
           const daySeed = Math.floor(Date.now() / 86_400_000);
-          systemPrompt = varySystemPrompt(systemPrompt, {
+          stablePrompt = varySystemPrompt(stablePrompt, {
             seed: daySeed,
             shuffleOrder: true,
             alternativePhrasing: true,
@@ -1087,18 +1157,12 @@ Output formatting discipline:
           // non-critical — proceed with original prompt
         }
       }
+      systemPrompt = detached.volatile
+        ? `${stablePrompt.replace(/[ \t\n]+$/, '')}\n\n${detached.volatile}`
+        : stablePrompt;
 
       // Cache system prompt for optimization
       this.promptCacheManager.cacheSystemPrompt(systemPrompt);
-
-      // Store stable/dynamic split for cache-breakpoint injection (Manus AI #11/#20)
-      try {
-        const { buildStableDynamicSplit } = await import('../optimization/cache-breakpoints.js');
-        const split = buildStableDynamicSplit(systemPrompt);
-        // The split is used by the client to inject cache_control breakpoints.
-        // Attach it to the PromptCacheManager for inspection if needed.
-        (this.promptCacheManager as unknown as Record<string, unknown>)._stableDynamicSplit = split;
-      } catch { /* non-critical */ }
 
       return systemPrompt;
     } catch (error) {
@@ -1142,7 +1206,7 @@ Output formatting discipline:
     const toolCfg = getModelToolConfig(modelName);
     const profile = toolCfg.promptProfile ?? 'standard';
     const complexity: QueryComplexity =
-      isHeadlessLocalPromptCompact() ? 'trivial'
+      isHeadlessPromptCompact() ? 'trivial'
       : profile === 'lite' ? 'trivial'
       : profile === 'rich' ? 'complex'
       : classifyQuery(message).complexity;
@@ -1155,7 +1219,69 @@ Output formatting discipline:
       messageLen: message.length,
       gatesOff: Object.entries(gates).filter(([, v]) => !v).map(([k]) => k),
     });
-    return this.buildSystemPrompt(systemPromptId, modelName, customInstructions, gates, message);
+    // Keep application instructions first, independent of date, memory, hooks
+    // and query-specific context. Variation is an explicit experiment only.
+    const prompt = await this.buildSystemPrompt(systemPromptId, modelName, customInstructions,
+      { ...gates, includeVariation: false }, message);
+    // Query gates can add/remove the optional instruction blocks. Their text
+    // is fixed but their presence is dynamic on the compatible path.
+    const split = this.splitPromptContext(prompt, false);
+    // A dynamic suffix may start with a plain-text intro hook. Keep its
+    // boundary explicit when serializing the split back to the string API.
+    const dynamic = split.dynamicSuffix ? `<context type="runtime">\n${split.dynamicSuffix}\n</context>` : '';
+    return [split.stablePrefix, dynamic].filter(Boolean).join('\n\n');
+  }
+
+  /** Native Claude: query-gated instructions with a separate runtime context. */
+  async buildNativeForQuery(
+    message: string,
+    systemPromptId: string | undefined,
+    modelName: string,
+    customInstructions: string | null,
+  ): Promise<StableDynamicSplit> {
+    const toolCfg = getModelToolConfig(modelName);
+    const profile = toolCfg.promptProfile ?? 'standard';
+    const complexity: QueryComplexity =
+      isHeadlessPromptCompact() ? 'trivial'
+      : profile === 'lite' ? 'trivial'
+      : profile === 'rich' ? 'complex'
+      : classifyQuery(message).complexity;
+
+    const gates = gatesForComplexity(complexity);
+    const prompt = await this.buildSystemPrompt(systemPromptId, modelName, customInstructions,
+      { ...gates, includeVariation: false }, message);
+    return this.splitPromptContext(prompt);
+  }
+
+  /** Shared classification for native and compatible transports. */
+  private splitPromptContext(prompt: string, fixedInstructionsStable = true): StableDynamicSplit {
+    const stable: string[] = [];
+    let dynamic = prompt;
+    // Only application-owned instructions enter the stable prefix. Repository,
+    // persona, memory, skills and runtime data remain prospective snapshots.
+    const fixed = new Set(['execution-discipline', 'auto-memory-directive', 'lessons-directive', 'user-model-directive']);
+    for (const part of this.lastPromptParts) {
+      if (!dynamic.includes(part.content)) continue; // Budget/filter removed it.
+      if (part.id === 'base' && part.source.startsWith('src/prompts/system-base.ts')) {
+        const runtime: string[] = [];
+        const base = part.content.replace(/<context>[\s\S]*?<\/context>|<custom_instructions>[\s\S]*?<\/custom_instructions>(?:\s*The above custom instructions should be followed alongside the standard instructions\.)?/g,
+          block => { runtime.push(block); return ''; });
+        stable.push(base.trim());
+        dynamic = dynamic.replace(part.content, runtime.join('\n\n'));
+      } else if (fixedInstructionsStable && fixed.has(part.id)) {
+        stable.push(part.content);
+        dynamic = dynamic.replace(part.content, '');
+      }
+    }
+    // External prompts have no trustworthy block classification. Conservatively
+    // use their declared dynamic boundary, rather than labeling memory stable.
+    if (!stable.length) return buildStableDynamicSplit(prompt);
+    return { stablePrefix: stable.join('\n\n'), dynamicSuffix: dynamic.trim() };
+  }
+
+  /** Keep prompt reads bound to the same project/bot manager as tool writes. */
+  setPersistentMemory(manager: PersistentMemoryManager): void {
+    this.persistentMemory = manager;
   }
 
   /**
@@ -1172,7 +1298,7 @@ Output formatting discipline:
  */
 export function gatesForComplexity(complexity: QueryComplexity): Required<BuildOptions> {
   // NOTE: the return type is Required<BuildOptions> on purpose — the result is
-  // merged over ALL_BLOCKS (all-true) by the caller, so ANY omitted key would
+  // merged over ALL_BLOCKS by the caller, so ANY omitted instruction key would
   // silently default to `true` and leak that block into a cheap tier (defeating
   // the classifier's token savings). Keep these objects exhaustive.
   switch (complexity) {
@@ -1217,7 +1343,7 @@ export function gatesForComplexity(complexity: QueryComplexity): Required<BuildO
         includeCodingStyle: false,
         includeWorkflowRules: false,
         includeExecutionDiscipline: false,
-        includeVariation: true,
+        includeVariation: false,
       };
     case 'complex':
     default:

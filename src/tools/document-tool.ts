@@ -1,8 +1,9 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { ToolResult, getErrorMessage } from '../types/index.js';
-import { createLoopGuard } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
+import { readOdf } from './odf-reader.js';
+import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 
 export interface DocumentContent {
   text: string;
@@ -67,6 +68,8 @@ export class DocumentTool {
   async readDocument(filePath: string): Promise<ToolResult> {
     try {
       const resolvedPath = path.resolve(process.cwd(), filePath);
+      const secret = checkSecretFileAccess(resolvedPath, 'read');
+      if (secret.secret) return { success: false, error: formatSecretRefusal(resolvedPath, secret) };
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -104,6 +107,11 @@ export class DocumentTool {
         case '.pptx':
           content = await this.readPptx(resolvedPath);
           break;
+        case '.odt':
+        case '.ods':
+        case '.odp':
+          content = await this.readOdf(resolvedPath, ext.slice(1) as 'odt' | 'ods' | 'odp');
+          break;
         case '.csv':
         case '.tsv':
           content = await this.readCsv(resolvedPath, ext === '.tsv' ? '\t' : ',');
@@ -138,6 +146,8 @@ export class DocumentTool {
   async extractEmbeddedImages(filePath: string, outputDir?: string): Promise<ToolResult> {
     try {
       const resolvedPath = path.resolve(process.cwd(), filePath);
+      const input = this.vfs.resolvePath(resolvedPath, process.cwd(), 'read');
+      if (!input.valid) return { success: false, error: input.error };
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -179,6 +189,30 @@ export class DocumentTool {
         };
       }
 
+      const validateDestination = (destination: string): void => {
+        const validation = this.vfs.resolvePath(destination, process.cwd(), 'write');
+        if (!validation.valid) throw new Error(validation.error);
+      };
+      validateDestination(resolvedOutputDir);
+      // Preflight the whole selection before creating any outputs. Bound both
+      // entry count and declared decompressed bytes before calling getData().
+      if (selectedImages.length > 1000) throw new Error('Too many embedded images (max 1000)');
+      let totalBytes = 0;
+      const destinations = new Set<string>();
+      for (const { entry } of selectedImages) {
+        if (!/^word\/media\/[^/\\]+\.(png|jpe?g|gif|bmp|tiff?|webp|emf|wmf)$/i.test(entry.entryName)) {
+          throw new Error(`Unsupported embedded image: ${entry.entryName}`);
+        }
+        totalBytes += zip.getEntry(entry.entryName)?.header.size ?? 0;
+        if (totalBytes > this.maxFileSizeMB * 1024 * 1024) throw new Error('Embedded images exceed decompressed size limit');
+        const destination = path.join(resolvedOutputDir, path.basename(entry.entryName));
+        validateDestination(destination);
+        if (destinations.has(destination) || await this.vfs.exists(destination)) {
+          throw new Error(`Image output already exists: ${destination}`);
+        }
+        destinations.add(destination);
+      }
+      validateDestination(resolvedOutputDir);
       await this.vfs.ensureDir(resolvedOutputDir);
 
       const images: ExtractedDocumentImage[] = [];
@@ -188,6 +222,8 @@ export class DocumentTool {
         const imageBuffer = selected.entry.getData();
         const outputPath = path.join(resolvedOutputDir, fileName);
         const markdownRef = `![Source screenshot - ${fileName}](${formatMarkdownPath(outputPath)})`;
+        validateDestination(outputPath);
+        if (await this.vfs.exists(outputPath)) throw new Error(`Image output already exists: ${outputPath}`);
         await this.vfs.writeFileBuffer(outputPath, imageBuffer);
         images.push({
           sourcePath: selected.entry.entryName,
@@ -303,19 +339,11 @@ export class DocumentTool {
     // Read shared strings asynchronously
     const sharedStrings = await this.parseSharedStringsAsync(zip);
 
-    // Read workbook to get sheet names (yield to event loop)
+    // Workbook order and names belong to relationships, not physical filenames.
     await this.yieldToEventLoop();
-    const workbookXml = zip.readAsText('xl/workbook.xml');
-    const sheetNames = this.extractSheetNames(workbookXml);
-
-    // Discover all available sheet files
-    const sheetEntries = zip.getEntries()
-      .filter(entry => /^xl\/worksheets\/sheet\d+\.xml$/.test(entry.entryName))
-      .map(entry => {
-        const match = entry.entryName.match(/sheet(\d+)\.xml$/);
-        return { entryName: entry.entryName, index: match?.[1] ? parseInt(match[1]) : 0 };
-      })
-      .sort((a, b) => a.index - b.index);
+    const sheetEntries = zip.getEntry('xl/_rels/workbook.xml.rels')
+      ? this.getReferencedOfficeParts(zip, 'xl/workbook.xml', 'sheet', 'worksheet')
+      : this.getUnrelatedWorksheetParts(zip);
 
     // Process sheets in batches to avoid blocking
     const sheets: SheetContent[] = [];
@@ -330,20 +358,20 @@ export class DocumentTool {
 
       const batch = sheetEntries.slice(i, i + BATCH_SIZE);
 
-      for (const { entryName, index } of batch) {
+      for (const { entryName, xml } of batch) {
+        const sheetName = this.getXmlAttribute(xml, 'name') ?? `Sheet${sheets.length + 1}`;
         try {
           const sheetXml = zip.readAsText(entryName);
           const sheetData = this.parseSheetXml(sheetXml, sharedStrings);
 
           sheets.push({
-            name: sheetNames[index - 1] || `Sheet${index}`,
+            name: sheetName,
             data: sheetData.data,
             rowCount: sheetData.data.length,
             colCount: sheetData.maxCol
           });
         } catch (error) {
           // Log error and continue with remaining sheets
-          const sheetName = sheetNames[index - 1] || `Sheet${index}`;
           const errorMsg = `Failed to parse ${sheetName}: ${getErrorMessage(error)}`;
           parseErrors.push(errorMsg);
           logger.error(`[DocumentTool] ${errorMsg}`);
@@ -374,45 +402,95 @@ export class DocumentTool {
   /**
    * Parse shared strings XML asynchronously
    */
-  private async parseSharedStringsAsync(zip: { readAsText: (path: string) => string }): Promise<string[]> {
+  private async parseSharedStringsAsync(zip: { readAsText: (path: string) => string; getEntry: (path: string) => unknown }): Promise<string[]> {
     const sharedStrings: string[] = [];
-    try {
-      await this.yieldToEventLoop();
-      const sharedStringsXml = zip.readAsText('xl/sharedStrings.xml');
+    // An absent part is normal; an unreadable existing part must fail visibly.
+    if (!zip.getEntry('xl/sharedStrings.xml')) return sharedStrings;
+    await this.yieldToEventLoop();
+    const sharedStringsXml = zip.readAsText('xl/sharedStrings.xml');
 
-      // Process in chunks if the XML is large
-      const matches = sharedStringsXml.match(/<t[^>]*>([^<]*)<\/t>/g) || [];
-      const CHUNK_SIZE = 1000;
+    // Process in chunks if the XML is large
+    const matches = sharedStringsXml.match(/<si\b[^>]*\/>|<si\b[^>]*>[\s\S]*?<\/si>/g) || [];
+    const CHUNK_SIZE = 1000;
 
-      for (let i = 0; i < matches.length; i += CHUNK_SIZE) {
-        if (i > 0) {
-          await this.yieldToEventLoop();
-        }
-        const chunk = matches.slice(i, i + CHUNK_SIZE);
-        for (const match of chunk) {
-          const text = match.replace(/<[^>]+>/g, '');
-          sharedStrings.push(text);
-        }
+    for (let i = 0; i < matches.length; i += CHUNK_SIZE) {
+      if (i > 0) {
+        await this.yieldToEventLoop();
       }
-    } catch {
-      // No shared strings file - this is normal for some Excel files
+      const chunk = matches.slice(i, i + CHUNK_SIZE);
+      for (const match of chunk) {
+        sharedStrings.push(this.extractSpreadsheetString(match));
+      }
     }
     return sharedStrings;
   }
 
+  /** One OOXML string item may contain several rich-text runs. */
+  private extractSpreadsheetString(xml: string): string {
+    const withoutPhonetics = xml.replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, '');
+    return [...withoutPhonetics.matchAll(/<t(?:\s[^>]*[^/])?>([\s\S]*?)<\/t>/g)]
+      .map(match => this.decodeXmlText(match[1] ?? ''))
+      .join('');
+  }
+
   /**
-   * Extract sheet names from workbook XML
+   * A workbook without `xl/_rels/workbook.xml.rels` (minimal generators) has
+   * no sheet identity to follow. Keep the earlier reading: `sheetN.xml` in N
+   * order, names taken by position. A present but broken relation still fails.
    */
-  private extractSheetNames(workbookXml: string): string[] {
-    const sheetNames: string[] = [];
-    const sheetMatches = workbookXml.match(/<sheet[^>]+name="([^"]+)"[^>]*>/g) || [];
-    for (const match of sheetMatches) {
-      const nameMatch = match.match(/name="([^"]+)"/);
-      if (nameMatch?.[1] !== undefined) {
-        sheetNames.push(nameMatch[1]);
+  private getUnrelatedWorksheetParts(
+    zip: { readAsText: (entryName: string) => string; getEntry: (entryName: string) => unknown; getEntries: () => Array<{ entryName: string }> }
+  ): Array<{ entryName: string; xml: string }> {
+    if (!zip.getEntry('xl/workbook.xml')) throw new Error('Missing Office part: xl/workbook.xml');
+    const sheetTags = zip.readAsText('xl/workbook.xml').match(/<sheet\b[^>]*>/g) ?? [];
+    return zip.getEntries()
+      .map(entry => ({ entryName: entry.entryName, index: Number(/^xl\/worksheets\/sheet(\d+)\.xml$/.exec(entry.entryName)?.[1] ?? 0) }))
+      .filter(entry => entry.index > 0)
+      .sort((a, b) => a.index - b.index)
+      .map(({ entryName, index }) => ({ entryName, xml: sheetTags[index - 1] ?? `<sheet name="Sheet${index}"/>` }));
+  }
+
+  /** Resolve only internal parts explicitly referenced by the owning document. */
+  private getReferencedOfficeParts(
+    zip: { readAsText: (entryName: string) => string; getEntry: (entryName: string) => unknown },
+    partPath: string,
+    tagName: string,
+    relationshipType: string
+  ): Array<{ entryName: string; xml: string }> {
+    if (!zip.getEntry(partPath)) throw new Error(`Missing Office part: ${partPath}`);
+    const partXml = zip.readAsText(partPath);
+    const directory = path.posix.dirname(partPath);
+    const relsPath = path.posix.join(directory, '_rels', `${path.posix.basename(partPath)}.rels`);
+    const relationships = new Map<string, string>();
+    const otherSheetIds = new Set<string>();
+    const relsXml = zip.getEntry(relsPath) ? zip.readAsText(relsPath) : '';
+    for (const xml of relsXml.match(/<Relationship\b[^>]*\/?>/g) ?? []) {
+      const id = this.getXmlAttribute(xml, 'Id');
+      const target = this.getXmlAttribute(xml, 'Target');
+      const type = this.getXmlAttribute(xml, 'Type');
+      // Workbook sheets also include chart, macro and dialog tabs. Only cell
+      // sheets are extracted; their missing or broken relations still fail.
+      if (relationshipType === 'worksheet' && id && type && !type.endsWith('/worksheet')) {
+        otherSheetIds.add(id);
+      }
+      if (id && target && type?.endsWith(`/${relationshipType}`) && this.getXmlAttribute(xml, 'TargetMode') !== 'External') {
+        const decodedTarget = decodeURIComponent(target);
+        const entryName = path.posix.normalize(decodedTarget.startsWith('/')
+          ? decodedTarget.slice(1)
+          : path.posix.join(directory, decodedTarget));
+        relationships.set(id, entryName);
       }
     }
-    return sheetNames;
+    return [...partXml.matchAll(new RegExp(`<${tagName}\\b[^>]*>`, 'g'))].flatMap(match => {
+      const xml = match[0];
+      const id = this.getXmlAttribute(xml, 'r:id');
+      if (id && otherSheetIds.has(id)) return [];
+      const entryName = id ? relationships.get(id) : undefined;
+      if (!entryName || !zip.getEntry(entryName)) {
+        throw new Error(`Invalid ${relationshipType} relationship: ${id ?? '(missing r:id)'}`);
+      }
+      return [{ entryName, xml }];
+    });
   }
 
   /**
@@ -430,7 +508,7 @@ export class DocumentTool {
     let maxCol = 0;
 
     // Find all rows
-    const rowMatches = xml.match(/<row[^>]*>[\s\S]*?<\/row>/g) || [];
+    const rowMatches = xml.match(/<row\b[^>]*\/>|<row\b[^>]*>[\s\S]*?<\/row>/g) || [];
 
     for (const rowXml of rowMatches) {
       const rowNumMatch = rowXml.match(/r="(\d+)"/);
@@ -442,7 +520,7 @@ export class DocumentTool {
       }
 
       // Find all cells in row
-      const cellMatches = rowXml.match(/<c[^>]*>[\s\S]*?<\/c>/g) || [];
+      const cellMatches = rowXml.match(/<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/g) || [];
 
       for (const cellXml of cellMatches) {
         const refMatch = cellXml.match(/r="([A-Z]+)(\d+)"/);
@@ -464,10 +542,12 @@ export class DocumentTool {
         let value = valueMatch?.[1] ?? '';
 
         // Check if it's a shared string reference
-        const typeMatch = cellXml.match(/t="s"/);
-        const sharedValue = sharedStrings[parseInt(value)];
-        if (typeMatch && sharedValue) {
-          value = sharedValue;
+        if (/\bt="inlineStr"/.test(cellXml)) {
+          value = this.extractSpreadsheetString(cellXml);
+        } else if (/\bt="s"/.test(cellXml)) {
+          value = sharedStrings[parseInt(value)] ?? '';
+        } else {
+          value = this.decodeXmlText(value);
         }
 
         row[colIndex] = value;
@@ -497,35 +577,14 @@ export class DocumentTool {
     const zip = new AdmZip(buffer);
 
     const slides: SlideContent[] = [];
-    let slideIndex = 1;
+    const slideEntries = this.getReferencedOfficeParts(zip, 'ppt/presentation.xml', 'p:sldId', 'slide');
+    if (slideEntries.length > 10000) throw new Error('PPTX exceeds maximum slide count (10000)');
 
-    // Guard against infinite loops (max 10000 slides should be more than enough)
-    const guard = createLoopGuard({
-      maxIterations: 10000,
-      context: 'PPTX slide parsing',
-      onWarn: (msg) => logger.warn(`[DocumentTool] ${msg}`)
-    });
-
-    while (true) {
-      guard();
-      try {
-        const slideXml = zip.readAsText(`ppt/slides/slide${slideIndex}.xml`);
-        const text = this.extractTextFromXml(slideXml, 'a:t');
-
-        // Try to get slide title (usually in first shape)
-        const titleMatch = slideXml.match(/<p:sp[^>]*>[\s\S]*?<p:txBody>[\s\S]*?<a:p>[\s\S]*?<a:t>([^<]+)<\/a:t>/);
-        const title = titleMatch ? titleMatch[1] : undefined;
-
-        slides.push({
-          number: slideIndex,
-          title,
-          text
-        });
-
-        slideIndex++;
-      } catch {
-        break;
-      }
+    for (const { entryName } of slideEntries) {
+      const slideXml = zip.readAsText(entryName);
+      const text = this.extractTextFromXml(slideXml, 'a:t');
+      const titleMatch = slideXml.match(/<p:sp[^>]*>[\s\S]*?<p:txBody>[\s\S]*?<a:p>[\s\S]*?<a:t>([^<]+)<\/a:t>/);
+      slides.push({ number: slides.length + 1, title: titleMatch?.[1], text });
     }
 
     const text = slides.map(s =>
@@ -543,18 +602,37 @@ export class DocumentTool {
   }
 
   /**
+   * Read ODT/ODS/ODP (OpenDocument) with bounded zip and XML parsing.
+   */
+  private async readOdf(filePath: string, kind: 'odt' | 'ods' | 'odp'): Promise<DocumentContent> {
+    const AdmZip = (await import('adm-zip')).default;
+    const buffer = await this.vfs.readFileBuffer(filePath);
+    const result = readOdf(new AdmZip(buffer), kind);
+    const metadata: DocumentMetadata = { ...result.metadata };
+    if (kind === 'odt') metadata.wordCount = result.text.split(/\s+/).filter(w => w.length > 0).length;
+    const content: DocumentContent = { text: result.text, type: kind, metadata };
+    if (result.sheets) {
+      content.sheets = result.sheets.map(s => ({
+        name: s.name,
+        data: s.data,
+        rowCount: s.data.length,
+        colCount: s.data.reduce((m, r) => Math.max(m, r.length), 0)
+      }));
+      metadata.sheetCount = result.sheets.length;
+    }
+    if (result.slides) {
+      content.slides = result.slides.map((s, i) => ({ number: i + 1, title: s.title, text: s.text }));
+      metadata.slideCount = result.slides.length;
+    }
+    return content;
+  }
+
+  /**
    * Read CSV/TSV file
    */
   private async readCsv(filePath: string, delimiter: string): Promise<DocumentContent> {
     const content = await this.vfs.readFile(filePath, 'utf8');
-    const lines = content.split(/\r?\n/);
-    const data: string[][] = [];
-
-    for (const line of lines) {
-      if (line.trim()) {
-        data.push(this.parseCsvLine(line, delimiter));
-      }
-    }
+    const data = this.parseCsv(content, delimiter);
 
     const text = data.map(row => row.join('\t')).join('\n');
 
@@ -571,55 +649,57 @@ export class DocumentTool {
     };
   }
 
-  /**
-   * Parse a single CSV line handling quotes
-   */
-  private parseCsvLine(line: string, delimiter: string): string[] {
-    const cells: string[] = [];
+  /** Parse logical records; quoted fields can span physical lines. */
+  private parseCsv(content: string, delimiter: string): string[][] {
+    const rows: string[][] = [];
+    let cells: string[] = [];
     let current = '';
     let inQuotes = false;
-
-    for (let i = 0; i < line.length; i++) {
-      const char = line[i];
-
+    let quoted = false;
+    const finishCell = (): void => {
+      cells.push(quoted ? current : current.trim());
+      current = '';
+      quoted = false;
+    };
+    const finishRow = (): void => {
+      if (cells.length || quoted || current.trim()) {
+        finishCell();
+        rows.push(cells);
+      }
+      cells = [];
+      current = '';
+      quoted = false;
+    };
+    for (let i = 0; i < content.length; i++) {
+      const char = content[i];
       if (char === '"') {
-        if (inQuotes && line[i + 1] === '"') {
+        if (inQuotes && content[i + 1] === '"') {
           current += '"';
           i++;
         } else {
           inQuotes = !inQuotes;
+          quoted = true;
         }
-      } else if (char === delimiter && !inQuotes) {
-        cells.push(current.trim());
-        current = '';
+      } else if (!inQuotes && char === delimiter) {
+        finishCell();
+      } else if (!inQuotes && (char === '\n' || char === '\r')) {
+        finishRow();
+        if (char === '\r' && content[i + 1] === '\n') i++;
       } else {
         current += char;
       }
     }
-
-    cells.push(current.trim());
-    return cells;
+    if (inQuotes) throw new Error('Unterminated quoted CSV field');
+    finishRow();
+    return rows;
   }
 
   /**
    * Read RTF file
    */
   private async readRtf(filePath: string): Promise<DocumentContent> {
-    const content = await this.vfs.readFile(filePath, 'utf8');
-
-    // Basic RTF to text conversion
-    let text = content
-      // Remove RTF header
-      .replace(/^\{\\rtf[^}]*/, '')
-      // Remove control words
-      .replace(/\\[a-z]+\d* ?/g, '')
-      // Remove groups
-      .replace(/[{}]/g, '')
-      // Convert special characters
-      .replace(/\\'([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      // Clean up whitespace
-      .replace(/\s+/g, ' ')
-      .trim();
+    const buffer = await this.vfs.readFileBuffer(filePath);
+    const text = this.extractRtfText(buffer);
 
     return {
       text,
@@ -628,6 +708,137 @@ export class DocumentTool {
         wordCount: text.split(/\s+/).filter(w => w.length > 0).length
       }
     };
+  }
+
+  /** Extract body text with group-scoped state; binary payloads never become syntax. */
+  private extractRtfText(buffer: Buffer): string {
+    if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
+      buffer = buffer.subarray(3);
+    }
+    // Latin-1 keeps a one-to-one byte index for hex escapes and binary lengths.
+    const content = buffer.toString('latin1');
+    if (!/^\{\\rtf\d+\b/.test(content)) throw new Error('Invalid RTF header');
+    // Without any \ansicpg, editors that write UTF-8 bytes were read as UTF-8
+    // by the earlier reader. Keep that for literal bytes only when the whole
+    // file is valid UTF-8; hex escapes keep the ANSI code page.
+    const utf8 = new TextDecoder('utf-8', { fatal: true });
+    let rawUtf8 = !/\\ansicpg/i.test(content) && /[\x80-\xff]/.test(content);
+    if (rawUtf8) {
+      try { utf8.decode(buffer); } catch { rawUtf8 = false; }
+    }
+    const decodeRaw = (bytes: Uint8Array): string => {
+      if (rawUtf8) {
+        try { return utf8.decode(bytes); } catch { /* a skipped fallback byte split a sequence */ }
+      }
+      return state.decoder.decode(bytes);
+    };
+    let state = { ignored: false, unicodeFallback: 1, encoding: 'windows-1252', decoder: new TextDecoder('windows-1252', { fatal: true }) };
+    // Only groups that change decoding state need a snapshot. Bare nested braces
+    // consume a depth counter, rather than one heap object per input byte.
+    let depth = 0;
+    let rootClosed = false;
+    const stack: Array<{ depth: number; state: typeof state }> = [];
+    const updateState = (patch: Partial<typeof state>): void => {
+      if (stack.at(-1)?.depth !== depth) stack.push({ depth, state });
+      state = { ...state, ...patch };
+    };
+    const text: string[] = [];
+    let fallback = 0;
+    const destinations = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object', 'objdata', 'fldinst', 'listtable', 'listoverridetable', 'datastore', 'themedata']);
+    const symbols: Record<string, string> = {
+      par: ' ', line: ' ', tab: ' ', emdash: '—', endash: '–', bullet: '•',
+      lquote: '‘', rquote: '’', ldblquote: '“', rdblquote: '”',
+    };
+    const control = /([a-z]+)(-?\d+)? ?/gy;
+    const emit = (value: string): void => {
+      if (fallback > 0) fallback--;
+      else if (!state.ignored) text.push(value);
+    };
+
+    for (let i = 0; i < content.length;) {
+      const char = content[i++];
+      if (rootClosed) {
+        if (!char || !/\s/.test(char)) throw new Error('Content outside the RTF root group');
+      } else if (char === '{') {
+        depth++;
+        fallback = 0;
+      } else if (char === '}') {
+        if (depth === 0) throw new Error('Unbalanced RTF groups');
+        if (stack.at(-1)?.depth === depth) state = stack.pop()!.state;
+        depth--;
+        rootClosed = depth === 0;
+        fallback = 0;
+      } else if (char === '\\') {
+        const symbol = content[i++];
+        if (symbol === undefined) throw new Error('Incomplete RTF escape');
+        if (symbol === "'") {
+          const bytes: number[] = [];
+          // Decode consecutive escaped bytes together (including UTF-8 runs).
+          do {
+            const hex = content.slice(i, i + 2);
+            if (!/^[0-9a-f]{2}$/i.test(hex)) throw new Error('Invalid RTF hex escape');
+            const byte = parseInt(hex, 16);
+            if (fallback > 0) fallback--;
+            else if (!state.ignored) bytes.push(byte);
+            i += 2;
+            if (content[i] !== '\\' || content[i + 1] !== "'") break;
+            i += 2;
+          } while (i < content.length);
+          if (bytes.length) text.push(state.decoder.decode(Uint8Array.from(bytes)));
+        } else if (/[a-z]/.test(symbol)) {
+          control.lastIndex = i - 1;
+          const match = control.exec(content);
+          if (!match) throw new Error('Invalid RTF control word');
+          i = control.lastIndex;
+          const word = match[1] ?? '';
+          const parameter = match[2] === undefined ? undefined : Number(match[2]);
+          if (parameter !== undefined && !Number.isSafeInteger(parameter)) throw new Error('Invalid RTF parameter');
+          if (word === 'bin') {
+            if (parameter === undefined || parameter < 0 || parameter > content.length - i) throw new Error('Invalid RTF binary length');
+            i += parameter;
+            if (fallback > 0) fallback--;
+          } else if (fallback > 0) {
+            // Every control word counts as one ANSI fallback character.
+            fallback--;
+          } else if (destinations.has(word)) {
+            if (!state.ignored) updateState({ ignored: true });
+          } else if (word === 'uc') {
+            if (parameter === undefined || parameter < 0) throw new Error('Invalid RTF Unicode fallback length');
+            if (state.unicodeFallback !== parameter) updateState({ unicodeFallback: parameter });
+          } else if (word === 'u') {
+            if (parameter === undefined || parameter < -32768 || parameter > 65535) throw new Error('Invalid RTF Unicode value');
+            if (!state.ignored) text.push(String.fromCharCode(parameter & 0xffff));
+            fallback = state.unicodeFallback;
+          } else if (word === 'ansicpg') {
+            const encoding = parameter === 65001 ? 'utf-8' : `windows-${parameter}`;
+            if (state.encoding !== encoding) updateState({ encoding, decoder: new TextDecoder(encoding, { fatal: true }) });
+          } else if (symbols[word] !== undefined) {
+            emit(symbols[word]);
+          }
+        } else if (fallback > 0) {
+          fallback--;
+        } else if (symbol === '*') {
+          if (!state.ignored) updateState({ ignored: true });
+        } else if (symbol === '\\' || symbol === '{' || symbol === '}') {
+          emit(symbol);
+        } else if (symbol === '~') {
+          emit(' ');
+        } else if (symbol === '_') {
+          emit('‑');
+        }
+      } else if (char !== '\r' && char !== '\n') {
+        const start = i - 1;
+        while (i < content.length && !/[{}\\\r\n]/.test(content[i] ?? '')) i++;
+        const skip = Math.min(fallback, i - start);
+        fallback -= skip;
+        if (!state.ignored && start + skip < i) {
+          text.push(decodeRaw(buffer.subarray(start + skip, i)));
+        }
+      }
+    }
+    if (depth) throw new Error('Unbalanced RTF groups');
+    // Preserve the existing plain-text whitespace normalization contract.
+    return text.join('').replace(/\s+/g, ' ').trim();
   }
 
   /**

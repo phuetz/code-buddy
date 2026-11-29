@@ -31,6 +31,8 @@
  */
 
 import { EventEmitter } from 'events';
+import { fallbackData } from '../config/model-fallbacks.js';
+import { getModelPricing } from '../config/model-pricing.js';
 import {
   ProviderFallbackChain,
   getFallbackChain,
@@ -127,7 +129,7 @@ export interface SmartRouterEvents {
 const DEFAULT_CONFIG: SmartRouterConfig = {
   providers: ['grok'],
   models: {
-    grok: ['grok-3-mini', 'grok-3', 'grok-3-reasoning'],
+    grok: [...fallbackData.smartRouterDefaults.grok],
   },
   sessionBudget: 10,
   autoDowngrade: true,
@@ -497,7 +499,7 @@ export class SmartModelRouter extends EventEmitter {
     if (modelLower.includes('vision') || modelLower.includes('4o')) {
       return 'vision';
     }
-    if (modelLower.includes('reasoning') || modelLower.includes('o1') || modelLower.includes('opus')) {
+    if (fallbackData.smartRouterDefaults.reasoningMarkers.some(marker => modelLower.includes(marker))) {
       return 'reasoning';
     }
     if (modelLower.includes('mini') || modelLower.includes('haiku') || modelLower.includes('flash')) {
@@ -569,19 +571,8 @@ export class SmartModelRouter extends EventEmitter {
       return undefined;
     }
 
-    // Rough cost estimates per 1M tokens (combined input/output)
-    const costMap: Record<string, number> = {
-      'grok-3-mini': 0.3,
-      'grok-3': 3.0,
-      'grok-3-reasoning': 5.0,
-      'gpt-4o-mini': 0.15,
-      'gpt-4o': 5.0,
-      'claude-3-haiku': 0.25,
-      'claude-3-sonnet': 3.0,
-      'claude-3-opus': 15.0,
-    };
-
-    const costPerMillion = costMap[model] ?? 1.0;
+    // EstimatedTokens has no input/output split; keep the input-rate estimate.
+    const costPerMillion = getModelPricing(model).inputPerMillion;
     return (estimatedTokens / 1_000_000) * costPerMillion;
   }
 

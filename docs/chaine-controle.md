@@ -18,7 +18,7 @@ La chaîne applique les étages dans cet ordre :
 | 1 | `qwen/qwen3.7-flash` | signal seulement | détection à haut rappel, deux passes par défaut |
 | 2 | `google/gemma-4-31b-it:free` | signal seulement | vérification indépendante, sans aucun verdict ni constat de l'étage 1 |
 | 3 | `moonshotai/kimi-k3` | signal seulement | arbitrage en lot des seuls désaccords 1/2 |
-| 4 | Patrice | définitive | goût, style, ligne éditoriale et décisions humaines mémorisées |
+| 4 | Responsable éditorial | définitive | goût, style, ligne éditoriale et décisions humaines mémorisées |
 
 Les trois niveaux de sortie sont `OK`, `À REGARDER` et `REJET`. Une réponse IA
 `REJET` est systématiquement ramenée à `À REGARDER`. Seuls un contrôle
@@ -139,7 +139,7 @@ Pour enregistrer un verdict définitif :
 ```bash
 scripts/chaine-controle.py publication.md --type texte \
   --verdict-humain OK \
-  --raison "Validé par Patrice le 30/07 : ton et formulation voulus" \
+  --raison "Validé par la rédaction le 30/07 : ton et formulation voulus" \
   --etages 0
 ```
 
@@ -202,7 +202,7 @@ de sécurité retourne `2`. Sinon le code retour est `0`, y compris avec des
 Le jeu est un JSONL avec une vérité connue par élément :
 
 ```json
-{"id":"cas-1","content":"SOURCE : …\nTRADUCTION : …","truth":"À REGARDER","authority":"Patrice","domain":"terminologie"}
+{"id":"cas-1","content":"SOURCE : …\nTRADUCTION : …","truth":"À REGARDER","authority":"responsable éditorial","domain":"terminologie"}
 ```
 
 `truth` accepte `OK`, `À REGARDER` ou `REJET`. Pour évaluer un détecteur, les

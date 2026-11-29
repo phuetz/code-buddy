@@ -8,7 +8,7 @@ import type { ModelTierConfig } from '../../src/agent/model-tier';
 
 const TIER: ModelTierConfig = {
   localModel: 'qwen2.5:7b-instruct',
-  localBaseUrl: 'http://localhost:11434/v1',
+  localBaseUrl: 'http://127.0.0.1:11434/v1',
   escalationModel: 'claude-opus-4-8',
 };
 
@@ -86,6 +86,18 @@ describe('FleetAutonomousLoop', () => {
     expect(store.listWorklog()[0]?.issues).toContain('ECONNREFUSED');
   });
 
+  it('releases an interrupted turn without consuming the retry budget', async () => {
+    seedTasks([{ id: 't1', title: 'task', status: 'open', priority: 'medium', claimedBy: null }]);
+    const result = await makeLoop(async () => ({
+      ok: false, aborted: true, summary: 'interrupted t1: service stopping', error: 'interrupted: service stopping',
+    })).tick();
+    expect(result.outcome).toBe('interrupted');
+    expect(store.getTask('t1')?.status).toBe('open');
+    expect(store.getTask('t1')?.claimedBy).toBeNull();
+    expect(store.getTask('t1')?.attempts ?? 0).toBe(0);
+    expect(store.listWorklog()[0]?.summary).toContain('interrupted');
+  });
+
   it('treats an executor that throws as a failure (loop never crashes)', async () => {
     seedTasks([{ id: 't1', title: 'task', status: 'open', priority: 'low', claimedBy: null }]);
     const result = await makeLoop(async () => { throw new Error('boom'); }).tick();
@@ -104,7 +116,7 @@ describe('FleetAutonomousLoop', () => {
     };
     const tierConfig: ModelTierConfig = {
       localModel: 'local-m',
-      localBaseUrl: 'http://localhost:11434/v1',
+      localBaseUrl: 'http://127.0.0.1:11434/v1',
       networkModels: [{ model: 'net-m', baseUrl: 'http://net:11434/v1' }],
     };
     const loop = new FleetAutonomousLoop({ store, tierConfig, executor, policy: { escalateAfterFailures: 1 } });

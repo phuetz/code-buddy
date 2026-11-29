@@ -1,0 +1,273 @@
+--- a/lambda/lambda_function.py
++++ b/lambda/lambda_function.py
+@@ -5,6 +5,7 @@
+ import logging
+ from xml.sax.saxutils import escape
+ import lisa_terminal
++import lisa_questions
+
+ import ask_sdk_core.utils as ask_utils
+ from ask_sdk_core.dispatch_components import AbstractExceptionHandler, AbstractRequestHandler
+@@ -29,6 +30,10 @@
+         return ask_utils.is_request_type("LaunchRequest")(handler_input)
+
+     def handle(self, handler_input):
++        if lisa_questions.enabled():
++            question = lisa_questions.lire()
++            if question:
++                return lisa_questions.afficher(handler_input, question)
+         parole = "Je t'écoute. Quel message pour Lisa ? " + RELANCE
+         return handler_input.response_builder.speak(parole).ask(RELANCE).response
+
+@@ -108,6 +113,46 @@
+         return handler_input.response_builder.speak(escape(parole)).set_should_end_session(True).response
+
+
++class Questions(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_intent_name('QuestionsIntent')(handler_input)
++
++    def handle(self, handler_input):
++        if not lisa_questions.enabled():
++            return handler_input.response_builder.speak('Les questions sont désactivées. Réponds sur ton téléphone.').response
++        question = lisa_questions.lire()
++        if question is None:
++            return handler_input.response_builder.speak('Lisa est injoignable. Réponds sur ton téléphone.').response
++        return lisa_questions.afficher(handler_input, question)
++
++
++class QuestionEvent(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return ask_utils.is_request_type('Alexa.Presentation.APL.UserEvent')(handler_input)
++
++    def handle(self, handler_input):
++        if not lisa_questions.enabled():
++            return handler_input.response_builder.speak('Réponds sur ton téléphone.').response
++        return lisa_questions.event(handler_input)
++
++
++class ReponseQuestion(AbstractRequestHandler):
++    def can_handle(self, handler_input):
++        return any(ask_utils.is_intent_name(name)(handler_input) for name in
++                   ('AMAZON.YesIntent', 'AMAZON.NoIntent', 'ReponseQuestionIntent'))
++
++    def handle(self, handler_input):
++        if not lisa_questions.enabled():
++            return handler_input.response_builder.speak('Réponds sur ton téléphone.').response
++        # Only numbered info choices are accepted; yes/no never confirms anything.
++        name = handler_input.request_envelope.request.intent.name
++        if name in ('AMAZON.YesIntent', 'AMAZON.NoIntent'):
++            return handler_input.response_builder.speak('Aucune confirmation à la voix. Touche l’écran ou réponds sur ton téléphone.').response
++        number = ask_utils.get_slot_value(handler_input, 'choix') or ''
++        choice = 'c' + str(int(number) - 1) if number.isdigit() and 1 <= int(number) <= 4 else ''
++        return lisa_questions.vocal(handler_input, choice)
++
++
+ class Aide(AbstractRequestHandler):
+     def can_handle(self, handler_input):
+         return ask_utils.is_intent_name("AMAZON.HelpIntent")(handler_input)
+@@ -157,7 +202,7 @@
+
+
+ sb = SkillBuilder()
+-for h in (Lancement(), MessagePourLisa(), Flotte(), DerniereReponse(), EtatFlotte(), Aide(), Arret(), Repli(), FinDeSession()):
++for h in (Lancement(), MessagePourLisa(), Flotte(), DerniereReponse(), EtatFlotte(), Questions(), QuestionEvent(), ReponseQuestion(), Aide(), Arret(), Repli(), FinDeSession()):
+     sb.add_request_handler(h)
+ sb.add_exception_handler(ErreurGenerale())
+
+--- /dev/null
++++ b/lambda/lisa_questions.py
+@@ -0,0 +1,156 @@
++"""Questions préparées, réponses signées ; aucune confirmation vocale."""
++import hashlib
++import hmac
++import json
++import os
++import time
++import urllib.error
++import urllib.request
++from urllib.parse import urlsplit
++from xml.sax.saxutils import escape
++
++from ask_sdk_model.interfaces.alexa.presentation.apl import RenderDocumentDirective
++import lisa_config
++
++
++def enabled():
++    return os.environ.get('CODEBUDDY_ALEXA_QUESTIONS') == 'true'
++
++
++def envoyer(payload):
++    body = json.dumps(payload, ensure_ascii=False).encode('utf8')
++    stamp = str(int(time.time()))
++    sig = hmac.new(lisa_config.SECRET.encode(), stamp.encode() + b'.' + body, hashlib.sha256).hexdigest()
++    req = urllib.request.Request(lisa_config.URL, body, {'Content-Type': 'application/json',
++        'X-Lisa-Horodatage': stamp, 'X-Lisa-Signature': sig}, method='POST')
++    try:
++        try:
++            response = urllib.request.urlopen(req, timeout=0.8)
++        except urllib.error.HTTPError as error:
++            response = error
++        with response:
++            raw = response.read(256 * 1024 + 1)
++            if len(raw) > 256 * 1024:
++                return None
++            data = json.loads(raw)
++            return data if isinstance(data, dict) else None
++    except (OSError, ValueError, TypeError):
++        return None
++
++
++def lire():
++    if not enabled():
++        return None
++    result = envoyer({'lecture': 'questions'})
++    return result.get('donnees', {}) if result and result.get('ok') is True else None
++
++
++def has_screen(handler_input):
++    context = handler_input.request_envelope.context
++    interfaces = context.system.device.supported_interfaces if context and context.system and context.system.device else None
++    return bool(interfaces and interfaces.alexa_presentation_apl)
++
++
++def safe(value):
++    return escape(str(value)).replace('${', '')
++
++
++def status_screen(handler_input, text):
++    if has_screen(handler_input):
++        document = {'type': 'APL', 'version': '1.7', 'mainTemplate': {'items': [
++            {'type': 'Text', 'text': safe(text), 'fontSize': '32dp', 'padding': '6vw'}]}}
++        handler_input.response_builder.add_directive(RenderDocumentDirective(token='lisa-question-fermee', document=document))
++
++
++def afficher(handler_input, q):
++    builder = handler_input.response_builder
++    if not q:
++        text = "Il n'y a pas de question en attente."
++        status_screen(handler_input, text)
++        return builder.speak(text).set_should_end_session(True).response
++    if q['classe'] == 'argent':
++        text = 'Cette question se règle sur ton téléphone. Les achats et l’argent restent ton geste.'
++        status_screen(handler_input, text)
++        return builder.speak(text).set_should_end_session(True).response
++    attributes = handler_input.attributes_manager.session_attributes
++    attributes['lisa_question_id'] = q['id']
++    if not has_screen(handler_input):
++        return builder.speak(escape(q['texte']) + ' Réponds sur ton téléphone.').set_should_end_session(True).response
++    remaining = max(0, q['expiresAt'] - int(time.time() * 1000))
++    choices = [{'type': 'TouchWrapper', 'id': 'choix-' + c['id'], 'spacing': '10dp',
++        'onPress': {'type': 'SendEvent', 'arguments': ['lisa-question', 'answer', q['id'], c['id']]},
++        'item': {'type': 'Frame', 'backgroundColor': '#244863', 'padding': '16dp', 'borderRadius': '8dp',
++                 'item': {'type': 'Text', 'text': safe(c['texte']), 'fontSize': '28dp'}}} for c in q['choix']]
++    document = {'type': 'APL', 'version': '1.7', 'mainTemplate': {'items': [{
++        'type': 'Container', 'width': '100vw', 'height': '100vh', 'paddingLeft': '5vw', 'paddingRight': '5vw',
++        'paddingTop': '4vh', 'items': [
++            {'type': 'Text', 'text': 'Lisa', 'fontSize': '24dp', 'maxLines': 1},
++            {'type': 'Text', 'id': 'question-text', 'text': safe(q['texte']), 'fontSize': '30dp', 'maxLines': 5},
++            {'type': 'ScrollView', 'height': '55vh', 'item': {'type': 'Container', 'id': 'choices', 'items': choices}}],
++        'onMount': {'type': 'Parallel', 'commands': [
++            {'type': 'Sequential', 'sequencer': 'question-poll', 'commands': [
++                {'type': 'Idle', 'delay': min(5000, remaining)},
++                {'type': 'SendEvent', 'arguments': ['lisa-question', 'refresh', q['id']]}]},
++            {'type': 'Sequential', 'sequencer': 'question-expiry', 'commands': [
++                {'type': 'Idle', 'delay': remaining},
++                {'type': 'SetValue', 'componentId': 'choices', 'property': 'display', 'value': 'none'},
++                {'type': 'SetValue', 'componentId': 'question-text', 'property': 'text', 'value': 'Question expirée.'}]}]}}]}}
++    builder.add_directive(RenderDocumentDirective(token='lisa-question:' + q['id'], document=document))
++    # Omit shouldEndSession: screen stays interactive without opening the microphone.
++    return builder.speak('Une question est affichée. Touche ton choix sur l’écran.').response
++
++
++def event(handler_input):
++    request = handler_input.request_envelope.request
++    args = request.arguments or []
++    if (len(args) not in (3, 4) or args[0] != 'lisa-question' or
++            request.token != 'lisa-question:' + str(args[2])):
++        status_screen(handler_input, 'Question inconnue.')
++        return handler_input.response_builder.speak('Question inconnue.').response
++    if args[1] == 'refresh' and len(args) == 3:
++        q = lire()
++        if q is None:
++            status_screen(handler_input, 'Téléphone disponible pour répondre. Réouvre Lisa plus tard.')
++            return handler_input.response_builder.response
++        if not q or q['id'] != args[2]:
++            status_screen(handler_input, 'Question déjà répondue ou expirée.')
++            return handler_input.response_builder.response
++        # Silent refresh, not another spoken prompt every five seconds.
++        afficher(handler_input, q)
++        handler_input.response_builder.response.output_speech = None
++        return handler_input.response_builder.response
++    source = request.source or {}
++    if (args[1] != 'answer' or len(args) != 4 or source.get('type') != 'TouchWrapper' or
++            source.get('handler') != 'Press'):
++        return handler_input.response_builder.speak('Réponds en touchant l’écran ou sur ton téléphone.').response
++    result = envoyer({'question': args[2], 'choix': args[3], 'mode': 'toucher'})
++    texts = {'accepted': 'Réponse enregistrée.', 'already_answered': 'Question déjà répondue.',
++        'expired': 'Question expirée.', 'cancelled': 'Question annulée.', 'unknown': 'Question inconnue.',
++        'money_forbidden': 'Réponds sur ton téléphone.', 'voice_forbidden': 'Touche ton choix sur l’écran.'}
++    text = texts.get(result.get('status') if result else None, 'Réponse indisponible. Vérifie sur ton téléphone.')
++    status_screen(handler_input, text)
++    return handler_input.response_builder.speak(text).set_should_end_session(True).response
++
++
++def vocal(handler_input, choice):
++    # No bare yes/no and no last-question fallback: session id is mandatory.
++    ident = handler_input.attributes_manager.session_attributes.get('lisa_question_id')
++    q = lire()
++    if not ident or not q or ident != q['id'] or q['classe'] != 'info':
++        return handler_input.response_builder.speak('Aucune confirmation à la voix. Réponds sur ton téléphone ou touche l’écran.').response
++    if choice not in [c['id'] for c in q['choix']]:
++        return handler_input.response_builder.speak('Ce choix est inconnu. Réponds sur ton téléphone.').response
++    result = envoyer({'question': ident, 'choix': choice, 'mode': 'voix'})
++    text = 'Réponse enregistrée.' if result and result.get('status') == 'accepted' else 'Question déjà répondue, expirée ou indisponible.'
++    status_screen(handler_input, text)
++    return handler_input.response_builder.speak(text).set_should_end_session(True).response
++
++
++def image_document(url, title='Lisa'):
++    """Template only. Hosting and URL authorization remain an operator decision."""
++    parsed = urlsplit(url)
++    if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
++        raise ValueError('HTTPS image required')
++    return {'type': 'APL', 'version': '1.7', 'mainTemplate': {'items': [{
++        'type': 'Container', 'items': [{'type': 'Text', 'text': safe(title), 'fontSize': '28dp'},
++            {'type': 'Image', 'source': url, 'width': '100vw', 'height': '85vh', 'scale': 'best-fit'}]}]}}
+--- a/skill-package/interactionModels/custom/fr-FR.json
++++ b/skill-package/interactionModels/custom/fr-FR.json
+@@ -77,6 +77,34 @@
+             "donne moi les nouvelles de la flotte",
+             "état de la flotte"
+           ]
++        },
++        {
++          "name": "QuestionsIntent",
++          "samples": [
++            "quelles sont les questions",
++            "affiche la question",
++            "quelle question attend",
++            "montre les questions"
++          ]
++        },
++        {
++          "name": "ReponseQuestionIntent",
++          "slots": [
++            {
++              "name": "choix",
++              "type": "AMAZON.NUMBER"
++            }
++          ],
++          "samples": [
++            "je choisis le numéro {choix}",
++            "ma réponse est le numéro {choix}"
++          ]
++        },
++        {
++          "name": "AMAZON.YesIntent"
++        },
++        {
++          "name": "AMAZON.NoIntent"
+         }
+       ],
+       "types": []

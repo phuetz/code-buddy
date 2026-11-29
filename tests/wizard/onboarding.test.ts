@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync } from 'fs';
+import { MODEL_DEFAULTS } from '../../src/config/model-defaults.js';
+import { existsSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 
@@ -65,10 +66,10 @@ describe('onboarding', () => {
   describe('PROVIDER_DEFAULT_MODEL', () => {
     it('should have default models for all providers', () => {
       expect(PROVIDER_DEFAULT_MODEL['grok']).toBe('grok-3');
-      expect(PROVIDER_DEFAULT_MODEL['claude']).toBe('claude-sonnet-4-20250514');
-      expect(PROVIDER_DEFAULT_MODEL['chatgpt']).toBe('gpt-5.6-sol');
+      expect(PROVIDER_DEFAULT_MODEL['claude']).toBe(MODEL_DEFAULTS.anthropic);
+      expect(PROVIDER_DEFAULT_MODEL['chatgpt']).toBe('gpt-6-sol');
       expect(PROVIDER_DEFAULT_MODEL['gemini']).toBe('gemini-2.0-flash');
-      expect(PROVIDER_DEFAULT_MODEL['ollama']).toBe('qwen2.5-coder:7b');
+      expect(PROVIDER_DEFAULT_MODEL['ollama']).toBe('qwen3:8b');
     });
   });
 
@@ -113,8 +114,8 @@ describe('onboarding', () => {
         model: 'llama3',
       });
 
-      expect(roadmap).toContain('Hermes-style onboarding phases');
-      expect(roadmap).toContain('Install and diagnose');
+      expect(roadmap).toContain('Setup steps');
+      expect(roadmap).not.toContain('Install and diagnose');
       expect(roadmap).toContain('ollama serve');
       expect(roadmap).toContain('buddy --continue');
     });
@@ -132,6 +133,26 @@ describe('onboarding', () => {
         rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       } catch {
         // ignore
+      }
+    });
+
+    it('preserves unrelated project settings when onboarding again', () => {
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'config.json'), JSON.stringify({ security: { mode: 'suggest' }, custom: 'keep', ttsProvider: 'piper' }));
+      writeConfig(tmpDir, { provider: 'ollama', apiKey: '', model: 'local-model', ttsEnabled: false });
+      const saved = JSON.parse(readFileSync(join(tmpDir, 'config.json'), 'utf8'));
+      expect(saved.security).toEqual({ mode: 'suggest' });
+      expect(saved.custom).toBe('keep');
+      expect(saved.ttsProvider).toBeUndefined();
+    });
+
+    it('does not overwrite an invalid existing project config', () => {
+      mkdirSync(tmpDir, { recursive: true });
+      const file = join(tmpDir, 'config.json');
+      for (const content of ['broken json', '[]', 'null']) {
+        writeFileSync(file, content);
+        expect(() => writeConfig(tmpDir, { provider: 'ollama', apiKey: '', model: 'local', ttsEnabled: false })).toThrow();
+        expect(readFileSync(file, 'utf8')).toBe(content);
       }
     });
 

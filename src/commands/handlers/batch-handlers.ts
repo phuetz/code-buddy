@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * /batch Command Handler (CC13)
  *
@@ -22,6 +23,7 @@ import {
 } from '../../agent/delegation/thread-delegation.js';
 import { getModelToolConfig } from '../../config/model-tools.js';
 import { getPermissionModeManager } from '../../security/permission-modes.js';
+import { failureFlag } from '../slash-failure.js';
 
 // ============================================================================
 // Types
@@ -484,7 +486,7 @@ export interface BatchSpawnOptions {
 
 function gitPorcelain(cwd: string): string {
   try {
-    return execFileSync('git', ['status', '--porcelain', '-uall'], {
+    return execFileSync('git', withGitSafety(['status', '--porcelain', '-uall'], cwd), {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -533,7 +535,7 @@ function listChangedFiles(
   const unique = [...new Set([...added, ...statusChanged])];
   if (unique.length > 0) return filterBatchChangedFiles(unique, filePatterns);
   try {
-    const diff = execFileSync('git', ['diff', '--name-only', 'HEAD'], {
+    const diff = execFileSync('git', withGitSafety(['diff', '--name-only', 'HEAD'], cwd), {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -766,6 +768,7 @@ export async function handleBatchSlashCommand(
   const content = await handleBatchCommand(args.join(' '), chatFn, spawnFn);
   return {
     handled: true,
+    ...failureFlag(content),
     entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }

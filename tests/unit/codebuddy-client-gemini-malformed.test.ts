@@ -1,6 +1,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CodeBuddyClient } from '../../src/codebuddy/client';
+import { MODEL_DEFAULTS } from '../../src/config/model-fallbacks.js';
 
 vi.mock('openai', () => ({
   __esModule: true,
@@ -106,7 +107,33 @@ describe('CodeBuddyClient Gemini malformed recovery', () => {
       'grok-3-latest',
       'https://generativelanguage.googleapis.com/v1beta',
     );
-    expect(client.getCurrentModel()).toBe('gemini-2.5-flash');
+    expect(client.getCurrentModel()).toBe(MODEL_DEFAULTS.google);
+  });
+
+  it('sends the fallback model to the provider already built, not the incompatible one', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          finishReason: 'STOP',
+          content: { parts: [{ text: 'ok' }] },
+        }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+      }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const client = new CodeBuddyClient(
+      'test-gemini-key',
+      'grok-code-fast-1',
+      'https://generativelanguage.googleapis.com/v1beta',
+    );
+    await client.chat([{ role: 'user', content: 'ping' }]);
+
+    const url = String(fetchMock.mock.calls[0]?.[0]);
+    expect(client.getCurrentModel()).toBe(MODEL_DEFAULTS.google);
+    expect(url).toContain(`/models/${MODEL_DEFAULTS.google}:generateContent`);
+    expect(url).not.toContain('grok-code-fast-1');
   });
 
   it('retries with fallback Gemini model on model-not-found 404', async () => {

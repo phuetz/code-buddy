@@ -9,6 +9,10 @@ import { logger } from '../../src/utils/logger.js';
 import { getGlobalEventBus } from '../../src/events/event-bus.js';
 import type { BaseEvent } from '../../src/events/types.js';
 import {
+  getShellConfiguration,
+  quoteShellArgument,
+} from '../../src/utils/shell-configuration.js';
+import {
   executeSensoryAction,
   isDestructiveAction,
   type KillProcessDeps,
@@ -20,6 +24,11 @@ import { validateRule, type SensoryRule } from '../../src/sensory/sensory-rules-
 const TARGET_PID = 4242;
 const START = 12_345;
 const UID = 1000;
+const shellConfiguration = getShellConfiguration();
+
+function nodeCommand(script: string): string {
+  return `node -e ${quoteShellArgument(script, shellConfiguration)}`;
+}
 
 function identity(over: Partial<ProcIdentity> = {}): ProcIdentity {
   return {
@@ -315,7 +324,7 @@ describe('kill_process action', () => {
 
   it('sans variable ni règle kill_process : shell/alert inchangés, aucun process.kill (byte-identique)', async () => {
     const shell = await executeSensoryAction(
-      { type: 'shell', command: 'printf hi' },
+      { type: 'shell', command: nodeCommand("process.stdout.write('hi')") },
       { kind: 'person_entered' },
     );
     expect(shell.ok).toBe(true);

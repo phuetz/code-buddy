@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 /**
  * RunStore — JSONL-based observability store for agent runs.
  *
@@ -10,6 +11,10 @@
  * Automatic pruning keeps the 30 most recent runs.
  */
 
+import { secretBoundary } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
+import { writePrivateOutput, ensurePrivateOutputDirectory, createPrivateOutputStream } from '../security/private-output.js';
+import { RunEventWriter, type RunPersistenceStatus } from './run-event-writer.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -99,6 +104,7 @@ export interface RunSummary {
 }
 
 export interface RunRecord {
+  persistence?: RunPersistenceStatus;
   summary: RunSummary;
   metrics: Partial<RunMetrics>;
   artifacts: string[]; // file paths relative to run dir
@@ -235,6 +241,7 @@ export class RunStore {
   private runsDir: string;
   /** File handles for active run event streams */
   private handles: Map<string, fs.WriteStream> = new Map();
+  private eventWriters = new Map<string, RunEventWriter>();
   /** Immediate in-process view of events, avoiding read-after-write stream races. */
   private eventBuffers: Map<string, RunEvent[]> = new Map();
   /** In-memory event counts per run */
@@ -249,6 +256,10 @@ export class RunStore {
   private artifactIndexUnavailable = false;
   /** Set by dispose(): the artifact index must never be lazily reopened afterwards. */
   private disposed = false;
+  /** Journal streams ended or destroyed here whose file is not released yet. */
+  private closingStreams: Set<Promise<void>> = new Set();
+  /** The same closes by run: endRun() forgets the stream before its file is released. */
+  private closingRuns: Map<string, Promise<void>> = new Map();
 
    constructor(runsDir?: string) {
     this.runsDir =
@@ -283,10 +294,33 @@ export class RunStore {
     return this._currentRunId;
   }
 
+  /**
+   * Resolves once every journal stream this store ended (endRun) or destroyed
+   * (dispose) has closed its file. `ws.end()` returns before the descriptor is
+   * released; on Windows a directory holding it cannot be removed yet.
+   */
+  async whenStreamsClosed(): Promise<void> {
+    await Promise.all([...this.closingStreams]);
+  }
+
+  private trackClose(ws: fs.WriteStream, runId: string): void {
+    if (ws.closed) return;
+    const closed = new Promise<void>((resolve) => {
+      ws.once('close', () => resolve());
+    });
+    this.closingStreams.add(closed);
+    this.closingRuns.set(runId, closed);
+    void closed.then(() => {
+      this.closingStreams.delete(closed);
+      if (this.closingRuns.get(runId) === closed) this.closingRuns.delete(runId);
+    });
+  }
+
   dispose(): void {
     this.disposed = true;
-    for (const ws of this.handles.values()) {
+    for (const [runId, ws] of this.handles) {
       try {
+        this.trackClose(ws, runId);
         ws.destroy();
       } catch {
         // Ignore dispose-time stream errors.
@@ -315,6 +349,8 @@ export class RunStore {
    * Create a new run and return its ID.
    */
   startRun(objective: string, metadata?: RunMetadata): string {
+    objective = secretBoundary(objective);
+    metadata = secretBoundary(metadata);
     const runId = `run_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
     const runDir = this.runDir(runId);
 
@@ -337,14 +373,13 @@ export class RunStore {
 
     // Create events file synchronously, then open append stream
     const eventsPath = path.join(runDir, 'events.jsonl');
-    fs.writeFileSync(eventsPath, '', { flag: 'a' }); // ensure file exists
-    const ws = fs.createWriteStream(eventsPath, { flags: 'a', encoding: 'utf-8' });
-    ws.on('error', (err) => {
-      logger.debug('RunStore: event stream error', {
-        runId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    });
+    if (!isSecretBoundaryEnabled()) fs.writeFileSync(eventsPath, '', { flag: 'a' });
+    const ws = isSecretBoundaryEnabled()
+      ? createPrivateOutputStream(eventsPath)
+      : fs.createWriteStream(eventsPath, { flags: 'a', encoding: 'utf-8' });
+    this.eventWriters.set(runId, new RunEventWriter(ws, error => {
+      logger.warn('RunStore: journal persistence failed', { runId, error: error.message });
+    }));
     this.handles.set(runId, ws);
 
     // Emit run_start event
@@ -417,10 +452,27 @@ export class RunStore {
   /**
    * Emit an event for a run. Thread-safe: writes are serialized by the writable stream.
    */
+  getPersistenceStatus(runId: string): RunPersistenceStatus | undefined {
+    return this.eventWriters.get(runId)?.status();
+  }
+
+  async flushRun(runId: string): Promise<RunPersistenceStatus> {
+    const writer = this.eventWriters.get(runId);
+    if (!writer) throw new Error(`No active journal writer for run ${runId}`);
+    return writer.flush();
+  }
+
   emit(runId: string, event: Omit<RunEvent, 'ts' | 'runId'>): void {
     const ws = this.handles.get(runId);
     if (!ws) return;
 
+    try {
+      event = secretBoundary(event);
+    } catch {
+      // Block this telemetry envelope without turning optional observability into a tool failure.
+      logger.warn('Secret boundary blocked an unsupported RunStore event');
+      return;
+    }
     const fullEvent: RunEvent = {
       ts: Date.now(),
       runId,
@@ -432,11 +484,7 @@ export class RunStore {
       buffer.push(fullEvent);
     }
 
-    try {
-      ws.write(JSON.stringify(fullEvent) + '\n');
-    } catch (err) {
-      logger.debug('RunStore: failed to write event', { runId, err });
-    }
+    this.eventWriters.get(runId)?.write(JSON.stringify(fullEvent) + '\n');
 
     // Update in-memory count
     const count = (this.eventCounts.get(runId) || 0) + 1;
@@ -500,9 +548,9 @@ export class RunStore {
       const durationMs = Math.max(1, (summary?.endedAt || Date.now()) - (summary?.startedAt || Date.now()));
       if (metrics) {
         metrics.durationMs = durationMs;
-        writeJsonAtomicSync(metricsPath, metrics, { mode: 0o600 });
+        writeOutputJson(metricsPath, metrics, { mode: 0o600 });
       } else {
-        writeJsonAtomicSync(metricsPath, {
+        writeOutputJson(metricsPath, {
           totalTokens: 0,
           promptTokens: 0,
           completionTokens: 0,
@@ -528,10 +576,12 @@ export class RunStore {
         error: err instanceof Error ? err.message : String(err),
       }));
 
-      import('../agent/learning-agent.js')
-        .then(({ runLearningRetrospective }) => runLearningRetrospective(this, runId, {
-          workDir: process.cwd(),
-        }))
+      import('../utils/headless-project-state.js')
+        .then(async ({ isHeadlessProjectStateSuspended }) => {
+          if (isHeadlessProjectStateSuspended()) return;
+          const { runLearningRetrospective } = await import('../agent/learning-agent.js');
+          await runLearningRetrospective(this, runId, { workDir: process.cwd() });
+        })
         .catch((err) => logger.debug('RunStore: Learning Agent retrospective failed', {
           runId,
           error: err instanceof Error ? err.message : String(err),
@@ -543,6 +593,7 @@ export class RunStore {
     // Close write stream before post-run analyzers read events.jsonl.
     const ws = this.handles.get(runId);
     if (ws) {
+      this.trackClose(ws, runId);
       ws.end(afterStreamClosed);
       this.handles.delete(runId);
     } else {
@@ -563,11 +614,16 @@ export class RunStore {
    * Save an artifact file for a run. Returns the absolute path.
    */
   saveArtifact(runId: string, name: string, content: string): string {
+    content = secretBoundary(content);
+    if (isSecretBoundaryEnabled() && (path.basename(name) !== name || secretBoundary(name) !== name)) {
+      throw new Error('Secret boundary refused artifact name');
+    }
     const artifactsDir = path.join(this.runDir(runId), 'artifacts');
     this.ensureDir(artifactsDir);
 
     const filePath = path.join(artifactsDir, name);
-    fs.writeFileSync(filePath, content, 'utf-8');
+    if (isSecretBoundaryEnabled()) writePrivateOutput(filePath, content);
+    else fs.writeFileSync(filePath, content, 'utf-8');
     this.indexArtifactForSearch(runId, name, content);
 
     const summary = this.summaries.get(runId);
@@ -598,7 +654,7 @@ export class RunStore {
         ),
       });
       const merged = { ...existing, ...metrics };
-      writeJsonAtomicSync(metricsPath, merged, { mode: 0o600 });
+      writeOutputJson(metricsPath, merged, { mode: 0o600 });
     } catch {
       // Ignore
     }
@@ -640,7 +696,8 @@ export class RunStore {
       // Ignore
     }
 
-    return { summary, metrics, artifacts };
+    const persistence = this.getPersistenceStatus(runId);
+    return { summary, metrics, artifacts, ...(persistence ? { persistence } : {}) };
   }
 
   /**
@@ -690,41 +747,45 @@ export class RunStore {
     if (!fs.existsSync(eventsPath)) return;
 
     let offset = 0;
+    let pending = '';
+    const decoder = new StringDecoder('utf8');
+    const buffer = Buffer.alloc(64 * 1024);
     const deadline = Date.now() + timeoutMs;
+    let ended = false;
 
     while (Date.now() < deadline) {
-      const summary = this.summaries.get(runId);
+      const summary = this.handles.has(runId) ? this.summaries.get(runId)
+        : readJsonAtomicSync<RunSummary | null>(path.join(this.runDir(runId), 'summary.json'), null);
       const isActive = summary?.status === 'running' || this.handles.has(runId);
-
-      // Read new bytes since last offset
       try {
-        const buf = Buffer.alloc(1024 * 64);
         const fd = fs.openSync(eventsPath, 'r');
-        const bytesRead = fs.readSync(fd, buf, 0, buf.length, offset);
-        fs.closeSync(fd);
-
-        if (bytesRead > 0) {
-          const chunk = buf.slice(0, bytesRead).toString('utf-8');
-          offset += bytesRead;
-
-          const lines = chunk.split('\n');
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            try {
-              yield JSON.parse(line) as RunEvent;
-            } catch {
-              // Skip malformed
+        try {
+          for (;;) {
+            const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+            const lines = (pending + decoder.write(buffer.subarray(0, bytesRead))).split('\n');
+            pending = lines.pop() ?? '';
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              let event: RunEvent;
+              try { event = JSON.parse(line) as RunEvent; } catch { continue; }
+              yield event;
+              if (event.type === 'run_end') ended = true;
             }
           }
+        } finally {
+          fs.closeSync(fd);
         }
       } catch {
-        // Ignore read errors
+        // Retry transient read errors until the next poll or deadline.
       }
-
-      if (!isActive) break;
-
-      // Small delay before next poll
-      await new Promise((r) => setTimeout(r, 200));
+      if (ended || !isActive) break;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    pending += decoder.end();
+    if (pending.trim()) {
+      try { yield JSON.parse(pending) as RunEvent; } catch { /* incomplete final record */ }
     }
   }
 
@@ -1107,7 +1168,7 @@ export class RunStore {
     // Post-run hooks (learning retrospective, lifecycle hooks) may still call
     // saveArtifact() after the owner disposed the store; reopening the SQLite
     // index here would leak the handle the dispose just released.
-    if (this.artifactIndexUnavailable || this.disposed) {
+    if (isSecretBoundaryEnabled() || this.artifactIndexUnavailable || this.disposed) {
       return null;
     }
     if (this.artifactIndexDb) {
@@ -1280,6 +1341,10 @@ export class RunStore {
   }
 
   private ensureDir(dir: string): void {
+    if (isSecretBoundaryEnabled()) {
+      ensurePrivateOutputDirectory(dir);
+      return;
+    }
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
@@ -1288,7 +1353,7 @@ export class RunStore {
   private saveMetrics(runId: string, metrics: Partial<RunMetrics>): void {
     try {
       const metricsPath = path.join(this.runDir(runId), 'metrics.json');
-      writeJsonAtomicSync(metricsPath, metrics, { mode: 0o600 });
+      writeOutputJson(metricsPath, metrics, { mode: 0o600 });
     } catch {
       // Ignore
     }
@@ -1297,7 +1362,7 @@ export class RunStore {
   private saveSummary(runId: string, summary: RunSummary): void {
     try {
       const summaryPath = path.join(this.runDir(runId), 'summary.json');
-      writeJsonAtomicSync(summaryPath, summary, { mode: 0o600 });
+      writeOutputJson(summaryPath, summary, { mode: 0o600 });
     } catch {
       // Ignore
     }
@@ -1349,21 +1414,31 @@ export class RunStore {
       this.eventCounts.delete(s.runId);
       this.eventBuffers.delete(s.runId);
 
-      // Destroy handle immediately (force close, no flush needed for pruned runs)
-      const ws = this.handles.get(s.runId);
-      if (ws) {
-        ws.destroy();
-        this.handles.delete(s.runId);
-      }
-
-      // Remove directory after a short delay to let the stream fully close
-      setTimeout(() => {
+      const removeRunDir = (): void => {
         try {
           fs.rmSync(runDir, { recursive: true, force: true });
         } catch {
           // Ignore
         }
-      }, 20);
+      };
+
+      // Destroy a live handle (force close, no flush needed for pruned runs), then
+      // remove the directory only once its journal is closed — including one that
+      // endRun() already handed to its close: Windows refuses to remove a
+      // directory holding an open file (a fixed delay raced the close).
+      const ws = this.handles.get(s.runId);
+      if (ws) {
+        this.trackClose(ws, s.runId);
+        ws.destroy();
+      }
+      this.handles.delete(s.runId);
+      this.eventWriters.delete(s.runId);
+      const closing = this.closingRuns.get(s.runId);
+      if (closing) {
+        void closing.then(removeRunDir);
+      } else {
+        removeRunDir();
+      }
     }
   }
 }
@@ -1495,5 +1570,14 @@ function safeStringify(value: unknown): string {
     return JSON.stringify(value);
   } catch {
     return String(value);
+  }
+}
+
+
+function writeOutputJson(file: string, value: unknown, options: { mode: number }): void {
+  if (isSecretBoundaryEnabled()) {
+    writePrivateOutput(file, JSON.stringify(secretBoundary(value), null, 2));
+  } else {
+    writeJsonAtomicSync(file, value, options);
   }
 }

@@ -13,6 +13,7 @@ import { RunStore } from '../../src/observability/run-store.js';
 import { resetDataRedactionEngine } from '../../src/security/data-redaction.js';
 import { SkillsHub } from '../../src/skills/hub.js';
 import { chromiumExecutableExists } from '../helpers/cifix2-dependencies.js';
+import { removeTestDir } from '../helpers/tmp.js';
 
 let consoleLogSpy: ReturnType<typeof vi.spyOn>;
 const nodeDisplayCommand = path.basename(process.execPath);
@@ -597,7 +598,7 @@ describe('Hermes CLI commands', () => {
         content: 'Wants real tests before marking a task done.',
         kind: 'working-style',
       });
-      model.accept(accepted.observation.id, { reviewedBy: 'Patrice' });
+      model.accept(accepted.observation.id, { reviewedBy: 'Auteur' });
       model.observe({
         content: 'Pending observations must stay out of prompts.',
         kind: 'preference',
@@ -812,7 +813,7 @@ describe('Hermes CLI commands', () => {
         content: privatePreference,
         kind: 'working-style',
       });
-      userModel.accept(observation.observation.id, { reviewedBy: 'Patrice' });
+      userModel.accept(observation.observation.id, { reviewedBy: 'Auteur' });
 
       const program = createProgram();
       registerHermesCommands(program);
@@ -1027,6 +1028,7 @@ describe('Hermes CLI commands', () => {
       expect(serialized).not.toContain(runsDir.replace(/\\/g, '\\\\'));
     } finally {
       store?.dispose();
+      await store?.whenStreamsClosed();
       process.chdir(oldCwd);
       if (oldRunsDir === undefined) delete process.env.CODEBUDDY_RUNS_DIR;
       else process.env.CODEBUDDY_RUNS_DIR = oldRunsDir;
@@ -1660,7 +1662,7 @@ describe('Hermes CLI commands', () => {
     expect(textOutput).toContain('    - POST /api/a2a/tasks/:id/cancel');
     expect(textOutput).toContain('    - POST /api/acp/tasks/:id/resume');
     expect(textOutput).toContain('Evidence: 5 file/test reference(s)');
-    expect(textOutput).toContain('Notes: The stdio ACP transport supports initialize, session/new, in-process session/list, session/load replay, session/prompt, session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.');
+    expect(textOutput).toContain('Notes: The stdio ACP transport supports initialize (version negotiation), session/new, session/list, session/load (replay + restored engine context), session/set_mode, session/prompt (text, resource_link, embedded resource), session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.');
   });
 
   it('prints Hermes mobile supervision readiness as a dedicated status command', async () => {
@@ -1898,11 +1900,11 @@ describe('Hermes CLI commands', () => {
       });
       expect(raw).not.toContain(secret);
     } finally {
-      await new Promise((resolve) => setTimeout(resolve, 60));
       store.dispose();
+      await store.whenStreamsClosed();
       (RunStore as unknown as { _instance: RunStore | null })._instance = previousInstance;
       resetDataRedactionEngine();
-      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      removeTestDir(tempDir);
     }
   });
 
@@ -1975,7 +1977,7 @@ describe('Hermes CLI commands', () => {
           type: 'telegram',
           enabled: true,
           token: 'secret-telegram-token',
-          allowedUsers: ['patrice'],
+          allowedUsers: ['Auteur'],
           options: { parseMode: 'markdown' },
         },
         {
@@ -2075,7 +2077,7 @@ describe('Hermes CLI commands', () => {
           type: 'telegram',
           enabled: true,
           token: 'secret-telegram-token',
-          allowedUsers: ['patrice'],
+          allowedUsers: ['Auteur'],
         },
         {
           type: 'discord',

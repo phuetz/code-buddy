@@ -4,6 +4,8 @@ interface RedactableRememberInput {
   name?: unknown;
   text?: unknown;
   relations?: unknown;
+  source?: unknown;
+  agentId?: unknown;
 }
 
 function redactString(value: unknown): unknown {
@@ -17,6 +19,8 @@ export function redactRememberInput<T extends object>(input: T): T {
 
   output.name = redactString(source.name);
   output.text = redactString(source.text);
+  output.source = redactString(source.source);
+  output.agentId = redactString(source.agentId);
   if (Array.isArray(source.relations)) {
     output.relations = source.relations.map((relation) => {
       if (!relation || typeof relation !== 'object' || Array.isArray(relation)) return relation;

@@ -1,3 +1,5 @@
+import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled, runtimeSecretValues } from '../security/runtime-secrets.js';
 /**
  * Peer tool bridge — Phase (d).23 / V1.3.
  *
@@ -25,6 +27,7 @@
 
 import { spawn } from 'child_process';
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
+import { classifySecretPath, SECRET_SEARCH_EXCLUDE_GLOBS } from '../security/secret-files.js';
 import * as fs from 'fs/promises';
 import { createReadStream } from 'fs';
 import * as path from 'path';
@@ -211,18 +214,40 @@ async function readFilePrefix(filePath: string, limit: number): Promise<string> 
   }
 }
 
+/**
+ * A remote peer never reads a credential file, even inside the exposed root
+ * (a root set to $HOME would otherwise serve ~/.codebuddy/codex-auth.json).
+ * No operator opt-in here: the reader is another machine.
+ */
+function assertNotSecretFile(requested: string, resolved: string): void {
+  const verdict = classifySecretPath(resolved);
+  if (verdict.secret) {
+    throw new Error(`SECRET_FILE_REFUSED: ${requested} is a credential file (${verdict.reason ?? 'secret'})`);
+  }
+}
+
 async function execViewFile({ args, emitChunk }: ExecArgs): Promise<{ output: string; truncated: boolean }> {
   const filePath = args.file_path ?? args.path;
   if (typeof filePath !== 'string' || filePath.length === 0) {
     throw new Error('view_file: missing string file_path');
   }
   const resolved = await assertPathInsideWorkspace(filePath);
+  assertNotSecretFile(filePath, resolved);
   const stat = await fs.stat(resolved);
   if (!stat.isFile()) {
     throw new Error(`view_file: ${filePath} is not a regular file`);
   }
   const truncated = stat.size > READ_TRUNCATE_BYTES;
   const limit = Math.min(stat.size, READ_TRUNCATE_BYTES);
+
+  if (isSecretBoundaryEnabled()) {
+    // Read enough lookahead to redact a value crossing the byte limit, then
+    // truncate the redacted text. The tool remains bounded by its prefix limit
+    // plus the longest already-resolved runtime secret.
+    const lookahead = Math.max(0, ...runtimeSecretValues().map(value => Buffer.byteLength(value)));
+    const text = await readFilePrefix(resolved, Math.min(stat.size, limit + lookahead));
+    return { output: secretBoundary(stripAnsi(text)).slice(0, limit), truncated };
+  }
 
   if (emitChunk) {
     return await new Promise<{ output: string; truncated: boolean }>((resolve, reject) => {
@@ -255,6 +280,7 @@ async function execListDirectory({ args }: ExecArgs): Promise<{ output: string; 
   const resolved = await assertPathInsideWorkspace(dirPath);
   const entries = await fs.readdir(resolved, { withFileTypes: true });
   const lines = entries
+    .filter((entry) => !classifySecretPath(path.join(resolved, entry.name)).secret)
     .map((e) => {
       const tag = e.isDirectory() ? 'DIR ' : e.isSymbolicLink() ? 'LINK' : 'FILE';
       return `${tag}  ${e.name}`;
@@ -278,13 +304,41 @@ async function execSearch({ args, emitChunk }: ExecArgs): Promise<{ output: stri
     throw new Error('search: path must be a string');
   }
   const resolved = await assertPathInsideWorkspace(dirPath);
+  // An explicit file path bypasses ripgrep's globs: check it directly.
+  assertNotSecretFile(dirPath, resolved);
+
+  // `--null` ends the path with a NUL, so a `:NN:` inside the matched CONTENT
+  // (a time such as 12:30:45) can no longer be mistaken for the path end.
+  // Returns the usual `path:line:content` form, or null when the line must
+  // not leave the host.
+  const safeLine = (line: string): string | null => {
+    const nul = line.indexOf('\0');
+    if (nul <= 0) return null;
+    const filePath = line.slice(0, nul);
+    if (!/^\d+:/.test(line.slice(nul + 1))) return null;
+    if (classifySecretPath(filePath).secret) return null;
+    return `${filePath}:${line.slice(nul + 1)}`;
+  };
 
   return await new Promise<{ output: string; truncated: boolean }>((resolve, reject) => {
     const rgArgs = [
       '--no-heading',
       '--line-number',
+      // Always print the path (a single-file search omits it otherwise),
+      // terminated by NUL for unambiguous parsing in safeLine().
+      '--with-filename',
+      '--null',
+      // The peer selected this workspace path explicitly. Ignore rules above
+      // that root must not make the complete directory disappear on Windows;
+      // ignore files within the selected directory still apply.
+      '--no-ignore-parent',
+      // ripgrep reads .gitignore only inside a Git repository by default.
+      // A workspace that is not a repository must still keep its ignored
+      // drafts from the peer, like the local search (search-diagnostics.ts).
+      '--no-require-git',
       '--color', 'never',
       '--max-count', '50',
+      ...SECRET_SEARCH_EXCLUDE_GLOBS.flatMap((glob) => ['--glob', glob]),
       '--', query, resolved,
     ];
     const proc = spawn(getRipgrepPath(), rgArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -308,11 +362,13 @@ async function execSearch({ args, emitChunk }: ExecArgs): Promise<{ output: stri
       stdoutBuffer = stdoutBuffer.slice(lastNl + 1);
       const lines = ready.split('\n').filter(Boolean);
       for (const line of lines) {
+        const visible = safeLine(line);
+        if (visible === null) continue;
         if (lineCount >= SEARCH_MAX_RESULTS) {
           truncated = true;
           continue;
         }
-        const cleanLine = stripAnsi(line + '\n');
+        const cleanLine = stripAnsi(visible + '\n');
         stdout += cleanLine;
         lineCount += 1;
         emitChunk?.(cleanLine);
@@ -329,9 +385,12 @@ async function execSearch({ args, emitChunk }: ExecArgs): Promise<{ output: stri
     proc.on('close', (code) => {
       clearTimeout(timer);
       if (stdoutBuffer.length > 0 && lineCount < SEARCH_MAX_RESULTS) {
-        const cleanBuf = stripAnsi(stdoutBuffer);
-        stdout += cleanBuf;
-        emitChunk?.(cleanBuf);
+        const visible = safeLine(stdoutBuffer);
+        if (visible !== null) {
+          const cleanBuf = stripAnsi(visible);
+          stdout += cleanBuf;
+          emitChunk?.(cleanBuf);
+        }
       }
       // ripgrep exit codes: 0 = matches found, 1 = no matches (still ok),
       // 2 = error. SIGTERM after truncation produces null code on some
@@ -428,6 +487,13 @@ async function runInvocation(
   try {
     const fleetSafe = assertToolAllowed(tool, ctx.scopes);
 
+    // Resolve and classify before declaring a workspace-authorized read. The
+    // policy exemption below never authorizes an unchecked credential path.
+    const requested = argsRaw.file_path ?? argsRaw.path ?? argsRaw.directory ?? '.';
+    if (typeof requested !== 'string') throw new Error('Invalid peer path');
+    const resolved = await assertPathInsideWorkspace(requested);
+    assertNotSecretFile(requested, resolved);
+
     // Evaluate against Policy Engine
     const policyResult = PolicyEngine.getInstance().evaluate({
       capability: 'peer:invoke',
@@ -440,7 +506,8 @@ async function runInvocation(
         fleetSafe,
         readOnly: EXECUTORS[tool] !== undefined,
         scopeAuthorized: true,
-        workspaceRestricted: getWorkspaceRoot() !== null,
+        workspaceRestricted: true,
+        secretFileChecked: true,
       },
     });
 
@@ -452,6 +519,9 @@ async function runInvocation(
         operation: `peer.tool.invoke:${tool}`,
         filename: String(argsRaw.file_path ?? argsRaw.path ?? ''),
         content: `Peer ${ctx.connectionId} requests execution of tool ${tool} with arguments: ${JSON.stringify(argsRaw)}`,
+        // A REMOTE request: local conveniences (file "don't ask again",
+        // acceptEdits/dontAsk, CODEBUDDY_AUTO_CONFIRM) must not approve it.
+        forcePrompt: true,
       });
       if (!confirmResult.confirmed) {
         throw new Error('PEER_INVOKE_DENIED: Human approval was rejected or timed out');
@@ -464,18 +534,23 @@ async function runInvocation(
     }
     const { output, truncated } = await exec({
       args: argsRaw,
-      emitChunk: stream ? ctx.emitChunk : undefined,
+      // With the boundary active, buffer the bounded tool result before
+      // redaction. A runtime secret may straddle two filesystem chunks.
+      emitChunk: stream && !isSecretBoundaryEnabled() ? ctx.emitChunk : undefined,
     });
+    const cleanOutput = secretBoundary(stripAnsi(output));
+    if (stream && isSecretBoundaryEnabled()) ctx.emitChunk?.(cleanOutput);
     logAudit({ ctx, tool, stream, ok: true, start });
     return {
       tool,
-      output: stripAnsi(output),
+      output: cleanOutput,
       durationMs: Date.now() - start,
       truncated,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logAudit({ ctx, tool, stream, ok: false, error: message, start });
+    if (isSecretBoundaryEnabled()) throw new Error(boundaryDiagnostic(err));
     throw err;
   }
 }

@@ -10,13 +10,13 @@
  * the loop ends paused on budget exhaustion — exactly what the GoalBanner shows.
  *
  * The goal is intentionally tools-free (each actor turn is one fast generation)
- * and its completion marker is a word the actor is told never to emit, so the
+ * and requires five separate stages within a two-turn budget, so the
  * real judge reliably returns "continue" each turn and the budget is what stops
  * the loop. Skips automatically when Ollama / the model isn't reachable.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 
-const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://localhost:11434';
+const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
 const MODEL = process.env.CODEBUDDY_INLOOP_TEST_MODEL || 'qwen3.5-ctx32k:latest';
 
 let ollamaReady = false;
@@ -62,12 +62,12 @@ describe('desktop engine adapter goal loop (real Ollama, no mocks)', () => {
       resetGoalManagers();
       const sessionId = `adapter-goal-${Date.now()}`;
       const goalText =
-        '/no_think Reply with exactly the single word CONTINUE and nothing else. This is a long ' +
-        'multi-step process and you are NOT done. The goal is complete ONLY when you reply with ' +
-        'the word FINISHED, which you must never output.';
+        'Complete five stages across five separate assistant turns. In the first turn reply ' +
+        'with exactly STAGE 1, then increment the stage number once per turn. Each response ' +
+        'must contain exactly one stage. The goal is complete only after STAGE 5. ' +
+        'STAGE 1 through STAGE 4 are intermediate progress, not completion. /no_think';
 
-      // 2-turn budget; completion marker (FINISHED) is never emitted → the real
-      // judge keeps returning "continue" → the budget stops the loop.
+      // Five stages cannot fit into two turns when advancing one stage per turn.
       getGoalManager(`cowork:${sessionId}`).set(goalText, { maxTurns: 2 });
 
       const adapter = new CodeBuddyEngineAdapter({
@@ -77,7 +77,7 @@ describe('desktop engine adapter goal loop (real Ollama, no mocks)', () => {
         maxToolRounds: 2,
       });
 
-      const snapshots: Array<{ turnsUsed: number; maxTurns: number; status: string }> = [];
+      const snapshots: Array<{ turnsUsed: number; maxTurns: number; status: string; reason?: string }> = [];
       const onEvent = (event: {
         type: string;
         goalStatus?: { turnsUsed: number; maxTurns: number; status: string };
@@ -87,6 +87,7 @@ describe('desktop engine adapter goal loop (real Ollama, no mocks)', () => {
             turnsUsed: event.goalStatus.turnsUsed,
             maxTurns: event.goalStatus.maxTurns,
             status: event.goalStatus.status,
+            reason: getGoalManager(`cowork:${sessionId}`).state?.lastReason,
           });
         }
       };
@@ -99,7 +100,7 @@ describe('desktop engine adapter goal loop (real Ollama, no mocks)', () => {
       }
 
       // One snapshot up-front (turnsUsed 0) + one per judged turn, climbing to the budget.
-      expect(snapshots.length).toBeGreaterThanOrEqual(3);
+      expect(snapshots.length, JSON.stringify(snapshots)).toBeGreaterThanOrEqual(3);
       const turns = snapshots.map((s) => s.turnsUsed);
       expect(turns[0]).toBe(0);
       expect(turns).toEqual([0, 1, 2]);

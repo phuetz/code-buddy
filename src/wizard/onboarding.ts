@@ -1,6 +1,11 @@
+import { fallbackData } from '../config/model-fallbacks.js';
+import { getAnthropicModel } from '../config/model-defaults.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
+import { getOllamaBaseUrl, getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 import * as readline from 'readline';
 import { spawn } from 'child_process';
-import { mkdirSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync } from 'fs';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { isAbsolute, join, resolve } from 'path';
 import {
   getValidationConfigForGuide,
@@ -10,8 +15,15 @@ import {
 import {
   detectEnvironment,
   renderDetectionSummary,
+  localModelPurpose,
+  type OllamaModelCandidate,
   type EnvironmentSnapshot,
 } from './environment-detection.js';
+import {
+  availableMemoryBytes,
+  buildLocalModelChoices,
+  localModelChoiceNote,
+} from './local-model-ranking.js';
 
 export interface OnboardingResult {
   provider: string;
@@ -23,13 +35,16 @@ export interface OnboardingResult {
   recommendedNextCommands?: string[];
 }
 
+const providerModels = getStartupProviderModels();
+
 export const NON_INTERACTIVE_ONBOARDING_MESSAGE = [
   'Code Buddy onboarding needs an interactive terminal.',
   '',
   'Run `buddy onboard` from a terminal (not a pipe or CI job), or configure a provider non-interactively:',
-  '  buddy login',
-  '  buddy doctor',
-  '  buddy try',
+  `  buddy doctor --fix          local Ollama: selects an installed tool-capable model (pulls ${providerModels.ollama.defaultModel} if none)`,
+  '  export OPENAI_API_KEY=...   or ANTHROPIC_API_KEY, GROK_API_KEY, GEMINI_API_KEY',
+  '  buddy login                 ChatGPT subscription: needs a graphical desktop and a browser',
+  'Then check with `buddy doctor` and run the demo with `buddy try`.',
 ].join('\n');
 
 export function isInteractiveTerminal(
@@ -74,16 +89,18 @@ export const PROVIDER_ENV_MAP: Record<string, string> = {
   lmstudio: '',
 };
 
-export const PROVIDER_DEFAULT_MODEL: Record<string, string> = {
-  chatgpt: 'gpt-5.6-sol',
-  grok: 'grok-3',
-  claude: 'claude-sonnet-4-20250514',
-  gemini: 'gemini-2.0-flash',
-  openai: 'gpt-4o',
-  openrouter: 'openai/gpt-4o',
-  ollama: 'qwen2.5-coder:7b',
+const onboardingModels = {
+  chatgpt: providerModels.chatgpt.defaultModel,
+  grok: fallbackData.onboarding.grok,
+  claude: getAnthropicModel(),
+  gemini: fallbackData.onboarding.gemini,
+  openai: providerModels.openai.defaultModel,
+  openrouter: fallbackData.onboarding.openrouter,
+  ollama: providerModels.ollama.defaultModel,
   lmstudio: 'default',
 };
+
+export const PROVIDER_DEFAULT_MODEL: Record<string, string> = onboardingModels;
 
 export const PROVIDER_AUTH_MODE: Record<string, OnboardingAuthMode> = {
   chatgpt: 'oauth',
@@ -102,7 +119,7 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     label: 'ChatGPT subscription — recommended (OAuth, no API key, $0 marginal cost)',
     authMode: 'oauth',
     envVar: '',
-    defaultModel: 'gpt-5.6-sol',
+    defaultModel: onboardingModels.chatgpt,
     setupCommand: 'buddy login',
     verifyCommand: 'buddy whoami',
     help: 'One browser login unlocks the ChatGPT-backed Codex route; no OPENAI_API_KEY is required.',
@@ -112,18 +129,18 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     label: 'Ollama local model — free and private',
     authMode: 'local',
     envVar: '',
-    defaultModel: 'qwen2.5-coder:7b',
-    baseURL: 'http://localhost:11434/v1',
+    defaultModel: onboardingModels.ollama,
+    baseURL: getOllamaV1BaseUrl(),
     setupCommand: 'ollama serve',
-    verifyCommand: 'curl http://localhost:11434/api/tags',
-    help: 'Run Ollama locally and pull a coding model, for example: ollama pull qwen2.5-coder:7b',
+    verifyCommand: `curl ${getOllamaBaseUrl()}/api/tags`,
+    help: `Run Ollama locally and pull a model that can call tools, for example: ollama pull ${onboardingModels.ollama}`,
   },
   {
     id: 'grok',
     label: 'Grok / xAI API key',
     authMode: 'api-key',
     envVar: 'GROK_API_KEY',
-    defaultModel: 'grok-3',
+    defaultModel: onboardingModels.grok,
     baseURL: 'https://api.x.ai/v1',
     verifyCommand: 'buddy doctor',
     help: 'Set GROK_API_KEY in your shell or secret manager.',
@@ -133,7 +150,7 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     label: 'Anthropic Claude API key',
     authMode: 'api-key',
     envVar: 'ANTHROPIC_API_KEY',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: getAnthropicModel(),
     baseURL: 'https://api.anthropic.com/v1',
     verifyCommand: 'buddy doctor',
     help: 'Set ANTHROPIC_API_KEY in your shell or secret manager.',
@@ -143,7 +160,7 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     label: 'Google Gemini API key',
     authMode: 'api-key',
     envVar: 'GEMINI_API_KEY',
-    defaultModel: 'gemini-2.0-flash',
+    defaultModel: onboardingModels.gemini,
     baseURL: 'https://generativelanguage.googleapis.com/v1beta',
     verifyCommand: 'buddy doctor',
     help: 'Set GEMINI_API_KEY in your shell or secret manager.',
@@ -153,7 +170,7 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     label: 'OpenAI API key',
     authMode: 'api-key',
     envVar: 'OPENAI_API_KEY',
-    defaultModel: 'gpt-4o',
+    defaultModel: onboardingModels.openai,
     baseURL: 'https://api.openai.com/v1',
     verifyCommand: 'buddy doctor',
     help: 'Set OPENAI_API_KEY (https://platform.openai.com/api-keys).',
@@ -163,7 +180,7 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     label: 'OpenRouter API key',
     authMode: 'api-key',
     envVar: 'OPENROUTER_API_KEY',
-    defaultModel: 'openai/gpt-4o',
+    defaultModel: onboardingModels.openrouter,
     baseURL: 'https://openrouter.ai/api/v1',
     verifyCommand: 'buddy doctor',
     help: 'Set OPENROUTER_API_KEY (https://openrouter.ai/keys).',
@@ -199,8 +216,8 @@ export const ONBOARDING_PHASES: OnboardingPhase[] = [
     id: 'first-chat',
     title: 'Run a verifiable first chat',
     hermesPhase: 'Start the CLI/TUI and ask a specific prompt with observable success.',
-    codeBuddyAction: 'With ChatGPT or Ollama, run buddy try for the one-minute coding demo.',
-    successCheck: 'FizzBuzz and its test are created in isolation, then node --test passes.',
+    codeBuddyAction: 'With ChatGPT or Ollama, run buddy try for a coding demo; duration depends on the model.',
+    successCheck: 'The agent completes FizzBuzz in isolation, then the provided tests and independent checks pass.',
   },
   {
     id: 'session-resume',
@@ -218,34 +235,42 @@ export const ONBOARDING_PHASES: OnboardingPhase[] = [
   },
 ];
 
-const TTS_PROVIDERS = ['pocket', 'elevenlabs', 'piper'];
+const TTS_PROVIDERS = ['piper', 'espeak', 'say', 'audioreader'];
+
+class OnboardingCancelled extends Error {}
 
 function ask(rl: readline.Interface, question: string, defaultValue?: string): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    const onClose = () => reject(new OnboardingCancelled('Setup cancelled.'));
+    rl.once('close', onClose);
     const suffix = defaultValue ? ` [${defaultValue}]` : '';
     rl.question(`  ${question}${suffix}: `, (answer) => {
+      rl.removeListener('close', onClose);
       resolve(answer.trim() || defaultValue || '');
     });
   });
 }
 
-function askChoice(rl: readline.Interface, question: string, choices: string[], defaultIdx: number): Promise<string> {
-  return new Promise((resolve) => {
-    console.log(`\n  ${question}`);
-    choices.forEach((c, i) => console.log(`    ${i + 1}. ${c}${i === defaultIdx ? ' (default)' : ''}`));
-    rl.question(`  Choice [${defaultIdx + 1}]: `, (answer) => {
-      const idx = parseInt(answer) - 1;
-      const selectedIdx = idx >= 0 && idx < choices.length ? idx : defaultIdx;
-      resolve(choices[selectedIdx] ?? choices[0] ?? '');
-    });
-  });
+async function askChoice(rl: readline.Interface, question: string, choices: string[], defaultIdx: number): Promise<string> {
+  console.log(`\n  ${question}`);
+  choices.forEach((c, i) => console.log(`    ${i + 1}. ${c}${i === defaultIdx ? ' (default)' : ''}`));
+  while (true) {
+    const answer = await ask(rl, 'Choice', String(defaultIdx + 1));
+    const idx = Number(answer) - 1;
+    if (/^\d+$/.test(answer) && Number.isInteger(idx) && idx >= 0 && idx < choices.length) {
+      return choices[idx]!;
+    }
+    console.log(`  Please enter a number from 1 to ${choices.length}.`);
+  }
 }
 
 /** Read a secret without echoing it (masks keystrokes with '*'). The captured
  *  value is always correct regardless of echo; masking is cosmetic, and falls
  *  back to a visible prompt if the terminal doesn't support muting. */
 function askSecret(rl: readline.Interface, question: string): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    const onClose = () => reject(new OnboardingCancelled('Setup cancelled.'));
+    rl.once('close', onClose);
     const rlAny = rl as unknown as { _writeToOutput?: (s: string) => void };
     const original = rlAny._writeToOutput?.bind(rl);
     let muted = false;
@@ -256,6 +281,7 @@ function askSecret(rl: readline.Interface, question: string): Promise<string> {
       };
     }
     rl.question(`  ${question}: `, (answer) => {
+      rl.removeListener('close', onClose);
       if (typeof original === 'function') rlAny._writeToOutput = original;
       resolve(answer.trim());
     });
@@ -270,14 +296,14 @@ function askSecret(rl: readline.Interface, question: string): Promise<string> {
  *   - an entered API key → encrypted credential store (never plaintext in settings),
  *     plus `process.env[envVar]` so the current process resolves immediately.
  *   - ollama → default `OLLAMA_HOST` so auto-detection picks it up.
- * All writes are best-effort; the wizard summary still prints on failure.
+ * Persistence errors propagate so the wizard cannot report a false success.
  */
 export async function persistProviderSelection(
   guide: OnboardingProviderGuide,
   model: string,
   apiKey: string
 ): Promise<void> {
-  try {
+  {
     const { getSettingsManager } = await import('../utils/settings-manager.js');
     getSettingsManager().saveUserSettings({
       provider: guide.id,
@@ -286,18 +312,18 @@ export async function persistProviderSelection(
       models: [model],
       ...(guide.baseURL ? { baseURL: guide.baseURL } : {}),
     });
-  } catch { /* non-fatal */ }
+  }
 
   if (guide.authMode === 'api-key' && apiKey) {
-    try {
+    {
       const { getCredentialManager } = await import('../security/credential-manager.js');
       getCredentialManager().setApiKey(apiKey);
-    } catch { /* non-fatal */ }
+    }
     if (guide.envVar) process.env[guide.envVar] = apiKey;
   }
 
   if (guide.id === 'ollama' && !process.env.OLLAMA_HOST) {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = getOllamaBaseUrl();
   }
 }
 
@@ -317,7 +343,13 @@ export function writeConfig(configDir: string, result: OnboardingResult): void {
   const authMode = result.authMode ?? getProviderGuide(result.provider).authMode;
   const recommendedNextCommands =
     result.recommendedNextCommands ?? buildRecommendedNextCommands(result);
+  const configPath = join(configDir, 'config.json');
+  const previous: unknown = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {};
+  if (!previous || typeof previous !== 'object' || Array.isArray(previous)) {
+    throw new Error('Existing project config must be a JSON object; it was not overwritten.');
+  }
   const config: Record<string, unknown> = {
+    ...previous,
     provider: result.provider,
     model: result.model,
     authMode,
@@ -331,7 +363,8 @@ export function writeConfig(configDir: string, result: OnboardingResult): void {
   if (result.ttsProvider) {
     config.ttsProvider = result.ttsProvider;
   }
-  writeFileSync(join(configDir, 'config.json'), JSON.stringify(config, null, 2) + '\n');
+  if (!result.ttsEnabled) delete config.ttsProvider;
+  writeJsonAtomicSync(configPath, config);
 }
 
 export function getProviderGuide(provider: string): OnboardingProviderGuide {
@@ -343,7 +376,7 @@ export function getProviderGuide(provider: string): OnboardingProviderGuide {
       label: 'ChatGPT subscription (OAuth)',
       authMode: 'oauth',
       envVar: '',
-      defaultModel: 'gpt-5.6-sol',
+      defaultModel: onboardingModels.chatgpt,
       setupCommand: 'buddy login',
       verifyCommand: 'buddy whoami',
       help: 'Use ChatGPT OAuth.',
@@ -381,8 +414,8 @@ export function buildRecommendedNextCommands(result: Pick<OnboardingResult, 'pro
 export function renderOnboardingRoadmap(result?: Pick<OnboardingResult, 'provider' | 'model' | 'apiKey'>): string {
   const nextCommands = result ? buildRecommendedNextCommands(result) : [];
   const lines: string[] = [
-    '  Hermes-style onboarding phases:',
-    ...ONBOARDING_PHASES.map((phase, index) =>
+    '  Setup steps:',
+    ...ONBOARDING_PHASES.filter(phase => !result || (phase.id !== 'install' && phase.id !== 'provider')).map((phase, index) =>
       `    ${index + 1}. ${phase.title} — ${phase.codeBuddyAction}`
     ),
   ];
@@ -448,13 +481,35 @@ async function captureAndValidateKey(
 async function selectModel(
   rl: readline.Interface,
   guide: OnboardingProviderGuide,
-  availableModels?: string[]
+  availableModels?: string[],
+  details?: OllamaModelCandidate[],
 ): Promise<string> {
-  const models = (availableModels ?? []).filter(Boolean);
+  const models = (availableModels ?? []).filter((name) => {
+    if (!name) return false;
+    const purpose = guide.id === 'ollama'
+      ? localModelPurpose(details?.find(model => model.name === name) ?? { name })
+      : null;
+    if (purpose) console.log(`  ${name} — ${purpose}; not a chat model.`);
+    return !purpose;
+  });
   if (models.length === 0) {
     return ask(rl, 'Which model do you want to use?', guide.defaultModel);
   }
   const CUSTOM = '✏️  Enter a custom model id…';
+  if (guide.id === 'ollama') {
+    // Recommended order (tool calls, fits memory, largest first) instead of
+    // Ollama's most-recently-modified order; see local-model-ranking.ts.
+    const candidates = models.map((name) => details?.find((model) => model.name === name) ?? { name });
+    const { ranked, choices, modelForChoice } = buildLocalModelChoices(candidates, availableMemoryBytes());
+    const pickedLabel = await askChoice(rl, 'Which model do you want to use?', [...choices, CUSTOM], 0);
+    if (pickedLabel === CUSTOM) {
+      return ask(rl, 'Enter the model id', ranked[0]?.name ?? guide.defaultModel);
+    }
+    const pickedModel = modelForChoice(pickedLabel) ?? pickedLabel;
+    const note = localModelChoiceNote(pickedModel, ranked);
+    if (note) console.log(`\n${note}`);
+    return pickedModel;
+  }
   const MAX_SHOWN = 30;
   const shown = models.slice(0, MAX_SHOWN);
   if (models.length > MAX_SHOWN) {
@@ -544,7 +599,7 @@ async function runQuickStart(
   const ollama = snapshot.capabilities.find((c) => c.id === 'ollama');
 
   // Case A: a ready free path exists — offer it directly.
-  if (free) {
+  if (free && PROVIDER_GUIDES.some((guide) => guide.id === free.id)) {
     const answer = (
       await ask(rl, `Start now on ${free.label} — free, no API key needed? (Y/n)`, 'y')
     ).toLowerCase();
@@ -552,7 +607,7 @@ async function runQuickStart(
       const guide = getProviderGuide(free.id);
 
       if (free.id === 'ollama' || free.id === 'lmstudio') {
-        const model = await selectModel(rl, guide, free.models);
+        const model = await selectModel(rl, guide, free.models, free.modelDetails);
         await persistProviderSelection({ ...guide, baseURL: free.baseURL ?? guide.baseURL }, model, '');
         return finishQuickStart(free.id, model, free.baseURL, projectDir);
       }
@@ -567,11 +622,11 @@ async function runQuickStart(
 
   // Case B: Ollama is running but empty — offer to pull a model, then use it.
   if (ollama?.available && !(ollama.models?.length)) {
-    const DEFAULT_PULL = 'qwen2.5-coder:7b';
+    const DEFAULT_PULL = onboardingModels.ollama;
     const answer = (
       await ask(
         rl,
-        `Ollama is running but has no model. Pull ${DEFAULT_PULL} now (free, ~4.5 GB)? (Y/n)`,
+        `Ollama is running but has no model. Pull ${DEFAULT_PULL} now (free, ~5 GB, can call tools)? (Y/n)`,
         'y'
       )
     ).toLowerCase();
@@ -584,6 +639,24 @@ async function runQuickStart(
       }
       console.log('  ⚠️ Pull did not complete — falling back to the full setup menu.');
     }
+  }
+
+  // Case C: no free path and Ollama not running — if it is not even installed,
+  // offer a no-sudo install (default No); the full menu follows either way.
+  if (!free && ollama && !ollama.available) {
+    const { offerOllamaInstall, runInherited } = await import('./ollama-install.js');
+    await offerOllamaInstall((prompt, defaultValue) => ask(rl, prompt, defaultValue), {
+      ...(onboardingModels.ollama ? { suggestedModel: onboardingModels.ollama } : {}),
+      // The installer owns the terminal while it runs (its own prompts included).
+      run: async (command, args) => {
+        rl.pause();
+        try {
+          return await runInherited(command, args);
+        } finally {
+          rl.resume();
+        }
+      },
+    });
   }
 
   return null;
@@ -615,21 +688,72 @@ function finishQuickStart(
   return result;
 }
 
-/** Offer to run the isolated 60-second demo right after setup — ending the
+/** Offer to run the isolated coding demo right after setup — ending the
  *  wizard on proof (a green test), not prose. */
-async function offerTry(rl: readline.Interface): Promise<void> {
-  const answer = (await ask(rl, 'Run the 60-second demo now to confirm it works? (Y/n)', 'y')).toLowerCase();
+export async function offerOnboardingDemo(rl: readline.Interface, result: OnboardingResult): Promise<void> {
+  if (!['chatgpt', 'ollama', 'lmstudio'].includes(result.provider)) {
+    console.log('  Verify this provider with the first-chat command below.');
+    return;
+  }
+  const answer = (await ask(rl, 'Run the coding demo now to confirm it works? Duration depends on the model and hardware. (Y/n)', 'y')).toLowerCase();
   if (answer === 'y' || answer === 'yes' || answer === '') {
     try {
       const { runTryDemo } = await import('../commands/try.js');
       rl.pause();
-      await runTryDemo();
-      rl.resume();
+      const { getSettingsManager } = await import('../utils/settings-manager.js');
+      const code = await runTryDemo({
+        verbose: false,
+        resolveProvider: async () => ({
+          kind: result.provider === 'chatgpt' ? 'chatgpt' : 'ollama',
+          label: `${result.provider} (${result.model})`,
+          apiKey: result.provider === 'chatgpt' ? 'oauth-chatgpt' : 'local',
+          baseURL: result.provider === 'chatgpt'
+            ? 'https://chatgpt.com/backend-api/codex'
+            : getSettingsManager().getBaseURL(),
+          model: result.model,
+        }),
+      });
+      if (code !== 0) {
+        process.exitCode = code;
+        console.log('  Setup saved, but the demo failed. First chat is not verified.');
+      } else {
+        console.log('\n  Start chatting:  buddy        (run it in your project folder)\n');
+      }
     } catch {
-      console.log('\n  Run it yourself anytime with:  buddy try\n');
+      process.exitCode = 1;
+      console.log('\n  The demo failed. First chat is not verified.\n');
+    } finally {
+      rl.resume();
     }
   } else {
-    console.log('\n  When you\'re ready:  buddy try\n');
+    console.log('\n  Start chatting:  buddy        (or check it first with  buddy try)\n');
+  }
+}
+
+/**
+ * ChatGPT sign-in step of the wizard. Same path as `buddy login`: the shared
+ * prerequisite check runs first (no display / no TTY refuses at once instead of
+ * waiting five minutes) and the manual URL is printed if the browser cannot open.
+ */
+export async function signInWithChatGpt(
+  rl: Pick<readline.Interface, 'pause' | 'resume'>,
+  setupCommand: string,
+): Promise<boolean> {
+  try {
+    const { loginChatGptWithBrowser } = await import('../commands/login-chatgpt.js');
+    rl.pause();
+    const auth = await loginChatGptWithBrowser({
+      stdout: (message) => console.log(`  ${message}`),
+      warn: (message) => console.log(`  ⚠️ ${message}`),
+    });
+    rl.resume();
+    console.log(`\n  ✅ Signed in${auth.email ? ` as ${auth.email}` : ''}.`);
+    return true;
+  } catch (err) {
+    try { rl.resume(); } catch { /* ignore */ }
+    console.log(`\n  ⚠️ Sign-in didn't complete (${err instanceof Error ? err.message : String(err)}).`);
+    console.log(`  Finish later with: ${setupCommand}`);
+    return false;
   }
 }
 
@@ -669,140 +793,160 @@ export async function runOnboarding(): Promise<OnboardingResult | null> {
     if (quick) {
       console.log(renderCapabilitiesFooter());
       console.log('');
-      await offerTry(rl);
+      await offerOnboardingDemo(rl, quick);
       return quick;
     }
 
-    console.log(renderOnboardingRoadmap());
-    console.log('');
-
     // 1. Provider selection — detected/free options float to the top, and the
     //    default lands on the recommended free path when there is one.
-    const orderedGuides = orderGuidesByDetection(snapshot);
-    const provider = await askChoice(
-      rl,
-      'Which AI provider do you want to use?',
-      orderedGuides.map((guide) => `${guide.id} — ${guide.label}`),
-      0
-    ).then((choice) => choice.split(/\s+—\s+/)[0] ?? choice);
-    const guide = getProviderGuide(provider);
-    const validationConfig = getValidationConfigForGuide(provider);
+    providerSetup: while (true) {
+      const orderedGuides = orderGuidesByDetection(snapshot);
+      const provider = await askChoice(
+        rl,
+        'Which AI provider do you want to use?',
+        orderedGuides.map((guide) => `${guide.id} — ${guide.label}`),
+        0
+      );
+      const selectedGuide = orderedGuides.find(guide => `${guide.id} — ${guide.label}` === provider)!;
+      const providerId = selectedGuide.id;
+      const detected = snapshot.capabilities.find((capability) => capability.id === providerId);
+      const guide = selectedGuide.authMode === 'local' && detected?.baseURL
+        ? { ...selectedGuide, baseURL: detected.baseURL }
+        : selectedGuide;
+      const defaultValidation = getValidationConfigForGuide(providerId);
+      const validationConfig = guide.authMode === 'local' && guide.baseURL && defaultValidation
+        ? { ...defaultValidation, baseUrl: guide.baseURL.replace(/\/v1\/?$/, '') }
+        : defaultValidation;
 
-    // 2. Authentication — captured AND verified inline so you leave the wizard
-    //    ready to chat. A rejected key never gets persisted; a successful probe
-    //    also hands us the provider's real model list for step 3.
-    const envVar = guide.envVar;
-    let apiKey = '';
-    let oauthDone = false;
-    let verified = false;
-    let availableModels: string[] | undefined;
-    if (guide.authMode === 'oauth') {
-      const doNow = (await ask(rl, 'Sign in with your ChatGPT account now? (Y/n)', 'y')).toLowerCase();
-      if (doNow === 'y' || doNow === 'yes') {
-        try {
-          const { loginInteractive } = await import('../providers/codex-oauth.js');
-          rl.pause();
-          const auth = await loginInteractive();
-          rl.resume();
-          oauthDone = true;
-          verified = true;
-          console.log(`\n  ✅ Signed in${auth.email ? ` as ${auth.email}` : ''}.`);
-        } catch (err) {
-          try { rl.resume(); } catch { /* ignore */ }
-          console.log(`\n  ⚠️ Sign-in didn't complete (${err instanceof Error ? err.message : String(err)}).`);
-          console.log(`  Finish later with: ${guide.setupCommand ?? 'buddy login'}`);
+      // 2. Authentication — captured AND verified inline so you leave the wizard
+      //    ready to chat. A rejected key never gets persisted; a successful probe
+      //    also hands us the provider's real model list for step 3.
+      const envVar = guide.envVar;
+      let apiKey = '';
+      let oauthDone = false;
+      let verified = false;
+      let availableModels: string[] | undefined;
+      if (guide.authMode === 'oauth') {
+        const doNow = (await ask(rl, 'Sign in with your ChatGPT account now? (Y/n)', 'y')).toLowerCase();
+        if (doNow === 'y' || doNow === 'yes') {
+          const signedIn = await signInWithChatGpt(rl, guide.setupCommand ?? 'buddy login');
+          if (signedIn) {
+            oauthDone = true;
+            verified = true;
+          }
+        } else {
+          console.log(`  No problem — run \`${guide.setupCommand ?? 'buddy login'}\` when you're ready.`);
+        }
+      } else if (guide.authMode === 'api-key' && envVar) {
+        console.log(`\n  ${guide.help}`);
+        const captured = await captureAndValidateKey(rl, guide, validationConfig);
+        apiKey = captured.apiKey;
+        verified = captured.verified;
+        availableModels = captured.models;
+      } else if (guide.authMode === 'local' && validationConfig) {
+        // Local providers: probe connectivity and list installed models. This is
+        // the real round-trip for the free path (no key required).
+        console.log(`\n  Checking ${guide.label}…`);
+        while (!verified) {
+          const probe = await validateProviderKey(validationConfig, '');
+          if (probe.valid && probe.models?.length) {
+            verified = true;
+            availableModels = probe.models;
+            process.stdout.write(`  ✓ ${guide.id} is running (${probe.models.length} model(s) available).\n`);
+            break;
+          }
+          process.stdout.write(probe.valid
+            ? `  No installed models found on ${guide.id}. ${guide.help}\n`
+            : `  Could not reach ${guide.id} at ${guide.baseURL}: ${probe.error}\n`);
+          const recovery = await askChoice(rl, 'No settings have been saved. What next?', [
+            'Retry connection', 'Choose another provider', 'Cancel setup',
+          ], 0);
+          if (recovery === 'Choose another provider') continue providerSetup;
+          if (recovery === 'Cancel setup') throw new OnboardingCancelled('Setup cancelled.');
         }
       } else {
-        console.log(`  No problem — run \`${guide.setupCommand ?? 'buddy login'}\` when you're ready.`);
+        console.log(`\n  ${guide.help}`);
       }
-    } else if (guide.authMode === 'api-key' && envVar) {
-      console.log(`\n  ${guide.help}`);
-      const captured = await captureAndValidateKey(rl, guide, validationConfig);
-      apiKey = captured.apiKey;
-      verified = captured.verified;
-      availableModels = captured.models;
-    } else if (guide.authMode === 'local' && validationConfig) {
-      // Local providers: probe connectivity and list installed models. This is
-      // the real round-trip for the free path (no key required).
-      console.log(`\n  Checking ${guide.label}…`);
-      const probe = await validateProviderKey(validationConfig, '');
-      if (probe.valid) {
-        verified = true;
-        availableModels = probe.models;
-        console.log(`  ✓ ${guide.label} is running (${probe.models?.length ?? 0} model(s) available).`);
-      } else {
-        console.log(`  ⚠️ Could not reach ${guide.label}: ${probe.error}`);
-        console.log(`  ${guide.help}`);
+
+      // 3. Model selection — from the real list when the probe gave us one.
+      const model = await selectModel(rl, guide, availableModels);
+
+      // 4. TTS setup
+      const ttsAnswer = await ask(rl, 'Enable text-to-speech? (y/n)', 'n');
+      const ttsEnabled = ttsAnswer.toLowerCase() === 'y' || ttsAnswer.toLowerCase() === 'yes';
+      let ttsProvider: string | undefined;
+      if (ttsEnabled) {
+        ttsProvider = await askChoice(rl, 'Which TTS provider?', TTS_PROVIDERS, 0);
       }
-    } else {
-      console.log(`\n  ${guide.help}`);
-    }
 
-    // 3. Model selection — from the real list when the probe gave us one.
-    const model = await selectModel(rl, guide, availableModels);
+      // 5. Persist credentials + provider so the session works now and next run.
+      await persistProviderSelection(guide, model, apiKey);
 
-    // 4. TTS setup
-    const ttsAnswer = await ask(rl, 'Enable text-to-speech? (y/n)', 'n');
-    const ttsEnabled = ttsAnswer.toLowerCase() === 'y' || ttsAnswer.toLowerCase() === 'yes';
-    let ttsProvider: string | undefined;
-    if (ttsEnabled) {
-      ttsProvider = await askChoice(rl, 'Which TTS provider?', TTS_PROVIDERS, 0);
-    }
+      const result: OnboardingResult = {
+        provider: providerId,
+        apiKey,
+        model,
+        ttsEnabled,
+        authMode: guide.authMode,
+        recommendedNextCommands: buildRecommendedNextCommands({ provider: providerId, apiKey, model }),
+        ...(ttsProvider ? { ttsProvider } : {}),
+      };
 
-    // 5. Persist credentials + provider so the session works now and next run.
-    await persistProviderSelection(guide, model, apiKey);
+      {
+        const { getTTSManager } = await import('../input/text-to-speech.js');
+        getTTSManager().updateConfig({
+          enabled: ttsEnabled,
+          autoSpeak: ttsEnabled,
+          ...(ttsProvider ? { provider: ttsProvider as 'piper' | 'espeak' | 'say' | 'audioreader' } : {}),
+        });
+      }
 
-    const result: OnboardingResult = {
-      provider,
-      apiKey,
-      model,
-      ttsEnabled,
-      authMode: guide.authMode,
-      recommendedNextCommands: buildRecommendedNextCommands({ provider, apiKey, model }),
-      ...(ttsProvider ? { ttsProvider } : {}),
-    };
+      // 6. Write project config into the folder the user chose
+      applyOnboardingProjectConfig(projectDir, result);
 
-    // 6. Write project config into the folder the user chose
-    applyOnboardingProjectConfig(projectDir, result);
-
-    // 7. Summary
-    const ready = verified || (guide.authMode === 'api-key' && Boolean(apiKey));
-    console.log('');
-    console.log(`  ${ready ? 'Setup complete — you\'re ready to go!' : 'Setup saved.'}`);
-    console.log('');
-    console.log(`  Provider:  ${provider}`);
-    console.log(`  Auth:      ${guide.authMode}${oauthDone ? ' (signed in)' : guide.authMode === 'api-key' && apiKey ? ' (key saved)' : ''}`);
-    console.log(`  Model:     ${model}`);
-    if (ttsEnabled && ttsProvider) {
-      console.log(`  TTS:       ${ttsProvider}`);
-    }
-    if (verified) {
-      const modelNote = availableModels?.includes(model) ? `, model ${model} available` : '';
+      // 7. Summary
+      const ready = verified;
       console.log('');
-      console.log(`  ✓ Verified — ${provider} reachable${modelNote}.`);
-    }
-    console.log('');
-    console.log(renderCapabilitiesFooter());
-    if (guide.authMode === 'oauth' && !oauthDone) {
+      console.log(`  ${ready ? 'Setup complete — you\'re ready to go!' : 'Setup saved.'}`);
       console.log('');
-      console.log(`  Next: run \`${guide.setupCommand ?? 'buddy login'}\` to finish signing in.`);
-    } else if (guide.authMode === 'api-key' && !apiKey && envVar) {
+      console.log(`  Provider:  ${providerId}`);
+      console.log(`  Auth:      ${guide.authMode}${oauthDone ? ' (signed in)' : guide.authMode === 'api-key' && apiKey ? ' (key saved)' : ''}`);
+      console.log(`  Model:     ${model}`);
+      if (ttsEnabled && ttsProvider) {
+        console.log(`  TTS:       ${ttsProvider}`);
+      }
+      if (verified) {
+        const modelNote = availableModels?.includes(model) ? `, model ${model} available` : '';
+        console.log('');
+        console.log(`  ✓ Verified — ${providerId} reachable${modelNote}.`);
+      }
       console.log('');
-      console.log(`  Next: set ${envVar} in your environment (or re-run \`buddy onboard\`).`);
-    } else if (guide.authMode === 'local') {
+      console.log(renderCapabilitiesFooter());
+      if (guide.authMode === 'oauth' && !oauthDone) {
+        console.log('');
+        console.log(`  Next: run \`${guide.setupCommand ?? 'buddy login'}\` to finish signing in.`);
+      } else if (guide.authMode === 'api-key' && !apiKey && envVar) {
+        console.log('');
+        console.log(`  Next: set ${envVar} in your environment (or re-run \`buddy onboard\`).`);
+      } else if (guide.authMode === 'local') {
+        console.log('');
+        console.log(`  Next: make sure your local server is running (${guide.setupCommand ?? guide.verifyCommand}).`);
+      }
       console.log('');
-      console.log(`  Next: make sure your local server is running (${guide.setupCommand ?? guide.verifyCommand}).`);
-    }
-    console.log('');
-    console.log(renderOnboardingRoadmap(result));
-    console.log('');
+      console.log(renderOnboardingRoadmap(result));
+      console.log('');
 
-    // Close with a real, runnable test so the wizard ends on proof, not prose.
-    if (ready) {
-      await offerTry(rl);
-    }
+      // Close with a real, runnable test so the wizard ends on proof, not prose.
+      if (ready) {
+        await offerOnboardingDemo(rl, result);
+      }
 
-    return result;
+      return result;
+    }
+  } catch (error) {
+    if (!(error instanceof OnboardingCancelled)) throw error;
+    console.log('\n  Setup cancelled.');
+    return null;
   } finally {
     rl.close();
   }

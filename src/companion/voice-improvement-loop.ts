@@ -32,6 +32,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 import {
   loadRelationshipState,
   saveRelationshipState,
@@ -144,7 +145,8 @@ async function defaultReadHeard(limit: number, cwd?: string): Promise<string[]> 
 async function defaultReflect(heard: string[]): Promise<VoiceReflection | null> {
   try {
     const { resolveCommandProvider } = await import('../commands/llm-provider-resolution.js');
-    const resolved = resolveCommandProvider({});
+    const { overrideAuxiliaryCommandProvider } = await import('../providers/auxiliary-llm.js');
+    const resolved = overrideAuxiliaryCommandProvider('voice_reflection', resolveCommandProvider({}));
     if (!resolved) return null;
     const { CodeBuddyClient } = await import('../codebuddy/client.js');
     const client = new CodeBuddyClient(resolved.apiKey, resolved.model, resolved.baseURL);
@@ -172,7 +174,7 @@ async function defaultReflect(heard: string[]): Promise<VoiceReflection | null> 
 }
 
 function defaultJournalPath(cwd?: string): string {
-  return join(cwd ?? homedir(), '.codebuddy', 'companion', 'voice-improvements.jsonl');
+  return cwd ? join(cwd, '.codebuddy', 'companion', 'voice-improvements.jsonl') : getCodeBuddyPath('companion', 'voice-improvements.jsonl');
 }
 
 interface VoiceImprovementState {
@@ -198,7 +200,7 @@ interface VoiceImprovementState {
 const MAX_REFLECTION_ATTEMPTS = 3;
 
 function defaultDedupeStatePath(cwd?: string): string {
-  return join(cwd ?? homedir(), '.codebuddy', 'companion', 'voice-improvement-state.json');
+  return cwd ? join(cwd, '.codebuddy', 'companion', 'voice-improvement-state.json') : getCodeBuddyPath('companion', 'voice-improvement-state.json');
 }
 
 function conversationFingerprint(heard: string[]): string {

@@ -99,6 +99,19 @@ describe('atomic state writes', () => {
     expect(await fsPromises.readdir(tempDir)).toEqual(['failure.json']);
   });
 
+  it('rechecks the primary after acquiring a recovery lock', async () => {
+    const file = join(tempDir, 'session.json');
+    await writeFile(file + '.bak', '1');
+    const result = await readJsonAtomic(file, 0, {
+      withRecoveryLock: async recover => {
+        await writeFile(file, '2');
+        return recover();
+      },
+    });
+    expect(result).toBe(2);
+    expect(await readFile(file, 'utf8')).toBe('2');
+  });
+
   it('keeps the previous content when the temporary write is interrupted', async () => {
     const target = join(tempDir, 'state.json');
     await writeFile(target, '{"version":1}\n', 'utf8');
@@ -321,4 +334,22 @@ setInterval(() => {}, 1000);
 
     expect(warn).toHaveBeenCalledTimes(1);
   });
+});
+
+it('ne laisse aucune entrée derrière lui après des écritures concurrentes', async () => {
+  const { mkdtemp, rm, readFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const pathMod = await import('node:path');
+  const mod = await import('../../src/utils/atomic-write.js');
+  const dir = await mkdtemp(pathMod.join(tmpdir(), 'atomic-serialise-'));
+  try {
+    const cible = pathMod.join(dir, 'fichier.txt');
+    // Vingt écritures concurrentes sur le même chemin : la dernière gagne, et
+    // aucune ne doit voir un contenu partiel.
+    await Promise.all(Array.from({ length: 20 }, (_, i) => mod.writeFileAtomic(cible, `valeur-${i}\n`)));
+    const contenu = await readFile(cible, 'utf8');
+    expect(contenu).toMatch(/^valeur-\d+\n$/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

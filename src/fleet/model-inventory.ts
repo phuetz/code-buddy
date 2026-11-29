@@ -16,10 +16,13 @@ import { TailscaleManager } from '../integrations/tailscale.js';
 import { getModelStrengths, getModelToolConfig } from '../config/model-tools.js';
 import { normalizeBaseURL } from '../utils/base-url.js';
 import { findRuntimeProvider } from '../providers/provider-catalog.js';
+import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
+import { discoverProviderModelDetails, type ModelDiscoveryTarget } from '../providers/model-discovery.js';
 
 export type ModelExecutionLocation = 'local' | 'lan' | 'cloud';
 
 export interface ModelInventoryEntry {
+  capabilities?: string[];
   provider: FleetProvider;
   runtimeProvider: string;
   model: string;
@@ -53,14 +56,46 @@ export interface BuildModelInventoryOptions {
   env?: NodeJS.ProcessEnv;
   includeTailnetPeers?: boolean;
   forceCapabilityRefresh?: boolean;
+  /** Targeted GET only: no credential discovery, other runtimes or Tailnet scans. */
+  discoveryTarget?: ModelDiscoveryTarget;
 }
 
-const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434/v1';
+const DEFAULT_OLLAMA_BASE_URL = getOllamaV1BaseUrl();
 const DEFAULT_LMSTUDIO_BASE_URL = 'http://localhost:1234/v1';
 
 export async function buildModelInventory(
   options: BuildModelInventoryOptions = {},
 ): Promise<ModelInventorySnapshot> {
+  if (options.discoveryTarget) {
+    const target = options.discoveryTarget;
+    const models = await discoverProviderModelDetails(target);
+    return {
+      updatedAt: new Date().toISOString(),
+      machineLabel: os.hostname(),
+      entries: models.map(discovered => {
+        const model = discovered.id;
+        const cfg = getModelToolConfig(model);
+        return {
+          provider: target.provider as FleetProvider,
+          runtimeProvider: target.provider,
+          model,
+          ...(discovered.capabilities ? { capabilities: discovered.capabilities } : {}),
+          baseURL: target.baseURL,
+          machineLabel: os.hostname(),
+          executionLocation: providerExecutionLocation(target.provider as FleetProvider),
+          launchHint: '',
+          contextWindow: cfg.contextWindow ?? 8192,
+          maxOutputTokens: cfg.maxOutputTokens ?? 8192,
+          supportsReasoning: discovered.capabilities?.includes('thinking') ?? cfg.supportsReasoning ?? false,
+          supportsToolCalls: discovered.capabilities?.includes('tools') ?? cfg.supportsToolCalls ?? false,
+          supportsVision: discovered.capabilities?.includes('vision') ?? cfg.supportsVision ?? false,
+          strengths: getModelStrengths(model),
+          bestFor: [],
+          source: 'local-capability' as const,
+        };
+      }),
+    };
+  }
   const env = options.env ?? process.env;
   const local = await getLocalCapabilities({ force: options.forceCapabilityRefresh });
   const benchmarkScores = await loadBenchmarkScoreMap();
@@ -206,13 +241,15 @@ function resolveBaseUrlForProvider(provider: FleetProvider, env: NodeJS.ProcessE
     return 'https://chatgpt.com/backend-api/codex';
   }
   const runtime = findRuntimeProvider(provider);
-  return runtime?.defaultBaseURL;
+  // Native CLIs advertise opaque transport URIs (e.g. agy-cli://local).
+  // They are not HTTP endpoints and cannot be keys in the HTTP benchmark map.
+  return /^https?:\/\//i.test(runtime?.defaultBaseURL ?? '') ? runtime?.defaultBaseURL : undefined;
 }
 
 function normalizeOpenAICompatibleLocalBaseURL(raw: string | undefined): string | undefined {
   if (!raw?.trim()) return undefined;
   try {
-    const parsed = new URL(raw.trim());
+    const parsed = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `http://${raw.trim()}`);
     let pathname = parsed.pathname.replace(/\/+$/, '');
     pathname = pathname
       .replace(/\/chat\/completions$/i, '')

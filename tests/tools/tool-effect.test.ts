@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { logger } from '../../src/utils/logger.js';
+import { TOOL_METADATA } from '../../src/tools/metadata.js';
 import {
-  TOOL_METADATA,
   resetToolEffectWarningLatch,
   resolveToolEffect,
-} from '../../src/tools/metadata.js';
+} from '../../src/tools/tool-effect.js';
 import { TOOL_EFFECT_CLASSES, type ToolEffectClass } from '../../src/tools/types.js';
 import { ToolSearchTool, initToolSearchIndex } from '../../src/tools/tool-search.js';
 
@@ -28,6 +28,7 @@ const EMISSION_JUSTIFICATION: Record<string, string> = {
   deep_research: 'HTTP research',
   comfy_recipe: 'ComfyUI/GPU',
   web_fetch: 'HTTP fetch',
+  a2a_call: 'outbound A2A peer message',
   web_scrape: 'HTTP scrape',
   web_extract: 'HTTP extract',
   internet_scout_run: 'live browse',
@@ -97,13 +98,15 @@ const EMISSION_JUSTIFICATION: Record<string, string> = {
   device_manage: 'ssh/adb',
   spawn_parallel_agents: 'spawn agents',
   task_verify: 'may execute tests',
-  terminate: 'process kill',
+  terminate: 'signals agent loop termination',
   verify: 'may execute tests',
   delegate_agent: 'spawn agent',
   peer_delegate: 'fleet network',
+  peer_tool_invoke: 'fleet network',
   peer_chain: 'fleet network',
   list_peers: 'fleet network',
   route_peer: 'peer.describe network',
+  fleet_room: 'authenticated room network and durable message publication',
   sessions_send: 'cross-session message',
   sessions_spawn: 'spawn session',
   lint_project: 'linter spawn',

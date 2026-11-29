@@ -32,7 +32,7 @@ vi.mock('../src/renderer/store', () => {
   const state = {
     activeSessionId: null,
     sessions: [],
-    workingDir: 'D:/CascadeProjects/grok-cli-weekend',
+    workingDir: 'D:/ExampleProjects/grok-cli-weekend',
     showSkillsManager: true,
     setShowSkillsManager: vi.fn(),
   };
@@ -126,7 +126,7 @@ describe('SkillsManagerPage', () => {
     // The page loads the full installed summary with a high limit (not the
     // cockpit's 3-item cap).
     expect(skillPackageList).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       limit: 100,
     });
     // The candidate strip self-loads through the candidate bridge.
@@ -153,7 +153,7 @@ describe('SkillsManagerPage', () => {
         exists: true,
         installedAt: 1,
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'audit-helper',
         path: 'D:/workspace/.codebuddy/skills/audit-helper/SKILL.md',
         rollbackableCount: 0,
@@ -188,7 +188,7 @@ describe('SkillsManagerPage', () => {
       '[data-testid="skill-package-reviewer-input"]',
     ) as HTMLInputElement;
     await act(async () => {
-      Simulate.change(reviewerInput, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(reviewerInput, { target: Object.assign(reviewerInput, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -204,11 +204,11 @@ describe('SkillsManagerPage', () => {
 
     expect(lifecycle).toHaveBeenCalledWith({
       action: 'disable',
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       name: 'audit-helper',
     });
-    expect(target.textContent).toContain('disable audit-helper by Patrice.');
+    expect(target.textContent).toContain('disable audit-helper by Auteur.');
   });
 
   it('invokes onClose from the close button', async () => {

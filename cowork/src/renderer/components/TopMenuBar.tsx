@@ -14,6 +14,7 @@ import {
   Search,
   MessageSquare,
   Keyboard,
+  Rocket,
 } from 'lucide-react';
 import { APP_NAME } from '../brand';
 
@@ -163,6 +164,7 @@ export function TopMenuBar() {
           { label: 'Specs', icon: <BrainCircuit strokeWidth={1.5} />, onClick: () => useAppStore.getState().setShowSpecPanel(true), testId: 'spec-panel-button' },
           { label: 'Modèle Utilisateur', icon: <BrainCircuit strokeWidth={1.5} />, onClick: () => useAppStore.getState().setShowUserModelPanel(true), testId: 'user-model-button' },
           { label: 'Test Runner', icon: <Search strokeWidth={1.5} />, onClick: () => useAppStore.getState().setShowTestRunner(true), testId: 'test-runner-button', divider: true },
+          { label: 'Déployer', icon: <Rocket strokeWidth={1.5} />, onClick: () => useAppStore.getState().setShowOneClickDeploy(true), testId: 'one-click-deploy-button' },
         ])}
       </div>
 
@@ -176,7 +178,7 @@ export function TopMenuBar() {
         </button>
         {renderDropdown('Aide', [
           { label: 'Raccourcis clavier', icon: <Keyboard strokeWidth={1.5} />, onClick: () => setShowShortcutsDialog(true) },
-          { label: 'Documentation', icon: <Keyboard strokeWidth={1.5} />, onClick: () => useAppStore.getState().setShowHelpDocs(true) },
+          { label: 'Documentation', icon: <Keyboard strokeWidth={1.5} />, onClick: () => useAppStore.getState().setShowHelpDocs(true, null) },
         ])}
       </div>
     </div>

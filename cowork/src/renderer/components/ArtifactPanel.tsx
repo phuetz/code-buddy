@@ -10,7 +10,7 @@
  * @module renderer/components/ArtifactPanel
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { useTranslation } from 'react-i18next';
 import { X, Code2, Eye, Copy, Check, Download, FileCode } from 'lucide-react';
@@ -20,6 +20,8 @@ import { buildReactPreviewDoc } from '../utils/react-preview';
 import { ReportArtifact } from './artifacts/ReportArtifact';
 import { TableArtifact } from './artifacts/TableArtifact';
 import { MessageMarkdown } from './MessageMarkdown';
+import { OfficeExportMenu } from './OfficeExportMenu';
+import { artifactToMarkdown } from '../utils/artifact-office-source';
 import type { ReportArtifactData } from '../utils/artifact-detector';
 
 type TabKey = 'preview' | 'source';
@@ -200,23 +202,40 @@ ${source}
   return '';
 }
 
-export const ArtifactPanel: React.FC<{ inline?: boolean }> = ({ inline = false }) => {
+type StoreArtifact = NonNullable<ReturnType<typeof useAppStore.getState>['activeArtifact']>;
+
+interface ArtifactPanelProps {
+  inline?: boolean;
+  /**
+   * Controlled artifact (E8: the Result panel of ONE thread). `undefined` keeps the historical global
+   * `activeArtifact` slot. A controlled panel has no window-wide Escape handler.
+   */
+  artifact?: StoreArtifact | null;
+  onClose?: () => void;
+}
+
+export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({ inline = false, artifact, onClose }) => {
   const { t } = useTranslation();
-  const activeArtifact = useAppStore((s) => s.activeArtifact);
+  const globalArtifact = useAppStore((s) => s.activeArtifact);
   const setActiveArtifact = useAppStore((s) => s.setActiveArtifact);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
   const [tab, setTab] = useState<TabKey>('preview');
   const [copied, setCopied] = useState(false);
+  const controlled = artifact !== undefined;
+  const activeArtifact = controlled ? artifact : globalArtifact;
+  const close = useCallback(() => (controlled ? onClose?.() : setActiveArtifact(null)), [controlled, onClose, setActiveArtifact]);
 
   useEffect(() => {
     if (!activeArtifact) return;
     setTab('preview');
     setCopied(false);
+    if (controlled) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setActiveArtifact(null);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeArtifact, setActiveArtifact]);
+  }, [activeArtifact, controlled, setActiveArtifact]);
 
   const iframeDoc = useMemo(() => {
     if (!activeArtifact) return '';
@@ -239,7 +258,11 @@ export const ArtifactPanel: React.FC<{ inline?: boolean }> = ({ inline = false }
   }, [activeArtifact]);
 
   if (!activeArtifact) {
-    return inline ? <div className="flex h-full items-center justify-center p-6 text-xs text-text-muted">Aucun artefact pour cette session.</div> : null;
+    return inline ? (
+      <div className="flex h-full items-center justify-center p-6 text-xs text-text-muted">
+        {t('artifact.noneForSession', 'No artifact for this thread.')}
+      </div>
+    ) : null;
   }
 
   const handleCopy = async () => {
@@ -322,6 +345,11 @@ export const ArtifactPanel: React.FC<{ inline?: boolean }> = ({ inline = false }
               HTML
             </button>
           )}
+          <OfficeExportMenu
+            markdown={artifactToMarkdown(activeArtifact)}
+            title={baseName}
+            sessionId={activeSessionId}
+          />
           <button
             onClick={handleCopy}
             className="p-1.5 text-text-muted hover:text-text-primary hover:bg-surface-hover rounded transition-colors"
@@ -337,7 +365,7 @@ export const ArtifactPanel: React.FC<{ inline?: boolean }> = ({ inline = false }
             <Download size={12} />
           </button>
           <button
-            onClick={() => setActiveArtifact(null)}
+            onClick={close}
             className="p-1.5 text-text-muted hover:text-text-primary hover:bg-surface-hover rounded transition-colors"
             title={t('common.close')}
           >

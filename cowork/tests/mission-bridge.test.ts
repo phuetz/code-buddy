@@ -110,7 +110,7 @@ describe('MissionBridge', () => {
 
     expect(due.map((item) => item.id)).toEqual([mission.id]);
     expect(events.some((event) => event.type === 'mission.heartbeat')).toBe(true);
-    expect(events.every((event) => event.type !== 'mission.dispatch')).toBe(true);
+    expect(events.map((event) => event.type)).not.toContain('mission.dispatch');
     bridge.dispose();
   });
 

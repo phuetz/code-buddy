@@ -1,10 +1,15 @@
-import { ToolMetadata, ToolCategory, ToolEffectClass, TOOL_EFFECT_CLASSES } from "./types.js";
-import { logger } from "../utils/logger.js";
+import type { ToolMetadata, ToolCategory } from './types.js';
+import { TOOL_ALIASES } from './registry/tool-alias-map.js';
 
 /**
  * Default tool metadata for all built-in tools
  */
 export const TOOL_METADATA: ToolMetadata[] = [
+  { name: 'a2a_call', effect: 'emission', category: 'web', keywords: ['a2a', 'peer', 'hermes', 'openclaw', 'delegate'], priority: 6, fleetSafe: false, description: 'Send a task to a configured remote A2A peer; remote execution can have effects and requires permission.' },
+  { name: 'resource_catalog', effect: 'read', category: 'system', keywords: ['resource', 'catalog', 'network', 'fleet', 'ragchat', 'available', 'ressources', 'réseau'], priority: 7, fleetSafe: false, description: 'Read explicit resource declarations and select fresh permitted resources; no probes or dispatch.' },
+  { name: 'ragchat_search', effect: 'read', category: 'web',
+    keywords: ['ragchat', 'pdf', 'corpus', 'citations', 'pages', 'ocr', 'recherche documentaire'],
+    priority: 7, description: 'Search configured authenticated RagChat PDF profiles with exact page citations; read-only.', fleetSafe: false },
   // File reading
   {
     name: 'view_file',
@@ -88,7 +93,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
     name: 'self_describe',
     effect: 'read',
     category: 'file_read',
-    keywords: ['self', 'describe', 'components', 'composants', 'briques', 'bricks', 'architecture', 'de quoi es-tu fait', 'de quoi es-tu compose', 'qui es-tu', 'capabilities', 'capacites', 'capteur', 'capteurs', 'sensors', 'modules', 'buddy-sense', 'buddy-vision', 'buddy-memory', 'introspection', 'auto inspection', 'etudie', 'examine', 'inspecte', 'propre code', 'ton code', 'fonctionne', 'fonctionnes', 'fonctionnement', 'limites', 'version', 'conscient', 'consciente', 'conscience', 'consciousness', 'modele de soi'],
+    keywords: ['self', 'describe', 'components', 'composants', 'briques', 'bricks', 'architecture', 'de quoi es-tu fait', 'de quoi es-tu compose', 'qui es-tu', 'capabilities', 'capacites', 'capteur', 'capteurs', 'sensors', 'modules', 'buddy-sense', 'buddy-vision', 'buddy-memory', 'introspection', 'auto inspection', 'etudie', 'examine', 'inspecte', 'propre code', 'ton code', 'fonctionne', 'fonctionnes', 'fonctionnement', 'limites', 'version', 'conscient', 'consciente', 'conscience', 'consciousness', 'modele de soi', 'theme', 'parametres', 'parametrage', 'settings', 'configuration'],
     priority: 50,
     description: "Inspect the robot's attested core, bounded code structure, turn metadata, configured faculties, and epistemic limits without live probes",
     fleetSafe: true,
@@ -222,7 +227,8 @@ export const TOOL_METADATA: ToolMetadata[] = [
     category: 'system',
     keywords: ['process', 'spawn', 'kill', 'list', 'logs', 'pid', 'monitor'],
     priority: 6,
-    description: 'Manage system processes (spawn, inspect, logs, terminate)'
+    description: 'Manage system processes (spawn, inspect, logs, terminate)',
+    repeatSafe: true,
   },
   {
     name: 'app_server',
@@ -337,6 +343,15 @@ export const TOOL_METADATA: ToolMetadata[] = [
     description: 'List 150 brand design systems and read a chosen DESIGN.md to generate branded UIs',
     // Read-only (reads vendored DESIGN.md assets) — answerable under the plan posture.
     fleetSafe: true,
+  },
+  {
+    name: 'figma_import',
+    effect: 'reversible',
+    category: 'file_write',
+    keywords: ['figma', 'import', 'design', 'screen', 'frame', 'ui', 'react', 'maquette', 'composant'],
+    priority: 7,
+    description: 'Import a Figma REST JSON export (or file key + token at call time) into React screens; unsupported nodes are listed, not faked',
+    fleetSafe: false,
   },
   {
     name: 'csv_analyze',
@@ -1172,7 +1187,8 @@ export const TOOL_METADATA: ToolMetadata[] = [
     category: 'media',
     keywords: ['gpuNode', 'gpu', 'panoworld', 'longcat', 'avatar', '3dgs', 'world model', 'reconstruction', 'render'],
     priority: 8,
-    description: 'Submit and monitor isolated PanoWorld or LongCat jobs on a configured GPU worker'
+    description: 'Submit and monitor isolated PanoWorld or LongCat jobs on a configured GPU worker',
+    repeatSafe: true,
   },
   {
     name: 'ocr',
@@ -1405,7 +1421,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
     category: 'utility',
     keywords: ['skill', 'skills', 'list', 'installed', 'enabled', 'disabled', 'hub', 'hermes'],
     priority: 5,
-    description: 'List installed SKILL.md packages from the local SkillsHub',
+    description: 'List available local skills across bundled, built-in, workspace and hub sources',
     fleetSafe: true,
   },
   {
@@ -1414,7 +1430,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
     category: 'utility',
     keywords: ['skill', 'skills', 'view', 'read', 'content', 'inspect', 'show', 'hub', 'hermes'],
     priority: 6,
-    description: 'Read one installed SKILL.md package and its integrity metadata from the local SkillsHub',
+    description: 'Read one local skill and its source or hub integrity metadata',
     fleetSafe: true,
   },
   {
@@ -1469,6 +1485,19 @@ export const TOOL_METADATA: ToolMetadata[] = [
     priority: 6,
     description:
       'Set a dated one-shot or daily recurring reminder without shelling buddy remind add',
+  },
+  {
+    name: 'flag_inconsistent_test',
+    effect: 'reversible',
+    category: 'utility',
+    keywords: [
+      'test', 'inconsistent', 'flag', 'signaler', 'faux', 'contradictoire',
+      'read-only', 'lecture seule', 'verifier', 'loop',
+    ],
+    priority: 6,
+    fleetSafe: false,
+    description:
+      'Declare an existing test looks wrong instead of editing it; journaled for the verifier and the loop report',
   },
   {
     name: 'memory_propose',
@@ -1699,7 +1728,6 @@ export const TOOL_METADATA: ToolMetadata[] = [
     keywords: ['terminate', 'finish', 'done', 'complete', 'end', 'stop', 'exit', 'signal'],
     priority: 5,
     description: 'Signal task completion and end the agent loop',
-    fleetSafe: true,
   },
 
   // Secrets detection
@@ -1756,12 +1784,30 @@ export const TOOL_METADATA: ToolMetadata[] = [
 
   // Fleet — multi-Claude orchestration via peer-RPC (Phase (d).17)
   {
+    name: 'fleet_room',
+    effect: 'emission',
+    fleetSafe: false,
+    category: 'utility' as ToolCategory,
+    keywords: ['fleet', 'room', 'salon', 'message', 'coordination', 'history', 'robot', 'communication', 'flotte'],
+    priority: 7,
+    description: 'Send messages, read history or check access in the configured Fleet room; messages remain external data, not action authorization',
+  },
+  {
     name: 'peer_delegate',
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['peer', 'delegate', 'fleet', 'consult', 'ask', 'collaborate', 'remote', 'claude', 'orchestrate', 'sub-agent', 'multi-ai', 'distributed', 'hermes', 'dispatch', 'dispatchProfile', 'profile', 'toolset', 'toolsets', 'policy'],
     priority: 7,
     description: 'Delegate a one-shot question to a connected fleet peer Code Buddy and get its answer plus Hermes-style dispatch policy metadata back inline'
+  },
+  {
+    name: 'peer_tool_invoke',
+    effect: 'emission',
+    category: 'utility' as ToolCategory,
+    keywords: ['peer', 'tool', 'invoke', 'fleet', 'view_file', 'list_directory', 'search', 'read', 'remote', 'workspace', 'allowlist', 'file', 'oracle'],
+    priority: 8,
+    description: 'Read a file on a connected fleet peer. Always pass peer and tool, e.g. {"peer":"B","tool":"view_file","args":{"path":"oracle.txt"}}'
+    // fleetSafe omitted / false: outbound fleet call, not peer-exposable.
   },
   {
     name: 'peer_chain',
@@ -1900,9 +1946,9 @@ export const TOOL_METADATA: ToolMetadata[] = [
     name: 'scaffold_app',
     effect: 'reversible',
     category: 'file_write',
-    keywords: ['scaffold', 'template', 'app', 'project', 'generate', 'node-cli', 'react', 'express'],
+    keywords: ['scaffold', 'template', 'app', 'project', 'generate', 'node-cli', 'react', 'express', 'expo', 'mobile'],
     priority: 85,
-    description: 'Scaffold a new project from a template (node-cli, react, express).',
+    description: 'Scaffold a new project from a template (node-cli, react, express, expo-rn).',
     fleetSafe: false,
   },
   {
@@ -2078,30 +2124,27 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
 ];
 
-const missingEffectWarned = new Set<string>();
+let metadataByName: Map<string, ToolMetadata> | undefined;
 
-function isToolEffectClass(value: unknown): value is ToolEffectClass {
-  return (TOOL_EFFECT_CLASSES as readonly string[]).includes(value as string);
-}
-
-/** Resolve a tool's declared effect class. Missing catalog/MCP entries warn once and return `unknown`. */
-export function resolveToolEffect(
-  name: string,
-  metadata?: Pick<ToolMetadata, 'effect'> | null,
-): ToolEffectClass | 'unknown' {
-  if (isToolEffectClass(metadata?.effect)) return metadata.effect;
-  const catalog = TOOL_METADATA.find((entry) => entry.name === name)?.effect;
-  if (isToolEffectClass(catalog)) return catalog;
-  if (!missingEffectWarned.has(name)) {
-    missingEffectWarned.add(name);
-    logger.warn('tool metadata missing effect class; treating as unknown', { tool: name });
+function metadataByNameMap(): Map<string, ToolMetadata> {
+  if (!metadataByName) {
+    metadataByName = new Map(TOOL_METADATA.map((entry) => [entry.name, entry]));
   }
-  return 'unknown';
+  return metadataByName;
 }
 
-/** Test hook: unique-warning latch. */
-export function resetToolEffectWarningLatch(): void {
-  missingEffectWarned.clear();
+/**
+ * Catalog row for a tool name. An alias with no row of its own inherits its
+ * target, so effect, fleetSafe and keywords stay those of the implementation.
+ * A direct row still wins: the alias inventory test rejects a class that
+ * differs from the target.
+ */
+export function catalogMetadataFor(name: string): ToolMetadata | undefined {
+  const direct = metadataByNameMap().get(name);
+  if (direct) return direct;
+  const target = TOOL_ALIASES[name];
+  if (!target || target === name) return undefined;
+  return metadataByNameMap().get(target);
 }
 
 /** Metadata visible to RAG / BM25. Gated tools stay out of the index when disabled. */

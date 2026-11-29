@@ -5,16 +5,27 @@ import { getPermissionModeManager } from '../../security/permission-modes.js';
 import { ApprovalPatternTracker } from '../../utils/approval-pattern-tracker.js';
 import { SessionTimeline } from '../../sessions/timeline.js';
 import { getCollectiveKnowledgeGraph } from '../../memory/collective-knowledge-graph.js';
+import { failureFlag } from '../slash-failure.js';
 
 function result(content: string): CommandHandlerResult {
   return {
     handled: true,
+    ...failureFlag(content),
     entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }
 
 /** Read the checkpoint timeline and redo the next checkpoint when available. */
 export async function handleRedo(_args: string[]): Promise<CommandHandlerResult> {
+  const { getCheckpointManager } = await import('../../checkpoints/checkpoint-manager.js');
+  const toolCheckpoints = getCheckpointManager();
+  if (toolCheckpoints.canRedo()) {
+    const redo = toolCheckpoints.redoLast();
+    if (!redo.success) {
+      return { ...result(`Redo failed: ${redo.errors.join(', ')}`), failed: true };
+    }
+    return result(`Redo successful. Files restored:\n${redo.restored.map(file => `  - ${file}`).join('\n')}`);
+  }
   const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
   const checkpointManager = createCheckpointManager(process.cwd(), { autoCheckpoint: false });
 

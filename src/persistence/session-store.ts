@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import _fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
 import os from 'os';
 import type { ChatEntry } from '../agent/types.js';
+import { decryptSessionContent, encryptSessionContent, hasEncryptedSessionContent, SessionDecryptionError } from './session-content.js';
 import { getSessionRepository, SessionRepository } from '../database/repositories/session-repository.js';
 import type { Message as DBMessage, Session as DBSession } from '../database/schema.js';
 import {
@@ -11,9 +13,11 @@ import {
 } from '../database/optional-sqlite.js';
 import { withSessionLock } from './session-lock.js';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomic, readJsonAtomicSync, writeJsonAtomic } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 
 /** Metadata for chat sessions */
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
+
 export interface SessionMetadata {
   description?: string;
   tags?: string[];
@@ -34,6 +38,7 @@ export interface SessionMetadata {
 }
 
 export interface SessionTurnUsage {
+  costRole?: 'executor' | 'advisor';
   timestamp: string;
   inputTokens: number;
   outputTokens: number;
@@ -52,6 +57,8 @@ export interface SessionUsageSnapshot {
 }
 
 export interface Session {
+  /** Sticky protection: metadata changes and forks must remain encrypted. */
+  encrypted?: boolean;
   id: string;
   name: string;
   workingDirectory: string;
@@ -68,11 +75,21 @@ export interface Session {
 }
 
 export interface SessionMessage {
+  /** Only on the latest entry. Inside encrypted message content, never metadata. */
+  anthropicTranscript?: CodeBuddyMessage[];
   type: 'user' | 'assistant' | 'tool_result' | 'tool_call' | 'reasoning' | 'plan_progress' | 'steer' | 'diff_preview';
   content: string;
   timestamp: string;
+  /** JWT subject of the human author. Assistant turns use `assistant`. */
+  authorUserId?: string;
+  /** Monotonic per-session order for shared-session fan-out. */
+  seq?: number;
   toolCallName?: string;
   toolCallSuccess?: boolean;
+  toolCall?: ChatEntry['toolCall'];
+  toolCalls?: ChatEntry['toolCalls'];
+  toolResult?: ChatEntry['toolResult'];
+  truncated?: boolean;
   /** Task state for cross-session continuity */
   taskState?: Record<string, unknown>;
 }
@@ -82,6 +99,61 @@ type PersistedSession = Omit<Session, 'createdAt' | 'lastAccessedAt'> & {
   lastAccessedAt: string;
 };
 
+/**
+ * Disk read of one session file.
+ * `absent` is only ENOENT. Any other I/O error, or a file that is present but
+ * not a valid session, is `unreadable` — callers that erase memory must not
+ * treat that as an empty session.
+ */
+/**
+ * Validate the logical id before encoding its filename. Channel keys embed
+ * colons and relay URLs; these remain valid, but traversal (`x/../../escaped`)
+ * and NUL are refused even though encoding could otherwise hide them. New files
+ * use portable names; existing native paths are preserved when their id matches.
+ */
+export function isSafeSessionId(sessionId: string, sessionsDir: string): boolean {
+  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.includes('\0')) return false;
+  const root = path.resolve(sessionsDir);
+  const file = path.resolve(root, `${sessionId}.json`);
+  return file.startsWith(root + path.sep);
+}
+
+/** Encode a single filename without changing the logical id or allowing traversal. */
+function portableSessionFilename(sessionId: string): string {
+  let name = encodeURIComponent(sessionId).replace(/[!'()*]/g, char =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  // DOS devices remain reserved even with the .json extension.
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
+    name = `%${name.charCodeAt(0).toString(16).toUpperCase()}${name.slice(1)}`;
+  }
+  // %00 cannot be the encoding of a valid id (NUL is refused above).
+  if (name.length > 200) name = `%00${createHash('sha256').update(sessionId).digest('hex')}`;
+  return `${name}.json`;
+}
+
+export type SessionFileRead =
+  | { state: 'absent' }
+  | { state: 'unreadable'; reason: 'io' | 'invalid'; error: string }
+  | { state: 'ok'; session: Session };
+
+/**
+ * The bytes of one session file, read once, and the session decoded from those
+ * same bytes. A copy written from `bytes` keeps the file's at-rest state: an
+ * encrypted file gives an encrypted copy, whatever happens after the read.
+ */
+export type SessionFileCopy =
+  | { state: 'absent' }
+  | { state: 'unreadable'; reason: 'io' | 'invalid'; error: string }
+  | { state: 'ok'; bytes: Buffer; session: Session; sealedAtRest: boolean };
+
+function nodeErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
 const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), '.codebuddy', 'sessions');
 const FALLBACK_SESSIONS_DIR = path.join(os.tmpdir(), 'codebuddy', 'sessions');
 const MAX_SESSIONS = 50;
@@ -89,6 +161,7 @@ const MAX_SESSIONS = 50;
 export interface SessionStoreConfig {
   /** Use SQLite database instead of JSON files */
   useSQLite: boolean;
+  encryptionKeyPath?: string;
 }
 
 const DEFAULT_CONFIG: SessionStoreConfig = {
@@ -252,6 +325,10 @@ export class SessionStore {
     const filePath = this.getSessionFilePath(session.id);
     const data = {
       ...session,
+      ...(this.shouldEncrypt(session) ? { encrypted: true } : {}),
+      messages: this.shouldEncrypt(session)
+        ? await encryptSessionContent(session.messages, this.config.encryptionKeyPath)
+        : session.messages,
       createdAt: session.createdAt.toISOString(),
       lastAccessedAt: new Date().toISOString(),
     };
@@ -259,65 +336,230 @@ export class SessionStore {
   }
 
   /**
-   * Load a session from disk.
-   *
-   * Validates the parsed JSON shape before returning (F32). The previous
-   * implementation blindly spread `data` into the return value, so a
-   * corrupted file with `messages: undefined` or a missing `createdAt`
-   * produced a Session whose dates were `Invalid Date` and whose
-   * messages iterator threw later in unrelated code paths. We now
-   * return `null` (and log a warning) for any shape we don't recognise,
-   * matching the "missing file" behaviour so callers keep working.
+   * How this store keeps message content at rest. A copy of a session's
+   * messages written elsewhere (a reset archive) must follow the same rule.
+   * Without a session, only the process-wide setting applies.
    */
-  async loadSession(sessionId: string): Promise<Session | null> {
+  contentProtection(session: Pick<Session, 'messages' | 'encrypted'> | null): { encrypt: boolean; keyPath?: string } {
+    const encrypt = session
+      ? this.shouldEncrypt(session)
+      : process.env.SESSION_ENCRYPTION === 'true';
+    return { encrypt, ...(this.config.encryptionKeyPath ? { keyPath: this.config.encryptionKeyPath } : {}) };
+  }
+
+  private shouldEncrypt(session: Pick<Session, 'messages' | 'encrypted'>): boolean {
+    return session.encrypted === true || process.env.SESSION_ENCRYPTION === 'true' || hasEncryptedSessionContent(session.messages);
+  }
+
+  private decodeContent(session: Pick<Session, 'messages' | 'encrypted'>): Pick<Session, 'messages' | 'encrypted'> {
+    const encrypted = hasEncryptedSessionContent(session.messages);
+    if (session.encrypted && !encrypted) throw new SessionDecryptionError(new Error('Missing encrypted envelope'));
+    return {
+      messages: decryptSessionContent(session.messages, this.config.encryptionKeyPath),
+      ...(encrypted ? { encrypted: true } : {}),
+    };
+  }
+
+  /**
+   * Read one session file without collapsing an access error into "missing".
+   * Does not recover from `.bak` and does not write. ENOENT is `absent`.
+   * A permission error, an empty file, or JSON that is not a session is
+   * `unreadable`. A bad shape used to be returned as null from `loadSession`
+   * (F32) so ordinary callers could continue; that null is not an absence.
+   */
+  async readSessionFileState(sessionId: string): Promise<SessionFileRead> {
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) return { state: 'absent' };
     const filePath = this.getSessionFilePath(sessionId);
-
+    let raw: string;
     try {
-      await fsPromises.access(filePath);
-      const data = await readJsonAtomic<Record<string, unknown> | null>(filePath, null, {
-        mode: 0o600,
-        isValid: (value): value is Record<string, unknown> => Boolean(
-          value && typeof value === 'object' && !Array.isArray(value),
-        ),
-      });
-      if (!data) return null;
-
-      if (typeof data !== 'object' || data === null) {
-        logger.warn(`[session-store] invalid session file (not an object): ${sessionId}`);
-        return null;
-      }
-      if (!Array.isArray(data.messages)) {
-        logger.warn(`[session-store] invalid session file (messages is not an array): ${sessionId}`);
-        return null;
-      }
-      const persisted = data as unknown as PersistedSession;
-      const createdAt = new Date(persisted.createdAt);
-      const lastAccessedAt = new Date(persisted.lastAccessedAt);
-      if (isNaN(createdAt.getTime()) || isNaN(lastAccessedAt.getTime())) {
-        logger.warn(`[session-store] invalid session file (bad timestamps): ${sessionId}`);
-        return null;
-      }
-
+      raw = await fsPromises.readFile(filePath, 'utf8');
+    } catch (error) {
+      if (nodeErrorCode(error) === 'ENOENT') return { state: 'absent' };
       return {
-        ...persisted,
-        createdAt,
-        lastAccessedAt,
+        state: 'unreadable',
+        reason: 'io',
+        error: error instanceof Error ? error.message : 'unreadable',
       };
-    } catch (_error) {
-      return null;
     }
+    return this.decodeSessionFile(raw);
+  }
+
+  /**
+   * Read one session file's bytes under the session lock, for a verbatim copy.
+   * The session is decoded from the bytes returned, never from a second read.
+   * A lock held by another process throws. ENOENT is `absent`, without a lock.
+   */
+  async readSessionFileCopy(sessionId: string): Promise<SessionFileCopy> {
+    const filePath = this.getSessionFilePath(sessionId);
+    const readBytes = async (): Promise<Buffer | SessionFileCopy> => {
+      try {
+        return await fsPromises.readFile(filePath);
+      } catch (error) {
+        if (nodeErrorCode(error) === 'ENOENT') return { state: 'absent' };
+        return { state: 'unreadable', reason: 'io', error: error instanceof Error ? error.message : 'unreadable' };
+      }
+    };
+    const first = await readBytes();
+    if (!Buffer.isBuffer(first)) return first;
+    return withSessionLock(filePath, async () => {
+      const bytes = await readBytes();
+      if (!Buffer.isBuffer(bytes)) return bytes;
+      const read = this.decodeSessionFile(bytes.toString('utf8'));
+      if (read.state !== 'ok') return read;
+      // decodeContent marks a session encrypted exactly when the file holds the envelope.
+      return { state: 'ok', bytes, session: read.session, sealedAtRest: read.session.encrypted === true };
+    });
+  }
+
+  /**
+   * Empty a session's messages only if its file still holds `expected`, the
+   * bytes a caller copied out. Check and write run in one section under the
+   * session lock, so no writer that takes the lock can land between them: a
+   * turn added since the copy leaves the file as it is and returns `changed`.
+   * The SQLite index rows of the session are deleted in the same section,
+   * after the emptied file is written: a turn is written to both under this
+   * lock, so neither can gain a turn in between. The index loses the turns
+   * only once the file no longer holds them, so a session whose file keeps
+   * its turns stays found by the search.
+   * `beforeRead` runs first inside that section, `beforeWrite` right before
+   * the file is written, `beforeIndexPurge` right before the index purge. A
+   * throw from `beforeRead` or `beforeWrite` stops there with nothing erased.
+   * Any failure from the write on (including one reported after the rename,
+   * or from the index purge) puts `expected` back in the file before it is
+   * rethrown, and the index purge is one transaction: both stores stay as
+   * they were. Only if that restore fails too (it is logged) can the file
+   * stay emptied while the index keeps the turns; the archive keeps them.
+   */
+  async clearSessionMessagesIfUnchanged(
+    sessionId: string,
+    expected: Buffer,
+    options: {
+      encrypt: boolean;
+      beforeRead?: () => void;
+      beforeIndexPurge?: () => void;
+      beforeWrite?: () => void;
+    },
+  ): Promise<'cleared' | 'changed' | 'protection-changed'> {
+    const filePath = this.getSessionFilePath(sessionId);
+    return withSessionLock(filePath, async () => {
+      options.beforeRead?.();
+      let bytes: Buffer;
+      try {
+        bytes = await fsPromises.readFile(filePath);
+      } catch (error) {
+        if (nodeErrorCode(error) === 'ENOENT') return 'changed';
+        throw error;
+      }
+      if (!bytes.equals(expected)) return 'changed';
+      const read = this.decodeSessionFile(bytes.toString('utf8'));
+      if (read.state !== 'ok') return 'changed';
+      if (this.shouldEncrypt(read.session) !== options.encrypt) return 'protection-changed';
+      options.beforeWrite?.();
+      try {
+        await this.writeSessionUnlocked({ ...read.session, messages: [] });
+        options.beforeIndexPurge?.();
+        const dbRepository = await this.ensureDatabaseRepository();
+        dbRepository?.deleteMessages(sessionId);
+      } catch (error) {
+        await this.restoreSessionBytesUnlocked(filePath, expected);
+        throw error;
+      }
+      return 'cleared';
+    });
+  }
+
+  /**
+   * After a failed erase, put back the bytes the file held, unless it still
+   * holds them. The caller holds the session lock. A restore that fails too
+   * is logged and the erase error still propagates: the index then keeps the
+   * turns, and the archive written before the erase keeps them as well.
+   */
+  private async restoreSessionBytesUnlocked(filePath: string, expected: Buffer): Promise<void> {
+    try {
+      const current = await fsPromises.readFile(filePath).catch(() => null);
+      if (current && current.equals(expected)) return;
+      await writeFileAtomic(filePath, expected, { mode: 0o600 });
+    } catch (error) {
+      logger.warn('[session-store] session erase failed and the session file could not be restored', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private decodeSessionFile(raw: string): SessionFileRead {
+    let data: unknown;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return { state: 'unreadable', reason: 'invalid', error: 'invalid JSON' };
+    }
+    return this.decodeSessionRecord(data);
+  }
+
+  private decodeSessionRecord(data: unknown): SessionFileRead {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { state: 'unreadable', reason: 'invalid', error: 'session file is not an object' };
+    }
+    const record = data as Record<string, unknown>;
+    if (typeof record.id !== 'string' || !record.id || typeof record.name !== 'string') {
+      return { state: 'unreadable', reason: 'invalid', error: 'session id or name is invalid' };
+    }
+    if (!Array.isArray(record.messages)) {
+      return { state: 'unreadable', reason: 'invalid', error: 'session messages are not an array' };
+    }
+    if (record.messages.some(message => !message || typeof message !== 'object' ||
+        typeof message.type !== 'string' || typeof message.content !== 'string')) {
+      return { state: 'unreadable', reason: 'invalid', error: 'session contains an invalid message' };
+    }
+    const persisted = record as unknown as PersistedSession;
+    const createdAt = new Date(persisted.createdAt);
+    const lastAccessedAt = new Date(persisted.lastAccessedAt);
+    if (Number.isNaN(createdAt.getTime()) || Number.isNaN(lastAccessedAt.getTime())) {
+      return { state: 'unreadable', reason: 'invalid', error: 'session timestamps are invalid' };
+    }
+    try {
+      return {
+        state: 'ok',
+        session: {
+          ...persisted,
+          ...this.decodeContent(persisted),
+          createdAt,
+          lastAccessedAt,
+        },
+      };
+    } catch (error) {
+      if (error instanceof SessionDecryptionError) throw error;
+      return {
+        state: 'unreadable',
+        reason: 'invalid',
+        error: error instanceof Error ? error.message : 'unreadable',
+      };
+    }
+  }
+
+  async loadSession(sessionId: string): Promise<Session | null> {
+    const read = await this.readSessionFileState(sessionId);
+    if (read.state === 'ok') return read.session;
+    if (read.state === 'absent') return null;
+    if (read.reason === 'io') {
+      throw new Error(read.error);
+    }
+    logger.warn(`[session-store] invalid session file (${read.error}): ${sessionId}`);
+    return null;
   }
 
   /**
    * Update the current session with new messages
    */
-  async updateCurrentSession(chatHistory: ChatEntry[]): Promise<void> {
+  async updateCurrentSession(chatHistory: ChatEntry[], anthropicTranscript?: CodeBuddyMessage[]): Promise<void> {
     if (!this.currentSessionId || !this.autoSave) return;
 
     const session = await this.loadSession(this.currentSessionId);
     if (!session) return;
 
     session.messages = this.convertChatEntriesToMessages(chatHistory);
+    const last = session.messages.at(-1);
+    if (last && anthropicTranscript) last.anthropicTranscript = structuredClone(anthropicTranscript);
     session.lastAccessedAt = new Date();
 
     await this.saveSession(session);
@@ -371,7 +613,7 @@ export class SessionStore {
       session.lastAccessedAt = new Date();
 
       // Auto-generate title from first user message if session has default name
-      if (entry.type === 'user' && session.messages.filter(m => m.type === 'user').length === 1) {
+      if (!this.shouldEncrypt(session) && entry.type === 'user' && session.messages.filter(m => m.type === 'user').length === 1) {
         try {
           const { generateConversationTitle } = await import('../utils/conversation-title.js');
           const title = generateConversationTitle(entry.content);
@@ -383,13 +625,13 @@ export class SessionStore {
 
       // Store in SQLite if enabled
       const dbRepository = await this.ensureDatabaseRepository();
-      if (dbRepository) {
+      if (dbRepository && !this.shouldEncrypt(session)) {
         const dbMessage: Omit<DBMessage, 'id' | 'created_at'> = {
           session_id: this.currentSessionId!,
           role: message.type === 'tool_result' ? 'tool' : message.type === 'tool_call' ? 'assistant' : message.type === 'reasoning' ? 'assistant' : message.type === 'plan_progress' ? 'assistant' : message.type === 'steer' ? 'user' : message.type === 'diff_preview' ? 'assistant' : message.type,
           content: message.content,
-          tool_calls: message.toolCallName ? [{ name: message.toolCallName }] : undefined,
-          metadata: message.toolCallSuccess !== undefined ? { success: message.toolCallSuccess } : undefined,
+          tool_calls: message.toolCalls ?? (message.toolCall ? [message.toolCall] : message.toolCallName ? [{ name: message.toolCallName }] : undefined),
+          metadata: { sessionMessage: message, ...(message.toolCallSuccess !== undefined ? { success: message.toolCallSuccess } : {}) },
         };
         dbRepository.addMessage(dbMessage);
       }
@@ -408,7 +650,11 @@ export class SessionStore {
       content: entry.content,
       timestamp: entry.timestamp.toISOString(),
       toolCallName: entry.toolCall?.function?.name,
-      toolCallSuccess: entry.toolResult?.success
+      toolCallSuccess: entry.toolResult?.success,
+      ...(entry.toolCall ? { toolCall: entry.toolCall } : {}),
+      ...(entry.toolCalls ? { toolCalls: entry.toolCalls } : {}),
+      ...(entry.toolResult ? { toolResult: entry.toolResult } : {}),
+      ...(entry.truncated !== undefined ? { truncated: entry.truncated } : {}),
     };
   }
 
@@ -427,17 +673,19 @@ export class SessionStore {
       type: msg.type,
       content: msg.content,
       timestamp: new Date(msg.timestamp),
-      toolCall: msg.toolCallName ? {
+      toolCall: msg.toolCall ?? (msg.toolCallName ? {
         id: `restored_${Date.now()}_${idx}`,
         type: 'function' as const,
         function: {
           name: msg.toolCallName,
           arguments: '{}'
         }
-      } : undefined,
-      toolResult: msg.toolCallSuccess !== undefined ? {
+      } : undefined),
+      ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
+      ...(msg.truncated !== undefined ? { truncated: msg.truncated } : {}),
+      toolResult: msg.toolResult ?? (msg.toolCallSuccess !== undefined ? {
         success: msg.toolCallSuccess
-      } : undefined
+      } : undefined)
     }));
   }
 
@@ -460,6 +708,7 @@ export class SessionStore {
    * Delete a session
    */
   async deleteSession(sessionId: string): Promise<boolean> {
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) return false;
     const filePath = this.getSessionFilePath(sessionId);
 
     try {
@@ -474,6 +723,31 @@ export class SessionStore {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Delete saved sessions last used more than `days` days before `now`.
+   * The current session and unreadable files are never touched, and each
+   * deletion re-reads the file under its lock so a session another process
+   * resumed meanwhile is kept. Returns the deleted ids.
+   */
+  async pruneSessionsOlderThan(days: number, now: Date = new Date()): Promise<string[]> {
+    if (!Number.isFinite(days) || days <= 0) return [];
+    const cutoff = now.getTime() - days * 24 * 60 * 60 * 1000;
+    const pruned: string[] = [];
+    for (const candidate of this.listSessions()) {
+      if (candidate.id === this.currentSessionId || candidate.lastAccessedAt.getTime() >= cutoff) continue;
+      if (!isSafeSessionId(candidate.id, this.sessionsDir)) continue;
+      const filePath = this.getSessionFilePath(candidate.id);
+      const deleted = await withSessionLock(filePath, async () => {
+        const fresh = this.loadSessionFromDiskSync(candidate.id);
+        if (!fresh || fresh.lastAccessedAt.getTime() >= cutoff) return false;
+        await fsPromises.unlink(filePath);
+        return true;
+      }).catch(() => false);
+      if (deleted) pruned.push(candidate.id);
+    }
+    return pruned;
   }
 
   /**
@@ -582,13 +856,7 @@ export class SessionStore {
         lastAccessedAt: session.lastAccessedAt.toISOString(),
         metadata: session.metadata,
       },
-      messages: session.messages.map(msg => ({
-        type: msg.type,
-        content: msg.content,
-        timestamp: msg.timestamp,
-        toolCallName: msg.toolCallName,
-        toolCallSuccess: msg.toolCallSuccess,
-      })),
+      messages: session.messages,
       statistics: {
         totalMessages: session.messages.length,
         userMessages: session.messages.filter(m => m.type === 'user').length,
@@ -866,6 +1134,15 @@ export class SessionStore {
   }
 
   /**
+   * Stop writing to the current session without touching its file. The next
+   * session creation starts a new one (used by `/clear`, whose saved
+   * conversation must not be overwritten by the fresh one).
+   */
+  detachCurrentSession(): void {
+    this.currentSessionId = null;
+  }
+
+  /**
    * Resume a session (set as current)
    */
   async resumeSession(sessionId: string): Promise<Session | null> {
@@ -1035,12 +1312,11 @@ export class SessionStore {
             ),
           });
           if (data && typeof data.id === 'string') {
-            const persisted = data as unknown as PersistedSession;
-            sessions.push({
-              ...persisted,
-              createdAt: new Date(persisted.createdAt),
-              lastAccessedAt: new Date(persisted.lastAccessedAt),
-            });
+            const decoded = this.decodeSessionRecord(data);
+            if (decoded.state === 'ok') sessions.push(decoded.session);
+            else if (decoded.state === 'unreadable') {
+              logger.warn(`[session-store] invalid session file (${decoded.error}): ${fileName}`);
+            }
           }
         } catch {
           // Skip malformed or inaccessible session files
@@ -1054,6 +1330,7 @@ export class SessionStore {
   }
 
   private loadSessionFromDiskSync(sessionId: string): Session | null {
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) return null;
     const filePath = this.getSessionFilePath(sessionId);
 
     try {
@@ -1063,24 +1340,10 @@ export class SessionStore {
           value && typeof value === 'object' && !Array.isArray(value),
         ),
       });
-      if (!data) return null;
-      if (typeof data !== 'object' || data === null || !Array.isArray(data.messages)) {
-        return null;
-      }
-
-      const persisted = data as unknown as PersistedSession;
-      const createdAt = new Date(persisted.createdAt);
-      const lastAccessedAt = new Date(persisted.lastAccessedAt);
-      if (isNaN(createdAt.getTime()) || isNaN(lastAccessedAt.getTime())) {
-        return null;
-      }
-
-      return {
-        ...persisted,
-        createdAt,
-        lastAccessedAt,
-      };
-    } catch {
+      const decoded = this.decodeSessionRecord(data);
+      return decoded.state === 'ok' ? decoded.session : null;
+    } catch (error) {
+      if (error instanceof SessionDecryptionError) throw error;
       return null;
     }
   }
@@ -1103,6 +1366,10 @@ export class SessionStore {
   }
 
   private convertDatabaseMessage(message: DBMessage): SessionMessage {
+    const stored = message.metadata?.sessionMessage;
+    if (stored && typeof stored === 'object' && 'type' in stored && 'content' in stored && 'timestamp' in stored) {
+      return stored as SessionMessage;
+    }
     const type = message.role === 'tool'
       ? 'tool_result'
       : message.role === 'system'
@@ -1126,7 +1393,37 @@ export class SessionStore {
    * Get session file path
    */
   private getSessionFilePath(sessionId: string): string {
-    return path.join(this.sessionsDir, `${sessionId}.json`);
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) {
+      throw new Error(`Invalid session id (resolves outside the sessions directory): ${JSON.stringify(sessionId)}`);
+    }
+    const portable = path.join(this.sessionsDir, portableSessionFilename(sessionId));
+    const legacy = path.join(this.sessionsDir, `${sessionId}.json`);
+    if (portable !== legacy) {
+      // Existing Linux paths (including nested relay URLs) and safe Windows
+      // names stay usable. Check identity so a literal percent sequence cannot
+      // alias the new encoding of another id.
+      const legacyAllowed = process.platform !== 'win32' ||
+        (!/[<>:"/\\|?*]/.test(sessionId) && Array.from(sessionId).every(char => char.charCodeAt(0) >= 32) &&
+          !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(sessionId));
+      if (legacyAllowed) {
+        try {
+          const record = JSON.parse(_fs.readFileSync(legacy, 'utf8'));
+          if (typeof record?.id !== 'string' || record.id === sessionId) return legacy;
+        } catch (error) {
+          // Preserve corruption/permission errors: an unreadable old session
+          // must never look absent simply because its filename is not encoded.
+          if (!['ENOENT', 'ENOTDIR'].includes(nodeErrorCode(error) ?? '')) return legacy;
+        }
+      }
+      if (_fs.existsSync(portable)) {
+        let savedId: unknown;
+        try { savedId = JSON.parse(_fs.readFileSync(portable, 'utf8')).id; } catch { /* handled by reader */ }
+        if (typeof savedId === 'string' && savedId !== sessionId) {
+          throw new Error('Session filename conflicts with a different legacy session id');
+        }
+      }
+    }
+    return portable;
   }
 
   /**
@@ -1380,7 +1677,7 @@ export class SessionStore {
 
   private async persistDatabaseSessionSnapshot(session: Session, parentSessionId?: string): Promise<void> {
     const dbRepository = await this.ensureDatabaseRepository();
-    if (!dbRepository) {
+    if (!dbRepository || this.shouldEncrypt(session)) {
       return;
     }
 
@@ -1403,8 +1700,8 @@ export class SessionStore {
           session_id: session.id,
           role: message.type === 'tool_result' ? 'tool' : message.type === 'user' ? 'user' : 'assistant',
           content: message.content,
-          tool_calls: message.toolCallName ? [{ name: message.toolCallName }] : undefined,
-          metadata: message.toolCallSuccess !== undefined ? { success: message.toolCallSuccess } : undefined,
+          tool_calls: message.toolCalls ?? (message.toolCall ? [message.toolCall] : message.toolCallName ? [{ name: message.toolCallName }] : undefined),
+          metadata: { sessionMessage: message, ...(message.toolCallSuccess !== undefined ? { success: message.toolCallSuccess } : {}) },
         });
       }
     } catch (error) {

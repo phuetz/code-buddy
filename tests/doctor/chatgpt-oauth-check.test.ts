@@ -80,7 +80,7 @@ describe('doctor — ChatGPT OAuth check', () => {
     writeAuthFile({
       tokens: {
         id_token: makeJwt({
-          'https://api.openai.com/profile': { email: 'patrice@example.com' },
+          'https://api.openai.com/profile': { email: 'user@example.com' },
           'https://api.openai.com/auth': {
             chatgpt_account_id: 'acct_42',
             chatgpt_plan_type: 'plus',
@@ -98,7 +98,7 @@ describe('doctor — ChatGPT OAuth check', () => {
     const checks = await runDoctorChecks(tmpHome);
     const chatgpt = checks.find((c) => c.name === 'ChatGPT OAuth');
     expect(chatgpt?.status).toBe('ok');
-    expect(chatgpt?.message).toContain('patrice@example.com');
+    expect(chatgpt?.message).toContain('user@example.com');
     expect(chatgpt?.message).toContain('Plan: plus');
     expect(chatgpt?.message).toContain('Model: gpt-5.6-sol');
   }, 15_000);

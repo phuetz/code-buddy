@@ -23,14 +23,14 @@ describe('headless prompt progress', () => {
   });
 
   it('formats the wait line with elapsed seconds', () => {
-    expect(formatHeadlessPromptProgress(10)).toBe('évaluation du prompt… (10 s)\n');
+    expect(formatHeadlessPromptProgress(10)).toBe('\r\x1b[2KEvaluating prompt… (10 s)');
   });
 
-  it('writes the wait line every 10s until the first token', () => {
+  it('keeps reporting while headless output buffers the response after the first token', () => {
     vi.useFakeTimers();
     const writes: string[] = [];
     const progress = startHeadlessPromptProgress({
-      env: { CODEBUDDY_HEADLESS: 'true' },
+      env: { CODEBUDDY_HEADLESS: 'true', CODEBUDDY_PROVIDER: 'ollama' },
       stdout: { isTTY: true },
       stderr: { write: (chunk) => { writes.push(chunk); } },
       intervalMs: 10_000,
@@ -38,14 +38,22 @@ describe('headless prompt progress', () => {
     vi.advanceTimersByTime(9_999);
     expect(writes).toEqual([]);
     vi.advanceTimersByTime(1);
-    expect(writes).toEqual(['évaluation du prompt… (10 s)\n']);
+    expect(writes).toEqual(['\r\x1b[2KEvaluating prompt… (10 s)']);
     vi.advanceTimersByTime(10_000);
     expect(writes).toEqual([
-      'évaluation du prompt… (10 s)\n',
-      'évaluation du prompt… (20 s)\n',
+      '\r\x1b[2KEvaluating prompt… (10 s)',
+      '\r\x1b[2KEvaluating prompt… (20 s)',
     ]);
     progress.onFirstToken();
     vi.advanceTimersByTime(20_000);
-    expect(writes).toHaveLength(2);
+    expect(writes).toContain('\r\x1b[2KGenerating response… (30 s)');
+    expect(writes).toContain('\r\x1b[2KGenerating response… (40 s)');
+    progress.stop();
+    expect(writes.at(-1)).toBe('\r\x1b[2K');
+    const stoppedLength = writes.length;
+    vi.advanceTimersByTime(180_000);
+    expect(writes).toHaveLength(stoppedLength);
+    progress.stop();
+    expect(writes).toHaveLength(stoppedLength);
   });
 });

@@ -9,7 +9,7 @@ LANE_JOURNAL="$TEST_DIR/journal"
 LANE_RUN_DIR="$TEST_DIR/run"
 export LANE_JOURNAL LANE_RUN_DIR
 
-source "/home/patrice/DEV/code-buddy-audit-scripts-2026-09-09/scripts/lane_lib.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lane_lib.sh"
 
 PASS=0 FAIL=0
 ok()   { echo "  OK $1"; PASS=$((PASS + 1)); }

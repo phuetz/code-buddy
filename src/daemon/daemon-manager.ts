@@ -31,6 +31,8 @@ export interface DaemonConfig {
   autoStart: ('server' | 'scheduler' | 'channels')[];
   /** Server port */
   port: number;
+  /** Maximum wait for detached startup (default 60 seconds). */
+  startupTimeoutMs?: number;
   /** Health check interval in ms */
   healthCheckIntervalMs: number;
 }
@@ -60,6 +62,47 @@ export const DEFAULT_DAEMON_CONFIG: DaemonConfig = {
   healthCheckIntervalMs: 30000,
 };
 
+export class DaemonStartupError extends Error {
+  constructor(message: string, readonly exitCode: number = 1) { super(message); }
+}
+
+/** Wait for the child to finish server and cron startup, not merely fork. */
+export function waitForDaemonReady(child: ChildProcess, timeoutMs = 60_000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('exit', onExit);
+      child.off('error', onError);
+    };
+    let failure: { reason: string; diagnostic?: string } | undefined;
+    const onMessage = (message: unknown) => {
+      if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'codebuddy-daemon-startup-failed' && 'reason' in message && (message.reason === 'private-storage' || message.reason === 'restart-loop' || message.reason === 'other')) {
+        failure = { reason: message.reason, ...('diagnostic' in message && typeof message.diagnostic === 'string' ? { diagnostic: message.diagnostic.slice(0, 2000) } : {}) };
+      }
+      if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'codebuddy-daemon-ready') {
+        cleanup(); resolve();
+      }
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      const detail = code === 78 && failure?.reason === 'private-storage'
+        ? ` ${failure.diagnostic || 'Refus du stockage privé ; consulter le journal. Aucun droit existant n’a été modifié.'}`
+        : code === 78 && failure?.reason === 'restart-loop'
+          ? ` ${failure.diagnostic || 'Boucle de redémarrage détectée ; consulter le journal.'}`
+          : code === 78 ? ' Refus permanent (78), consulter le journal du démon.'
+            : ' Consulter le journal du démon.';
+      reject(new DaemonStartupError(`Daemon exited during startup (${code ?? signal}).${detail}`, code === 78 ? 78 : 1));
+    };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    const timer = setTimeout(() => {
+      cleanup(); child.kill('SIGKILL');
+      reject(new DaemonStartupError(`Daemon startup timed out after ${timeoutMs} ms; child stopped.`));
+    }, timeoutMs);
+    child.on('message', onMessage); child.once('exit', onExit); child.once('error', onError);
+  });
+}
+
 // ============================================================================
 // Daemon Manager
 // ============================================================================
@@ -81,7 +124,9 @@ export class DaemonManager extends EventEmitter {
   async start(detach: boolean = false): Promise<void> {
     // Check if already running
     const existingPid = await this.readPid();
-    if (existingPid && this.isProcessRunning(existingPid)) {
+    const adoptingForkedProcess = !detach && process.env.CODEBUDDY_DAEMON === 'true'
+      && existingPid === process.pid;
+    if (existingPid && this.isProcessRunning(existingPid) && !adoptingForkedProcess) {
       throw new Error(`Daemon already running (PID: ${existingPid})`);
     }
 
@@ -127,12 +172,33 @@ export class DaemonManager extends EventEmitter {
         }
       );
 
+      const readiness = waitForDaemonReady(child, this.config.startupTimeoutMs);
+      // Observe rejection even if PID creation is still in progress.
+      void readiness.catch(() => {});
       if (child.pid) {
-        await this.writePid(child.pid);
+        try {
+          await this.writePid(child.pid);
+        } catch (error) {
+          child.kill('SIGKILL');
+          await readiness.catch(() => {});
+          throw error;
+        }
+        try {
+          await readiness;
+        } catch (error) {
+          await this.releaseOwnPid(child.pid);
+          throw error;
+        }
         this.startedAt = new Date();
         child.unref();
+        if (child.connected) {
+          try { child.disconnect(); } catch { /* child exited after readiness */ }
+        }
         logger.info(`Daemon started (PID: ${child.pid})`);
         this.emit('started', { pid: child.pid, detached: true });
+      } else {
+        await readiness.catch(() => {});
+        throw new DaemonStartupError('Failed to spawn daemon process');
       }
     } finally {
       fsSync.closeSync(logFd);
@@ -144,10 +210,16 @@ export class DaemonManager extends EventEmitter {
    */
   private async startForeground(): Promise<void> {
     const pid = process.pid;
-    await this.writePid(pid);
+    if (await this.readPid() !== pid) await this.writePid(pid);
     this.startedAt = new Date();
     logger.info(`Daemon started in foreground (PID: ${pid})`);
     this.emit('started', { pid, detached: false });
+  }
+
+  /** Stop the current foreground process without signalling its own PID. */
+  async stopForeground(): Promise<void> {
+    if (await this.readPid() === process.pid) await this.removePid();
+    this.emit('stopped', { pid: process.pid });
   }
 
   /**
@@ -284,6 +356,23 @@ export class DaemonManager extends EventEmitter {
     } catch {
       return null;
     }
+  }
+
+  /** Remove only this process's PID file during foreground shutdown. */
+  async releaseCurrentPid(): Promise<void> {
+    if (await this.readPid() === process.pid) {
+      await fs.unlink(this.config.pidFile);
+    }
+  }
+
+  /**
+   * Remove the PID file only while it still names `pid`: a service's own
+   * cleanup must never delete the record of another daemon.
+   */
+  async releaseOwnPid(pid: number = process.pid): Promise<boolean> {
+    if (await this.readPid() !== pid) return false;
+    await this.removePid();
+    return true;
   }
 
   private async removePid(): Promise<void> {

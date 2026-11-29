@@ -167,7 +167,7 @@ const FEATURES: readonly FeatureDefinition[] = [
     id: 'memory',
     label: 'Mémoire',
     description: 'Inspecter et administrer ce que Code Buddy retient.',
-    command: '/memory show · /memory recent',
+    command: '/memory list · /memory recent',
     group: 'Données et qualité',
     icon: Brain,
     panel: 'memory',
@@ -748,7 +748,7 @@ export function AdvancedCommandCenter() {
             }`}
             data-testid="advanced-tab-gpu"
           >
-            GPU GPU node
+            GPU node
           </button>
         </div>
       </header>
@@ -927,7 +927,7 @@ export function AdvancedCommandCenter() {
                       value={ollamaUrl}
                       onChange={(event) => setOllamaUrl(event.target.value)}
                       disabled={runningCount > 0}
-                      placeholder="Configuration Cowork (ex. http://gpuNode:11434)"
+                      placeholder="Configuration Cowork (ex. http://<hôte>:11434)"
                       className="block w-full rounded border border-border bg-background px-2 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-muted disabled:opacity-50"
                       data-testid="advanced-launcher-ollama-url"
                     />

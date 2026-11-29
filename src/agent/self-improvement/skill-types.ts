@@ -37,10 +37,11 @@ export interface SkillProposal {
   spec: SkillSpec;
 }
 
-export type SkillGateRejection = 'static-scan' | 'firewall' | 'coverage-fail';
+export type SkillGateRejection = 'static-scan' | 'firewall' | 'coverage-fail' | 'behavior-required' | 'name-invalid';
 
 export interface SkillGateOutcome {
   accepted: boolean;
+  validationLevel?: 'coverage' | 'behavioral';
   proposalId: string;
   scenarioId: string;
   rejectionReason?: SkillGateRejection;

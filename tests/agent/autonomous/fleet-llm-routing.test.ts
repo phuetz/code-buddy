@@ -12,21 +12,17 @@
  *   8. Worklog entry includes provider + model fields (smoke test)
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { resolveTickProvider } from '../../../src/agent/autonomous/fleet-tick-handler.js';
 import type { FleetTask } from '../../../src/agent/autonomous/fleet-task-types.js';
+import { stubAllProviderApiKeys } from '../../helpers/provider-env.js';
 
-const ENV_KEYS = [
+const NON_PROVIDER_ENV_KEYS = [
   'OLLAMA_HOST',
-  'GROK_API_KEY',
   'GROK_BASE_URL',
   'GROK_MODEL',
-  'ANTHROPIC_API_KEY',
-  'GOOGLE_API_KEY',
-  'GEMINI_API_KEY',
-  'OPENAI_API_KEY',
   'CODEBUDDY_PEER_PROVIDER',
   'CODEBUDDY_PEER_MODEL',
   'CODEBUDDY_CODEX_AUTH_PATH',
@@ -34,33 +30,25 @@ const ENV_KEYS = [
   'AGY_CLI_PATH',
 ];
 
-let saved: Record<string, string | undefined>;
-
 beforeEach(() => {
-  saved = {};
-  for (const k of ENV_KEYS) {
-    saved[k] = process.env[k];
-    delete process.env[k];
-  }
-  process.env.CODEBUDDY_CODEX_AUTH_PATH = path.join(
+  stubAllProviderApiKeys();
+  for (const name of NON_PROVIDER_ENV_KEYS) vi.stubEnv(name, undefined);
+  vi.stubEnv('CODEBUDDY_CODEX_AUTH_PATH', path.join(
     os.tmpdir(),
     `codebuddy-missing-codex-auth-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
-  );
-  process.env.GEMINI_CLI_PATH = path.join(
+  ));
+  vi.stubEnv('GEMINI_CLI_PATH', path.join(
     os.tmpdir(),
     `codebuddy-missing-gemini-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-  );
-  process.env.AGY_CLI_PATH = path.join(
+  ));
+  vi.stubEnv('AGY_CLI_PATH', path.join(
     os.tmpdir(),
     `codebuddy-missing-agy-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-  );
+  ));
 });
 
 afterEach(() => {
-  for (const k of ENV_KEYS) {
-    if (saved[k] === undefined) delete process.env[k];
-    else process.env[k] = saved[k];
-  }
+  vi.unstubAllEnvs();
 });
 
 const taskBase = (overrides: Partial<FleetTask> = {}): Pick<FleetTask, 'preferLocal'> => ({
@@ -70,12 +58,12 @@ const taskBase = (overrides: Partial<FleetTask> = {}): Pick<FleetTask, 'preferLo
 
 describe('resolveTickProvider — priority cascade', () => {
   it('preferLocal=true with OLLAMA_HOST → ollama (local)', () => {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const r = resolveTickProvider(taskBase({ preferLocal: true }), 'cloud');
     expect(r.provider).toBe('ollama');
     expect(r.isLocal).toBe(true);
     expect(r.reason).toBe('preferLocal');
-    expect(r.baseUrl).toBe('http://localhost:11434/v1');
+    expect(r.baseUrl).toBe('http://127.0.0.1:11434/v1');
   });
 
   it('preferLocal=true WITHOUT Ollama → falls through to llm_provider=cloud', () => {
@@ -115,7 +103,7 @@ describe('resolveTickProvider — priority cascade', () => {
   });
 
   it('llm_provider="ollama" forces ollama', () => {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const r = resolveTickProvider(taskBase(), 'ollama');
     expect(r.provider).toBe('ollama');
     expect(r.reason).toBe('config:explicit');
@@ -146,7 +134,7 @@ describe('resolveTickProvider — priority cascade', () => {
   });
 
   it('preferLocal=true OVERRIDES llm_provider config', () => {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     process.env.ANTHROPIC_API_KEY = 'sk-ant';
     // Config says anthropic, task says preferLocal — preferLocal wins
     const r = resolveTickProvider(taskBase({ preferLocal: true }), 'anthropic');
@@ -155,14 +143,14 @@ describe('resolveTickProvider — priority cascade', () => {
   });
 
   it('CODEBUDDY_PEER_MODEL overrides default model on explicit provider', () => {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     process.env.CODEBUDDY_PEER_MODEL = 'qwen2.5-coder:32b';
     const r = resolveTickProvider(taskBase(), 'ollama');
     expect(r.model).toBe('qwen2.5-coder:32b');
   });
 
   it('default model used when CODEBUDDY_PEER_MODEL not set', () => {
-    process.env.OLLAMA_HOST = 'http://localhost:11434';
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const r = resolveTickProvider(taskBase(), 'ollama');
     expect(r.model).toBe('qwen2.5-coder:7b');
   });

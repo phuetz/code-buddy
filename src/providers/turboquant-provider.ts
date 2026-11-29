@@ -4,12 +4,15 @@
  * Routes between Ollama (lightweight) and vLLM (heavy) with TurboQuant KV cache
  * quantization config. Compatible with CodeBuddyResponse interface.
  *
- * TurboQuant reference: https://arxiv.org/abs/2401.12428
+ * TurboQuant reference: https://arxiv.org/abs/2504.19874 (TurboQuant: Online Vector
+ * Quantization with Near-optimal Distortion Rate). An earlier revision cited
+ * 2401.12428, which is an unrelated compiler paper (CIM-MLC).
  * KV cache quantization reduces memory pressure by 2-4x with minimal quality loss.
  */
 
 import { logger } from '../utils/logger.js';
 import type { CodeBuddyMessage, CodeBuddyTool, CodeBuddyResponse, ChatOptions } from '../codebuddy/client.js';
+import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 
 // ---------------------------------------------------------------------------
 // Configuration types
@@ -44,7 +47,7 @@ export interface ModelRoutingConfig {
 export interface TurboQuantProviderConfig {
   /** vLLM endpoint, e.g. "http://203.0.113.20:8000" */
   vllmEndpoint?: string;
-  /** Ollama endpoint, e.g. "http://localhost:11434" */
+  /** Ollama endpoint, e.g. getOllamaBaseUrl() */
   ollamaEndpoint?: string;
   turboquant: TurboQuantConfig;
   modelRouting: ModelRoutingConfig;
@@ -125,7 +128,7 @@ export class TurboQuantProvider {
   constructor(config: TurboQuantProviderConfig) {
     this.config = config;
     this.vllmBase = (config.vllmEndpoint ?? '').replace(/\/$/, '');
-    this.ollamaBase = (config.ollamaEndpoint ?? 'http://localhost:11434').replace(/\/$/, '');
+    this.ollamaBase = (config.ollamaEndpoint ?? getOllamaBaseUrl()).replace(/\/$/, '');
   }
 
   // ---------------------------------------------------------------------------
@@ -545,7 +548,7 @@ export function createTurboQuantProvider(
 
   const config: TurboQuantProviderConfig = {
     vllmEndpoint: vllmEndpoint || undefined,
-    ollamaEndpoint: ollamaEndpoint || 'http://localhost:11434',
+    ollamaEndpoint: ollamaEndpoint || getOllamaBaseUrl(),
     turboquant: {
       enabled: true,
       nbits: 4,

@@ -13,6 +13,7 @@
 
 import type { CodeBuddyMessage } from '../../codebuddy/client.js';
 import { getUserHooksManager } from '../../hooks/user-hooks.js';
+import { secDefaultPreToolFeedback } from '../../security/sec-default-hook.js';
 // Phase (d).2 V0.4.1 — eager import so concurrent tool emits don't get
 // serialized through dynamic-import promise chains (same fix as (d).3
 // for workflow events). fleet-bridge stays lean; it lazy-imports its
@@ -107,8 +108,20 @@ export async function runPreToolUseHook(
   cwd: string,
   toolCall: { function: { name: string; arguments?: string } }
 ): Promise<PreHookResult> {
+  // sec-default is outside the try that swallows user-hook errors, and it is
+  // not a hooks.json entry: a project hook cannot unregister or override it.
+  let toolArgs: Record<string, unknown> = {};
   try {
-    const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
+    const parsed = JSON.parse(toolCall.function.arguments || '{}') as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      toolArgs = parsed as Record<string, unknown>;
+    }
+  } catch {
+    toolArgs = {};
+  }
+  const secDefault = secDefaultPreToolFeedback(cwd, toolCall.function.name, toolArgs);
+  if (secDefault) return { allowed: false, feedback: secDefault };
+  try {
     const r = await getUserHooksManager(cwd).executeHooks('PreToolUse', {
       toolName: toolCall.function.name,
       toolInput: toolArgs,
@@ -156,6 +169,9 @@ export async function runPostToolUseHook(
 /**
  * Record a per-tool metric (success + duration). Errors are swallowed
  * (metrics are optional).
+ *
+ * Also feeds the session-metrics tracker so the session-end cron can
+ * decide whether to distill an authored skill from a complex session.
  */
 export async function recordToolMetric(
   toolName: string,
@@ -166,4 +182,15 @@ export async function recordToolMetric(
     const { getToolMetricsTracker } = await import('../../observability/tool-metrics.js');
     getToolMetricsTracker().record(toolName, success, durationMs);
   } catch { /* metrics are optional */ }
+
+  // Session-level counters for the skill generator (best-effort, never throws).
+  try {
+    const { recordToolCall, recordRecoveredError } = await import(
+      '../../memory/session-metrics-tracker.js'
+    );
+    recordToolCall();
+    if (!success) recordRecoveredError();
+  } catch {
+    /* tracker is optional; keep tool execution fast */
+  }
 }

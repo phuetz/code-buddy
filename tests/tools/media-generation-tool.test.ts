@@ -4,9 +4,7 @@
  */
 import http from 'http';
 import type { AddressInfo } from 'net';
-import fs from 'fs/promises';
-import path from 'path';
-import { fileURLToPath } from 'node:url';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -14,7 +12,6 @@ import {
   resetHealthyComfyEndpointForTests,
 } from '../../src/tools/media-generation-tool.js';
 
-const QA = fileURLToPath(new URL('../../_qa/selfie2', import.meta.url));
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lzTnWQAAAABJRU5ErkJggg==',
   'base64',
@@ -25,13 +22,12 @@ let tempWorkspace: string;
 describe('ComfyUI healthy endpoint memory', () => {
   beforeEach(async () => {
     resetHealthyComfyEndpointForTests();
-    await fs.mkdir(QA, { recursive: true });
-    tempWorkspace = await fs.mkdtemp(path.join(QA, 'comfy-'));
+    tempWorkspace = makeTmpDir('comfy-');
   });
 
   afterEach(async () => {
     resetHealthyComfyEndpointForTests();
-    await fs.rm(tempWorkspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(tempWorkspace);
   });
 
   it('asks the last healthy fallback first on the next call', async () => {

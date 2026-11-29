@@ -20,7 +20,9 @@ import { logger } from '../utils/logger.js';
 import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 import type { TtsCache } from '../sensory/tts-cache.js';
 import { DEFAULT_ELEVENLABS_MODEL } from '../talk-mode/providers/elevenlabs-client.js';
+import { elevenLabsLanguageField } from '../talk-mode/providers/elevenlabs-language.js';
 import { normalizePcm16Wav, normalizeWavFile } from './tts-volume.js';
+import { ttsPlanAvailable } from './speech-availability.js';
 import {
   DEFAULT_ELEVENLABS_TIMEOUT_MS,
   openElevenLabsPcm24kStream,
@@ -81,7 +83,8 @@ export function resolveElevenLabsCacheVoice(
   const selectedVoice = env.CODEBUDDY_TTS_VOICE?.trim() || 'elevenlabs:missing';
   const model = env.CODEBUDDY_ELEVENLABS_MODEL?.trim() || DEFAULT_ELEVENLABS_MODEL;
   const settings = elevenLabsVoiceSettingsSignature(env);
-  return `${selectedVoice}:model=${model}:format=pcm_24000${settings ? `:settings=${settings}` : ''}`;
+  const language = elevenLabsLanguageField(model, env.CODEBUDDY_ELEVENLABS_LANGUAGE);
+  return `${selectedVoice}:model=${model}:format=pcm_24000${language ? `:language=${language}` : ''}${settings ? `:settings=${settings}` : ''}`;
 }
 
 /** Local Pocket server URL. Port 8766 avoids the common AudioReader port 8000. */
@@ -287,6 +290,8 @@ export async function openPocketAudioStream(
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<ReadableStream<Uint8Array> | null> {
   try {
+    text = prepareSpeech(text, { env }) ?? '';
+    if (!text) return null;
     // A deliberate opt-out is a choice, not a degradation — stay quiet for it.
     if (env.CODEBUDDY_POCKET_SERVER === 'false') return null;
     const serverUrl = resolvePocketServerUrl(env);
@@ -355,7 +360,8 @@ export async function synthesizePocketWav(
   frozenFactor?: number,
 ): Promise<boolean> {
   try {
-    if (signal?.aborted) return false;
+    text = prepareSpeech(text, { env }) ?? '';
+    if (!text || signal?.aborted) return false;
     if (
       env.CODEBUDDY_POCKET_SERVER !== 'false' &&
       await synthesizePocketServerWav(text, wavPath, env, timeoutMs, signal, frozenFactor)
@@ -744,7 +750,6 @@ function resolvePiperBin(): string {
   const candidates = [
     process.env.COWORK_PIPER_BIN,
     process.env.CODEBUDDY_PIPER_BIN,
-    join(homedir(), 'DEV/ai-stack/voice/piper/piper/piper'),
     join(homedir(), 'ai-stack/voice/piper/piper/piper'),
   ].filter((c): c is string => Boolean(c));
   for (const c of candidates) {
@@ -757,7 +762,6 @@ function resolvePiperVoice(): string | undefined {
   const candidates = [
     process.env.COWORK_PIPER_VOICE,
     process.env.CODEBUDDY_PIPER_VOICE,
-    join(homedir(), 'DEV/ai-stack/voice/voices/fr_FR-siwis-medium.onnx'),
     join(homedir(), 'ai-stack/voice/voices/fr_FR-siwis-medium.onnx'),
   ].filter((c): c is string => Boolean(c));
   for (const c of candidates) {
@@ -768,6 +772,7 @@ function resolvePiperVoice(): string | undefined {
 
 /** True when the selected local TTS path is resolvable or can be started. */
 export function localTtsAvailable(): boolean {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') return ttsPlanAvailable(process.env.CODEBUDDY_TTS_ENGINE ?? 'pocket');
   const engine = resolveTtsEngine();
   if (engine === 'elevenlabs') {
     // ElevenLabs is fail-open: Pocket/Piper remains the availability contract.
@@ -867,6 +872,10 @@ export function cleanForSpeech(text: string): string {
  * speech fallbacks or ffmpeg fail; callers then use a text-only reply.
  */
 export async function synthesizeToOgg(text: string, options: LocalTtsOptions = {}): Promise<string> {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+    const { renderSpeechFile } = await import('./speech-service.js');
+    return (await renderSpeechFile(cleanForSpeech(text), { ...options, format: 'ogg' })).outputPath;
+  }
   const bin = resolvePiperBin();
   const voice = resolvePiperVoice();
   const ffmpeg = options.ffmpeg || 'ffmpeg';

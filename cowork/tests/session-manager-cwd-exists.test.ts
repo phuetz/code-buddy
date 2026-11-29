@@ -14,7 +14,8 @@ import type { DatabaseInstance } from '../src/main/db/database';
 vi.mock('electron', () => ({
   app: {
     isPackaged: false,
-    getPath: () => '/tmp',
+    // Keep app data in the isolated test HOME; cwd below still uses the real tmpdir().
+    getPath: () => process.env.HOME || tmpdir(),
     getVersion: () => '0.0.0',
   },
 }));

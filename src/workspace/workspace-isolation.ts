@@ -22,6 +22,14 @@ import * as os from 'os';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
+import {
+  checkSecretFileAccess,
+  formatSecretRefusal,
+  type SecretFileAccess,
+} from '../security/secret-files.js';
+import { isPathInside } from '../security/path-comparison.js';
+import { canonicalViaExistingAncestor, rootForms } from '../security/protected-project-paths.js';
+import { writeGuardRefusal } from '../security/write-guard.js';
 
 // ============================================================================
 // Types
@@ -48,7 +56,16 @@ export interface PathValidationResult {
   /** Error message if invalid */
   error?: string;
   /** Reason for blocking */
-  reason?: 'outside_workspace' | 'path_traversal' | 'symlink_escape' | 'blocked_path';
+  reason?:
+    | 'outside_workspace'
+    | 'path_traversal'
+    | 'symlink_escape'
+    | 'blocked_path'
+    | 'secret_file'
+    | 'read_only_path'
+    | 'protected_project_path'
+    | 'implementation_test_lock'
+    | 'user_data_protected';
 }
 
 export interface BlockedAccessLog {
@@ -65,8 +82,15 @@ export interface BlockedAccessLog {
 
 /**
  * System directories that tools may need to access for proper functioning.
- * These are read-only access paths that don't contain user secrets.
+ *
+ * Every system entry, including shared temporary directories, is READ-ONLY
+ * for agent tools (a write under `~/.codebuddy` or a toolchain cache is refused
+ * with `read_only_path`). Credential files below them (`codex-auth.json`,
+ * `*.env`, `*auth*.json`, keys…) are refused for read too — see
+ * `src/security/secret-files.ts`, which is checked BEFORE this list.
  */
+const WRITABLE_SYSTEM_WHITELIST: readonly string[] = [];
+
 const SYSTEM_WHITELIST: readonly string[] = [
   // Node.js and package management
   '/usr/lib/node_modules',
@@ -116,38 +140,10 @@ const BLOCKED_PATHS: readonly string[] = [
   '/etc/security',
 ];
 
-/**
- * Canonical (symlink-resolved) form of a path, resolving through the nearest
- * existing ancestor when the leaf does not exist yet. Returns `null` when no
- * ancestor can be resolved. Needed because workspace roots and whitelist
- * entries are often reached through benign system symlinks — on macOS
- * `os.tmpdir()` is `/var/folders/…` → `/private/var/folders/…`, `/tmp` →
- * `/private/tmp`, `/home` → `/System/Volumes/Data/home` — and `realpath` of a
- * file below them would otherwise never match the lexical root.
- */
-function canonicalizeViaExistingAncestor(resolvedPath: string): string | null {
-  let ancestor = resolvedPath;
-  while (!fs.existsSync(ancestor)) {
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) return null;
-    ancestor = parent;
-  }
-
-  try {
-    const canonicalAncestor = fs.realpathSync(ancestor);
-    const missingSuffix = path.relative(ancestor, resolvedPath);
-    return missingSuffix ? path.resolve(canonicalAncestor, missingSuffix) : canonicalAncestor;
-  } catch {
-    return null;
-  }
-}
-
-/** Lexical + canonical forms of a root (deduplicated). */
-function rootForms(root: string): string[] {
-  const lexical = path.resolve(root);
-  const canonical = canonicalizeViaExistingAncestor(lexical);
-  return canonical && canonical !== lexical ? [lexical, canonical] : [lexical];
-}
+// `canonicalViaExistingAncestor` / `rootForms` live in protected-project-paths
+// so the write guard and this isolation layer share one symlink resolution.
+// A lexical root alone misses macOS `/tmp` → `/private/tmp` and a repo opened
+// through a symlink.
 
 // ============================================================================
 // Workspace Isolation Class
@@ -159,9 +155,14 @@ export class WorkspaceIsolation extends EventEmitter {
   private canonicalWorkspaceRoot: string | null = null;
   private blockedAccessLog: BlockedAccessLog[] = [];
   private systemWhitelist: Set<string>;
+  /** Whitelist entries that also accept writes (tmp dirs + operator-added paths). */
+  private writableWhitelist: Set<string>;
   private blockedPaths: Set<string>;
   /** Extra workspace roots attached to one async actor/turn only. */
-  private readonly workspaceContext = new AsyncLocalStorage<readonly string[]>();
+  private readonly workspaceContext = new AsyncLocalStorage<{
+    workspaceRoot: string;
+    allowedRoots: readonly string[];
+  }>();
 
   constructor(config: Partial<WorkspaceIsolationConfig> = {}) {
     super();
@@ -183,6 +184,9 @@ export class WorkspaceIsolation extends EventEmitter {
     this.systemWhitelist = new Set(
       [...SYSTEM_WHITELIST, ...this.config.additionalAllowedPaths].flatMap(rootForms)
     );
+    this.writableWhitelist = new Set(
+      [...WRITABLE_SYSTEM_WHITELIST, ...this.config.additionalAllowedPaths].flatMap(rootForms)
+    );
 
     // Build blocked paths set — both forms too, otherwise a secret reached
     // through a symlinked $HOME would be whitelisted canonically (e.g.
@@ -197,6 +201,11 @@ export class WorkspaceIsolation extends EventEmitter {
     return { ...this.config };
   }
 
+  /** The current turn's root, without changing the process-wide configuration. */
+  getActiveWorkspaceRoot(): string {
+    return this.workspaceContext.getStore()?.workspaceRoot ?? this.config.workspaceRoot;
+  }
+
   /**
    * Update workspace root
    */
@@ -207,7 +216,7 @@ export class WorkspaceIsolation extends EventEmitter {
   }
 
   private computeCanonicalRoot(lexicalRoot: string): string | null {
-    const canonical = canonicalizeViaExistingAncestor(lexicalRoot);
+    const canonical = canonicalViaExistingAncestor(lexicalRoot);
     return canonical && canonical !== lexicalRoot ? canonical : null;
   }
 
@@ -231,6 +240,7 @@ export class WorkspaceIsolation extends EventEmitter {
     this.config.additionalAllowedPaths.push(resolved);
     for (const form of rootForms(resolved)) {
       this.systemWhitelist.add(form);
+      this.writableWhitelist.add(form);
     }
   }
 
@@ -263,46 +273,35 @@ export class WorkspaceIsolation extends EventEmitter {
       return Promise.reject(new Error(`Scoped workspace root resolves to a protected path: ${workspaceRoot}`));
     }
 
-    const inherited = this.workspaceContext.getStore() ?? [];
+    const inherited = this.workspaceContext.getStore()?.allowedRoots ?? [];
     const roots = Array.from(new Set([...inherited, lexicalRoot, canonicalRoot]));
-    return this.workspaceContext.run(roots, fn);
+    return this.workspaceContext.run({ workspaceRoot: lexicalRoot, allowedRoots: roots }, fn);
   }
 
   /**
    * Check if a path is in the blocked list
    */
   private isBlockedPath(resolvedPath: string): boolean {
-    // Check exact matches
-    if (this.blockedPaths.has(resolvedPath)) {
-      return true;
-    }
-
-    // Check if path is under a blocked directory
-    const blockedPathsArray = Array.from(this.blockedPaths);
-    for (let i = 0; i < blockedPathsArray.length; i++) {
-      if (resolvedPath.startsWith(blockedPathsArray[i] + path.sep)) {
-        return true;
-      }
-    }
-
-    return false;
+    return Array.from(this.blockedPaths).some((blocked) => isPathInside(resolvedPath, blocked));
   }
 
   /**
    * Check if a path is in the system whitelist
    */
-  private isWhitelisted(resolvedPath: string): boolean {
+  private isWhitelisted(resolvedPath: string, access: SecretFileAccess = 'read'): boolean {
     if (this.config.strictMode) {
       return false;
     }
 
+    const list = access === 'write' ? this.writableWhitelist : this.systemWhitelist;
+
     // Check exact matches
-    if (this.systemWhitelist.has(resolvedPath)) {
+    if (list.has(resolvedPath)) {
       return true;
     }
 
     // Check if path is under a whitelisted directory
-    const whitelistArray = Array.from(this.systemWhitelist);
+    const whitelistArray = Array.from(list);
     for (let i = 0; i < whitelistArray.length; i++) {
       if (resolvedPath.startsWith(whitelistArray[i] + path.sep)) {
         return true;
@@ -315,12 +314,19 @@ export class WorkspaceIsolation extends EventEmitter {
   /**
    * Check if a path is within the workspace
    */
+  /** Session-wide file grants apply only inside the workspace, including realpaths. */
+  isWorkspaceWrite(filePath: string): boolean {
+    const resolved = path.resolve(this.config.workspaceRoot, filePath);
+    const canonical = this.resolveViaExistingAncestor(resolved);
+    return this.isWithinWorkspace(resolved) && canonical !== null && this.isWithinWorkspace(canonical);
+  }
+
   private isWithinWorkspace(resolvedPath: string): boolean {
     const normalizedPath = path.normalize(resolvedPath);
     const roots = [
       this.config.workspaceRoot,
       ...(this.canonicalWorkspaceRoot ? [this.canonicalWorkspaceRoot] : []),
-      ...(this.workspaceContext.getStore() ?? []),
+      ...(this.workspaceContext.getStore()?.allowedRoots ?? []),
     ];
     return roots.some((root) => {
       const normalizedWorkspace = path.normalize(root);
@@ -338,7 +344,7 @@ export class WorkspaceIsolation extends EventEmitter {
    * where `link` already points outside the workspace.
    */
   private resolveViaExistingAncestor(resolvedPath: string): string | null {
-    return canonicalizeViaExistingAncestor(resolvedPath);
+    return canonicalViaExistingAncestor(resolvedPath);
   }
 
   /**
@@ -385,15 +391,11 @@ export class WorkspaceIsolation extends EventEmitter {
    * @param operation - Description of the operation (for logging)
    * @returns Validation result with resolved path or error
    */
-  validatePath(filePath: string, operation: string = 'file access'): PathValidationResult {
-    // If isolation is disabled, allow everything
-    if (!this.config.enabled) {
-      return {
-        valid: true,
-        resolved: path.resolve(filePath),
-      };
-    }
-
+  validatePath(
+    filePath: string,
+    operation: string = 'file access',
+    access: SecretFileAccess = 'read'
+  ): PathValidationResult {
     // Handle empty or invalid paths
     if (!filePath || typeof filePath !== 'string') {
       return {
@@ -408,7 +410,7 @@ export class WorkspaceIsolation extends EventEmitter {
     const resolved = path.resolve(filePath);
 
     // Check if path is explicitly blocked (secrets, credentials)
-    if (this.isBlockedPath(resolved)) {
+    if (this.config.enabled && this.isBlockedPath(resolved)) {
       this.logBlockedAccess(filePath, resolved, 'blocked_path', operation);
       return {
         valid: false,
@@ -418,11 +420,69 @@ export class WorkspaceIsolation extends EventEmitter {
       };
     }
 
+    // Credential files: this deny list wins over the workspace, the system
+    // whitelist AND `--allow-outside` (disabled isolation). Checked on the
+    // lexical path and on its symlink-resolved form.
+    const secret = checkSecretFileAccess(resolved, access);
+    if (secret.secret) {
+      this.logBlockedAccess(filePath, secret.matchedPath ?? resolved, 'secret_file', operation);
+      return {
+        valid: false,
+        resolved,
+        error: formatSecretRefusal(filePath, secret),
+        reason: 'secret_file',
+      };
+    }
+
+    // Project .git / hooks.json / settings.json, and the dev-loop test lock.
+    // Runs even when isolation is disabled: `--allow-outside` must not reopen them.
+    if (access === 'write') {
+      const scoped = this.workspaceContext.getStore()?.allowedRoots ?? [];
+      const guard = writeGuardRefusal({
+        resolvedPath: resolved,
+        workspaceRoots: [...new Set([
+          ...rootForms(this.config.workspaceRoot),
+          ...(this.canonicalWorkspaceRoot ? rootForms(this.canonicalWorkspaceRoot) : []),
+          ...scoped.flatMap((root) => rootForms(root)),
+        ])],
+        access,
+        displayPath: filePath,
+      });
+      if (guard) {
+        this.logBlockedAccess(filePath, resolved, guard.reason, operation);
+        return {
+          valid: false,
+          resolved,
+          error: guard.error,
+          reason: guard.reason,
+        };
+      }
+    }
+
+    // If isolation is disabled, allow everything else
+    if (!this.config.enabled) {
+      return {
+        valid: true,
+        resolved,
+      };
+    }
+
     // Check if path is within workspace
     const isInWorkspace = this.isWithinWorkspace(resolved);
 
     // Check if path is in system whitelist
     const isWhitelisted = this.isWhitelisted(resolved);
+
+    // The system whitelist is read-only outside the tmp directories.
+    if (!isInWorkspace && isWhitelisted && access === 'write' && !this.isWhitelisted(resolved, 'write')) {
+      this.logBlockedAccess(filePath, resolved, 'read_only_path', operation);
+      return {
+        valid: false,
+        resolved,
+        error: `Path is read-only for agent tools: ${filePath} (outside the workspace, whitelisted for reading only). Do not try to edit it; write inside the workspace and say so in your final answer.`,
+        reason: 'read_only_path',
+      };
+    }
 
     // Allow if in workspace or whitelisted
     if (!isInWorkspace && !isWhitelisted) {
@@ -430,7 +490,7 @@ export class WorkspaceIsolation extends EventEmitter {
       return {
         valid: false,
         resolved,
-        error: `Path outside workspace not allowed: ${filePath} (workspace: ${this.config.workspaceRoot})`,
+        error: `Path outside workspace not allowed: ${filePath} (workspace: ${this.config.workspaceRoot}). Write the deliverable inside the workspace and name that path in your final answer; do not search the filesystem for a way around this.`,
         reason: 'outside_workspace',
       };
     }
@@ -438,6 +498,16 @@ export class WorkspaceIsolation extends EventEmitter {
     // Resolve the complete path when it exists, or its nearest existing parent
     // before a create. This closes the missing-target symlink escape.
     const realPath = this.resolveViaExistingAncestor(resolved);
+    if (!realPath && access === 'write') {
+      // A symlink loop or an unreadable link: the written path cannot be known.
+      this.logBlockedAccess(filePath, resolved, 'symlink_escape', operation);
+      return {
+        valid: false,
+        resolved,
+        error: `Symlink cannot be resolved for a write: ${filePath}`,
+        reason: 'symlink_escape',
+      };
+    }
     if (realPath) {
       if (this.isBlockedPath(realPath)) {
         this.logBlockedAccess(filePath, realPath, 'blocked_path_via_symlink', operation);
@@ -450,7 +520,7 @@ export class WorkspaceIsolation extends EventEmitter {
       }
 
       const realIsInWorkspace = this.isWithinWorkspace(realPath);
-      const realIsWhitelisted = this.isWhitelisted(realPath);
+      const realIsWhitelisted = this.isWhitelisted(realPath, access);
 
       if (!realIsInWorkspace && !realIsWhitelisted) {
         this.logBlockedAccess(filePath, realPath, 'symlink_escape', operation);
@@ -474,7 +544,8 @@ export class WorkspaceIsolation extends EventEmitter {
    */
   validatePaths(
     filePaths: string[],
-    operation: string = 'file access'
+    operation: string = 'file access',
+    access: SecretFileAccess = 'read'
   ): {
     valid: boolean;
     results: Map<string, PathValidationResult>;
@@ -484,7 +555,7 @@ export class WorkspaceIsolation extends EventEmitter {
     const errors: string[] = [];
 
     for (const filePath of filePaths) {
-      const result = this.validatePath(filePath, operation);
+      const result = this.validatePath(filePath, operation, access);
       results.set(filePath, result);
       if (!result.valid && result.error) {
         errors.push(result.error);
@@ -508,8 +579,12 @@ export class WorkspaceIsolation extends EventEmitter {
   /**
    * Validate and resolve a path, throwing if invalid
    */
-  resolveOrThrow(filePath: string, operation: string = 'file access'): string {
-    const result = this.validatePath(filePath, operation);
+  resolveOrThrow(
+    filePath: string,
+    operation: string = 'file access',
+    access: SecretFileAccess = 'read'
+  ): string {
+    const result = this.validatePath(filePath, operation, access);
     if (!result.valid) {
       throw new Error(result.error || 'Path validation failed');
     }
@@ -618,9 +693,18 @@ export function initializeWorkspaceIsolation(options: {
  */
 export function validateWorkspacePath(
   filePath: string,
-  operation?: string
+  operation?: string,
+  access: SecretFileAccess = 'read'
 ): PathValidationResult {
-  return getWorkspaceIsolation().validatePath(filePath, operation);
+  return getWorkspaceIsolation().validatePath(filePath, operation, access);
+}
+
+/**
+ * Resolve tool-chosen defaults at call time, including embedded/concurrent
+ * turns. This is not a write grant: callers must still validate the destination.
+ */
+export function resolveWorkspaceOutputPath(...segments: string[]): string {
+  return path.resolve(getWorkspaceIsolation().getActiveWorkspaceRoot(), ...segments);
 }
 
 /**

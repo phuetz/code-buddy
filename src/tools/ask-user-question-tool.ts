@@ -79,6 +79,11 @@ export const MAX_HEADER_LEN = 12;
 // ============================================================================
 
 let _uiProvider: AskUserQuestionUIProvider | null = null;
+let _sharedProvider: AskUserQuestionUIProvider | null = null;
+
+export function setSharedQuestionUIProvider(provider: AskUserQuestionUIProvider | null): void {
+  _sharedProvider = provider;
+}
 
 /**
  * Register the UI provider. Called once at agent startup. Multiple registrations
@@ -155,7 +160,9 @@ export async function executeAskUserQuestion(
     return { success: false, error: validationError };
   }
 
-  if (!_uiProvider || !_uiProvider.isAvailable()) {
+  const provider = process.env.CODEBUDDY_ALEXA_QUESTIONS === 'true' && _sharedProvider
+    ? _sharedProvider : _uiProvider;
+  if (!provider || !provider.isAvailable()) {
     return {
       success: false,
       error:
@@ -166,7 +173,7 @@ export async function executeAskUserQuestion(
   }
 
   try {
-    const answers = await _uiProvider.ask(input);
+    const answers = await provider.ask(input);
     return {
       success: true,
       output: JSON.stringify(answers, null, 2),

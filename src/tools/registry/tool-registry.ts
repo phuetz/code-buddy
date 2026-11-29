@@ -8,6 +8,7 @@
  * - Event emission for monitoring
  */
 
+import { trackedSecretToolRefusal } from '../../security/tracked-secret-shell.js';
 import { EventEmitter } from 'events';
 import type { ToolResult } from '../../types/index.js';
 import { logger } from '../../utils/logger.js';
@@ -285,6 +286,9 @@ export class FormalToolRegistry extends EventEmitter implements IToolRegistry {
       this.emit('tool:error', { name, error: new Error(result.error!), input });
       return result;
     }
+
+    const refusal = await trackedSecretToolRefusal(name, context?.cwd);
+    if (refusal) return { ...refusal, toolName: name, duration: 0, timestamp: new Date(), context };
 
     if (!entry.isEnabled()) {
       const result: IToolExecutionResult = {

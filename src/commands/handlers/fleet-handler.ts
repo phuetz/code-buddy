@@ -59,6 +59,7 @@ import {
   type PeerChatProviderId,
 } from '../../fleet/peer-chat-client-factory.js';
 import { sanitizePeerText } from '../../fleet/peer-text-sanitizer.js';
+import { failureFlag } from '../slash-failure.js';
 
 // eslint-disable-next-line no-control-regex -- Fleet stream chunks may contain terminal control bytes from remote peers.
 const ANSI_ESCAPE_PATTERN = /\x1B\[[0-?]*[ -/]*[@-~]/g;
@@ -116,7 +117,7 @@ Actions:
                                       list_directory, search}. With
                                       --stream, prints peer:chunk frames
                                       live (uses peer.tool.invoke.stream).
-                                      Example: /fleet tool gpuNode
+                                      Example: /fleet tool <pair>
                                       view_file {"file_path":"README.md"}
   route <prompt>                      Choose the best peer/model for a task
             [--privacy public|sensitive]
@@ -173,6 +174,7 @@ const STALE_THRESHOLD_MS = 90_000;
 function textResult(content: string): CommandHandlerResult {
   return {
     handled: true,
+    ...failureFlag(content),
     entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }
@@ -1302,7 +1304,7 @@ export async function handleFleet(args: string[]): Promise<CommandHandlerResult>
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      return textResult(`Fleet listener connect failed: ${msg}`);
+      return textResult(`Fleet listener connect failed: ${msg}${fleetListenFailureHint(url, msg)}`);
     }
   }
 
@@ -1969,4 +1971,33 @@ export function _resetFleetHandlerForTests(): void {
     peer.listener.disconnect().catch(() => { /* ignore */ });
   }
   reg.clear();
+}
+
+/**
+ * Actionable hint for a failed `/fleet listen`. The two first-contact traps:
+ * the peer WebSocket lives at `/ws` (the client opens the URL verbatim), and
+ * `cb_sk_` API keys are only held in the peer's memory — the portable
+ * credential is a JWT minted with the peer's own `JWT_SECRET`.
+ */
+export function fleetListenFailureHint(url: string, message: string): string {
+  const hints: string[] = [];
+  let pathname = '';
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = '';
+  }
+  if (!pathname.replace(/\/+$/, '').endsWith('/ws')) {
+    const suggested = `${url.replace(/\/+$/, '')}/ws`;
+    hints.push(`The peer WebSocket endpoint is /ws — try: /fleet listen ${suggested} --jwt <token>`);
+  }
+  if (/AUTH_FAILED|Invalid credentials|INVALID_TOKEN/i.test(message)) {
+    hints.push(
+      'Authentication was refused. Mint a token with the SAME JWT_SECRET the peer server was started with ' +
+        '(`JWT_SECRET=<peer secret> buddy fleet token --user <name> --scopes chat,chat:stream,sessions,tools,fleet:listen,peer:invoke`) ' +
+        'and pass it with --jwt. ' +
+        'Without JWT_SECRET, `buddy server` uses a random secret that changes on every restart.',
+    );
+  }
+  return hints.length ? `\n${hints.map((h) => `  → ${h}`).join('\n')}` : '';
 }

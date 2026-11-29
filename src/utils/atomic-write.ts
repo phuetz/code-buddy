@@ -99,8 +99,9 @@ async function syncDirectory(filePath: string, fileSystem: AtomicWriteFileSystem
   }
 }
 
-/** Write a file through a same-directory temporary file and durable rename. */
-export async function writeFileAtomic(
+const activeWrites = new Map<string, Promise<void>>();
+
+async function writeFileAtomicDirect(
   filePath: string,
   data: AtomicData,
   options: AtomicWriteOptions = {},
@@ -119,6 +120,7 @@ export async function writeFileAtomic(
     await fileHandle.sync();
     await fileHandle.close();
     closed = true;
+    await fileSystem.chmod(temporaryPath, mode);
     // Windows readers/antivirus can briefly hold the destination open. Keep the
     // same durable temporary and never delete the existing destination to retry.
     for (let retry = 0; ; retry++) {
@@ -143,6 +145,36 @@ export async function writeFileAtomic(
     }
     await fileSystem.unlink(temporaryPath).catch(() => undefined);
     throw error;
+  }
+}
+
+/** Write a file through a same-directory temporary file and durable rename. */
+export async function writeFileAtomic(
+  filePath: string,
+  data: AtomicData,
+  options: AtomicWriteOptions = {},
+): Promise<void> {
+  const canonical = path.resolve(filePath);
+  const previous = activeWrites.get(canonical) ?? Promise.resolve();
+  // L'échec d'une écriture ne doit pas empêcher la suivante de démarrer : la
+  // chaîne sert à ordonner, pas à propager.
+  const current = previous.then(
+    () => writeFileAtomicDirect(filePath, data, options),
+    () => writeFileAtomicDirect(filePath, data, options),
+  );
+  /*
+   * C'est cette promesse silencieuse qui est rangée dans la table, et c'est
+   * elle que le nettoyage compare : ranger une promesse et en comparer une
+   * autre laisserait une entrée par chemin écrit, pour toujours.
+   */
+  const queued = current.catch(() => {});
+  activeWrites.set(canonical, queued);
+  try {
+    await current;
+  } finally {
+    if (activeWrites.get(canonical) === queued) {
+      activeWrites.delete(canonical);
+    }
   }
 }
 
@@ -270,7 +302,10 @@ async function readTextCandidate(filePath: string): Promise<string | undefined> 
 export async function readJsonAtomic<T>(
   filePath: string,
   fallback: T,
-  options: AtomicReadOptions<T> = {},
+  options: AtomicReadOptions<T> & {
+    /** Serialize recovery with writers or deleters while leaving healthy reads lock-free. */
+    withRecoveryLock?: (recover: () => Promise<T>) => Promise<T>;
+  } = {},
 ): Promise<T> {
   let contents: string;
   let mainFileMissing = false;
@@ -309,6 +344,11 @@ export async function readJsonAtomic<T>(
       const value: unknown = JSON.parse(candidateContents);
       if (!isValidValue(value, options)) {
         continue;
+      }
+      if (options.withRecoveryLock) {
+        // The primary or the candidate may have changed while acquiring the lock.
+        const { withRecoveryLock, ...lockedOptions } = options;
+        return await withRecoveryLock(() => readJsonAtomic(filePath, fallback, lockedOptions));
       }
       await writeJsonAtomic(filePath, value, options);
       return value as T;
@@ -388,7 +428,8 @@ export function readJsonAtomicSync<T>(
     } catch {
       // Fall through to one warning, recovery, and the caller's fallback.
     }
-  } else if (fs.existsSync(filePath)) {
+  }
+  if (contents || fs.existsSync(filePath)) {
     warnUnreadable(filePath, 'empty or invalid JSON');
   }
   for (const candidate of recoveryCandidatesSync(filePath)) {
@@ -555,6 +596,48 @@ async function recoverJsonLines<T>(
 /** Reset the process-local warning guard; intended for isolated tests. */
 export function resetAtomicReadWarningsForTests(): void {
   warnedReadPaths.clear();
+}
+
+/**
+ * Outcome of a strictly read-only JSON read. `missing` is normal (no file);
+ * `corrupt` means the file exists but is empty or not valid JSON; `unreadable`
+ * means the file exists but could not be read (permissions, EISDIR, ...).
+ */
+export type ReadOnlyJsonOutcome<T> =
+  | { status: 'ok'; value: T }
+  | { status: 'missing' }
+  | { status: 'corrupt' }
+  | { status: 'unreadable' };
+
+/**
+ * Strictly read-only JSON reader for diagnostics. Never restores, renames,
+ * chmods, creates, or writes anything — not the primary file, not `.bak`,
+ * not `.tmp.*`. Never consults recovery candidates. Callers that need the
+ * historical recovery policy must keep using `readJsonAtomicSync`.
+ */
+export function readJsonAtomicSyncReadOnly<T>(
+  filePath: string,
+  isValid?: (value: unknown) => value is T,
+): ReadOnlyJsonOutcome<T> {
+  let contents: string;
+  try {
+    contents = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    return isMissing(error) ? { status: 'missing' } : { status: 'unreadable' };
+  }
+  if (!contents.trim()) {
+    return { status: 'corrupt' };
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(contents);
+  } catch {
+    return { status: 'corrupt' };
+  }
+  if (isValid && !isValid(value)) {
+    return { status: 'corrupt' };
+  }
+  return { status: 'ok', value: value as T };
 }
 
 export interface CleanupOrphanedTemporariesOptions extends AtomicWriteOptions {

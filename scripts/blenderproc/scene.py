@@ -5,33 +5,30 @@ BlenderProc scene script — the "simulate" leg of Code Buddy's simulate->percei
 loop. Driven headless by `src/tools/vision/blender-render.ts` via:
 
     blenderproc run scripts/blenderproc/scene.py -- \
-        --assets <dir> --out <dir> --count <n> [--seed N --width W --height H --devices CUDA,HIP]
+        --assets <dir> --out <dir> --count <n> [--seed N --width W --height H --devices CUDA,HIP --volume-share F --camera-margin M]
 
-For each scene it: picks a random subset of assets, drops them on a floor, lets
-the physics settle (so occlusions/poses are REAL, not hoped-for), randomizes
-camera + lighting (domain randomization), renders RGB, and writes a standard
-COCO `coco_annotations.json` whose bounding boxes are PROJECTED FROM THE KNOWN
-3D GEOMETRY — exact ground truth, a mathematical fact. That COCO file feeds
-`coco-to-labels.ts` -> `buddy vision-train --coco`, which scores the robot's REAL
-YOLO perception and surfaces where it's weak.
-
-Asset convention (keeps category labels honest & matched to YOLO/COCO classes):
-    <assets>/<coco_class>/*.glb|*.obj|*.blend      e.g.  assets/chair/ikea.glb
-The immediate parent directory name IS the category (must be a COCO class name
-the perceiver knows: person, chair, couch, tv, laptop, bottle, cup, ...).
-
-GPU: tries CUDA then HIP (AMD) then falls back to CPU automatically, so this runs
-on GPU_NODE's 3090s (fast) AND on the AMD box (slow but works). Setup on the GPU
-host:  pip install blenderproc   (BlenderProc downloads its own Blender).
+Uses `framing.py` (volume-quantile framing loaded from validated JSON config
+`src/config/defaults/blender-framing.json`, MIT attribution in `THIRD_PARTY_NOTICES.md`)
+so thin appendages such as cables or antennas neither squash asset normalization
+nor pull the scene camera far back.
 """
 
 import argparse
 import glob
+import math
 import os
 import random
 import sys
 
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from framing import (  # noqa: E402
+    collect_mesh_volume_samples,
+    compute_camera_pose_for_bounds,
+    load_framing_config,
+    select_framed_bounds,
+)
 
 # A small COCO class subset relevant to an indoor companion robot. category_id
 # must be stable across a run; names must match what the perceiver (YOLO/COCO)
@@ -52,6 +49,8 @@ def parse_args(argv):
     p.add_argument("--width", type=int, default=640)
     p.add_argument("--height", type=int, default=480)
     p.add_argument("--devices", default="CUDA,HIP", help="GPU device types to try before CPU")
+    p.add_argument("--volume-share", type=float, default=None, help="cumulative mesh volume share in (0, 1]")
+    p.add_argument("--camera-margin", type=float, default=None, help="camera frustum margin >= 1")
     return p.parse_args(argv)
 
 
@@ -74,8 +73,6 @@ def load_asset(path):
     if lower.endswith((".glb", ".gltf")):
         return _load_gltf(path)
     if lower.endswith(".blend"):
-        # obj_types=["mesh"] → return the actual meshes (not container empties),
-        # so category_id gets set on what's rendered.
         return bproc.loader.load_blend(path, obj_types=["mesh"])
     return bproc.loader.load_obj(path)  # .obj / .ply
 
@@ -104,10 +101,17 @@ def build_floor():
 
 
 def main():
-    # BlenderProc puts the user args (after `--`) directly in sys.argv[1:]; a
-    # direct `blender --python` invocation keeps the `--` separator. Handle both.
+    import bpy
+
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
     args = parse_args(argv)
+    framing_cfg = load_framing_config(
+        None,
+        {
+            "volumeShare": args.volume_share,
+            "cameraMargin": args.camera_margin,
+        },
+    )
     random.seed(args.seed)
 
     bproc.init()
@@ -123,47 +127,60 @@ def main():
         print(f"[scene.py] no assets under {args.assets}/<coco_class>/ — nothing to render", file=sys.stderr)
         sys.exit(2)
 
-    floor = build_floor()
+    build_floor()
 
     for scene_idx in range(args.count):
-        # Fresh scene: drop 1..5 random assets, physics-settle, randomize view+light.
-        bproc.utility.reset_keyframes()  # clear accumulated camera poses from prior scenes
+        bproc.utility.reset_keyframes()
         placed = []
         n = random.randint(2, 5)
-        max_obj = 6  # a .blend can expand to many meshes/LODs — keep the scene bounded
+        max_obj = 6
         for _ in range(n):
             if len(placed) >= max_obj:
                 break
             path, cls = random.choice(catalog)
             try:
                 objs = load_asset(path)
-            except Exception as e:  # noqa: BLE001 — a bad asset skips, never aborts the batch
+            except Exception as e:  # noqa: BLE001
                 print(f"[scene.py] skip asset {path}: {e}", file=sys.stderr)
                 continue
+
+            kept_objs = []
             for o in objs:
                 nm = o.get_name()
-                # Drop duplicate level-of-detail meshes (…_LOD1/2/3) and respect the cap.
-                if len(placed) >= max_obj or any(t in nm for t in ("LOD1", "LOD2", "LOD3")):
+                if len(placed) + len(kept_objs) >= max_obj or any(t in nm for t in ("LOD1", "LOD2", "LOD3")):
                     o.delete()
                     continue
+                kept_objs.append(o)
+
+            if not kept_objs:
+                continue
+
+            # Normalize multi-mesh asset scale using 95% volume bounds so an antenna
+            # does not shrink the main body to a speck.
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            asset_samples = collect_mesh_volume_samples([o.blender_obj for o in kept_objs], depsgraph)
+            asset_sel = select_framed_bounds(asset_samples, framing_cfg)
+            if asset_sel.get("ok"):
+                fb = asset_sel["framedBounds"]
+                md = max(fb[1] - fb[0], fb[3] - fb[2], fb[5] - fb[4])
+            else:
+                md = 0.0
+
+            slot = len(placed)
+            gx = ((slot % 3) - 1) * 0.8 + random.uniform(-0.08, 0.08)
+            gy = ((slot // 3) - 1) * 0.8 + random.uniform(-0.08, 0.08)
+            yaw = random.uniform(0, 2.0 * math.pi)
+            scale_factor = (0.8 / md) if md > 1e-6 else 1.0
+
+            for o in kept_objs:
                 o.set_cp("category_id", CLASS_ID[cls])
-                # Blender 4.2 + this BlenderProc build doesn't auto-assign the
-                # object-index pass at render (segmaps came out all-0) — set it
-                # explicitly to a unique per-object index so the pass is non-zero.
                 o.blender_obj.pass_index = len(placed) + 1
-                # Normalize to ~0.8 m (Poly Haven unit scale varies wildly), then sit
-                # it on a bounded 3×3 grid on the floor (no physics = no explosion).
-                bb = o.get_bound_box()
-                md = float(max(bb.max(axis=0) - bb.min(axis=0)))
                 if md > 1e-6:
-                    o.set_scale([0.8 / md] * 3)
-                slot = len(placed)
-                gx = ((slot % 3) - 1) * 0.8 + random.uniform(-0.08, 0.08)
-                gy = ((slot // 3) - 1) * 0.8 + random.uniform(-0.08, 0.08)
-                o.set_rotation_euler([0, 0, random.uniform(0, 6.28)])
+                    o.set_scale([scale_factor] * 3)
+                o.set_rotation_euler([0, 0, yaw])
                 o.set_location([gx, gy, 0.0])
                 zmin = float(o.get_bound_box().min(axis=0)[2])
-                o.set_location([gx, gy, -zmin + 0.002])  # rest the bottom on the floor
+                o.set_location([gx, gy, -zmin + 0.002])
                 placed.append(o)
 
         light = bproc.types.Light()
@@ -171,10 +188,32 @@ def main():
         light.set_location([random.uniform(-3, 3), random.uniform(-3, 3), random.uniform(3, 6)])
         light.set_energy(random.uniform(300, 1500))
 
-        # Camera on a -Y arc, ~3.5 m out, height ~2 m, looking at the grid centre —
-        # reliably frames the ±1 m grid (domain-randomized within a safe envelope).
-        target = np.array([0.0, 0.0, 0.4])
-        cam_loc = np.array([random.uniform(-1.2, 1.2), random.uniform(-4.0, -3.0), random.uniform(1.6, 2.6)])
+        # Frame the camera on the 95% cumulative volume of placed foreground meshes
+        # along a domain-randomized view direction instead of a fixed hardcoded distance.
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        placed_samples = collect_mesh_volume_samples([o.blender_obj for o in placed], depsgraph)
+        scene_sel = select_framed_bounds(placed_samples, framing_cfg)
+        view_dir = (
+            random.uniform(-0.45, 0.45),
+            random.uniform(-1.0, -0.75),
+            random.uniform(0.35, 0.65),
+        )
+        cam_fov = float(bpy.context.scene.camera.data.angle) if bpy.context.scene.camera else (2.0 * math.atan(18.0 / 50.0))
+        if scene_sel.get("ok"):
+            pose = compute_camera_pose_for_bounds(
+                scene_sel["framedBounds"],
+                view_dir,
+                cam_fov,
+                args.width,
+                args.height,
+                framing_cfg,
+            )
+            target = np.array(pose["centre"])
+            cam_loc = np.array(pose["location"])
+        else:
+            target = np.array([0.0, 0.0, 0.4])
+            cam_loc = np.array([random.uniform(-1.2, 1.2), random.uniform(-4.0, -3.0), random.uniform(1.6, 2.6)])
+
         rot = bproc.camera.rotation_from_forward_vec(target - cam_loc)
         bproc.camera.add_camera_pose(bproc.math.build_transformation_mat(list(cam_loc), rot))
 
@@ -188,13 +227,9 @@ def main():
             append_to_existing_output=scene_idx > 0,
         )
 
-        # Reset dynamic objects for the next scene (keep floor).
         for o in placed:
             o.delete()
 
-    # BlenderProc names COCO categories by object name (ArmChair_01) and can
-    # duplicate them across appends. Rewrite each to its COCO class (chair) so
-    # downstream scoring matches the perceiver's labels, and dedup by id.
     import json
     coco_path = os.path.join(args.out, "coco_annotations.json")
     try:

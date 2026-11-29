@@ -156,12 +156,12 @@ describe('Hermes runtime backends bridge', () => {
       finishedAt: '2026-05-31T23:21:00.042Z',
       label: 'Vercel Sandbox',
       ok: true,
-      output: 'patrice',
+      output: 'Auteur',
       signal: null,
       startedAt: '2026-05-31T23:21:00.000Z',
       status: 'passed',
       stderr: '',
-      stdout: 'patrice',
+      stdout: 'Auteur',
     }));
     mockedLoadCoreModule.mockResolvedValue({
       runHermesRuntimeBackendSmoke,

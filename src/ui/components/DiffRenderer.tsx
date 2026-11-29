@@ -2,12 +2,14 @@
  * Professional diff renderer component with syntax highlighting
  */
 
-import React, { useMemo } from 'react';
-import { Box, Text } from 'ink';
+import { inkControlsEnabled } from '../ink-audit.js';
+import React, { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { Box, Text, useStdout } from 'ink';
 import { Colors } from '../utils/colors.js';
 import crypto from 'crypto';
 import { MaxSizedBox } from '../shared/max-sized-box.js';
 import { highlight } from 'cli-highlight';
+import { isDiffSummaryLine } from '../../utils/diff-generator.js';
 
 interface DiffLine {
   type: 'add' | 'del' | 'context' | 'hunk' | 'other';
@@ -114,6 +116,7 @@ interface DiffRendererProps {
   tabWidth?: number;
   availableTerminalHeight?: number;
   terminalWidth?: number;
+  horizontalInset?: number;
 }
 
 const DEFAULT_TAB_WIDTH = 4; // Spaces per tab for normalization
@@ -123,20 +126,33 @@ export const DiffRenderer = React.memo(function DiffRenderer({
   filename,
   tabWidth = DEFAULT_TAB_WIDTH,
   availableTerminalHeight,
-  terminalWidth = 80,
+  terminalWidth,
+  horizontalInset = 0,
 }: DiffRendererProps): React.ReactElement {
+  const { stdout } = useStdout();
+  const responsive = inkControlsEnabled() && terminalWidth === undefined;
+  const subscribe = useCallback((notify: () => void) => {
+    if (!responsive) return () => {};
+    stdout.on('resize', notify);
+    return () => { stdout.off('resize', notify); };
+  }, [stdout, responsive]);
+  const width = useSyncExternalStore(subscribe, () => responsive
+    ? Math.max(1, (stdout.columns || 80) - horizontalInset)
+    : terminalWidth ?? 80);
+
   // Memoize parsed content to avoid recomputation
   const parsedLines = useMemo(() => {
     if (!diffContent || typeof diffContent !== 'string') {
       return [];
     }
 
-    // Strip the first summary line (e.g. "Updated file.txt with 1 addition and 2 removals")
+    // Strip the first summary line (e.g. "Updated file.txt with 1 addition and 2 removals",
+    // or "Proposed change to file.txt …" while the change awaits approval)
     const lines = diffContent.split('\n');
     const firstLine = lines[0];
     let actualDiff = diffContent;
 
-    if (firstLine && (firstLine.startsWith('Updated ') || firstLine.startsWith('Created '))) {
+    if (isDiffSummaryLine(firstLine)) {
       actualDiff = lines.slice(1).join('\n');
     }
 
@@ -157,7 +173,7 @@ export const DiffRenderer = React.memo(function DiffRenderer({
     filename,
     tabWidth,
     availableTerminalHeight,
-    terminalWidth
+    width
   );
 
   return <>{renderedOutput}</>;

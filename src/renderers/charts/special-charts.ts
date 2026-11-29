@@ -4,7 +4,7 @@
  * Generates SVG pie charts, candlestick charts, and weather icons.
  */
 
-import D3Node from 'd3-node';
+import { D3Node } from 'd3-node';
 import type { ChartOptions, PieChartData, CandlestickData } from './types.js';
 import { DEFAULT_CHART_OPTIONS, formatNumber } from './types.js';
 import type { WeatherCondition } from '../weather-conditions.js';

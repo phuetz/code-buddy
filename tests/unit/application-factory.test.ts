@@ -12,6 +12,7 @@ import {
   type ApplicationConfig,
   type CommandLineOptions,
 } from '../../src/app/index.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 // Mock dependencies
 jest.mock('../../src/utils/settings-manager.js', () => ({
@@ -53,15 +54,16 @@ jest.mock('../../src/utils/logger.js', () => ({
 }));
 
 describe('Application Factory', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env = { ...originalEnv };
+    stubAllProviderApiKeys();
+    vi.stubEnv('CODEBUDDY_MODEL', undefined);
+    vi.stubEnv('GROK_MODEL', undefined);
+    vi.stubEnv('GROK_BASE_URL', undefined);
   });
 
   afterEach(() => {
-    process.env = originalEnv;
+    vi.unstubAllEnvs();
   });
 
   describe('loadApiKey', () => {
@@ -107,6 +109,13 @@ describe('Application Factory', () => {
       const model = loadModel();
 
       expect(model).toBe('env-model');
+    });
+
+    it('préfère CODEBUDDY_MODEL à GROK_MODEL', () => {
+      process.env.CODEBUDDY_MODEL = 'depuis-catalogue';
+      process.env.GROK_MODEL = 'depuis-grok';
+
+      expect(loadModel()).toBe('depuis-catalogue');
     });
 
     it('should fall back to settings when no env var', () => {

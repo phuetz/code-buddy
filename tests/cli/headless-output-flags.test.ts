@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { repoScratchRoot } from '../helpers/tmp.js';
 
 const CLI_TIMEOUT_MS = 45_000;
+// Let the child close or hit its own watchdog before Vitest times out.
+const CLI_TEST_TIMEOUT_MS = CLI_TIMEOUT_MS + 15_000;
+// A CLI still running when Vitest gives up on a test kept loading the machine
+// during the next test: under load the seven cases failed one after another.
+let activeChild: ChildProcess | undefined;
 
 interface CliResult {
   exitCode: number | null;
@@ -87,7 +93,9 @@ function runCli(
     'text',
     ...extraArgs,
   ], {
-    cwd: process.cwd(),
+    // The test project, not the repository: from the repository root every start
+    // read and style-analysed 7,408 source files (84 MB) that no assertion uses.
+    cwd: tempDir,
     env: {
       ...cleanEnv,
       HOME: homeDir,
@@ -103,6 +111,7 @@ function runCli(
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  activeChild = child;
 
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -136,10 +145,17 @@ describe('headless output file and schema flags', () => {
   let provider: http.Server | undefined;
 
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-headless-output-flags-'));
+    tempDir = fs.mkdtempSync(path.join(repoScratchRoot(process.cwd()), 'tmp-headless-output-flags-'));
   });
 
   afterEach(async () => {
+    const child = activeChild;
+    activeChild = undefined;
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+      child.kill('SIGKILL');
+      await closed;
+    }
     if (provider) {
       await new Promise<void>(resolve => provider?.close(() => resolve()));
       provider = undefined;
@@ -167,7 +183,7 @@ describe('headless output file and schema flags', () => {
 
     expect(result.exitCode).toBe(0);
     expect(fs.readFileSync(target, 'utf8')).toBe(responseText);
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('creates missing parent directories for -o', async () => {
     const target = path.join(tempDir, 'nested', 'deep', 'answer.txt');
@@ -175,7 +191,7 @@ describe('headless output file and schema flags', () => {
 
     expect(result.exitCode).toBe(0);
     expect(fs.readFileSync(target, 'utf8')).toBe(responseText);
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('accepts a conforming final JSON response with --output-schema', async () => {
     const schemaPath = writeSchema({
@@ -190,7 +206,7 @@ describe('headless output file and schema flags', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe(`${responseText}\n`);
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('rejects a final JSON response that does not conform to the schema', async () => {
     const schemaPath = writeSchema({
@@ -205,7 +221,7 @@ describe('headless output file and schema flags', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Output schema validation failed');
     expect(result.stderr).toContain('missing required property "answer"');
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('rejects a non-JSON final assistant response with --output-schema', async () => {
     const schemaPath = writeSchema({ type: 'object' });
@@ -214,7 +230,7 @@ describe('headless output file and schema flags', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Output schema validation failed');
     expect(result.stderr).toContain('not valid JSON');
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('does not alter the output file when combined validation fails', async () => {
     const target = path.join(tempDir, 'answer.txt');
@@ -234,7 +250,7 @@ describe('headless output file and schema flags', () => {
 
     expect(result.exitCode).toBe(1);
     expect(fs.readFileSync(target, 'utf8')).toBe(originalContent);
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 
   it('fails with code 1 for an invalid schema file', async () => {
     const schemaPath = path.join(tempDir, 'invalid-schema.json');
@@ -243,5 +259,5 @@ describe('headless output file and schema flags', () => {
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('Failed to load or parse schema');
-  });
+  }, CLI_TEST_TIMEOUT_MS);
 });

@@ -104,11 +104,17 @@ export class MessageHistoryManager {
   }
 
   /**
-   * Set the entire chat history (e.g., when loading a session)
+   * Set the entire chat history (e.g., when loading a session).
+   *
+   * `trim: false` installs the history as-is: a resumed session must not be
+   * cut (1000-entry window, in-place truncation of older entries) because the
+   * next save writes this array back to disk over the full transcript.
    */
-  setChatHistory(history: ChatEntry[]): void {
+  setChatHistory(history: ChatEntry[], options: { trim?: boolean } = {}): void {
     this.chatHistory = history;
-    this.trimHistory();
+    if (options.trim !== false) {
+      this.trimHistory();
+    }
   }
 
   /**
@@ -206,7 +212,9 @@ export class MessageHistoryManager {
    */
   setMessages(messages: CodeBuddyMessage[]): void {
     this.messages = messages;
-    this.trimHistory();
+    // Only the LLM window: replacing messages must not cut the chat history
+    // (a resumed session would then persist truncated entries on next save).
+    this.trimMessages();
   }
 
   /**

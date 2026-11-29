@@ -6,7 +6,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'fs';
-import { basename, join, dirname, relative } from 'path';
+import { basename, join, dirname, relative, resolve } from 'path';
 import {
   SpecializedAgent,
   SpecializedAgentConfig,
@@ -19,6 +19,9 @@ import {
   ArchiveExtractOptions,
 } from './types.js';
 import { getErrorMessage } from '../../types/index.js';
+import { assertWorkspaceFile, assertWorkspaceReadTree } from '../../security/workspace-file-policy.js';
+import { isAllowedArchiveEntry } from '../../security/archive-entry-policy.js';
+import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secret-files.js';
 
 // ============================================================================
 // Lazy-loaded library types
@@ -40,6 +43,8 @@ interface JSZipFileEntry {
   dir: boolean;
   date?: Date;
   _data?: { uncompressedSize?: number; compressedSize?: number };
+  unsafeOriginalName?: string;
+  unixPermissions?: number | string | null;
 }
 
 /** Archive entry from tar list callback */
@@ -70,6 +75,7 @@ const ARCHIVE_AGENT_CONFIG: SpecializedAgentConfig = {
 // ============================================================================
 
 export class ArchiveAgent extends SpecializedAgent {
+  private readonly workspaceRoot = process.cwd();
   private jszip: JSZipModule = null;
   private tar: TarModule = null;
 
@@ -109,6 +115,16 @@ export class ArchiveAgent extends SpecializedAgent {
     const startTime = Date.now();
 
     try {
+      for (const file of task.inputFiles ?? []) assertWorkspaceFile(file, 'read', this.workspaceRoot);
+      if (task.outputFile) assertWorkspaceFile(task.outputFile, 'write', this.workspaceRoot);
+      if (task.action === 'create' || task.action === 'add') {
+        for (const file of task.action === 'create' ? task.inputFiles ?? [] : task.inputFiles?.slice(1) ?? []) {
+          assertWorkspaceReadTree(file, this.workspaceRoot);
+        }
+      }
+      if ((task.action === 'add' || task.action === 'remove') && task.inputFiles?.[0]) {
+        assertWorkspaceFile(task.inputFiles[0], 'write', this.workspaceRoot);
+      }
       switch (task.action) {
         case 'list':
           return await this.listArchive(task, startTime);
@@ -167,6 +183,7 @@ export class ArchiveAgent extends SpecializedAgent {
         return { success: false, error: `Unsupported format: ${format}` };
     }
 
+    for (const entry of entries) this.checkedEntry(entry.path, entry.isDirectory);
     return {
       success: true,
       data: entries,
@@ -195,13 +212,19 @@ export class ArchiveAgent extends SpecializedAgent {
 
     const options = (task.params || {}) as Partial<ArchiveExtractOptions>;
     const outputDir = options.outputDir || dirname(archivePath);
+    const format = this.detectFormat(archivePath);
+    assertWorkspaceFile(outputDir, 'write', this.workspaceRoot);
+    const preflight = await this.listArchive(task, startTime);
+    if (!preflight.success) return preflight;
+    for (const entry of preflight.data as ArchiveEntry[]) {
+      this.checkedEntry(entry.path, entry.isDirectory, outputDir, format === 'zip' && options.preserveStructure === false);
+    }
 
     // Create output directory
     if (!existsSync(outputDir)) {
       mkdirSync(outputDir, { recursive: true });
     }
 
-    const format = this.detectFormat(archivePath);
     let extractedFiles: string[];
 
     switch (format) {
@@ -489,6 +512,10 @@ export class ArchiveAgent extends SpecializedAgent {
 
     const entries: ArchiveEntry[] = [];
     zip.forEach((path: string, file: JSZipFileEntry) => {
+      this.checkedEntry(file.unsafeOriginalName ?? path, file.dir);
+      const mode = typeof file.unixPermissions === 'string' ? parseInt(file.unixPermissions, 8) : file.unixPermissions ?? 0;
+      const type = mode & 0o170000;
+      if (type !== 0 && type !== 0o100000 && type !== 0o040000) throw new Error('Archive contains a link or special file');
       entries.push({
         path,
         name: basename(path),
@@ -526,7 +553,7 @@ export class ArchiveAgent extends SpecializedAgent {
 
       if (filterRegex && !filterRegex.test(path)) continue;
 
-      const outputPath = join(outputDir, options.preserveStructure !== false ? path : basename(path));
+      const outputPath = this.checkedEntry(file.unsafeOriginalName ?? path, false, outputDir, options.preserveStructure === false);
 
       // Check overwrite
       if (!options.overwrite && existsSync(outputPath)) {
@@ -588,11 +615,13 @@ export class ArchiveAgent extends SpecializedAgent {
     }
 
     const entries: ArchiveEntry[] = [];
+    let unsafeType = false;
 
     await tar.list({
       file: archivePath,
       gzip: gzipped,
       onentry: (entry: TarEntry) => {
+        if (!['File', 'OldFile', 'Directory'].includes(entry.type)) unsafeType = true;
         entries.push({
           path: entry.path,
           name: basename(entry.path),
@@ -604,7 +633,18 @@ export class ArchiveAgent extends SpecializedAgent {
       },
     });
 
+    if (unsafeType) throw new Error('Archive contains a link or special file');
     return entries;
+  }
+
+  private checkedEntry(name: string, directory: boolean, outputDir?: string, flatten = false): string {
+    if (!isAllowedArchiveEntry(name, directory)) throw new Error('Archive contains an unsafe member name');
+    const secret = checkSecretFileAccess(name, 'read');
+    if (secret.secret) throw new Error(formatSecretRefusal(name, secret));
+    if (!outputDir) return name;
+    const destination = resolve(outputDir, flatten ? basename(name) : name);
+    assertWorkspaceFile(destination, 'write', this.workspaceRoot);
+    return destination;
   }
 
   private async extractTar(
@@ -627,9 +667,12 @@ export class ArchiveAgent extends SpecializedAgent {
       file: archivePath,
       cwd: outputDir,
       gzip: gzipped,
-      filter: (path: string) => {
-        if (filterRegex && !filterRegex.test(path)) return false;
-        extractedFiles.push(join(outputDir, path));
+      filter: (memberPath: string, entry: { type?: string }) => {
+        if (filterRegex && !filterRegex.test(memberPath)) return false;
+        // TAR writes the member path itself. Never treat it as a flattened ZIP name.
+        const directory = entry?.type === 'Directory';
+        this.checkedEntry(memberPath, directory, outputDir, false);
+        if (!directory) extractedFiles.push(join(outputDir, memberPath));
         return true;
       },
       newer: !options.overwrite,

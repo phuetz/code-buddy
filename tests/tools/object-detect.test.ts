@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, beforeAll, afterAll } from 'vitest';
 
 import {
   detectObjectsInImage,
@@ -11,6 +11,10 @@ import {
   createVisionTools,
   ObjectDetectTool,
 } from '../../src/tools/registry/vision-tools.js';
+import { useTmpdirWorkspace } from '../helpers/workspace-tmp.js';
+let restoreWorkspace: () => void;
+beforeAll(() => { restoreWorkspace = useTmpdirWorkspace(); });
+afterAll(() => restoreWorkspace());
 
 let tempWorkspace: string;
 

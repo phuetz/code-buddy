@@ -1,5 +1,6 @@
 import { findModelToolConfig } from '../config/model-tools.js';
 import type { OllamaModelCandidate } from '../wizard/environment-detection.js';
+import { rankLocalModelsForCoding } from '../wizard/local-model-ranking.js';
 
 const NON_AGENT_MODEL_NAME = /(?:^|[-_.:/])(?:embed(?:ding)?|rag|vision(?:[-_]?only)?)(?:$|[-_.:/])/i;
 const CODING_MODEL_NAME = /(?:code|coder|coding|instruct|instruction)/i;
@@ -29,14 +30,35 @@ function isCodingModel(candidate: OllamaModelCandidate): boolean {
  *
  * The order is deliberate and fail-closed: structured tool calls must be
  * declared by `model-tools.ts`; the model size must be known and fit below
- * currently free host RAM; then an instruct/coder family wins, with size as a
- * stable final tie-breaker. Embedding, RAG, and vision-only names never enter
- * the candidate pool.
+ * the memory available now; then a medium-size model is preferred, as in the
+ * first-run wizard (`rankLocalModelsForCoding`). Embedding, RAG, and
+ * vision-only names never enter the candidate pool.
  */
 export function selectOllamaModel(
   candidates: readonly OllamaModelCandidate[],
   availableMemoryBytes: number,
+  options: { remote?: boolean } = {},
 ): OllamaModelSelection {
+  // A server on another machine loads models in ITS memory: this machine's
+  // free RAM says nothing about what fits there.
+  if (options.remote) {
+    const remote = candidates
+      .map((candidate) => ({ ...candidate, name: candidate.name.trim() }))
+      .filter((candidate) => candidate.name.length > 0)
+      .filter((candidate) => !NON_AGENT_MODEL_NAME.test(candidate.name))
+      .filter((candidate) => findModelToolConfig(candidate.name)?.supportsToolCalls === true);
+    if (remote.length === 0) {
+      return { model: null, reason: 'no installed model on the remote Ollama server meets tool-calling, non-embed/rag/vision-only' };
+    }
+    const ranked = rankLocalModelsForCoding(remote, 0, { preferMedium: false });
+    const selected = remote.find((candidate) => candidate.name === ranked[0]!.name)!;
+    const params = ranked[0]!.paramsB !== null ? `, ${ranked[0]!.paramsB}B parameters` : '';
+    const size = hasKnownSize(selected) ? `${formatGiB(selected.sizeBytes)}, ` : '';
+    return {
+      model: selected.name,
+      reason: `tool-calling, ${size}largest on the remote Ollama server${params}${isCodingModel(selected) ? ', instruct/coder family' : ''}`,
+    };
+  }
   const availableMemory = Number.isFinite(availableMemoryBytes) && availableMemoryBytes > 0
     ? availableMemoryBytes
     : 0;
@@ -55,17 +77,13 @@ export function selectOllamaModel(
     };
   }
 
-  const ranked = [...normalized].sort((left, right) => {
-    const codingDelta = Number(isCodingModel(right)) - Number(isCodingModel(left));
-    if (codingDelta !== 0) return codingDelta;
-    const sizeDelta = left.sizeBytes - right.sizeBytes;
-    if (sizeDelta !== 0) return sizeDelta;
-    return left.name.localeCompare(right.name);
-  });
-  const selected = ranked[0]!;
+  // Share the first-run recommendation while keeping larger models selectable.
+  const ranked = rankLocalModelsForCoding(normalized, availableMemory);
+  const selected = normalized.find((candidate) => candidate.name === ranked[0]!.name)!;
   const family = isCodingModel(selected) ? ', instruct/coder family' : '';
+  const params = ranked[0]!.paramsB !== null ? `, ${ranked[0]!.paramsB}B parameters` : '';
   return {
     model: selected.name,
-    reason: `tool-calling, ${formatGiB(selected.sizeBytes)} < ${formatGiB(availableMemory)} free RAM${family}`,
+    reason: `tool-calling, ${formatGiB(selected.sizeBytes)} < ${formatGiB(availableMemory)} free RAM, balanced first-run recommendation${params}${family}`,
   };
 }

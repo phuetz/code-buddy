@@ -565,10 +565,10 @@ describe('SessionLock', () => {
 
   describe('Lock File Path', () => {
     it('should append .lock to session file path', () => {
-      const lock = new SessionLock('/tmp/my-session.json');
-      lock.acquire();
-      // The lock path should be /tmp/my-session.json.lock
-      expect(fs.existsSync('/tmp/my-session.json.lock')).toBe(true);
+      const sessionPath = path.join(tmpDir, 'my-session.json');
+      const lock = new SessionLock(sessionPath);
+      expect(lock.acquire()).toBe(true);
+      expect(fs.existsSync(`${sessionPath}.lock`)).toBe(true);
       lock.release();
     });
 

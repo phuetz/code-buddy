@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "strat-headless-v2-trap75",
+  "version": 2,
+  "parentId": "baseline",
+  "scope": "headless",
+  "directives": [],
+  "limits": {
+    "maxToolRounds": 75,
+    "maxCostUsd": 10
+  },
+  "reasoning": "medium",
+  "verification": {
+    "testsForTouchedFiles": false,
+    "commitPerStep": false
+  },
+  "provenance": {
+    "source": "manual",
+    "experienceIds": [],
+    "createdAt": "2026-10-20T00:00:00.000Z",
+    "operator": "fixture: one earlier raise 50 -> 75"
+  }
+}

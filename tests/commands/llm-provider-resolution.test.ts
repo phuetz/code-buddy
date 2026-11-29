@@ -17,8 +17,8 @@ describe('reconcileModelForBackend', () => {
     expect(reconcileModelForBackend('grok-code-fast-1', CODEX, 'gpt-5.5')).toBe('gpt-5.5');
   });
 
-  it('falls back to gpt-5.6-sol when even the backend default is not Codex', () => {
-    expect(reconcileModelForBackend('grok-code-fast-1', CODEX, 'grok-3-fast')).toBe('gpt-5.6-sol');
+  it('falls back to the ChatGPT default (gpt-6-sol) when even the backend default is not Codex', () => {
+    expect(reconcileModelForBackend('grok-code-fast-1', CODEX, 'grok-3-fast')).toBe('gpt-6-sol');
   });
 
   it('preserves an already-Codex model on the Codex backend', () => {
@@ -28,11 +28,15 @@ describe('reconcileModelForBackend', () => {
     expect(reconcileModelForBackend('codex-mini-latest', CODEX, 'gpt-5.5')).toBe('codex-mini-latest');
   });
 
+  it('preserves an explicit -m model absent from the offline Codex list', () => {
+    expect(reconcileModelForBackend('gpt-6.9-unlisted', CODEX, 'gpt-6-sol', true)).toBe('gpt-6.9-unlisted');
+  });
+
   it('is a no-op for non-Codex backends (never rewrites a legitimate model)', () => {
     expect(reconcileModelForBackend('grok-code-fast-1', 'https://api.x.ai/v1', 'grok-3-fast')).toBe(
       'grok-code-fast-1',
     );
-    expect(reconcileModelForBackend('llama3.1', 'http://localhost:11434/v1', 'llama3.1')).toBe('llama3.1');
+    expect(reconcileModelForBackend('llama3.1', 'http://127.0.0.1:11434/v1', 'llama3.1')).toBe('llama3.1');
     expect(reconcileModelForBackend('grok-code-fast-1', undefined, 'grok-3-fast')).toBe('grok-code-fast-1');
   });
 });
@@ -43,7 +47,7 @@ describe('reconcileModelForBackend', () => {
  * present the explicit login must win — mirroring the ChatGPT-login precedence
  * already documented in index.ts.
  *
- * Measured live on 2026-09-02: Patrice's API key was out of credits (403
+ * Measured live on 2026-09-02: Auteur's API key was out of credits (403
  * permission-denied) while his subscription token answered normally, and naming
  * a model on the command line was enough to swap the working credential for the
  * dead one.

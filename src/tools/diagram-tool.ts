@@ -35,15 +35,9 @@ export class DiagramTool {
    */
   async generateFromMermaid(mermaidCode: string, options: Partial<DiagramOptions> = {}): Promise<ToolResult> {
     try {
-      await this.vfs.ensureDir(this.outputDir);
-
       const outputFormat = options.outputFormat || 'svg';
-      const timestamp = Date.now();
-      const filename = `diagram_${timestamp}.${outputFormat}`;
-      const outputPath = options.outputPath || path.join(this.outputDir, filename);
 
       if (outputFormat === 'ascii') {
-        // Generate ASCII representation
         const asciiDiagram = this.mermaidToAscii(mermaidCode);
         return {
           success: true,
@@ -55,6 +49,12 @@ export class DiagramTool {
           }
         };
       }
+
+      await this.vfs.ensureDir(this.outputDir);
+
+      const timestamp = Date.now();
+      const filename = `diagram_${timestamp}.${outputFormat}`;
+      const outputPath = options.outputPath || path.join(this.outputDir, filename);
 
       // Check for mermaid-cli
       const hasMermaidCli = await this.checkMermaidCli();
@@ -374,7 +374,8 @@ export class DiagramTool {
     const type = (lines[0] ?? '').toLowerCase();
 
     if (type.includes('flowchart') || type.includes('graph')) {
-      return this.flowchartToAscii(lines.slice(1));
+      const body = mermaidCode.replace(/^\s*(?:flowchart|graph)\s+(?:TD|TB|BT|RL|LR)\b\s*;?/i, '');
+      return this.flowchartToAscii(body.split(/\r?\n|;/));
     } else if (type.includes('sequencediagram')) {
       return this.sequenceToAscii(lines.slice(1));
     } else if (type.includes('pie')) {
@@ -392,8 +393,23 @@ export class DiagramTool {
     const nodes: Array<{ id: string; label: string }> = [];
     const connections: Array<{ from: string; to: string }> = [];
 
+    const addNode = (id: string, label = id): void => {
+      const existing = nodes.find(node => node.id === id);
+      if (!existing) nodes.push({ id, label });
+      else if (label !== id) existing.label = label;
+    };
+
     for (const line of lines) {
-      const trimmed = line.trim();
+      const trimmed = line.trim().replace(/(\w+)\s*(?:\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})/g,
+        (_match, id: string, square: string | undefined, round: string | undefined, diamond: string | undefined) => {
+          addNode(id, square ?? round ?? diamond ?? id);
+          return id;
+        });
+
+      if (/^\w+$/.test(trimmed)) {
+        addNode(trimmed);
+        continue;
+      }
 
       // Match node definition: id[label] or id(label) etc.
       const nodeMatch = trimmed.match(/^(\w+)[[({]([^\])}]+)[\])}]$/);
@@ -402,9 +418,12 @@ export class DiagramTool {
         continue;
       }
 
-      // Match connection: id1 --> id2
-      const connMatch = trimmed.match(/^(\w+)\s*[-=.]+[>)}\]]+\s*(\w+)/);
+      // Unlabeled (A-->B, A --> B) and labeled (A -- Go --> B, A -. Go .-> B, A == Go ==> B).
+      // Spaces beside the arrow marks are optional. The space before a label stays required.
+      const connMatch = trimmed.match(/^(\w+)\s*[-=.]+(?:\s+\S+\s*[-=.]+)?\s*[>)}\]]+\s*(\w+)\s*$/);
       if (connMatch && connMatch[1] !== undefined && connMatch[2] !== undefined) {
+        addNode(connMatch[1]);
+        addNode(connMatch[2]);
         connections.push({ from: connMatch[1], to: connMatch[2] });
       }
     }

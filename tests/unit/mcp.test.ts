@@ -72,12 +72,14 @@ jest.mock('readline', () => {
     createInterface: () => ({
       question: (_prompt: string, cb: (answer: string) => void) => cb('y'),
       close: jest.fn(),
+      // readline.Interface is an EventEmitter; confirmPrompt listens for 'close' (EOF = refusal).
+      once: jest.fn(),
     }),
   };
   return { ...mod, default: mod };
 });
 
-import { createMCPCommand } from '../../src/commands/mcp';
+import { createMCPCommand, stdioAddConfirmMode } from '../../src/commands/mcp';
 import * as mcpConfig from '../../src/mcp/config';
 import * as tools from '../../src/codebuddy/tools';
 import * as mcpProfiles from '../../src/mcp/profiles';
@@ -97,6 +99,7 @@ const mockUpsertMCPProfile = mcpProfiles.upsertMCPProfile as jest.Mock;
 const mockCodeBuddyMCPServer = CodeBuddyMCPServer as jest.Mock;
 
 describe('MCP Command', () => {
+  const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
   let command: Command;
   let mockManager: {
     addServer: jest.Mock;
@@ -111,6 +114,7 @@ describe('MCP Command', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
 
     mockManager = {
       addServer: jest.fn().mockResolvedValue(undefined),
@@ -121,6 +125,10 @@ describe('MCP Command', () => {
     };
     mockGetMCPManager.mockReturnValue(mockManager);
     mockLoadMCPConfig.mockReturnValue({ servers: [] });
+    mockRemoveMCPServer.mockReturnValue({
+      removed: [{ source: 'project-settings', path: '/project/.codebuddy/settings.json' }],
+      remaining: [],
+    });
     mockSetMCPServerEnabled.mockReturnValue({ updated: true, source: 'project-settings' });
     mockLoadMCPProfiles.mockReturnValue({ version: 1, activeProfile: null, profiles: {} });
     mockRemoveMCPProfile.mockReturnValue(true);
@@ -142,6 +150,8 @@ describe('MCP Command', () => {
   });
 
   afterEach(() => {
+    if (ttyDescriptor) Object.defineProperty(process.stdin, 'isTTY', ttyDescriptor);
+    else delete (process.stdin as { isTTY?: boolean }).isTTY;
     consoleSpy.mockRestore();
     consoleErrorSpy.mockRestore();
     processExitSpy.mockRestore();
@@ -482,6 +492,7 @@ describe('MCP Command', () => {
       expect(consoleSpy).toHaveBeenCalledWith(
         expect.stringContaining('Available tools: 2')
       );
+      expect(mockManager.removeServer).toHaveBeenCalledWith('tool-server');
     });
   });
 
@@ -495,8 +506,9 @@ describe('MCP Command', () => {
 
       const addJsonCmd = command.commands.find(c => c.name() === 'add-json');
 
-      await addJsonCmd?.parseAsync(['node', 'test', 'json-server', jsonConfig]);
+      await addJsonCmd?.parseAsync(['node', 'test', 'json-server', jsonConfig, '--yes']);
 
+      expect(mockManager.removeServer).toHaveBeenCalledWith('json-server');
       expect(mockAddMCPServer).toHaveBeenCalledWith(
         expect.objectContaining({
           name: 'json-server',
@@ -518,6 +530,79 @@ describe('MCP Command', () => {
       expect(loggerErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Invalid JSON')
       );
+    });
+
+    test('stdioAddConfirmMode skips with --yes, prompts on TTY, aborts without TTY', () => {
+      expect(stdioAddConfirmMode(true, false)).toBe('skip');
+      expect(stdioAddConfirmMode(true, true)).toBe('skip');
+      expect(stdioAddConfirmMode(false, true)).toBe('prompt');
+      expect(stdioAddConfirmMode(false, false)).toBe('abort');
+      Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+      expect(stdioAddConfirmMode(false, undefined)).toBe('abort');
+    });
+
+    test('should refuse stdio add-json without --yes when stdin is not a TTY', async () => {
+      const jsonConfig = JSON.stringify({
+        command: 'npx',
+        args: ['-y', '@example/mcp'],
+      });
+      const addJsonCmd = command.commands.find(c => c.name() === 'add-json');
+      const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+      Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+
+      await expect(
+        addJsonCmd?.parseAsync(['node', 'test', 'no-tty-server', jsonConfig]),
+      ).rejects.toThrow(/process\.exit called/);
+
+      expect(mockAddMCPServer).not.toHaveBeenCalled();
+      expect(loggerErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('stdin is not a TTY'),
+      );
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+      expect(mockManager.removeServer).not.toHaveBeenCalled();
+      if (tty) Object.defineProperty(process.stdin, 'isTTY', tty);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    });
+
+    test('should add stdio server with --yes when stdin is not a TTY', async () => {
+      const jsonConfig = JSON.stringify({
+        command: 'npx',
+        args: ['-y', '@example/mcp'],
+      });
+      const addJsonCmd = command.commands.find(c => c.name() === 'add-json');
+      const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+      Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+
+      await addJsonCmd?.parseAsync(['node', 'test', 'yes-server', jsonConfig, '-y']);
+
+      expect(mockManager.removeServer).toHaveBeenCalledWith('yes-server');
+      expect(mockAddMCPServer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'yes-server',
+          transport: expect.objectContaining({ command: 'npx' }),
+        }),
+      );
+      if (tty) Object.defineProperty(process.stdin, 'isTTY', tty);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    });
+
+    test('should prompt on TTY without --yes (interactive path unchanged)', async () => {
+      const jsonConfig = JSON.stringify({
+        command: 'npx',
+        args: ['-y', '@example/mcp'],
+      });
+      const addJsonCmd = command.commands.find(c => c.name() === 'add-json');
+      const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+
+      await addJsonCmd?.parseAsync(['node', 'test', 'tty-server', jsonConfig]);
+
+      expect(mockAddMCPServer).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'tty-server' }),
+      );
+      expect(mockManager.removeServer).toHaveBeenCalledWith('tty-server');
+      if (tty) Object.defineProperty(process.stdin, 'isTTY', tty);
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
     });
 
     test('should handle transport type in JSON', async () => {
@@ -586,6 +671,21 @@ describe('MCP Command', () => {
       expect(loggerErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Error removing MCP server')
       );
+    });
+
+    test('keeps the server when another file still defines it', async () => {
+      mockRemoveMCPServer.mockReturnValue({
+        removed: [{ source: 'project-mcp', path: '/project/.codebuddy/mcp.json' }],
+        remaining: [{ source: 'user-mcp', path: '/home/user/.codebuddy/mcp.json' }],
+      });
+      const removeCmd = command.commands.find(c => c.name() === 'remove');
+
+      await removeCmd?.parseAsync(['node', 'test', 'dup', '--scope', 'project']);
+
+      expect(mockRemoveMCPServer).toHaveBeenCalledWith('dup', 'project');
+      expect(mockManager.removeServer).not.toHaveBeenCalled();
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('still configured in /home/user/.codebuddy/mcp.json'));
+      expect(consoleSpy).not.toHaveBeenCalledWith(expect.stringContaining('Removed MCP server'));
     });
   });
 
@@ -810,36 +910,62 @@ describe('MCP Command', () => {
   });
 
   describe('Predefined servers', () => {
+    // A preset outside the catalog: a bare catalog name (filesystem, brave-search…) takes the
+    // catalog path instead, which writes ${VAR} placeholders and never the secret value.
     beforeEach(() => {
-      // Add a predefined server for testing
-      mcpConfig.PREDEFINED_SERVERS.filesystem = {
-        name: 'filesystem',
+      mcpConfig.PREDEFINED_SERVERS.icm = {
+        name: 'icm',
         transport: {
           type: 'stdio',
           command: 'npx',
-          args: ['-y', '@modelcontextprotocol/server-filesystem'],
+          args: ['-y', 'icm-test-preset'],
         },
       };
     });
 
     afterEach(() => {
-      delete mcpConfig.PREDEFINED_SERVERS.filesystem;
+      delete mcpConfig.PREDEFINED_SERVERS.icm;
     });
 
     test('should use predefined server config', async () => {
       const addCmd = command.commands.find(c => c.name() === 'add');
 
-      await addCmd?.parseAsync(['node', 'test', 'filesystem']);
+      await addCmd?.parseAsync(['node', 'test', 'icm']);
 
       expect(mockAddMCPServer).toHaveBeenCalledWith(
         expect.objectContaining({
-          name: 'filesystem',
+          name: 'icm',
           transport: expect.objectContaining({
             type: 'stdio',
             command: 'npx',
           }),
         })
       );
+    });
+
+    test('saves a preset key by name, never the value read from the environment', async () => {
+      // Presets capture process.env at module load (exa-search: EXA_API_KEY).
+      vi.stubEnv('ICM_TEST_KEY', 'preset-test-only-sentinel');
+      mcpConfig.PREDEFINED_SERVERS.icm.transport.env = { ICM_TEST_KEY: 'preset-test-only-sentinel' };
+      const addCmd = command.commands.find(c => c.name() === 'add');
+
+      try {
+        await addCmd?.parseAsync(['node', 'test', 'icm']);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      const saved = mockAddMCPServer.mock.calls[0]?.[0];
+      expect(saved.transport.env).toEqual({ ICM_TEST_KEY: '${ICM_TEST_KEY}' });
+      expect(JSON.stringify(saved)).not.toContain('preset-test-only-sentinel');
+    });
+
+    test('rejects a preset credential given explicitly with --env', async () => {
+      mcpConfig.PREDEFINED_SERVERS.icm.transport.env = { ICM_TEST_KEY: '' };
+      const addCmd = command.commands.find(c => c.name() === 'add');
+
+      await expect(addCmd?.parseAsync(['node', 'test', 'icm', '-e', 'ICM_TEST_KEY=typed-value'])).rejects.toThrow('process.exit called');
+      expect(mockAddMCPServer).not.toHaveBeenCalled();
     });
   });
 });

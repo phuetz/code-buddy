@@ -51,7 +51,11 @@ export const SEARCH_TOOL: CodeBuddyTool = {
         },
         max_results: {
           type: "number",
-          description: "Maximum number of results to return (default: 50)",
+          description: "Results per page (defaults to the search configuration); the output says how to continue",
+        },
+        offset: {
+          type: "number",
+          description: "Index of the first result to show, to continue a paged result",
         },
         file_types: {
           type: "array",

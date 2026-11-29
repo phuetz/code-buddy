@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Worktree Multi-Session Manager
  *
@@ -5,10 +6,11 @@
  * Singleton pattern for global coordination.
  */
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
 import { logger } from '../utils/logger.js';
+import { removeWorktreeSafely } from './safe-worktree-removal.js';
 
 // ============================================================================
 // Types
@@ -19,6 +21,7 @@ export interface WorktreeSession {
   worktreePath: string;
   sessionId: string;
   createdAt: number;
+  repoRoot: string;
 }
 
 // ============================================================================
@@ -45,20 +48,21 @@ export class WorktreeSessionManager {
   }
 
   createWorktreeSession(branch: string, basePath: string): WorktreeSession {
+    execFileSync('git', withGitSafety(['check-ref-format', '--branch', branch], basePath), { cwd: basePath, stdio: 'pipe' });
     const worktreePath = path.join(basePath, '.worktrees', branch);
 
     // Create the worktree directory
     fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
 
     try {
-      execSync(`git worktree add "${worktreePath}" "${branch}"`, {
+      execFileSync('git', withGitSafety(['worktree', 'add', '--', worktreePath, branch], basePath), {
         cwd: basePath,
         stdio: 'pipe',
       });
     } catch (_err) {
       // If worktree already exists or branch doesn't exist, create with -b
       try {
-        execSync(`git worktree add -b "${branch}" "${worktreePath}"`, {
+        execFileSync('git', withGitSafety(['worktree', 'add', '-b', branch, '--', worktreePath], basePath), {
           cwd: basePath,
           stdio: 'pipe',
         });
@@ -73,6 +77,7 @@ export class WorktreeSessionManager {
       worktreePath,
       sessionId: `wt-${branch}-${Date.now()}`,
       createdAt: Date.now(),
+      repoRoot: path.resolve(basePath),
     };
 
     this.sessions.set(branch, session);
@@ -98,11 +103,10 @@ export class WorktreeSessionManager {
     if (!session) return false;
 
     try {
-      execSync(`git worktree remove "${session.worktreePath}" --force`, {
-        stdio: 'pipe',
-      });
+      removeWorktreeSafely(session.repoRoot, session.worktreePath);
     } catch {
       logger.warn(`Failed to remove worktree for ${branch}`);
+      return false;
     }
 
     this.sessions.delete(branch);

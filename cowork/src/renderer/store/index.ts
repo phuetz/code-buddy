@@ -1,4 +1,24 @@
 import { create } from 'zustand';
+import {
+  DEVELOPER_SECTIONS,
+  readDeveloperMode,
+  readPersistedView,
+  resolvePrimaryView,
+  writeDeveloperMode,
+  writePersistedView,
+  type LegacyPrimaryView,
+  type PrimarySection,
+  type PrimaryView,
+} from './primary-view';
+import {
+  patchResultPanels,
+  resultPanelOf,
+  userTurnCount,
+  type ResultPanelState,
+  type ResultTab,
+} from './result-panel';
+import { closeOverlaysPatch } from './navigation-overlays';
+import { confirmNavigation } from './navigation-guards';
 import type { ReportArtifactData, TableArtifactData } from '../utils/artifact-detector';
 import type {
   Session,
@@ -12,8 +32,7 @@ import type {
   SandboxSyncStatus,
   SkillsStorageChangeEvent,
   DiffPreview,
-  CheckpointTimeline,
-  CheckpointSnapshot,
+  SessionCheckpointTimeline,
   PermissionMode,
   UpdateInfo,
   Project,
@@ -84,11 +103,11 @@ export interface FocusedMessageTarget {
 export type FleetGoalDraftProfile = 'balanced' | 'research' | 'code' | 'review' | 'safe';
 
 /**
- * Primary areas of the opt-in redesigned shell (see cowork/REDESIGN.md). Replaces the ~44 `show*`
- * overlay flags with one calm view model. Slice 1: Chat is the home; Activity/Workspace reuse the
- * existing overlays; Advanced is a progressive-disclosure launcher into the current panels.
+ * Primary areas of the redesigned shell (see cowork/REDESIGN.md and plan E7): five destinations —
+ * home, threads, studio, atelier, fleet — plus Settings. The 14 pre-E7 values (`chat`, `plan`,
+ * `os`…) are still accepted by `setPrimaryView` for one version and redirected (`store/primary-view.ts`).
  */
-export type PrimaryView = 'chat' | 'plan' | 'activity' | 'workspace' | 'advanced' | 'studio' | 'creations' | 'library' | 'videostudio' | 'assistant' | 'meeting' | 'capabilities' | 'os' | 'labs';
+export type { PrimaryView, LegacyPrimaryView, PrimarySection } from './primary-view';
 
 export interface FleetGoalDraft {
   goal: string;
@@ -130,6 +149,19 @@ const TRACE_STEP_CAP = 2_000;
 
 function isSameMissionRuntimeEvent(a: MissionRuntimeEvent, b: MissionRuntimeEvent): boolean {
   return a.ts === b.ts && a.type === b.type && a.message === b.message;
+}
+
+/**
+ * A workflow run that ended can no longer use its approvals: drop them, and only
+ * them. Same array when the run had none.
+ */
+function withoutRunApprovals<T extends { workflowInstanceId: string }>(
+  approvals: T[],
+  instanceId: string
+): T[] {
+  return approvals.some((approval) => approval.workflowInstanceId === instanceId)
+    ? approvals.filter((approval) => approval.workflowInstanceId !== instanceId)
+    : approvals;
 }
 
 function appendMissionRuntimeEvent(
@@ -241,6 +273,10 @@ export interface AppState {
   /** Live app preview panel (bolt.new-style, right of chat) for project sessions. */
   showStudioPreview: boolean;
   primaryView: PrimaryView;
+  /** Sous-vue de la destination courante (Plan, Bibliothèque, Labs…), `null` si la destination n'en a pas. */
+  primarySection: PrimarySection | null;
+  /** Mode développeur : expose Labs et Avancé sous Flotte (l'interrupteur de Réglages arrive avec E13). */
+  developerMode: boolean;
   /** Active tab of the Créations view — settable from anywhere (Home tiles deep-link). */
   creationsTab: string;
   /** One-shot subject carried from the Home composer into the opened studio. */
@@ -248,6 +284,16 @@ export interface AppState {
   /** One-shot text seeded into the Home chat composer (media reuse, etc.). */
   chatComposerSeed: string | null;
   showSettings: boolean;
+  /** Tableau des sous-agents, diagnostics de sécurité, question rapide /btw : anciennement état local d'App. */
+  showSubAgentDashboard: boolean;
+  showDiagnostics: boolean;
+  showBtwQuickAsk: boolean;
+  /**
+   * Hôtes à état local remontés dans le store (E7, reprise 4) : la navigation les ferme comme les autres.
+   * Session dont le dialogue d'export est ouvert (`/export`, `/save`), et volet vocal de la barre de titre.
+   */
+  exportSessionId: string | null;
+  showVoiceChatOverlay: boolean;
   /** Evolution panel (new-shell Labs) — lists variants from recursive self-improvement. */
   showEvolutionPanel: boolean;
   /** Knowledge panel (new-shell Labs) — CKG discoveries/stats + research-ingest topics. */
@@ -262,6 +308,7 @@ export interface AppState {
 
   // Permission
   pendingPermission: PermissionRequest | null;
+  permissionQueue: PermissionRequest[];
 
   // Sudo password
   pendingSudoPassword: SudoPasswordRequest | null;
@@ -304,8 +351,10 @@ export interface AppState {
   // Diff previews per session
   diffPreviews: Record<string, DiffPreview[]>;
 
-  // Checkpoint timeline
-  checkpointTimeline: CheckpointTimeline | null;
+  // « Undo this turn » timelines, one per thread (E8) — read from the main process, never synthesized.
+  checkpointTimelines: Record<string, SessionCheckpointTimeline>;
+  /** Result panel of Fils, one entry per thread (E8): open/folded, tab, preview, auto-open memory. */
+  resultPanels: Record<string, ResultPanelState>;
 
   // Permission mode
   permissionMode: PermissionMode;
@@ -380,16 +429,7 @@ export interface AppState {
   missionRuntimeEvents: Record<string, MissionRuntimeEvent[]>;
   missionRuntimeHeartbeats: Record<string, string>;
   /** Approvals waiting for the user to click Approve/Reject. */
-  pendingApprovals: Array<{
-    workflowInstanceId: string;
-    stepId: string;
-    message: string;
-    expiresAt?: number;
-    payload?: {
-      toolName?: string;
-      toolInput?: Record<string, unknown>;
-    };
-  }>;
+  pendingApprovals: import('../../shared/workflow-types').PendingApproval[];
   openTabs: Array<{
     id: string;
     sessionId: string;
@@ -434,6 +474,9 @@ export interface AppState {
 
   // Phase 3 step 12: test runner panel
   showTestRunner: boolean;
+  /** One-click web deploy dialog (Cloudflare Pages / Netlify). */
+  showOneClickDeploy: boolean;
+  oneClickDeployRoot: string | null;
 
   // Phase 3 step 17: reasoning trace viewer
   showReasoningViewer: boolean;
@@ -455,7 +498,7 @@ export interface AppState {
   // Live presence — pushed by PresenceService whenever the main-process
   // bridge fires an event. Volatile (no localStorage) — it's the present.
   // `currentPresence` carries the matched person while the camera sees
-  // them; `lastPresenceEventType` lets the indicator distinguish "Patrice
+  // them; `lastPresenceEventType` lets the indicator distinguish "l'utilisateur
   // est là" from "un visage inconnu" from "personne".
   currentPresence: {
     personId: string;
@@ -558,7 +601,16 @@ export interface AppState {
   updateSession: (sessionId: string, updates: Partial<Session>) => void;
   removeSession: (sessionId: string) => void;
   removeSessions: (sessionIds: string[]) => void;
+  /**
+   * Sélection brute de la session active (rafraîchissements, création, Studio). Depuis Accueil, un id
+   * NOUVEAU bascule vers Fils ; re-sélectionner la session déjà active ne quitte pas la destination.
+   */
   setActiveSession: (sessionId: string | null) => void;
+  /**
+   * Ouverture EXPLICITE demandée par l'utilisateur (lien profond, Reprendre, recherche, signets,
+   * historique…) : active la session et va TOUJOURS à Fils/conversation, même si l'id est déjà actif.
+   */
+  openSession: (sessionId: string) => void;
 
   addMessage: (sessionId: string, message: Message) => void;
   updateMessage: (sessionId: string, messageId: string, updates: Partial<Message>) => void;
@@ -597,11 +649,30 @@ export interface AppState {
   setNewShellEnabled: (on: boolean) => void;
   setShowFlightPlan: (on: boolean) => void;
   setShowStudioPreview: (on: boolean) => void;
-  setPrimaryView: (v: PrimaryView) => void;
+  /**
+   * POINT D'ENTRÉE UNIQUE de la navigation (E7, reprise 3). Toute origine (rail, Ctrl K, raccourci,
+   * lien interne, ancien identifiant, IPC, nav-server) y aboutit : la destination est montrée, donc
+   * Réglages et les surcouches transitoires (`NAVIGATION_CLOSES`) sont fermés ou réconciliés.
+   * `setPrimaryView`, `openSession`, `startNewSession` et `openSettings` en sont des raccourcis.
+   */
+  navigate: (request: NavigationRequest) => void;
+  /** Accepte les cinq destinations et, une version encore, les 14 anciennes valeurs (redirigées). */
+  setPrimaryView: (v: PrimaryView | LegacyPrimaryView, section?: PrimarySection) => void;
+  /** Ouvre Réglages (sur un onglet) par-dessus la destination courante, en fermant les autres surcouches. */
+  openSettings: (tab?: string | null) => void;
+  setDeveloperMode: (on: boolean) => void;
+  /** Nouvelle session (Ctrl K, menu, Ctrl+N) : ferme Réglages, vide la session active, repart d'Accueil. */
+  startNewSession: () => void;
   setCreationsTab: (tab: string) => void;
   setCreationsSeed: (seed: string | null) => void;
   setChatComposerSeed: (seed: string | null) => void;
+  /** `true` passe par `navigate({ to: 'settings' })` : les autres surcouches se ferment. */
   setShowSettings: (show: boolean) => void;
+  setShowSubAgentDashboard: (show: boolean) => void;
+  setShowDiagnostics: (show: boolean) => void;
+  setShowBtwQuickAsk: (show: boolean) => void;
+  setExportSessionId: (sessionId: string | null) => void;
+  setShowVoiceChatOverlay: (show: boolean) => void;
   setShowEvolutionPanel: (show: boolean) => void;
   setShowKnowledgePanel: (show: boolean) => void;
   setShowSciencePanel: (show: boolean) => void;
@@ -616,6 +687,7 @@ export interface AppState {
   clearFocusedMessageTarget: () => void;
 
   setPendingPermission: (permission: PermissionRequest | null) => void;
+  dismissPermission: (toolUseId: string) => void;
 
   setPendingSudoPassword: (request: SudoPasswordRequest | null) => void;
 
@@ -661,8 +733,14 @@ export interface AppState {
   clearDiffPreviews: (sessionId: string) => void;
 
   // Checkpoint actions
-  setCheckpointTimeline: (timeline: CheckpointTimeline | null) => void;
-  addCheckpoint: (snapshot: CheckpointSnapshot) => void;
+  setSessionCheckpointTimeline: (sessionId: string, timeline: SessionCheckpointTimeline) => void;
+
+  // Result panel actions (E8) — every one names its thread.
+  patchResultPanel: (sessionId: string, patch: Partial<ResultPanelState>) => void;
+  openResultPanel: (sessionId: string, tab?: ResultTab) => void;
+  /** Manual close: production of the current user turn will not reopen the panel. */
+  closeResultPanel: (sessionId: string) => void;
+  toggleResultPanel: (sessionId: string) => void;
 
   // Permission mode actions
   setPermissionMode: (mode: PermissionMode) => void;
@@ -721,7 +799,8 @@ export interface AppState {
   pushPendingApproval: (
     approval: import('../../shared/workflow-types').PendingApproval
   ) => void;
-  removePendingApproval: (stepId: string) => void;
+  /** Removes this approval request only: another run or loop iteration can reuse its step. */
+  removePendingApproval: (approvalId: string) => void;
   openTab: (sessionId: string, title: string) => void;
   closeTab: (tabId: string) => void;
   /** Close every tab except the protected list (used by "Close others" menu). */
@@ -768,6 +847,8 @@ export interface AppState {
   setShowSnippetsLibrary: (show: boolean) => void;
   setShowPersonaSwitcher: (show: boolean) => void;
   setShowTestRunner: (show: boolean) => void;
+  setShowOneClickDeploy: (show: boolean) => void;
+  setOneClickDeployRoot: (root: string | null) => void;
   setShowReasoningViewer: (show: boolean) => void;
   setShowAutonomyPanel: (show: boolean) => void;
   setShowLiveLauncher: (show: boolean) => void;
@@ -860,7 +941,8 @@ export interface AppState {
   setShowLessonsGraph: (show: boolean) => void;
   setShowCompanionPanel: (show: boolean) => void;
   showHelpDocs: boolean;
-  setShowHelpDocs: (show: boolean) => void;
+  helpDocsAnchor: string | null;
+  setShowHelpDocs: (show: boolean, screenId?: string | null) => void;
 
   // Notification actions
   addNotification: (notification: NotificationEntry) => void;
@@ -929,6 +1011,123 @@ function readFlightPlanFlag(): boolean {
   return true;
 }
 
+/** Patch d'état d'ouverture d'une session : onglet (dédoublonné), badge non lu, intentions en file. */
+function activateSessionPatch(state: AppState, sessionId: string | null): Partial<AppState> {
+  // Phase 2 step 14: auto-open a tab when activating a session, dedup if exists.
+  if (!sessionId) {
+    return { activeSessionId: null };
+  }
+  const existing = state.openTabs.find((t) => t.sessionId === sessionId);
+  if (existing) {
+    // Phase 6: clear the unread badge for the now-active tab.
+    const cleared = existing.unread
+      ? state.openTabs.map((t) =>
+          t.sessionId === sessionId ? { ...t, unread: 0 } : t
+        )
+      : state.openTabs;
+    return {
+      activeSessionId: sessionId,
+      openTabs: cleared,
+      sessionStates: state.sessionStates[sessionId]
+        ? state.sessionStates
+        : patchSession(state.sessionStates, sessionId, {
+            queuedIntents: readQueuedIntents(sessionId),
+          }),
+    };
+  }
+  const session = state.sessions.find((s) => s.id === sessionId);
+  const title = session?.title ?? `Session ${state.openTabs.length + 1}`;
+  return {
+    activeSessionId: sessionId,
+    openTabs: [...state.openTabs, { id: `tab-${sessionId}`, sessionId, title }],
+    sessionStates: state.sessionStates[sessionId]
+      ? state.sessionStates
+      : patchSession(state.sessionStates, sessionId, {
+          queuedIntents: readQueuedIntents(sessionId),
+        }),
+  };
+}
+
+/** Une demande de navigation, quelle qu'en soit l'origine. */
+export type NavigationRequest =
+  | { to: 'view'; view: PrimaryView | LegacyPrimaryView; section?: PrimarySection }
+  /** Ouverture EXPLICITE d'une session : Fils/conversation, même si l'id est déjà actif (E7 reprise 2). */
+  | { to: 'session'; sessionId: string }
+  /** Nouvelle session (Ctrl K, menu, Ctrl+N, nav-server « welcome ») : plus de session active, Accueil. */
+  | { to: 'new-session' }
+  /** Réglages par-dessus la destination courante. */
+  | { to: 'settings'; tab?: string | null };
+
+/** Passage vers une destination : surcouches fermées, vue et section posées, persistance écrite. */
+function destinationPatch(state: AppState, view: PrimaryView, section: PrimarySection | null, docked: boolean): Partial<AppState> {
+  writePersistedView(view, section);
+  return { ...closeOverlaysPatch(state, [], { docked }), primaryView: view, primarySection: section };
+}
+
+/**
+ * Règle unique de la navigation (E7, reprise 3). Calculée dans le `set` : `chat` dépend de la
+ * session active au moment de l'appel. Une valeur inconnue ne change rien et ne ferme rien.
+ */
+function navigationPatch(state: AppState, request: NavigationRequest): Partial<AppState> {
+  // Aperçu et artefact ancrés dans la conversation (session active APRÈS la navigation, nouveau shell) :
+  // conservés. Sans session, ce sont des tiroirs d'App.tsx qui recouvriraient la destination : vidés.
+  const sessionAfter =
+    request.to === 'session' ? request.sessionId : request.to === 'new-session' ? null : state.activeSessionId;
+  const docked = state.newShellEnabled && Boolean(sessionAfter);
+  if (request.to === 'settings') {
+    return {
+      ...closeOverlaysPatch(state, ['showSettings'], { docked }),
+      showSettings: true,
+      ...(request.tab ? { settingsTab: request.tab } : {}),
+    };
+  }
+  if (request.to === 'session') {
+    return { ...activateSessionPatch(state, request.sessionId), ...destinationPatch(state, 'threads', 'chat', docked) };
+  }
+  if (request.to === 'new-session') {
+    return { ...activateSessionPatch(state, null), ...destinationPatch(state, 'home', null, docked) };
+  }
+  const target = resolvePrimaryView(request.view, { hasSession: Boolean(state.activeSessionId) }, request.section);
+  if (!target) return {};
+  const patch: Partial<AppState> = {};
+  const developerMode = state.developerMode || Boolean(target.developer);
+  // Le mode développeur allumé par une ancienne valeur (`labs`, `advanced`, ⌘B) vaut pour la session
+  // seulement : il n'est PAS persisté. Seul `setDeveloperMode` (l'interrupteur de Réglages, E13) le fait.
+  if (target.developer && !state.developerMode) patch.developerMode = true;
+  if (target.view) {
+    const section =
+      target.section && DEVELOPER_SECTIONS.includes(target.section) && !developerMode ? null : target.section;
+    Object.assign(patch, destinationPatch(state, target.view, section, docked));
+  }
+  // E8: `activity` / `workspace` (old views or sections) land on the thread with its Result tab open.
+  if (target.resultTab && state.activeSessionId) {
+    patch.resultPanels = patchResultPanels(state.resultPanels, state.activeSessionId, { open: true, tab: target.resultTab });
+  }
+  if (target.settingsTab) {
+    // `assistant` / `capabilities` : Réglages sur l'onglet, par-dessus la destination courante.
+    Object.assign(patch, closeOverlaysPatch(state, ['showSettings'], { docked }), { showSettings: true, settingsTab: target.settingsTab });
+  }
+  return patch;
+}
+
+/** Thread whose Result panel hosts previews: the active session of the new shell, else null. */
+function dockedThread(state: Pick<AppState, 'newShellEnabled' | 'activeSessionId'>): string | null {
+  return state.newShellEnabled && state.activeSessionId ? state.activeSessionId : null;
+}
+
+/** Manual close of a thread's Result panel, remembered for the current user turn. */
+function closeResultPatch(state: AppState, sessionId: string): Partial<AppState> {
+  const turn = userTurnCount(state.sessionStates[sessionId]?.messages);
+  return { resultPanels: patchResultPanels(state.resultPanels, sessionId, { open: false, closedForTurn: turn }) };
+}
+
+/** Vue de départ : relue depuis l'état persisté, par la même table de redirection que le setter. */
+function initialPrimaryViewState(): Pick<AppState, 'primaryView' | 'primarySection' | 'developerMode' | 'showSettings' | 'settingsTab'> {
+  const developerMode = readDeveloperMode();
+  const { view, section, settingsTab } = readPersistedView(developerMode);
+  return { primaryView: view, primarySection: section, developerMode, showSettings: Boolean(settingsTab), settingsTab: settingsTab ?? null };
+}
+
 export const useAppStore = create<AppState>((set) => ({
   // Initial state
   sessions: [],
@@ -942,20 +1141,24 @@ export const useAppStore = create<AppState>((set) => ({
   newShellEnabled: readNewShellFlag(),
   showFlightPlan: readFlightPlanFlag(),
   showStudioPreview: false,
-  primaryView: 'chat',
+  ...initialPrimaryViewState(),
   creationsTab: 'deck',
   creationsSeed: null,
   chatComposerSeed: null,
-  showSettings: false,
   showEvolutionPanel: false,
   showKnowledgePanel: false,
   showSciencePanel: false,
-  settingsTab: null,
+  showSubAgentDashboard: false,
+  showDiagnostics: false,
+  showBtwQuickAsk: false,
+  exportSessionId: null,
+  showVoiceChatOverlay: false,
   scheduleDraft: null,
   permissionRuleTestDraft: null,
   permissionRuleDraft: null,
   focusedMessageTarget: null,
   pendingPermission: null,
+  permissionQueue: [],
   pendingSudoPassword: null,
   settings: defaultSettings,
   appConfig: null,
@@ -973,7 +1176,8 @@ export const useAppStore = create<AppState>((set) => ({
   skillsStorageChangeEvent: null,
   systemDarkMode: false,
   diffPreviews: {},
-  checkpointTimeline: null,
+  checkpointTimelines: {},
+  resultPanels: {},
   permissionMode: 'default' as PermissionMode,
   showCommandPalette: false,
   showShortcutsDialog: false,
@@ -1007,6 +1211,8 @@ export const useAppStore = create<AppState>((set) => ({
   showSnippetsLibrary: false,
   showPersonaSwitcher: false,
   showTestRunner: false,
+  showOneClickDeploy: false,
+  oneClickDeployRoot: null,
   showReasoningViewer: false,
   showAutonomyPanel: false,
   showLiveLauncher: false,
@@ -1105,6 +1311,7 @@ export const useAppStore = create<AppState>((set) => ({
   showLessonsGraph: false,
   showCompanionPanel: false,
   showHelpDocs: false,
+  helpDocsAnchor: null,
   notifications: [],
   showNotificationCenter: false,
 
@@ -1172,40 +1379,19 @@ export const useAppStore = create<AppState>((set) => ({
 
   setActiveSession: (sessionId) =>
     set((state) => {
-      // Phase 2 step 14: auto-open a tab when activating a session, dedup if exists.
-      if (!sessionId) {
-        return { activeSessionId: null };
+      const patch = activateSessionPatch(state, sessionId);
+      // E7 : Accueil n'affiche pas de conversation. Une session NOUVELLE activée depuis Accueil (envoi
+      // depuis Accueil, appelant non migré) va donc à Fils. Re-sélectionner la session déjà active
+      // (rafraîchissement) ne quitte pas Accueil ; les autres destinations (App Studio…) restent où
+      // elles sont. Les demandes explicites de l'utilisateur passent par `openSession`.
+      if (sessionId && sessionId !== state.activeSessionId && state.primaryView === 'home') {
+        writePersistedView('threads', 'chat');
+        return { ...patch, primaryView: 'threads' as const, primarySection: 'chat' as const };
       }
-      const existing = state.openTabs.find((t) => t.sessionId === sessionId);
-      if (existing) {
-        // Phase 6: clear the unread badge for the now-active tab.
-        const cleared = existing.unread
-          ? state.openTabs.map((t) =>
-              t.sessionId === sessionId ? { ...t, unread: 0 } : t
-            )
-          : state.openTabs;
-        return {
-          activeSessionId: sessionId,
-          openTabs: cleared,
-          sessionStates: state.sessionStates[sessionId]
-            ? state.sessionStates
-            : patchSession(state.sessionStates, sessionId, {
-                queuedIntents: readQueuedIntents(sessionId),
-              }),
-        };
-      }
-      const session = state.sessions.find((s) => s.id === sessionId);
-      const title = session?.title ?? `Session ${state.openTabs.length + 1}`;
-      return {
-        activeSessionId: sessionId,
-        openTabs: [...state.openTabs, { id: `tab-${sessionId}`, sessionId, title }],
-        sessionStates: state.sessionStates[sessionId]
-          ? state.sessionStates
-          : patchSession(state.sessionStates, sessionId, {
-              queuedIntents: readQueuedIntents(sessionId),
-            }),
-      };
+      return patch;
     }),
+
+  openSession: (sessionId) => useAppStore.getState().navigate({ to: 'session', sessionId }),
 
   // Message actions
   addMessage: (sessionId, message) =>
@@ -1564,11 +1750,30 @@ export const useAppStore = create<AppState>((set) => ({
     set({ showFlightPlan: on });
   },
   setShowStudioPreview: (on) => set({ showStudioPreview: on }),
-  setPrimaryView: (v) => set({ primaryView: v }),
+  navigate: (request) => {
+    // Une surcouche avec une saisie non enregistrée ou une opération en cours peut refuser : sur refus,
+    // RIEN ne change (destination, session active, surcouches, saisie). E7, reprise 4.
+    if (!confirmNavigation()) return;
+    set((s) => navigationPatch(s, request));
+  },
+  setPrimaryView: (v, section) => useAppStore.getState().navigate({ to: 'view', view: v, section }),
+  openSettings: (tab) => useAppStore.getState().navigate({ to: 'settings', tab }),
+  startNewSession: () => useAppStore.getState().navigate({ to: 'new-session' }),
+  setDeveloperMode: (on) => {
+    writeDeveloperMode(on);
+    set({ developerMode: on });
+  },
   setCreationsTab: (tab) => set({ creationsTab: tab }),
   setCreationsSeed: (seed) => set({ creationsSeed: seed }),
   setChatComposerSeed: (seed) => set({ chatComposerSeed: seed }),
-  setShowSettings: (show) => set({ showSettings: show }),
+  // Ouvrir Réglages est une navigation (bouton du rail, Ctrl K, raccourci, liens internes) : les autres
+  // surcouches se ferment, sinon un tiroir ou une modale resterait au-dessus de Réglages (E7, reprise 3).
+  setShowSettings: (show) => (show ? useAppStore.getState().navigate({ to: 'settings' }) : set({ showSettings: false })),
+  setShowSubAgentDashboard: (show) => set({ showSubAgentDashboard: show }),
+  setShowDiagnostics: (show) => set({ showDiagnostics: show }),
+  setShowBtwQuickAsk: (show) => set({ showBtwQuickAsk: show }),
+  setExportSessionId: (sessionId) => set({ exportSessionId: sessionId }),
+  setShowVoiceChatOverlay: (show) => set({ showVoiceChatOverlay: show }),
   setShowEvolutionPanel: (show) => set({ showEvolutionPanel: show }),
   setShowKnowledgePanel: (show) => set({ showKnowledgePanel: show }),
   setShowSciencePanel: (show) => set({ showSciencePanel: show }),
@@ -1592,7 +1797,18 @@ export const useAppStore = create<AppState>((set) => ({
   clearFocusedMessageTarget: () => set({ focusedMessageTarget: null }),
 
   // Permission actions
-  setPendingPermission: (permission) => set({ pendingPermission: permission }),
+  setPendingPermission: (permission) => set((state) => {
+    if (!permission) return { pendingPermission: null, permissionQueue: [] };
+    if (state.pendingPermission?.toolUseId === permission.toolUseId ||
+      state.permissionQueue.some(item => item.toolUseId === permission.toolUseId)) return state;
+    if (!state.pendingPermission) return { pendingPermission: permission };
+    return { permissionQueue: [...state.permissionQueue, permission] };
+  }),
+  dismissPermission: (toolUseId) => set((state) => {
+    const remaining = state.permissionQueue.filter(item => item.toolUseId !== toolUseId);
+    if (state.pendingPermission?.toolUseId !== toolUseId) return { permissionQueue: remaining };
+    return { pendingPermission: remaining[0] ?? null, permissionQueue: remaining.slice(1) };
+  }),
 
   // Sudo password actions
   setPendingSudoPassword: (request) => set({ pendingSudoPassword: request }),
@@ -1703,25 +1919,20 @@ export const useAppStore = create<AppState>((set) => ({
     }),
 
   // Checkpoint actions
-  setCheckpointTimeline: (timeline) => set({ checkpointTimeline: timeline }),
-  addCheckpoint: (snapshot) =>
-    set((state) => {
-      const current = state.checkpointTimeline || {
-        snapshots: [],
-        currentIndex: -1,
-        canUndo: false,
-        canRedo: false,
-      };
-      const snapshots = [...current.snapshots, snapshot];
-      return {
-        checkpointTimeline: {
-          snapshots,
-          currentIndex: snapshots.length - 1,
-          canUndo: snapshots.length > 0,
-          canRedo: false,
-        },
-      };
-    }),
+  setSessionCheckpointTimeline: (sessionId, timeline) =>
+    set((state) => ({ checkpointTimelines: { ...state.checkpointTimelines, [sessionId]: timeline } })),
+
+  patchResultPanel: (sessionId, patch) =>
+    set((state) => ({ resultPanels: patchResultPanels(state.resultPanels, sessionId, patch) })),
+  openResultPanel: (sessionId, tab) =>
+    set((state) => ({ resultPanels: patchResultPanels(state.resultPanels, sessionId, { open: true, ...(tab ? { tab } : {}) }) })),
+  closeResultPanel: (sessionId) => set((state) => closeResultPatch(state, sessionId)),
+  toggleResultPanel: (sessionId) =>
+    set((state) =>
+      resultPanelOf(state.resultPanels, sessionId).open
+        ? closeResultPatch(state, sessionId)
+        : { resultPanels: patchResultPanels(state.resultPanels, sessionId, { open: true }) },
+    ),
 
   // Permission mode actions
   setPermissionMode: (mode) => set({ permissionMode: mode }),
@@ -1733,8 +1944,36 @@ export const useAppStore = create<AppState>((set) => ({
   setShowSessionPrune: (show) => set({ showSessionPrune: show }),
   setShowConversationHistory: (show) => set({ showConversationHistory: show }),
   setShowOnboardingTour: (show) => set({ showOnboardingTour: show }),
-  setPreviewFilePath: (filePath) => set({ previewFilePath: filePath }),
-  setActiveArtifact: (artifact) => set({ activeArtifact: artifact }),
+  // E8: in a thread of the new shell, a preview belongs to THAT thread's Result panel (never a global
+  // slot another thread would show). Elsewhere (old shell, no thread) the historical drawer is used.
+  setPreviewFilePath: (filePath) =>
+    set((state) => {
+      const sid = dockedThread(state);
+      if (!sid) return { previewFilePath: filePath };
+      if (!filePath) {
+        return resultPanelOf(state.resultPanels, sid).preview?.kind === 'file'
+          ? { resultPanels: patchResultPanels(state.resultPanels, sid, { preview: null }) }
+          : {};
+      }
+      return {
+        previewFilePath: null,
+        resultPanels: patchResultPanels(state.resultPanels, sid, { preview: { kind: 'file', path: filePath }, open: true, tab: 'preview' }),
+      };
+    }),
+  setActiveArtifact: (artifact) =>
+    set((state) => {
+      const sid = dockedThread(state);
+      if (!sid) return { activeArtifact: artifact };
+      if (!artifact) {
+        return resultPanelOf(state.resultPanels, sid).preview?.kind === 'artifact'
+          ? { resultPanels: patchResultPanels(state.resultPanels, sid, { preview: null }) }
+          : {};
+      }
+      return {
+        activeArtifact: null,
+        resultPanels: patchResultPanels(state.resultPanels, sid, { preview: { kind: 'artifact', artifact }, open: true, tab: 'preview' }),
+      };
+    }),
   appendGuiAction: (action) =>
     set((state) => {
       const next = [...state.guiActions, action];
@@ -1807,6 +2046,7 @@ export const useAppStore = create<AppState>((set) => ({
               ...state.workflowExecutions,
               [payload.instanceId]: { ...base, status: 'completed', completedAt: Date.now() },
             },
+            pendingApprovals: withoutRunApprovals(state.pendingApprovals, payload.instanceId),
           };
         case 'failed':
           return {
@@ -1819,6 +2059,7 @@ export const useAppStore = create<AppState>((set) => ({
                 error: payload.error,
               },
             },
+            pendingApprovals: withoutRunApprovals(state.pendingApprovals, payload.instanceId),
           };
         default:
           return {};
@@ -1870,12 +2111,12 @@ export const useAppStore = create<AppState>((set) => ({
     })),
   pushPendingApproval: (approval) =>
     set((state) => {
-      const filtered = state.pendingApprovals.filter((a) => a.stepId !== approval.stepId);
+      const filtered = state.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId);
       return { pendingApprovals: [...filtered, approval] };
     }),
-  removePendingApproval: (stepId) =>
+  removePendingApproval: (approvalId) =>
     set((state) => ({
-      pendingApprovals: state.pendingApprovals.filter((a) => a.stepId !== stepId),
+      pendingApprovals: state.pendingApprovals.filter((a) => a.approvalId !== approvalId),
     })),
   openTab: (sessionId, title) =>
     set((state) => {
@@ -1908,7 +2149,7 @@ export const useAppStore = create<AppState>((set) => ({
           nextActive = fallback.sessionId;
         }
       }
-      return { openTabs: remaining, activeSessionId: nextActive };
+      return { openTabs: remaining.map(tab => tab.sessionId === nextActive ? { ...tab, unread: 0 } : tab), activeSessionId: nextActive };
     }),
   closeOtherTabs: (keepTabId) =>
     set((state) => {
@@ -1917,7 +2158,7 @@ export const useAppStore = create<AppState>((set) => ({
       // Pinned tabs are immune to "close others" — they survive too.
       const remaining = state.openTabs.filter((t) => t.id === keepTabId || t.pinned);
       return {
-        openTabs: remaining,
+        openTabs: remaining.map(tab => tab.sessionId === keep.sessionId ? { ...tab, unread: 0 } : tab),
         activeSessionId: keep.sessionId,
       };
     }),
@@ -1933,7 +2174,7 @@ export const useAppStore = create<AppState>((set) => ({
         (t) => t.sessionId === state.activeSessionId
       );
       return {
-        openTabs: remaining,
+        openTabs: remaining.map(tab => tab.sessionId === (stillActive ? state.activeSessionId : state.openTabs[index].sessionId) ? { ...tab, unread: 0 } : tab),
         activeSessionId: stillActive
           ? state.activeSessionId
           : state.openTabs[index].sessionId,
@@ -1943,7 +2184,7 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => {
       const tab = state.openTabs.find((t) => t.id === tabId);
       if (!tab) return state;
-      return { activeSessionId: tab.sessionId };
+      return activateSessionPatch(state, tab.sessionId);
     }),
   reorderTabs: (sourceIndex, targetIndex) =>
     set((state) => {
@@ -2018,7 +2259,14 @@ export const useAppStore = create<AppState>((set) => ({
   setClipboardSummarising: (busy) => set({ clipboardSummarising: busy }),
   setShowMemoryEditor: (show) => set({ showMemoryEditor: show }),
   setShowActivityFeed: (show) => set({ showActivityFeed: show }),
-  setShowFileActivity: (show) => set({ showFileActivity: show }),
+  // E8: « File activity » (Ctrl+Shift+E, palette) opens the thread's Result on Files — no overlay
+  // doubling the panel. Old shell and no-thread cases keep the historical slide-out.
+  setShowFileActivity: (show) =>
+    set((state) => {
+      const sid = show ? dockedThread(state) : null;
+      if (!sid) return { showFileActivity: show };
+      return { showFileActivity: false, resultPanels: patchResultPanels(state.resultPanels, sid, { open: true, tab: 'files' }) };
+    }),
   setShowSessionInsights: (show) => set({ showSessionInsights: show }),
   setShowResumeChooser: (show) => set({ showResumeChooser: show }),
   setShowFocusView: (show) => set({ showFocusView: show }),
@@ -2034,6 +2282,9 @@ export const useAppStore = create<AppState>((set) => ({
   setShowSnippetsLibrary: (show) => set({ showSnippetsLibrary: show }),
   setShowPersonaSwitcher: (show) => set({ showPersonaSwitcher: show }),
   setShowTestRunner: (show) => set({ showTestRunner: show }),
+  setShowOneClickDeploy: (show) =>
+    set(show ? { showOneClickDeploy: true } : { showOneClickDeploy: false, oneClickDeployRoot: null }),
+  setOneClickDeployRoot: (root) => set({ oneClickDeployRoot: root }),
   setShowReasoningViewer: (show) => set({ showReasoningViewer: show }),
   setShowAutonomyPanel: (show) => set({ showAutonomyPanel: show }),
   setShowLiveLauncher: (show) => set({ showLiveLauncher: show }),
@@ -2048,6 +2299,14 @@ export const useAppStore = create<AppState>((set) => ({
   },
   toggleSplitPane: () => {
     set((state) => {
+      // E8: in a thread of the new shell, the split preview IS the Result panel (Ctrl+\ folds or
+      // unfolds it); the persisted split flag of the old shell is left untouched.
+      const sid = dockedThread(state);
+      if (sid) {
+        return resultPanelOf(state.resultPanels, sid).open
+          ? closeResultPatch(state, sid)
+          : { resultPanels: patchResultPanels(state.resultPanels, sid, { open: true }) };
+      }
       const next = !state.splitPaneEnabled;
       try {
         window.localStorage?.setItem('cowork.layout.splitEnabled', next ? '1' : '0');
@@ -2300,7 +2559,11 @@ export const useAppStore = create<AppState>((set) => ({
   setShowChannelsPanel: (show) => set({ showChannelsPanel: show }),
   setShowLessonsGraph: (show) => set({ showLessonsGraph: show }),
   setShowCompanionPanel: (show) => set({ showCompanionPanel: show }),
-  setShowHelpDocs: (show) => set({ showHelpDocs: show }),
+  setShowHelpDocs: (show, screenId) =>
+    set({
+      showHelpDocs: show,
+      helpDocsAnchor: show ? (screenId ?? null) : null,
+    }),
   clearSubAgents: (sessionId) =>
     set((state) => {
       const { [sessionId]: _dropped, ...rest } = state.subAgents;
@@ -2349,18 +2612,16 @@ if (typeof window !== 'undefined') {
 
   w.__navigate = (page: string, tab?: string, sessionId?: string) => {
     const store = useAppStore.getState();
+    // Même point d'entrée que l'interface : surcouches fermées, destination montrée.
     if (page === 'welcome') {
-      store.setShowSettings(false);
-      store.setActiveSession(null);
+      store.startNewSession();
     } else if (page === 'settings') {
-      store.setSettingsTab(tab || 'api');
-      store.setShowSettings(true);
+      store.openSettings(tab || 'api');
     } else if (page === 'session') {
       if (!sessionId || typeof sessionId !== 'string') return false;
       const exists = store.sessions.some((s) => s.id === sessionId);
       if (!exists) return false;
-      store.setShowSettings(false);
-      store.setActiveSession(sessionId);
+      store.openSession(sessionId);
     }
     return true;
   };

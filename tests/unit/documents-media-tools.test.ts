@@ -21,6 +21,7 @@ const mockRemove = jest.fn();
 jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
   UnifiedVfsRouter: {
     Instance: {
+      resolvePath: (file: string, base: string) => ({ valid: true, resolved: path.resolve(base, file) }),
       readFile: (...args: unknown[]) => mockReadFile(...args),
       readFileBuffer: (...args: unknown[]) => mockReadFileBuffer(...args),
       writeFile: (...args: unknown[]) => mockWriteFile(...args),
@@ -203,7 +204,7 @@ describe('Document and Media Tools VFS Migration', () => {
       const tool = new DocumentTool();
       const outputDir = path.resolve(process.cwd(), 'screens');
 
-      mockExists.mockResolvedValue(true);
+      mockExists.mockImplementation(async (file: string) => file.endsWith('.docx'));
       mockStat.mockResolvedValue({ size: buffer.length });
       mockReadFileBuffer.mockResolvedValue(buffer);
 
@@ -270,7 +271,7 @@ describe('Document and Media Tools VFS Migration', () => {
       const tool = new DocumentTool();
       const outputDir = path.resolve(process.cwd(), 'screens');
 
-      mockExists.mockResolvedValue(true);
+      mockExists.mockImplementation(async (file: string) => file.endsWith('.docx'));
       mockStat.mockResolvedValue({ size: buffer.length });
       mockReadFileBuffer.mockResolvedValue(buffer);
 
@@ -348,12 +349,19 @@ describe('Document and Media Tools VFS Migration', () => {
   });
 
   describe('DiagramTool', () => {
-    it('should use VFS for ensuring output dir', async () => {
+    it('does not create .codebuddy when the output is ASCII', async () => {
       const tool = new DiagramTool();
-      
-      // We'll test generating ASCII which doesn't require external tools
+
       await tool.generateFromMermaid('graph TD; A-->B;', { outputFormat: 'ascii' });
-      
+
+      expect(mockEnsureDir).not.toHaveBeenCalled();
+    });
+
+    it('still ensures the output directory for a rendered format', async () => {
+      const tool = new DiagramTool();
+
+      await tool.generateFromMermaid('graph TD; A-->B;', { outputFormat: 'svg' });
+
       expect(mockEnsureDir).toHaveBeenCalled();
     });
   });

@@ -13,6 +13,7 @@
  * (see {@link createAgentTaskExecutor}).
  */
 
+import { isServiceReliabilityEnabled } from './service-reliability.js';
 import { FleetColabStore } from '../fleet/colab-store.js';
 import {
   resolveLiveModelTierConfig,
@@ -60,6 +61,7 @@ export class FleetAutonomousDaemon {
   private readonly eventSourceFactory?: (wake: () => void) => { stop: () => void };
   private running = false;
   private resolveWait?: () => void;
+  private tickStartedAt: number | undefined;
 
   constructor(config: AutonomousDaemonConfig) {
     this.loop = config.loop;
@@ -72,6 +74,15 @@ export class FleetAutonomousDaemon {
 
   isRunning(): boolean {
     return this.running;
+  }
+
+  /**
+   * Age of the tick in progress, undefined between ticks. Used by the reliable
+   * service mode as a liveness probe: a tick stuck past its bound withholds the
+   * systemd watchdog heartbeat instead of hiding the freeze.
+   */
+  currentTickAgeMs(now: number = Date.now()): number | undefined {
+    return this.tickStartedAt === undefined ? undefined : now - this.tickStartedAt;
   }
 
   /** Stop after the current tick (also cuts any pending wait short). */
@@ -116,34 +127,49 @@ export class FleetAutonomousDaemon {
     let stoppedReason: DaemonRunSummary['stoppedReason'] = 'maxTicks';
     this.running = true;
 
-    // Start the optional event producer for the lifetime of the run — it wakes
-    // the daemon the moment work arrives, so the interval is only a fallback.
-    const eventSource = this.eventSourceFactory?.(() => this.wake());
     try {
-      while (this.running && ticks < max) {
-        if (!this.enabled()) {
-          stoppedReason = 'disabled';
-          break;
-        }
-        const result = await this.loop.tick();
-        ticks += 1;
-        outcomes[result.outcome] = (outcomes[result.outcome] ?? 0) + 1;
-        this.onTick?.(result, ticks);
+      // Start the optional event producer for the lifetime of the run — it wakes
+      // the daemon the moment work arrives, so the interval is only a fallback.
+      const eventSource = this.eventSourceFactory?.(() => this.wake());
+      try {
+        while (this.running && ticks < max) {
+          if (!this.enabled()) {
+            stoppedReason = 'disabled';
+            break;
+          }
+          this.tickStartedAt = Date.now();
+          let result: TickResult;
+          try {
+            result = await this.loop.tick();
+          } finally {
+            this.tickStartedAt = undefined;
+          }
+          ticks += 1;
+          outcomes[result.outcome] = (outcomes[result.outcome] ?? 0) + 1;
+          this.onTick?.(result, ticks);
 
-        if (!this.running) {
-          stoppedReason = 'stopped';
-          break;
+          if (!this.running) {
+            stoppedReason = 'stopped';
+            break;
+          }
+          if (ticks < max) {
+            await this.waitBetweenTicks();
+          }
         }
-        if (ticks < max) {
-          await this.waitBetweenTicks();
-        }
+      } finally {
+        eventSource?.stop();
       }
-    } finally {
-      eventSource?.stop();
-    }
 
-    this.running = false;
-    return { ticks, outcomes, stoppedReason };
+      // Reliable mode: a stop during the wait between ticks is a stop, not maxTicks.
+      if (isServiceReliabilityEnabled() && stoppedReason === 'maxTicks' && ticks < max) stoppedReason = 'stopped';
+      this.running = false;
+      return { ticks, outcomes, stoppedReason };
+    } finally {
+      if (isServiceReliabilityEnabled()) {
+        this.running = false;
+        this.resolveWait?.();
+      }
+    }
   }
 }
 
@@ -164,6 +190,8 @@ export interface DefaultAutonomousLoopOptions {
   workspaceRoot?: string;
   /** Run each task's verifyCommand after the agent (operator-trusted queue). */
   allowVerifyCommand?: boolean;
+  /** Service stop (reliable mode): cancels the running turn and its children. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -184,10 +212,12 @@ export async function createDefaultAutonomousLoop(
     ? createAgentTaskExecutor({
         ...(opts.workspaceRoot ? { workspaceRoot: opts.workspaceRoot } : {}),
         ...(opts.allowVerifyCommand ? { allowVerifyCommand: true } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
       })
     : createLocalModelTaskExecutor({
         ...(opts.outputDir ? { outputDir: opts.outputDir } : {}),
         ...(process.env['CODEBUDDY_ESCALATION_API_KEY'] ? { apiKey: process.env['CODEBUDDY_ESCALATION_API_KEY'] } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
       });
   return new FleetAutonomousLoop({
     store,

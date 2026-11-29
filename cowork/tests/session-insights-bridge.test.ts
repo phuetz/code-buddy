@@ -207,7 +207,7 @@ describe('SessionInsightsBridge', () => {
     getMessages: (sessionId: string) => messagesBySession[sessionId] ?? [],
     getTraceSteps: (sessionId: string) => traceStepsBySession[sessionId] ?? [],
     getTurnJournal: (sessionId: string) => journalBySession[sessionId],
-    getMemoryPreview: (sessionId: string) => memoryPreviewBySession[sessionId] ?? null,
+    getMemoryPreview: (sessionId: string) => memoryPreviewBySession[sessionId as keyof typeof memoryPreviewBySession] ?? null,
   });
 
   it('aggregates session metrics and sorts by most recently updated', () => {

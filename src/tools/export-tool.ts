@@ -1,6 +1,7 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { ToolResult, getErrorMessage } from '../types/index.js';
+import { resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 export type ExportFormat = 'json' | 'markdown' | 'html' | 'txt' | 'pdf';
 
@@ -38,7 +39,9 @@ export interface ExportOptions {
  * Supports JSON, Markdown, HTML, plain text, and PDF exports
  */
 export class ExportTool {
-  private readonly outputDir = path.join(process.cwd(), '.codebuddy', 'exports');
+  private get outputDir(): string {
+    return resolveWorkspaceOutputPath('.codebuddy', 'exports');
+  }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -49,13 +52,19 @@ export class ExportTool {
     options: ExportOptions
   ): Promise<ToolResult> {
     try {
-      await this.vfs.ensureDir(this.outputDir);
-
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const title = options.title || `conversation_${timestamp}`;
       const ext = options.format === 'markdown' ? 'md' : options.format;
       const filename = `${title}.${ext}`;
-      const outputPath = options.outputPath || path.join(this.outputDir, filename);
+      const requestedPath = options.outputPath || path.join(this.outputDir, filename);
+      // The output path comes from the model: same write gate as the file tools
+      // (workspace, credential files, protected project paths).
+      const checked = validateWorkspacePath(requestedPath, 'export', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Export refused: ${checked.error ?? 'invalid output path'}` };
+      }
+      const outputPath = checked.resolved;
+      await this.vfs.ensureDir(path.dirname(outputPath));
 
       const conversation: ConversationExport = {
         title: options.title,
@@ -92,7 +101,7 @@ export class ExportTool {
       return {
         success: true,
         output: `📤 Exported conversation to ${outputPath}`,
-        data: { path: outputPath, format: options.format, size: content.length }
+        data: { path: outputPath, format: options.format, size: Buffer.byteLength(content, 'utf8') }
       };
     } catch (error: unknown) {
       return {
@@ -405,17 +414,20 @@ export class ExportTool {
   ): Promise<ToolResult> {
     // First generate HTML
     const htmlContent = this.toHTML(conversation, options);
-    const htmlPath = outputPath.replace('.pdf', '.html');
+    const htmlPath = outputPath.toLowerCase().endsWith('.pdf')
+      ? `${outputPath.slice(0, -4)}.html`
+      : `${outputPath}.html`;
 
     await this.vfs.writeFile(htmlPath, htmlContent, 'utf8');
 
     // Try to use wkhtmltopdf or puppeteer
     try {
-      const { execSync } = await import('child_process');
+      const { execFileSync } = await import('child_process');
 
-      // Try wkhtmltopdf first
+      // Try wkhtmltopdf first. No shell: the paths are passed as arguments,
+      // never interpolated into a command string.
       try {
-        execSync(`wkhtmltopdf "${htmlPath}" "${outputPath}"`, { stdio: 'ignore' });
+        execFileSync('wkhtmltopdf', [htmlPath, outputPath], { stdio: 'ignore' });
         await this.vfs.remove(htmlPath);
 
         return {
@@ -456,10 +468,17 @@ export class ExportTool {
         };
       }
 
-      await this.vfs.ensureDir(this.outputDir);
-
       const timestamp = Date.now();
-      const filePath = outputPath || path.join(this.outputDir, `export_${timestamp}.csv`);
+      const checked = validateWorkspacePath(
+        outputPath || path.join(this.outputDir, `export_${timestamp}.csv`),
+        'export',
+        'write',
+      );
+      if (!checked.valid) {
+        return { success: false, error: `Export refused: ${checked.error ?? 'invalid output path'}` };
+      }
+      const filePath = checked.resolved;
+      await this.vfs.ensureDir(path.dirname(filePath));
 
       const firstRow = data[0];
       if (firstRow === undefined) {
@@ -508,7 +527,13 @@ export class ExportTool {
     options: { language?: string; outputDir?: string } = {}
   ): Promise<ToolResult> {
     try {
-      const snippetDir = options.outputDir || path.join(this.outputDir, 'snippets');
+      const requestedDir = options.outputDir || path.join(this.outputDir, 'snippets');
+      // The directory comes from the model: same write gate as the file tools.
+      const checkedDir = validateWorkspacePath(requestedDir, 'export', 'write');
+      if (!checkedDir.valid) {
+        return { success: false, error: `Export refused: ${checkedDir.error ?? 'invalid output directory'}` };
+      }
+      const snippetDir = checkedDir.resolved;
       await this.vfs.ensureDir(snippetDir);
 
       const codeBlockRegex = /```(\w+)?\n([\s\S]*?)```/g;
@@ -528,6 +553,10 @@ export class ExportTool {
           const ext = this.getExtension(language);
           const filename = `snippet_${snippetCount}.${ext}`;
           const filePath = path.join(snippetDir, filename);
+          const checkedFile = validateWorkspacePath(filePath, 'export', 'write');
+          if (!checkedFile.valid) {
+            return { success: false, error: `Export refused: ${checkedFile.error ?? 'invalid output path'}` };
+          }
 
           await this.vfs.writeFile(filePath, code, 'utf8');
           snippets.push({ language, code, file: filePath });

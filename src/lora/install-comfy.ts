@@ -12,7 +12,6 @@ export function candidateComfyRoots(env: NodeJS.ProcessEnv = process.env): strin
   const home = os.homedir();
   roots.push(
     path.join(home, 'ComfyUI'),
-    path.join(home, 'DEV', 'ComfyUI'),
     path.join(home, '.codebuddy', 'comfyui'),
   );
   return roots;
@@ -48,7 +47,7 @@ export async function installLoraToComfy(options: {
   const lorasDir = await resolveComfyLorasDir(options.comfyRoot);
   if (!lorasDir) {
     throw new Error(
-      'No ComfyUI root found. Set COMFYUI_ROOT or install under ~/ComfyUI, ~/DEV/ComfyUI, or ~/.codebuddy/comfyui',
+      'No ComfyUI root found. Set COMFYUI_ROOT or install under ~/ComfyUI or ~/.codebuddy/comfyui',
     );
   }
   const base =

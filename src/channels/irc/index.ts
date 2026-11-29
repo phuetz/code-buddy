@@ -14,6 +14,7 @@ import * as tls from 'node:tls';
 import { logger } from '../../utils/logger.js';
 import {
   BaseChannel,
+  getSessionKey,
   ChannelConfig,
   ContentType,
   DeliveryResult,
@@ -153,6 +154,7 @@ export class IRCAdapter extends EventEmitter {
       maxRetries: this.config.maxRetries ?? 10,
       initialDelayMs: this.config.retryDelayMs ?? 2000,
       maxDelayMs: 60000,
+      keepProcessAlive: true,
     });
   }
 
@@ -387,6 +389,9 @@ export class IRCAdapter extends EventEmitter {
     const target = msg.params[0] ?? '';
     const text = msg.params[1] ?? '';
     const senderNick = nickFromPrefix(msg.prefix);
+    const isGroup = target.startsWith('#') || target.startsWith('&');
+    // In a DM the wire target is our nick; the conversation/reply target is the sender.
+    const conversationId = isGroup ? target : senderNick;
 
     // CTCP ACTION (/me) arrives wrapped in \x01ACTION ... \x01.
     let content = text;
@@ -401,11 +406,11 @@ export class IRCAdapter extends EventEmitter {
     const message: InboundMessage = {
       id: `irc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       channel: {
-        id: target,
+        id: conversationId,
         type: 'irc',
-        name: target,
-        isDM: !target.startsWith('#') && !target.startsWith('&'),
-        isGroup: target.startsWith('#') || target.startsWith('&'),
+        name: conversationId,
+        isDM: !isGroup,
+        isGroup,
       },
       sender: {
         id: senderNick,
@@ -613,6 +618,7 @@ export class IRCChannel extends BaseChannel {
     // Forward adapter events onto the BaseChannel event surface.
     this.adapter.on('message', (message: InboundMessage) => {
       this.status.lastActivity = new Date();
+      message.sessionKey = getSessionKey(message);
       this.emit('message', message);
     });
     this.adapter.on('command', (message: InboundMessage) => {
@@ -621,6 +627,7 @@ export class IRCChannel extends BaseChannel {
     this.adapter.on('reconnected', () => {
       this.status.connected = true;
       this.status.lastActivity = new Date();
+      this.emit('connected', this.type);
     });
     this.adapter.on('disconnected', (err?: Error) => {
       this.status.connected = false;

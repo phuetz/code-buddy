@@ -1,3 +1,4 @@
+import { renderOutput } from '../../conversation/output-presentation.js';
 /**
  * Mobile PWA voice notes: sniff audio bytes, transcribe via the existing STT
  * engines, optionally synthesize Lisa's reply. Injectables keep tests off the
@@ -301,7 +302,7 @@ export async function synthesizeMobileVoiceReply(
   text: string,
   deps: { synthesize?: VoiceSynthesize } = {},
 ): Promise<{ mimeType: string; data: string; durationMs: number } | null> {
-  const clean = text.trim();
+  const clean = renderOutput(text, 'spoken');
   if (!clean) return null;
   const synthesize = deps.synthesize ?? testSynthesize;
   if (synthesize) return synthesize(clean);

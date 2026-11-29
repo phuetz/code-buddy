@@ -1,0 +1,42 @@
+{
+  "models": {
+    "gpt-4o": {
+      "contextWindow": 128000,
+      "description": "GPT-4o — multimodal, fast"
+    },
+    "gpt-4o-mini": {
+      "contextWindow": 128000,
+      "description": "GPT-4o Mini — compact, affordable"
+    },
+    "gpt-4": {
+      "contextWindow": 128000,
+      "description": "GPT-4 — high capability"
+    },
+    "gpt-4-turbo": {
+      "contextWindow": 128000,
+      "description": "GPT-4 Turbo — fast, large context"
+    },
+    "gpt-4-32k": {
+      "contextWindow": 32768,
+      "description": "GPT-4 32K — extended context"
+    },
+    "gpt-35-turbo": {
+      "contextWindow": 16384,
+      "description": "GPT-3.5 Turbo — fast and efficient"
+    },
+    "gpt-35-turbo-16k": {
+      "contextWindow": 16384,
+      "description": "GPT-3.5 Turbo 16K"
+    },
+    "o1-preview": {
+      "contextWindow": 128000,
+      "description": "o1 Preview — reasoning model"
+    },
+    "o1-mini": {
+      "contextWindow": 128000,
+      "description": "o1 Mini — compact reasoning"
+    }
+  },
+  "preferred": "gpt-4o",
+  "fallbackPrefix": "gpt-4"
+}

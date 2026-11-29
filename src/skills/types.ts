@@ -170,15 +170,48 @@ export interface Skill {
  */
 export type SkillTier = 'workspace' | 'managed' | 'bundled';
 
+/**
+ * Explicit source origin for skill discovery and deterministic deduplication.
+ * Priority order (highest to lowest):
+ *   workspace-codebuddy (.codebuddy/skills)   = 60
+ *   workspace-agents    (.agents/skills)      = 50
+ *   workspace-claude    (.claude/skills)      = 40
+ *   managed-codebuddy   (~/.codebuddy/skills) = 30
+ *   managed-agents      (~/.agents/skills)    = 20
+ *   bundled             (bundledPath)         = 10
+ */
+export type SkillSourceOrigin =
+  | 'workspace-codebuddy'
+  | 'workspace-agents'
+  | 'workspace-claude'
+  | 'managed-codebuddy'
+  | 'managed-agents'
+  | 'bundled';
+
+export const SKILL_SOURCE_PRIORITIES: Record<SkillSourceOrigin, number> = {
+  'workspace-codebuddy': 60,
+  'workspace-agents': 50,
+  'workspace-claude': 40,
+  'managed-codebuddy': 30,
+  'managed-agents': 20,
+  bundled: 10,
+};
+
 // ============================================================================
 // Skill Registry Types
 // ============================================================================
 
 export interface SkillRegistryConfig {
-  /** Workspace skills path (highest priority) */
+  /** Workspace skills path (highest priority: .codebuddy/skills) */
   workspacePath: string;
-  /** Managed/user skills path */
+  /** Open-convention workspace skills path (.agents/skills) */
+  agentsWorkspacePath?: string;
+  /** Claude workspace skills path (.claude/skills) */
+  claudeWorkspacePath?: string;
+  /** Managed/user skills path (~/.codebuddy/skills) */
   managedPath: string;
+  /** Open-convention managed/user skills path (~/.agents/skills) */
+  agentsManagedPath?: string;
   /** Bundled skills path (lowest priority) */
   bundledPath: string;
   /** Enable lazy loading */
@@ -193,7 +226,10 @@ export interface SkillRegistryConfig {
 
 export const DEFAULT_SKILL_REGISTRY_CONFIG: SkillRegistryConfig = {
   workspacePath: '.codebuddy/skills',
+  agentsWorkspacePath: '.agents/skills',
+  claudeWorkspacePath: '.claude/skills',
   managedPath: '~/.codebuddy/skills',
+  agentsManagedPath: '~/.agents/skills',
   bundledPath: '', // Set at runtime
   lazyLoad: true,
   cacheEnabled: true,

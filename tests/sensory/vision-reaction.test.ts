@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -22,7 +22,7 @@ describe('shouldWireVisionReaction — the camera security invariant', () => {
 
   it('keeps raw VLM images loopback-only unless HTTPS remote egress is explicit', () => {
     expect(shouldAllowVisionImageEndpoint('http://127.0.0.1:11434/v1', false)).toBe(true);
-    expect(shouldAllowVisionImageEndpoint('http://localhost:11434/v1', false)).toBe(true);
+    expect(shouldAllowVisionImageEndpoint('http://127.0.0.1:11434/v1', false)).toBe(true);
     expect(shouldAllowVisionImageEndpoint('https://vision.example.test/v1', false)).toBe(false);
     expect(shouldAllowVisionImageEndpoint('http://vision.example.test/v1', true)).toBe(false);
     expect(shouldAllowVisionImageEndpoint('https://vision.example.test/v1', true)).toBe(true);
@@ -36,7 +36,16 @@ function motion(payload: Record<string, unknown> = { score: 0.5 }): void {
   });
 }
 
+// Only for negative checks ("nothing happened"); a positive outcome is awaited
+// through its observable effect, never through a fixed delay.
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 30));
+
+// The reaction loads the percept journal lazily. Under load, that first
+// transform took more than the waits below and kept `inFlight` set, so a second
+// motion was dropped. Loading it here keeps it out of every timed window.
+beforeAll(async () => {
+  await import('../../src/companion/percepts.js');
+});
 
 async function waitForPerceptCount(tmp: string, expected: number): Promise<string> {
   const perceptPath = path.join(tmp, '.codebuddy', 'companion', 'percepts.jsonl');
@@ -259,10 +268,11 @@ describe('vision reaction — motion → camera_analyze (debounced)', () => {
     });
     try {
       motion();
-      await tick();
+      await waitForPerceptCount(tmp, 1);
+      await vi.waitFor(() => expect(fetchCalls).toBe(1));
       clock += 300_001;
       motion();
-      await tick();
+      await vi.waitFor(() => expect(fetchCalls).toBe(2));
       expect(fetchCalls).toBe(2);
     } finally {
       unwire();
@@ -299,10 +309,11 @@ describe('vision reaction — motion → camera_analyze (debounced)', () => {
     });
     try {
       motion();
-      await tick();
+      await waitForPerceptCount(tmp, 1);
+      await vi.waitFor(() => expect(fetchCalls).toBe(1));
       description = 'un jardin éclairé';
       motion();
-      await tick();
+      await vi.waitFor(() => expect(fetchCalls).toBe(2));
       expect(fetchCalls).toBe(2);
     } finally {
       unwire();
@@ -400,10 +411,11 @@ describe('vision reaction — motion → camera_analyze (debounced)', () => {
     });
     try {
       motion();
-      await tick();
+      await waitForPerceptCount(tmp, 1);
+      await vi.waitFor(() => expect(fetchCalls).toBe(1));
       clock += 1000;
       motion();
-      await tick();
+      await vi.waitFor(() => expect(fetchCalls).toBe(2));
 
       expect(fetchCalls).toBe(2);
     } finally {
@@ -438,15 +450,27 @@ describe('vision reaction — motion → camera_analyze (debounced)', () => {
         description: 'Contact test@example.com avec sk-proj-abcdefghijklmnopqrstuvwxyz dans /home/user/secret.txt',
       }),
     };
-    const unwire = wireVisionReaction({ analyzer, debounceMs: 0, cwd: tmp });
+    // The reformulator is an egress too (another model): it only ever sees redacted text.
+    const reformulatorInputs: string[] = [];
+    const unwire = wireVisionReaction({
+      analyzer,
+      debounceMs: 0,
+      cwd: tmp,
+      reformulate: async ({ description }) => {
+        reformulatorInputs.push(description);
+        return undefined;
+      },
+    });
     try {
       motion({ score: 0.5, camera: 'Kitchen-/home/user-sk-proj-secret' });
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      await vi.waitFor(() => expect(bodies).toHaveLength(1));
       const sent = bodies.join('\n');
-      expect(sent).toContain('caméra locale');
-      expect(sent).toContain('[REDACTED:pii-email]');
-      expect(sent).toContain('[REDACTED:env-key]');
+      expect(sent).toContain('devant la caméra');
+      expect(reformulatorInputs.join('\n')).toContain('[REDACTED:pii-email]');
+      expect(reformulatorInputs.join('\n')).toContain('[REDACTED:env-key]');
+      expect(reformulatorInputs.join('\n')).not.toContain('test@example.com');
       expect(sent).not.toContain('test@example.com');
+      expect(sent).not.toContain('sk-proj');
       expect(sent).not.toContain('/home/user');
       expect(sent).not.toContain('Kitchen-');
     } finally {

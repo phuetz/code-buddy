@@ -68,6 +68,46 @@ describe('PeerSessionStore — round-trip', () => {
     expect(loaded).toEqual(session);
   });
 
+  it('recovers a missing primary by id and keeps an ended session deleted', async () => {
+    const session = makeSession('saved');
+    const primary = path.join(tmpDir, 'saved.json');
+    fs.writeFileSync(primary + '.bak', JSON.stringify(session));
+    fs.writeFileSync(primary + '.tmp.old', JSON.stringify(session));
+    expect(await store.load('saved')).toEqual(session);
+    expect(JSON.parse(fs.readFileSync(primary, 'utf8'))).toEqual(session);
+    expect(await store.delete('saved')).toBe(true);
+    expect(await store.loadAll()).toEqual([]);
+  });
+
+  it('discovers orphan MEM1 candidates once per session at startup', async () => {
+    const session = makeSession('saved');
+    const primary = path.join(tmpDir, 'saved.json');
+    fs.writeFileSync(primary + '.bak', JSON.stringify(session));
+    fs.writeFileSync(primary + '.tmp.old', '{}');
+    expect(await store.loadAll()).toEqual([session]);
+    expect(JSON.parse(fs.readFileSync(primary, 'utf8'))).toEqual(session);
+  });
+
+  it('rejects malformed records before handing them to the bridge', async () => {
+    for (const fields of [{ sessionId: 'another' }, { messages: [null] }, { lastUsedAt: 'now' }]) {
+      fs.writeFileSync(path.join(tmpDir, 'x.json'), JSON.stringify({ ...makeSession('x'), ...fields }));
+      expect(await store.load('x')).toBeNull();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reads a healthy primary from a read-only directory', async () => {
+      const session = makeSession('readable');
+      await store.save(session);
+      fs.chmodSync(tmpDir, 0o500);
+      try {
+        expect(await store.load('readable')).toEqual(session);
+      } finally {
+        fs.chmodSync(tmpDir, 0o700);
+      }
+    },
+  );
+
   it('load on unknown sessionId returns null', async () => {
     const loaded = await store.load('sess_does_not_exist');
     expect(loaded).toBeNull();

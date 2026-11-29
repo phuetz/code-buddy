@@ -1,0 +1,7 @@
+{
+  "permissions": [{ "name": "alexa::devices:all:notifications:write" }],
+  "events": {
+    "publications": [{ "eventName": "AMAZON.MessageAlert.Activated" }],
+    "endpoint": { "uri": "ARN_EXISTANTE_DE_LA_LAMBDA_A_REPRENDRE_PAR_PATRICE" }
+  }
+}

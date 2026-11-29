@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, Play, Square, Telescope, X } from 'lucide-react';
 import { MessageMarkdown } from './MessageMarkdown';
+import { ScreenHelpButton } from './ScreenHelpButton';
 import { useAppStore } from '../store';
 import type {
   LiveLauncherEventPayload,
@@ -204,6 +205,7 @@ export function LiveLauncherPanel({ isOpen, onClose }: LiveLauncherPanelProps) {
         <h2 className="text-sm font-semibold text-text-primary">
           {t('liveLauncher.title', 'Research / Flow launcher')}
         </h2>
+        <ScreenHelpButton screenId="live-launcher" />
         {status && (
           <span
             className={`text-[9px] px-1.5 py-0.5 rounded border uppercase ${
@@ -385,7 +387,7 @@ export function LiveLauncherPanel({ isOpen, onClose }: LiveLauncherPanelProps) {
               disabled={running}
               placeholder={t(
                 'liveLauncher.ollamaUrlPlaceholder',
-                'Ollama endpoint (e.g. http://gpuNode:11434)',
+                'Ollama endpoint (e.g. http://<hôte>:11434)',
               )}
               className="w-full px-2 py-1 rounded bg-background border border-border text-text-primary font-mono placeholder:text-text-muted disabled:opacity-50"
               data-testid="live-launcher-ollama-url"

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -71,9 +72,9 @@ describe('buddy shadow list/clean', () => {
     expect(names).toEqual(expect.arrayContaining(['status', 'run', 'list', 'clean']));
   });
 
-  it('lists a created ghost worktree and clean removes it without touching the real repo', async () => {
+  it('lists a created ghost worktree and retains modified data on clean without touching the real repo', async () => {
     const workspace = new ShadowWorkspace(repo, undefined, shadowBase);
-    const before = execFileSync('sha256sum', [path.join(repo, 'tracked.txt')], { encoding: 'utf8' });
+    const before = createHash('sha256').update(fs.readFileSync(path.join(repo, 'tracked.txt'))).digest('hex');
     const result = await workspace.runSpeculative([{ path: 'tracked.txt', content: 'ghost-only\n' }]);
     expect(result.ok).toBe(true);
 
@@ -91,11 +92,60 @@ describe('buddy shadow list/clean', () => {
     logs.length = 0;
     await createShadowCommand().parseAsync(['node', 'shadow', 'clean', '-d', repo]);
     const cleaned = logs.join('\n');
-    expect(cleaned.toLowerCase()).toMatch(/removed|cleaned|deleted/);
+    expect(cleaned.toLowerCase()).toMatch(/kept shadow/);
+    expect(cleaned.toLowerCase()).toContain('retained');
 
     const status = await workspace.getStatus();
-    expect(status.exists).toBe(false);
-    expect(execFileSync('sha256sum', [path.join(repo, 'tracked.txt')], { encoding: 'utf8' })).toBe(before);
+    expect(status.exists).toBe(true);
+    expect(createHash('sha256').update(fs.readFileSync(path.join(repo, 'tracked.txt'))).digest('hex')).toBe(before);
     expect(fs.readFileSync(path.join(repo, 'tracked.txt'), 'utf8')).toBe('committed-v1\n');
+  });
+
+  it('archives a used shadow through the CLI without losing tracked, ignored or untracked data', async () => {
+    const workspace = new ShadowWorkspace(repo, undefined, shadowBase);
+    await workspace.runSpeculative([{ path: 'tracked.txt', content: 'proposal\n' }]);
+    const shadowPath = (await workspace.getStatus()).shadowPath!;
+    fs.writeFileSync(path.join(shadowPath, '.gitignore'), 'ignored.txt\n');
+    fs.writeFileSync(path.join(shadowPath, 'ignored.txt'), 'ignored recovery\n');
+    fs.writeFileSync(path.join(shadowPath, 'untracked.txt'), 'untracked recovery\n');
+    const previousStatus = git(shadowPath, 'status', '--porcelain', '--ignored');
+    const previousIndex = git(shadowPath, 'write-tree');
+    const previousHead = git(shadowPath, 'rev-parse', 'HEAD');
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation(message => { logs.push(String(message)); });
+    await createShadowCommand().parseAsync(['node', 'shadow', 'clean', '--archive', '-d', repo]);
+    const archiveBase = path.join(path.dirname(shadowBase), 'shadow-archives');
+    const archives = fs.readdirSync(archiveBase);
+    expect(archives).toHaveLength(1);
+    const archivedPath = path.join(archiveBase, archives[0]!);
+    expect(path.basename(archivedPath).length).toBeLessThan(64);
+    expect(logs.join('\n')).toContain(`Archived shadow ${shadowPath} to ${archivedPath}`);
+    expect(fs.existsSync(shadowPath)).toBe(false);
+    expect((await workspace.getStatus()).exists).toBe(false);
+    expect(git(archivedPath, 'status', '--porcelain', '--ignored')).toBe(previousStatus);
+    expect(git(archivedPath, 'write-tree')).toBe(previousIndex);
+    expect(git(archivedPath, 'rev-parse', 'HEAD')).toBe(previousHead);
+    expect(fs.readFileSync(path.join(archivedPath, 'tracked.txt'), 'utf8')).toBe('proposal\n');
+    expect(fs.readFileSync(path.join(archivedPath, 'ignored.txt'), 'utf8')).toBe('ignored recovery\n');
+    expect(fs.readFileSync(path.join(archivedPath, 'untracked.txt'), 'utf8')).toBe('untracked recovery\n');
+    // Git for Windows prints worktree paths with `/` even when Node joins with `\`.
+    expect(git(repo, 'worktree', 'list', '--porcelain').replaceAll('\\', '/')).toContain(archivedPath.replaceAll('\\', '/'));
+    expect(fs.readFileSync(path.join(repo, 'tracked.txt'), 'utf8')).toBe('committed-v1\n');
+  });
+
+  it('retains a locked shadow when Git refuses its archival, without a force fallback', async () => {
+    const workspace = new ShadowWorkspace(repo, undefined, shadowBase);
+    await workspace.runSpeculative([{ path: 'tracked.txt', content: 'keep this\n' }]);
+    const shadowPath = (await workspace.getStatus()).shadowPath!;
+    git(repo, 'worktree', 'lock', shadowPath);
+    try {
+      const result = await workspace.clean({ archive: true });
+      expect(result.removed).toBe(false);
+      expect(result.detail).toContain('shadow retained');
+      expect(fs.readFileSync(path.join(shadowPath, 'tracked.txt'), 'utf8')).toBe('keep this\n');
+      expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('locked');
+    } finally {
+      git(repo, 'worktree', 'unlock', shadowPath);
+    }
   });
 });

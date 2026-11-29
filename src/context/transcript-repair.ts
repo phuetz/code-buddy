@@ -9,8 +9,24 @@
  */
 
 import type { CodeBuddyMessage } from '../codebuddy/client.js';
-import { hasToolCalls } from '../codebuddy/client.js';
+import { hasToolCalls } from '../codebuddy/message-guards.js';
 import { logger } from '../utils/logger.js';
+
+/**
+ * A call is pairable only when it can be sent back to a provider: an object
+ * with a non-empty id and a named function. A damaged saved session may hold
+ * `null` entries or calls without `function`; those are dropped, never read.
+ */
+export function isPairableCall(tc: unknown): tc is { id: string; function: { name: string } } {
+  if (!tc || typeof tc !== 'object') return false;
+  const call = tc as { id?: unknown; function?: { name?: unknown } | null };
+  return (
+    typeof call.id === 'string' &&
+    call.id.length > 0 &&
+    !!call.function &&
+    typeof call.function.name === 'string'
+  );
+}
 
 /**
  * Repair tool call/result pairing in a message transcript by CANONICAL
@@ -41,7 +57,7 @@ export function repairToolCallPairs(messages: CodeBuddyMessage[]): CodeBuddyMess
   for (const msg of messages) {
     if (hasToolCalls(msg)) {
       for (const tc of msg.tool_calls) {
-        if (!tc.id || validCallIds.has(tc.id)) {
+        if (!isPairableCall(tc) || validCallIds.has(tc.id)) {
           strippedCalls++;
           continue;
         }
@@ -74,19 +90,23 @@ export function repairToolCallPairs(messages: CodeBuddyMessage[]): CodeBuddyMess
     if (msg.role === 'tool') continue; // re-emitted in their canonical slot
 
     if (hasToolCalls(msg)) {
-      const validCalls = msg.tool_calls.filter(tc => {
-        if (!tc.id || seenCallIds.has(tc.id)) return false;
+      const validCalls = msg.tool_calls.filter((tc) => {
+        if (!isPairableCall(tc) || seenCallIds.has(tc.id)) return false;
         seenCallIds.add(tc.id);
         return true;
       });
       if (validCalls.length === 0) {
         // No pairable calls left — emit as a plain assistant message.
-        const { tool_calls: _stripped, ...rest } = msg as CodeBuddyMessage & { tool_calls?: unknown };
+        const { tool_calls: _stripped, ...rest } = msg as CodeBuddyMessage & {
+          tool_calls?: unknown;
+        };
         result.push(rest as CodeBuddyMessage);
         continue;
       }
       result.push(
-        validCalls.length === msg.tool_calls.length ? msg : ({ ...msg, tool_calls: validCalls } as CodeBuddyMessage),
+        validCalls.length === msg.tool_calls.length
+          ? msg
+          : ({ ...msg, tool_calls: validCalls } as CodeBuddyMessage)
       );
       for (const tc of validCalls) {
         const existing = resultsById.get(tc.id!);
@@ -111,9 +131,9 @@ export function repairToolCallPairs(messages: CodeBuddyMessage[]): CodeBuddyMess
   if (removedOrphans > 0 || injectedSynthetics > 0 || strippedCalls > 0 || duplicateResults > 0) {
     logger.info(
       `Transcript repair: removed ${removedOrphans} orphaned tool results, ` +
-      `injected ${injectedSynthetics} synthetic results, ` +
-      `stripped ${strippedCalls} unpairable tool calls, ` +
-      `dropped ${duplicateResults} duplicate results`
+        `injected ${injectedSynthetics} synthetic results, ` +
+        `stripped ${strippedCalls} unpairable tool calls, ` +
+        `dropped ${duplicateResults} duplicate results`
     );
   }
 

@@ -1,3 +1,5 @@
+import type { TelegramRunWidget } from '../../channels/telegram/widget-run.js';
+import { renderOutput } from '../../conversation/output-presentation.js';
 /**
  * Channel Management Handlers
  *
@@ -5,9 +7,13 @@
  * Manages channel connections (Telegram, Discord, Slack, etc.)
  */
 
+import { secretBoundary } from '../../security/secret-boundary.js';
 import fs from 'fs';
 import path from 'path';
 import { createHash } from 'node:crypto';
+import { InboundControlRegistry, InboundTurnCancelled, type InboundGeneration } from '../../channels/inbound-control.js';
+import type { InboundRobotGuard } from '../../channels/inbound-robot-guard.js';
+import type { BaseChannel, InboundMessage } from '../../channels/core.js';
 import type { ChatEntry } from '../../agent/types.js';
 import type { CodeBuddyMessage } from '../../codebuddy/client.js';
 import type { CompanionRuntimeRoute } from '../../conversation/companion-model-routing.js';
@@ -18,6 +24,8 @@ import {
 } from '../../conversation/argument-obligations.js';
 import { shouldRunSemanticResponseGate } from '../../conversation/semantic-response-gate.js';
 import type { ConversationTurn } from '../../conversation/types.js';
+import type { MessagingArchiveSealer, MessagingSessionResetPolicy } from '../../channels/messaging-session-reset.js';
+import type { SessionFileCopy } from '../../persistence/session-store.js';
 import {
   MODEL_NAME_PATTERN,
   clearSessionModelOverride,
@@ -26,6 +34,7 @@ import {
   setSessionModelOverride,
   __resetSessionModelOverridesForTests,
 } from '../../channels/channel-model-override.js';
+import { isInternalStreamContent } from '../../utils/internal-stream-content.js';
 import { logger } from '../../utils/logger.js';
 import { channelEnvToken, resolveChannelSecret } from '../../channels/resolve-channel-secret.js';
 import type { ModelEgress } from '../../providers/model-egress.js';
@@ -41,7 +50,15 @@ import {
   shouldUseCompanionChannelProfile,
 } from '../../channels/companion-channel-profile.js';
 import { runCompanionChannelTurn } from '../../channels/companion-channel-turn.js';
+import { DEFAULT_CHANNEL_TURN_TIMEOUT_MS } from '../../channels/channel-turn-timeout.js';
 import { speakChannelProviderFailure } from '../../channels/provider-failure-speech.js';
+import {
+  ChannelStreamEditor,
+  createChannelStreamEditTarget,
+  isChannelStreamEditsEnabled,
+} from '../../channels/stream-edits.js';
+import { channelSessionKey, rotateChannelSession } from '../../channels/channel-session-control.js';
+import { StreamingChunker, getChannelPolicy } from '../../channels/streaming-policy.js';
 import { prependUserFacingFailoverNotice } from '../../providers/provider-failover-user-notice.js';
 
 interface ChannelOptions {
@@ -216,13 +233,27 @@ export async function startConfiguredChannels(
         await existing.disconnect();
         manager.unregisterChannel(channelType);
       }
-      const channel = await instantiateChannel(chConfig);
+      const releaseLease = process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true' && chConfig.token
+        ? (await import('../../channels/inbound-poller-lease.js')).acquireInboundPollerLease(chConfig.type, chConfig.token)
+        : undefined;
+      let channel: BaseChannel | null;
+      try { channel = await instantiateChannel(chConfig); }
+      catch (error) { releaseLease?.(); throw error; }
+      if (!channel) releaseLease?.();
+      if (channel && releaseLease) {
+        const disconnect = channel.disconnect.bind(channel);
+        channel.disconnect = async () => {
+          await disconnect();
+          releaseLease(); // A failed disconnect still owns its poller.
+        };
+      }
       if (channel) {
         manager.registerChannel(channel);
         try {
           await channel.connect();
         } catch (connectErr) {
           manager.unregisterChannel(channelType);
+          await channel.disconnect();
           throw connectErr;
         }
         result.registered.push(chConfig.type);
@@ -631,22 +662,71 @@ export async function handleChannels(action: string, options: ChannelOptions): P
 }
 
 let aiHandlerRegistered = false;
+let inboundControls: InboundControlRegistry | undefined;
+let inboundStopping = false;
+let inboundAIHandler: ((message: InboundMessage, channel: BaseChannel) => Promise<void>) | undefined;
+let authenticatedRobotMessages: WeakSet<InboundMessage> | undefined;
+
+/**
+ * Operator-configured INTERNAL ingress; no public bot adapter is opened.
+ * The guard authenticates the envelope and reserves durable credit before
+ * reaching the normal pairing/route/confirmation path. The destination is
+ * fixed by the operator, never taken from the prompt.
+ */
+export function createAuthenticatedInboundRobotIntake(options: {
+  guard: InboundRobotGuard;
+  channel: BaseChannel;
+  conversationId: string;
+}) {
+  return async (envelope: unknown) => options.guard.dispatch(envelope, async (event) => {
+    if (event.conversation !== options.conversationId) throw new Error('Robot conversation destination mismatch');
+    if (!inboundAIHandler) throw new Error('Inbound AI handler is not registered');
+    const message: InboundMessage = {
+      id: event.eventId,
+      channel: { id: options.conversationId, type: options.channel.type, botId: event.to },
+      sender: { id: event.from, isBot: true },
+      content: event.body, contentType: 'text', timestamp: new Date(),
+      sessionKey: `internal-robot:${event.to}:${options.conversationId}`,
+    };
+    authenticatedRobotMessages ??= new WeakSet();
+    authenticatedRobotMessages.add(message);
+    try { await inboundAIHandler(message, options.channel); }
+    finally { authenticatedRobotMessages?.delete(message); }
+  });
+}
 const LISA_SELFIE_CONTINUATION_TTL_MS = 15 * 60_000;
 const recentLisaSelfieSessions = new Map<
   string,
   { at: number; mood: import('../../companion/lisa-selfie.js').LisaSelfieMood; contentTier: import('../../companion/lisa-selfie.js').LisaContentTier }
 >();
 
+/** Stop admission, cancel active generations and settle their local cleanup. */
+export async function stopInboundChannelTurns(): Promise<void> {
+  inboundStopping = true;
+  inboundControls?.clear();
+  await Promise.allSettled([...channelTurnTails.values()]);
+  for (const key of channelAgentCache.keys()) evictChannelAgent(key, true);
+}
+
 /** Reset the one-shot registration guard. Test-only — never call in production. */
 export function __resetChannelAIHandlerForTests(): void {
   aiHandlerRegistered = false;
+  inboundStopping = false;
+  inboundControls?.clear();
+  inboundControls = undefined;
+  inboundAIHandler = undefined;
+  authenticatedRobotMessages = undefined;
   for (const key of channelAgentCache.keys()) {
     evictChannelAgent(key, true);
   }
   channelTurnTails.clear();
+  channelTurnControllers.clear();
+  channelTurnEpochs.clear();
   channelBotPersonas.clear();
   companionChannelHistories.clear();
+  companionChannelActivityAt.clear();
   recentLisaSelfieSessions.clear();
+  beforeMessagingResetStepForTests.clear();
   __resetSessionModelOverridesForTests();
 }
 
@@ -672,10 +752,99 @@ interface CachedChannelAgent {
 }
 const channelAgentCache = new Map<string, CachedChannelAgent>();
 const channelTurnTails = new Map<string, Promise<void>>();
+const channelTurnControllers = new Map<string, AbortController>();
+const channelTurnEpochs = new Map<string, number>();
+class ChannelTurnCancelledError extends Error {}
 const companionChannelHistories = new Map<string, ConversationTurn[]>();
+/** Epoch ms of the latest local-map turn. Selfie-only chats have no other clock. */
+const companionChannelActivityAt = new Map<string, number>();
+
+/** Test-only view of the handler-local companion history. */
+export function __companionChannelHistoriesForTests(): ReadonlyMap<string, ConversationTurn[]> {
+  return companionChannelHistories;
+}
+
+/** Test-only: backdate the local map so an idle reset can be decided without waiting. */
+export function __ageLocalCompanionHistoryForTests(sessionKey: string, at: number): boolean {
+  if (!companionChannelHistories.has(sessionKey) || !Number.isFinite(at)) return false;
+  companionChannelActivityAt.set(sessionKey, at);
+  return true;
+}
+
+/** Test-only: backdate a cached agent so an idle reset can be decided without waiting. */
+export function __ageChannelAgentForTests(sessionKey: string, lastUsed: number): boolean {
+  const cached = channelAgentCache.get(sessionKey);
+  if (!cached) return false;
+  cached.lastUsed = lastUsed;
+  return true;
+}
+
+/**
+ * Test-only. Puts an object with the agent's history reader in the cache, so a
+ * reset archives what a cached agent holds. Production code never calls this.
+ */
+export function __seedChannelAgentForTests(
+  sessionKey: string,
+  agent: Pick<import('../../agent/codebuddy-agent.js').CodeBuddyAgent, 'getChatHistory' | 'dispose'>,
+  lastUsed: number,
+): void {
+  channelAgentCache.set(sessionKey, {
+    agent: agent as import('../../agent/codebuddy-agent.js').CodeBuddyAgent,
+    lastUsed,
+    runtimeIdentity: 'test',
+  });
+}
+
+/**
+ * Test-only. Seeds the handler-local map so an idle reset can be required
+ * without an agent. Production resets do not call this.
+ */
+export function __seedLocalCompanionHistoryForTests(sessionKey: string, content: string, at: number): void {
+  companionChannelHistories.set(sessionKey, [{ role: 'user', content }]);
+  companionChannelActivityAt.set(sessionKey, at);
+}
+
+/**
+ * Points of a messaging reset where a test may act. `erase` is the start of
+ * the erase callback; every other step is followed by a fresh read of the
+ * reset policy, then by the write or erase it names. `session-save` runs
+ * inside the session lock, before the file is read again and emptied.
+ */
+export type MessagingResetStep =
+  | 'archive'
+  | 'erase'
+  | 'companion-clear'
+  | 'companion-rename'
+  | 'session-save'
+  | 'index-purge'
+  | 'session-rename'
+  | 'memory-evict';
+
+const beforeMessagingResetStepForTests = new Map<MessagingResetStep, () => void>();
+
+/** Test-only. Runs once, at the given step, then clears itself. */
+export function __beforeMessagingResetStepForTests(step: MessagingResetStep, hook?: () => void): void {
+  if (hook) beforeMessagingResetStepForTests.set(step, hook);
+  else beforeMessagingResetStepForTests.delete(step);
+}
+
+/** Test-only. Runs once, at the start of the erase callback, then clears itself. */
+export function __beforeMessagingResetEraseForTests(hook?: () => void): void {
+  __beforeMessagingResetStepForTests('erase', hook);
+}
+
+function runMessagingResetStepHookForTests(step: MessagingResetStep): void {
+  const hook = beforeMessagingResetStepForTests.get(step);
+  beforeMessagingResetStepForTests.delete(step);
+  hook?.();
+}
+
+/** Test-only entry to the same reset the inbound receiver uses. */
+export async function __resetInboundMessagingSessionForTests(sessionKey: string): Promise<void> {
+  await maybeResetInboundMessagingSession(sessionKey);
+}
 const CHANNEL_AGENT_IDLE_MS = 2 * 60 * 60 * 1000; // evict after 2h idle
 const CHANNEL_AGENT_MAX = 50;
-const DEFAULT_CHANNEL_TURN_TIMEOUT_MS = 3 * 60 * 1000;
 const MIN_CHANNEL_TURN_TIMEOUT_MS = 1_000;
 const MAX_CHANNEL_TURN_TIMEOUT_MS = 15 * 60 * 1000;
 const CHANNEL_TURN_TIMEOUT_CLEANUP_MS = 10_000;
@@ -746,14 +915,30 @@ async function serializeChannelTurn<T>(
     onSettled?: () => void;
     onTimeout?: (error: ChannelTurnTimeoutError) => Promise<void>;
     diagnostics?: ChannelTurnDiagnostics;
+    signal?: AbortSignal;
+    onFailure?: (error: unknown) => void | Promise<void>;
   } = {},
 ): Promise<T> {
   const queuedAt = Date.now();
+  const epoch = channelTurnEpochs.get(sessionKey);
   const previous = channelTurnTails.get(sessionKey) ?? Promise.resolve();
   const run = previous.catch(() => undefined).then(async () => {
+    if (channelTurnEpochs.get(sessionKey) !== epoch) throw new ChannelTurnCancelledError();
+    lifecycle.signal?.throwIfAborted();
     const startedAt = Date.now();
     const timeoutMs = channelTurnTimeoutMs();
     const controller = new AbortController();
+    channelTurnControllers.set(sessionKey, controller);
+    let cancel: (() => void) | undefined;
+    const cancelled = new Promise<never>((_, reject) => {
+      if (lifecycle.signal) {
+        cancel = () => {
+          controller.abort(lifecycle.signal?.reason);
+          reject(lifecycle.signal?.reason);
+        };
+        lifecycle.signal.addEventListener('abort', cancel, { once: true });
+      }
+    });
     let phase: ChannelTurnPhase = 'starting';
     let watchdogCount = 0;
     const diagnosticFields = {
@@ -827,16 +1012,19 @@ async function serializeChannelTurn<T>(
     };
     try {
       const controlledTask = task(control).catch(async (error: unknown) => {
+        if (!controller.signal.aborted) await lifecycle.onFailure?.(error);
         // Abort checks inside the task can observe the timeout immediately.
         // Keep the FIFO closed until timeout cleanup (including the visible
         // fail-soft reply) has completed.
         if (controller.signal.aborted && timeoutCleanup) await timeoutCleanup;
-        throw error;
+        throw controller.signal.aborted ? controller.signal.reason : error;
       });
-      return await Promise.race([controlledTask, timeoutError]);
+      return await Promise.race([controlledTask, timeoutError, cancelled]);
     } finally {
+      if (cancel) lifecycle.signal?.removeEventListener('abort', cancel);
       if (timeout) clearTimeout(timeout);
       clearInterval(watchdog);
+      if (channelTurnControllers.get(sessionKey) === controller) channelTurnControllers.delete(sessionKey);
       lifecycle.onSettled?.();
       logger.info('Channel turn settled', {
         ...diagnosticFields,
@@ -953,6 +1141,8 @@ function channelWaitNoticeLifecycle(
   channel: import('../../channels/index.js').BaseChannel,
   channelId: string,
   replyTo?: string,
+  /** True when the person already sees a reply in progress (stream preview). */
+  suppress?: () => boolean,
 ): { onStart: () => void; onSettled: () => void } {
   const delayMs = channelWaitNoticeMs();
   let timer: NodeJS.Timeout | undefined;
@@ -961,11 +1151,12 @@ function channelWaitNoticeLifecycle(
     onStart: () => {
       if (delayMs <= 0) return;
       timer = setTimeout(() => {
-        if (stopped) return;
+        if (stopped || suppress?.()) return;
         void channel
           .send({
             channelId,
             content: companionWaitNoticeText(),
+            ephemeral: true,
             ...(replyTo ? { replyTo } : {}),
           })
           .catch((error: unknown) => {
@@ -997,6 +1188,7 @@ function rememberCompanionChannelTurn(
       { role: 'assistant' as const, content: assistantText },
     ].slice(-20),
   );
+  companionChannelActivityAt.set(sessionKey, Date.now());
 }
 
 function hashForLog(value: unknown): string | undefined {
@@ -1131,10 +1323,12 @@ async function getOrCreateChannelAgent(
   botId?: string,
   routeModel?: string,
   companionRoute?: CompanionRuntimeRoute,
+  signal?: AbortSignal,
 ): Promise<{
   agent: import('../../agent/codebuddy-agent.js').CodeBuddyAgent;
   effectiveRuntime: { apiKey: string; baseUrl: string; model: string; egress: ModelEgress };
 }> {
+  signal?.throwIfAborted();
   const now = Date.now();
   // Evict idle agents first.
   for (const [key, cached] of channelAgentCache) {
@@ -1218,6 +1412,10 @@ async function getOrCreateChannelAgent(
   // Persistence: reload prior conversation from disk on a cold agent (after a
   // daemon restart or cache eviction), so continuity survives the in-memory cache.
   await restoreChannelSession(agent, sessionKey);
+  if (signal?.aborted) {
+    agent.dispose({ skipSessionLearning: true });
+    signal.throwIfAborted();
+  }
   // Bound cache size: drop the least-recently-used agent.
   if (channelAgentCache.size >= CHANNEL_AGENT_MAX) {
     let lruKey: string | undefined;
@@ -1239,12 +1437,14 @@ async function getOrCreateChannelAgent(
 
 function isChannelAllowlistedSender(
   channel: { getAllowedUsers?: () => string[] },
-  message: { sender?: { id?: string; username?: string } },
+  message: { sender?: { id?: string; username?: string }; channel?: { isGroup?: boolean; isDM?: boolean } },
 ): boolean {
   if (typeof channel.getAllowedUsers !== 'function') return false;
   const listed = channel.getAllowedUsers();
   if (!listed || listed.length === 0) return false;
-  const identities = [message.sender?.id, message.sender?.username].filter(
+  const identities = (message.channel?.isGroup || message.channel?.isDM === false
+    ? [message.sender?.id]
+    : [message.sender?.id, message.sender?.username]).filter(
     (value): value is string => Boolean(value),
   );
   if (identities.length === 0) return false;
@@ -1252,17 +1452,351 @@ function isChannelAllowlistedSender(
   return identities.some((identity) => allowed.has(identity.trim().replace(/^@/, '').toLowerCase()));
 }
 
+type MessagingSnapshotPart = {
+  source: 'agent-cache' | 'session-store' | 'companion-history' | 'local-map';
+  transcript: string;
+  readState: 'ok' | 'failed';
+};
+
+function readFailure(source: MessagingSnapshotPart['source'], err: unknown): {
+  ok: false;
+  source: MessagingSnapshotPart['source'];
+  error: string;
+} {
+  return {
+    ok: false,
+    source,
+    error: err instanceof Error ? err.message : 'read failed',
+  };
+}
+
+async function loadMessagingSessionSnapshot(
+  sessionKey: string,
+): Promise<
+  | {
+    ok: true;
+    lastActivityAt: number | null;
+    transcript: string;
+    parts: MessagingSnapshotPart[];
+  }
+  | { ok: false; source: MessagingSnapshotPart['source']; error: string }
+> {
+  let lastActivityAt: number | null = null;
+  const consider = (at: number | null, text: string): void => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (at !== null && Number.isFinite(at)) {
+      lastActivityAt = lastActivityAt === null ? at : Math.max(lastActivityAt, at);
+    }
+  };
+
+  let agentText = '';
+  const cached = channelAgentCache.get(sessionKey);
+  if (cached) {
+    try {
+      const history = cached.agent.getChatHistory?.() ?? [];
+      agentText = history
+        .map((entry) => {
+          const content = typeof entry.content === 'string' ? entry.content.trim() : '';
+          return content ? `${entry.type}: ${content}` : '';
+        })
+        .filter((line) => line.length > 0)
+        .join('\n');
+      consider(cached.lastUsed, agentText);
+    } catch (err) {
+      return readFailure('agent-cache', err);
+    }
+  }
+
+  let storeText = '';
+  try {
+    const { getSessionStore } = await import('../../persistence/session-store.js');
+    const { sessionMessagesTranscript } = await import('../../channels/messaging-session-reset.js');
+    const store = getSessionStore();
+    const read = await store.readSessionFileState(sessionKey);
+    if (read.state === 'unreadable') {
+      return readFailure('session-store', new Error(read.error));
+    }
+    if (read.state === 'ok' && read.session.messages.length > 0) {
+      const at = read.session.lastAccessedAt instanceof Date
+        ? read.session.lastAccessedAt.getTime()
+        : Date.parse(String(read.session.lastAccessedAt));
+      storeText = sessionMessagesTranscript(read.session.messages);
+      consider(Number.isFinite(at) ? at : null, storeText);
+    }
+  } catch (err) {
+    return readFailure('session-store', err);
+  }
+
+  let companionText = '';
+  try {
+    const { readCompanionHistoryForReset } = await import('../../companion/channel-history.js');
+    const read = readCompanionHistoryForReset(sessionKey, process.env);
+    if (read.state === 'unreadable') {
+      return readFailure('companion-history', new Error(read.error));
+    }
+    if (read.state === 'ok') {
+      companionText = read.transcript;
+      consider(read.updatedAtMs, companionText);
+    }
+  } catch (err) {
+    return readFailure('companion-history', err);
+  }
+
+  const localText = (companionChannelHistories.get(sessionKey) ?? [])
+    .map((turn) => `${turn.role}: ${turn.content}`)
+    .filter((line) => line.trim().length > 2)
+    .join('\n');
+  const localAt = companionChannelActivityAt.get(sessionKey);
+  if (localAt !== undefined) consider(localAt, localText);
+
+  const parts: MessagingSnapshotPart[] = [
+    { source: 'agent-cache', transcript: agentText.trim(), readState: 'ok' },
+    { source: 'session-store', transcript: storeText.trim(), readState: 'ok' },
+    { source: 'companion-history', transcript: companionText.trim(), readState: 'ok' },
+    { source: 'local-map', transcript: localText.trim(), readState: 'ok' },
+  ];
+  return {
+    ok: true,
+    lastActivityAt,
+    transcript: parts.map((part) => part.transcript).filter((text) => text.length > 0).join('\n\n'),
+    parts,
+  };
+}
+
+/**
+ * Before a channel turn continues, apply the configured messaging reset.
+ * mode none returns before any session read. A present config file that
+ * cannot be read or parsed, now or when the configuration was loaded,
+ * cancels before any session read, and so do config files that now describe
+ * another `session_reset` than the loaded one (another current directory, an
+ * edit) and a relative archive directory. Each store the
+ * reset would clear is archived first. A failed archive of any one of them
+ * cancels the clear and every store stays in place. The policy is read again
+ * right before the archive and before each erase; a change stops the reset
+ * at that step. The session file is archived as the bytes it holds right
+ * then, read once under its lock: an encrypted file gives an encrypted copy,
+ * whatever changed since the snapshot. The other stores follow the at-rest
+ * rule of those bytes, and the erase only runs on these same bytes: it reads
+ * the file again, compares and empties it in one section under the session
+ * lock, so a turn written after the archive is never emptied with it. The
+ * session's SQLite index rows are deleted inside that same section, and the
+ * companion history is compared and emptied the same way under the file lock
+ * its turn writes take.
+ */
+async function maybeResetInboundMessagingSession(sessionKey: string): Promise<void> {
+  const {
+    applyChannelMessagingSessionReset,
+    resolveMessagingSessionResetArchiveDir,
+    resolveSessionResetPolicy,
+    sessionMessagesTranscript,
+  } = await import('../../channels/messaging-session-reset.js');
+  const { messagingResetSessionConfig } = await import('../../config/toml-config.js');
+  const os = await import('node:os');
+  let loadedPolicy: MessagingSessionResetPolicy;
+  try {
+    loadedPolicy = resolveSessionResetPolicy(messagingResetSessionConfig());
+  } catch (err) {
+    logger.warn('messaging session reset policy unavailable, keeping the session', {
+      error: err instanceof Error ? err.message : 'unavailable',
+    });
+    return;
+  }
+  const policy = loadedPolicy;
+  if (policy.mode === 'none') return;
+  /**
+   * Reads the policy again, files and loaded section, and throws when it is
+   * no longer the one this reset decided on. Called right before each write
+   * or erase: a config file edited while the reset runs stops it at the next
+   * step. What an earlier step already erased stays erased, and archived.
+   */
+  const confirmPolicy = (step: MessagingResetStep): void => {
+    runMessagingResetStepHookForTests(step);
+    const again = resolveSessionResetPolicy(messagingResetSessionConfig());
+    if (again.mode !== policy.mode || again.idleMinutes !== policy.idleMinutes || again.atHour !== policy.atHour) {
+      throw new Error(`messaging reset policy changed before ${step}`);
+    }
+  };
+  let archiveDir: string;
+  try {
+    archiveDir = resolveMessagingSessionResetArchiveDir(process.env, os.homedir());
+  } catch (err) {
+    logger.warn('messaging session reset archive directory refused, keeping the session', {
+      error: err instanceof Error ? err.message : 'refused',
+    });
+    return;
+  }
+
+  const { clearCompanionChannelHistoryIfUnchanged } = await import('../../companion/channel-history.js');
+  const now = Date.now();
+  const snapshot = await loadMessagingSessionSnapshot(sessionKey);
+  if (!snapshot.ok) {
+    logger.warn('messaging session reset cancelled because a memory read failed', {
+      sessionHash: hashForLog(sessionKey),
+      source: snapshot.source,
+    });
+    return;
+  }
+  try {
+    confirmPolicy('archive');
+  } catch (err) {
+    logger.warn('messaging session reset policy changed before archive, keeping the session', {
+      sessionHash: hashForLog(sessionKey),
+      error: err instanceof Error ? err.message : 'changed',
+    });
+    return;
+  }
+  // The session file is archived as it is on disk now: its bytes, read once
+  // under the session lock, never decoded and written again. Whatever wrote
+  // the file since the snapshot, the copy keeps the file's at-rest state.
+  const { getSessionStore } = await import('../../persistence/session-store.js');
+  const store = getSessionStore();
+  const provedStore = (snapshot.parts.find((part) => part.source === 'session-store')?.transcript ?? '').trim();
+  let copy: SessionFileCopy;
+  try {
+    copy = await store.readSessionFileCopy(sessionKey);
+  } catch (err) {
+    logger.warn('messaging session reset could not copy the session, keeping it', {
+      sessionHash: hashForLog(sessionKey),
+      error: err instanceof Error ? err.message : 'copy failed',
+    });
+    return;
+  }
+  const keep = (reason: string): void => {
+    logger.warn('messaging session reset cancelled before archive, keeping the session', {
+      sessionHash: hashForLog(sessionKey),
+      reason,
+    });
+  };
+  if (copy.state === 'unreadable') return keep('session file unreadable');
+  const copied = copy.state === 'ok' ? sessionMessagesTranscript(copy.session.messages).trim() : '';
+  if (copied !== provedStore) return keep('session contents changed before archive');
+  // The rule is read from the copied bytes, not from the snapshot.
+  const protection = store.contentProtection(copy.state === 'ok' ? copy.session : null);
+  if (protection.encrypt && copy.state === 'ok' && !copy.sealedAtRest && copy.session.messages.length > 0) {
+    // Encryption is required but the file still holds its messages in clear:
+    // a verbatim copy would be a new plaintext file. The next save seals it.
+    return keep('session not yet encrypted at rest');
+  }
+  // The four stores may repeat the same turns: all are sealed, not only the session.
+  let sealer: MessagingArchiveSealer | undefined;
+  if (protection.encrypt) {
+    const { openSessionText, sealSessionText } = await import('../../persistence/session-content.js');
+    const keyPath = protection.keyPath;
+    sealer = {
+      seal: (transcript) => sealSessionText(transcript, keyPath),
+      open: (sealed) => openSessionText(sealed, keyPath),
+    };
+  }
+  const archivedBytes = copy.state === 'ok' ? copy.bytes : null;
+  const parts = snapshot.parts.map((part) =>
+    part.source === 'session-store' && archivedBytes ? { ...part, raw: archivedBytes } : part,
+  );
+  const outcome = await applyChannelMessagingSessionReset({
+    sessionKey,
+    now,
+    policy,
+    snapshot,
+    parts,
+    archiveDir,
+    ...(sealer ? { sealer } : {}),
+    resetSession: async () => {
+      runMessagingResetStepHookForTests('erase');
+      const sessionRead = await store.readSessionFileCopy(sessionKey);
+      if (sessionRead.state === 'unreadable') {
+        throw new Error(sessionRead.error);
+      }
+      // Only the bytes that were archived may be erased.
+      const sameFile = sessionRead.state === 'ok'
+        ? archivedBytes !== null && sessionRead.bytes.equals(archivedBytes)
+        : archivedBytes === null;
+      if (!sameFile) {
+        throw new Error('session contents changed before erase');
+      }
+      const protectionNow = store.contentProtection(sessionRead.state === 'ok' ? sessionRead.session : null);
+      if (protectionNow.encrypt !== protection.encrypt) {
+        throw new Error('session protection changed before erase');
+      }
+      // Companion history: read, compared and renamed under the history file
+      // lock that every companion turn write takes.
+      confirmPolicy('companion-clear');
+      const provedCompanion = snapshot.parts.find((part) => part.source === 'companion-history')?.transcript ?? '';
+      const cleared = clearCompanionChannelHistoryIfUnchanged(sessionKey, provedCompanion, process.env, now, {
+        beforeWrite: () => confirmPolicy('companion-rename'),
+      });
+      if (!cleared.ok) {
+        throw new Error(cleared.error);
+      }
+      if (sessionRead.state === 'ok' && sessionRead.session.messages.length > 0 && archivedBytes) {
+        // Compared and emptied in one section under the session lock: a turn
+        // written since the archive keeps the file, and the reset stops here.
+        const outcome = await store.clearSessionMessagesIfUnchanged(sessionKey, archivedBytes, {
+          encrypt: protection.encrypt,
+          beforeRead: () => confirmPolicy('session-save'),
+          beforeIndexPurge: () => confirmPolicy('index-purge'),
+          beforeWrite: () => confirmPolicy('session-rename'),
+        });
+        if (outcome === 'changed') throw new Error('session contents changed before erase');
+        if (outcome === 'protection-changed') throw new Error('session protection changed before erase');
+      }
+      confirmPolicy('memory-evict');
+      companionChannelHistories.delete(sessionKey);
+      companionChannelActivityAt.delete(sessionKey);
+      evictChannelAgent(sessionKey, true);
+    },
+  });
+  if (outcome.action === 'cancelled') {
+    logger.warn('messaging session reset cancelled', {
+      sessionHash: hashForLog(sessionKey),
+      reason: outcome.reason,
+      error: outcome.error,
+    });
+  }
+}
+
+async function resetInboundMessagingSessionQuietly(sessionKey: string): Promise<void> {
+  try {
+    await maybeResetInboundMessagingSession(sessionKey);
+  } catch (resetErr) {
+    logger.warn('messaging session reset skipped', {
+      sessionHash: hashForLog(sessionKey),
+      error: resetErr instanceof Error ? resetErr.message : 'failed',
+    });
+  }
+}
+
 export async function registerAIMessageHandler(manager: import('../../channels/index.js').ChannelManager): Promise<void> {
+  inboundStopping = false;
   if (aiHandlerRegistered) return;
   aiHandlerRegistered = true;
 
-  manager.onMessage(async (message, channel) => {
+  // Named so the /goal continuation can re-enter the same handler.
+  inboundAIHandler = async function handleInbound(message, channel): Promise<void> {
+    if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true' && inboundStopping) return;
+    let inboundGeneration: InboundGeneration | undefined;
+    let inboundScope: string | undefined;
     let releaseTranscriptSnapshotHold: (() => void) | undefined;
     let generativeSessionKey: string | undefined;
     let generativeTurnEngaged = false;
     let cognitiveTurn: ChannelCognitiveTurn | null = null;
     let deliveryState: 'not_started' | 'started' | 'delivered' = 'not_started';
+    // Opt-in progressive reply (CODEBUDDY_CHANNEL_STREAM_EDITS); undefined ⇒ today's delivery.
+    let streamEditor: ChannelStreamEditor | undefined;
+    let streamEditorSettled = false;
+    let runWidget: TelegramRunWidget | undefined;
     try {
+      // Capture at intake, before any asynchronous pairing/import work. A message
+      // already received when /stop arrives belongs to the old generation.
+      if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true') {
+        // Bots never receive pairing replies, and authenticated robot prompts
+        // carry no slash authority. Public adapters remain closed as well.
+        if (message.sender?.isBot && (!authenticatedRobotMessages?.has(message) || message.content?.trim().startsWith('/'))) return;
+        const accountToken = (channel as unknown as { config?: { token?: string } }).config?.token ?? 'default';
+        const account = message.channel.botId ?? createHash('sha256').update(accountToken).digest('hex');
+        inboundScope = JSON.stringify([channel.type, account, message.channel.id, message.threadId ?? '']);
+        inboundControls ??= new InboundControlRegistry(path.join(process.env.HOME || process.env.USERPROFILE || '', '.codebuddy', 'inbound-sessions.json'));
+        inboundGeneration = inboundControls.capture(inboundScope, message.sessionKey || 'default-global');
+      }
       // 1. DM pairing gate — unapproved senders get a code, then we stop.
       // A sender already on the channel static allowlist skipped pairing in the
       // adapter; do not re-gate them here (pairing default-on would otherwise
@@ -1284,9 +1818,79 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         }
       }
 
+      // These opt-in policies further restrict the existing pairing/allowlist gate.
+      if (process.env.CODEBUDDY_CHANNEL_INBOUND_POLICY === 'true') {
+        const { getGroupSecurity } = await import('../../channels/group-security.js');
+        if (!getGroupSecurity().shouldProcess(message).allowed) return;
+        if (message.channel.isDM) {
+          const { getDMPolicyEngine } = await import('../../channels/dm-policy/engine.js');
+          const engine = getDMPolicyEngine();
+          const decision = engine.evaluate({
+            messageId: message.id,
+            senderId: message.sender.id,
+            channelType: channel.type,
+            channelId: message.channel.id,
+            content: message.content,
+            hasAttachments: Boolean(message.attachments?.length),
+            attachmentTypes: message.attachments?.map((attachment) => attachment.type),
+            isFirstContact: engine.getReputation(message.sender.id).interactions === 0,
+            timestamp: message.timestamp,
+          });
+          engine.updateReputation({ senderId: message.sender.id, type: 'neutral', scoreAdjustment: 0 });
+          // Queue/challenge/forward require their own operator workflow. Fail closed.
+          if (decision.action !== 'allow') return;
+        }
+      }
+      const { MessagePreprocessor } = await import('../../channels/message-preprocessing.js');
+      const preprocessed = await MessagePreprocessor.getInstance().preprocess(message, { enableTranscription: false });
+      message = { ...message, content: preprocessed.processedContent };
+
       // Nothing to answer (e.g. a non-text message with no transcription).
       if (!message.content || !message.content.trim()) {
         return;
+      }
+
+      let sessionKey = message.sessionKey || 'default-global';
+      if (inboundGeneration && inboundScope && inboundControls) {
+        const command = message.content.trim().match(/^\/(stop|new)(?:@\S+)?\s*$/i)?.[1]?.toLowerCase();
+        if (command) {
+          const { resolveCompanionIdentity } = await import('../../companion/companion-identity.js');
+          const allowedUsers = channel.getAllowedUsers?.() ?? [];
+          const owner = !message.sender?.isBot && (isChannelAllowlistedSender(channel, message) || (channel.type === 'telegram' && resolveCompanionIdentity({
+            channel: 'telegram', chatId: message.channel.id, isGroup: message.channel.isGroup || message.channel.isDM === false,
+            senderId: message.sender?.id, senderUsername: message.sender?.username,
+            allowedUsers, env: process.env,
+          }).role === 'owner'));
+          if (!owner) {
+            await channel.send({ channelId: message.channel.id, content: 'Commande réservée au propriétaire.' });
+            return;
+          }
+          const oldKey = inboundControls.interrupt(inboundScope, command === 'new');
+          if (oldKey) {
+            channelAgentCache.get(oldKey)?.agent.abortCurrentOperation?.();
+            evictChannelAgent(oldKey, true);
+            companionChannelHistories.delete(oldKey);
+            companionChannelActivityAt.delete(oldKey);
+            recentLisaSelfieSessions.delete(oldKey);
+          }
+          await channel.send({ channelId: message.channel.id, content: command === 'new' ? 'Nouvelle conversation créée.' : 'Conversation arrêtée.' });
+          return;
+        }
+        sessionKey = inboundGeneration.sessionKey;
+        inboundGeneration.assertCurrent();
+        const generation = inboundGeneration;
+        // Every delivery entry point checks the captured generation, including
+        // optional media/previews that resume after an asynchronous provider.
+        channel = new Proxy(channel, {
+          get(target, property) {
+            const value: unknown = Reflect.get(target, property, target);
+            if (typeof value !== 'function') return value;
+            return (...args: unknown[]) => {
+              if (/^(send|edit)/.test(String(property))) generation.assertCurrent();
+              return Reflect.apply(value, target, args);
+            };
+          },
+        });
       }
 
       try {
@@ -1296,7 +1900,37 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         /* travel-mode pause is optional and must never block inbound chat */
       }
 
-      const sessionKey = message.sessionKey || 'default-global';
+      // Two /new mechanisms coexist: with CODEBUDDY_INBOUND_AUTONOMY the owner-only
+      // inbound registry above already owns /stop, /new and the session rotation;
+      // otherwise the channel session pointer does. /goal works in both modes.
+      const originalSessionKey = message.sessionKey || 'default-global';
+      if (!inboundGeneration) sessionKey = channelSessionKey(originalSessionKey);
+      message = { ...message, sessionKey };
+      const controlCommand = inboundGeneration
+        ? message.content.trim().match(/^\/(goal)(?:@\S+)?(?:\s+([\s\S]*))?$/i)
+        : message.content.trim().match(/^\/(new|stop|goal)(?:@\S+)?(?:\s+([\s\S]*))?$/i);
+      if (controlCommand) {
+        const command = controlCommand[1]!.toLowerCase();
+        const { getGoalManager } = await import('../../goals/goal-manager.js');
+        if (command === 'stop' || command === 'new') {
+          channelTurnEpochs.set(sessionKey, (channelTurnEpochs.get(sessionKey) ?? 0) + 1);
+          channelTurnControllers.get(sessionKey)?.abort(new ChannelTurnCancelledError());
+          channelAgentCache.get(sessionKey)?.agent.abortCurrentOperation();
+          getGoalManager(sessionKey).pause('channel-stop');
+          if (command === 'new') {
+            // Keep the old session intact; persist a new conversation pointer.
+            rotateChannelSession(originalSessionKey);
+            clearSessionModelOverride(sessionKey);
+          }
+          await channel.send({ channelId: message.channel.id, content: command === 'stop' ? 'Arrêt demandé pour cette conversation.' : 'Nouvelle conversation ouverte.', replyTo: message.id });
+          return;
+        }
+        const { handleGoal } = await import('./goal-handler.js');
+        const result = await handleGoal((controlCommand[2] ?? '').split(/\s+/).filter(Boolean), { sessionKey });
+        if (result.entry) await channel.send({ channelId: message.channel.id, content: String(result.entry.content), replyTo: message.id });
+        if (!result.passToAI || !result.prompt) return;
+        message = { ...message, content: result.prompt, isCommand: false, contentType: 'text' };
+      }
 
       // On-demand camera share (« qu'est-ce que tu vois ? ») — Telegram only.
       // The photo sender is scoped to the requesting chat, not the global alert chat.
@@ -1377,6 +2011,8 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
             includeImageBytes: false,
           });
           if (served) {
+            await serializeChannelTurn(sessionKey, async () => {
+            await resetInboundMessagingSessionQuietly(sessionKey);
             if (served.imagePath) {
               const ch = channel as {
                 sendImageFile?: (id: string, p: string, c?: string) => Promise<void>;
@@ -1428,6 +2064,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
             // The selfie IS a turn of the conversation: without this the next
             // companion prompt has no trace of the photo that was just sent.
             rememberCompanionChannelTurn(sessionKey, message.content, served.caption);
+            }, { signal: inboundGeneration?.signal });
             return;
           }
         } catch (selfieErr) {
@@ -1464,7 +2101,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       // best per task type over time). `/council` alone shows the scoreboard.
       // Trigger is forgiving: optional leading slash + FR alias `conseil`.
       const councilCmd = message.content.trim().match(/^\/?(?:council|conseil)\b\s*([\s\S]*)$/i);
-      if (councilCmd) {
+      if (councilCmd && !(inboundGeneration && message.sender?.isBot)) {
         const task = (councilCmd[1] || '').trim();
         await channel.send({
           channelId: message.channel.id,
@@ -1530,22 +2167,63 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       const { getRemoteApprovalService } = await import('../../security/remote-approval.js');
       const approvalSvc = getRemoteApprovalService();
       const approvalCmd = message.content.trim().match(/^\/(approve|deny)\s+(\S+)/i);
+      const { resolveCompanionIdentity } = await import('../../companion/companion-identity.js');
+      const telegramChannel = channel as unknown as { config?: { allowedUsers?: string[] } };
+      const approvalScope = `${channel.type}:${sessionKey}`;
+      const buttonApprovals = process.env.CODEBUDDY_CHANNEL_APPROVAL_BUTTONS === 'true';
+      const configuredOwners = (channel as unknown as { config?: { options?: { approvalOwners?: unknown } } }).config?.options?.approvalOwners;
+      const explicitOwner = buttonApprovals && ['discord', 'slack'].includes(channel.type) && Array.isArray(configuredOwners) && configuredOwners.includes(message.sender?.id);
+      const telegramSender = message.sender?.id;
+      const telegramSenderAuthorized = Boolean(telegramSender && (
+        telegramSender === message.channel.id ||
+        telegramChannel.config?.allowedUsers?.includes(telegramSender) ||
+        (message.sender?.username && telegramChannel.config?.allowedUsers?.some((user) => user.replace(/^@/, '').toLowerCase() === message.sender.username?.toLowerCase()))
+      ));
+      // Inbound autonomy: a bot sender never approves (authenticated robot prompts carry no authority).
+      const approvalOwner = !(inboundGeneration && message.sender?.isBot) && (explicitOwner || (channel.type === 'telegram' && telegramSenderAuthorized && resolveCompanionIdentity({
+        channel: 'telegram',
+        chatId: message.channel.id,
+        isGroup: message.channel.isGroup || message.channel.isDM === false,
+        senderId: message.sender?.id,
+        senderUsername: message.sender?.username,
+        allowedUsers: telegramChannel.config?.allowedUsers ?? [],
+        env: process.env,
+      }).role === 'owner'));
       if (approvalCmd && approvalCmd[1] && approvalCmd[2]) {
+        if (!approvalOwner) {
+          await channel.send({ channelId: message.channel.id, content: 'Confirmation réservée au propriétaire.', replyTo: message.id });
+          return;
+        }
         const ok = approvalCmd[1].toLowerCase() === 'approve';
         const reqId = approvalCmd[2];
-        approvalSvc.handleResponse(reqId, ok);
+        const accepted = approvalSvc.handleResponse(reqId, ok, approvalScope);
         await channel.send({
           channelId: message.channel.id,
-          content: `${ok ? '✅ Approuvé' : '🚫 Refusé'} : ${reqId}`,
+          content: accepted ? `${ok ? '✅ Approuvé' : '🚫 Refusé'} : ${reqId}` : 'Demande inconnue, expirée ou destinée à une autre conversation.',
           replyTo: message.id,
         });
         return;
       }
-      approvalSvc.registerChannel('telegram', async (msg) => {
-        await channel.send({ channelId: message.channel.id, content: msg });
-      });
-      const { ConfirmationService } = await import('../../utils/confirmation-service.js');
-      ConfirmationService.getInstance().setRemoteApprovalService(approvalSvc);
+      if (approvalOwner) {
+        approvalSvc.registerChannel(approvalScope, async (msg, request) => {
+          if (channel.type === 'telegram' && process.env.CODEBUDDY_TELEGRAM_WIDGETS === 'true') {
+            const { TelegramChannel } = await import('../../channels/telegram/client.js');
+            if (channel instanceof TelegramChannel && await channel.sendWidgetApproval(
+              message.channel.id, message.sender.id, request.expiresAt.getTime(),
+              async (approved) => approvalSvc.handleResponse(request.id, approved, approvalScope),
+              undefined, { toolName: request.toolName, summary: request.summary },
+            )) return;
+          }
+          await channel.send({ channelId: message.channel.id, content: msg, ...(buttonApprovals ? {
+            buttons: [
+              { type: 'callback' as const, text: 'Approuver', data: `/approve ${request.id}` },
+              { type: 'callback' as const, text: 'Refuser', data: `/deny ${request.id}` },
+            ],
+          } : {}) });
+        });
+        const { ConfirmationService } = await import('../../utils/confirmation-service.js');
+        ConfirmationService.getInstance().setRemoteApprovalService(approvalSvc);
+      }
 
       // 2. Context-adaptive agent reply (« comme Claude »): the agent's own
       //    query-classifier + buildForQuery scale the system prompt to the
@@ -1605,8 +2283,11 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         return;
       }
 
+      let goalOutcome: import('../../goals/goal-loop.js').GoalTurnOutcome | null = null;
+      const goalEpoch = channelTurnEpochs.get(sessionKey);
       const queuedAt = Date.now();
-      await serializeChannelTurn(sessionKey, async (turn) => {
+      await approvalSvc.withChannel(approvalScope, () => serializeChannelTurn(sessionKey, async (turn) => {
+      await resetInboundMessagingSessionQuietly(sessionKey);
       const queueWaitMs = Date.now() - queuedAt;
       if (queueWaitMs >= 1_000) {
         logger.info('Channel turn dequeued after waiting', {
@@ -1627,6 +2308,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       );
       const conversationBridge = getCrossChannelConversationBridge();
       const continuesVoiceConversation =
+        !(inboundGeneration && sessionKey.includes(':new:')) &&
         !message.isCommand &&
         !message.content.trim().startsWith('/') &&
         conversationBridge.matchesChannel(
@@ -1757,6 +2439,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           botId,
           routeModel,
           companionRoute,
+          inboundGeneration?.signal,
         );
         agent = created.agent;
         effectiveRuntime = created.effectiveRuntime;
@@ -1962,6 +2645,9 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       let successfulLisaSelfieToolResult = false;
       let shouldPersistChannelSession = Boolean(agent);
       let telegramWidget: { widgetHtml?: string; data?: unknown } | undefined;
+      let companionSpeech: { text: string; spoken?: string } | undefined;
+      let companionMediaResult: import('../../channels/companion-channel-turn.js').CompanionChannelMedia[] | undefined;
+      let companionHistorySuffix: string | undefined;
       if (prefetchedDirectResponse) {
         response = prefetchedDirectResponse;
         if (agent && !agent.recordTrustedExternalConversationTurn(agentInput, response)) {
@@ -2001,16 +2687,38 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           sharedPhotos: companionPhotos?.photos.length ?? 0,
         });
         try {
+          let companionIdentity: import('../../companion/companion-identity.js').CompanionIdentity | undefined;
+          if (channel.type === 'telegram') {
+            const { resolveCompanionIdentity } = await import('../../companion/companion-identity.js');
+            const telegramChannel = channel as unknown as { config?: { allowedUsers?: string[] } };
+            companionIdentity = resolveCompanionIdentity({
+              channel: 'telegram',
+              chatId: message.channel.id,
+              isGroup: message.channel.isGroup || message.channel.isDM === false,
+              senderId: message.sender?.id,
+              senderUsername: message.sender?.username,
+              allowedUsers: telegramChannel.config?.allowedUsers ?? [],
+              env: process.env,
+            });
+          }
           const generated = await runCompanionChannelTurn({
+            confirmationService: (await import('../../utils/confirmation-service.js')).ConfirmationService.getInstance(),
             apiKey: effectiveRuntime.apiKey,
             baseUrl: effectiveRuntime.baseUrl,
             model: effectiveRuntime.model,
             messages: companionMessages,
             signal: turn.signal,
+            ...(companionIdentity ? { identity: companionIdentity } : {}),
+            surface: channel.type,
+            voiceInput: message.attachments?.some((item) => item.type === 'voice' || item.type === 'audio'),
+            env: process.env,
           });
           turn.throwIfAborted();
           response = generated.text;
+          companionSpeech = { text: generated.text, spoken: generated.spokenText };
           hasGeneratedResponse = response.trim() !== '';
+          companionMediaResult = generated.media;
+          companionHistorySuffix = generated.historySuffix;
           if (hasSharedPhotos && companionPhotos) {
             // The album write is deliberately after the reply: a full disk must
             // cost the memory, never the reaction.
@@ -2040,7 +2748,33 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         }
       } else {
         turn.phase('generation');
-        const entries = await agent!.processUserMessage(agentInput, {
+        if (isChannelStreamEditsEnabled()) {
+          const target = createChannelStreamEditTarget(channel, message.channel.id, message.id);
+          if (target && getChannelPolicy(channel.type).supportsEdits) {
+            // Guarded conversations (relationship safety, semantic review,
+            // companion limits) only release text after their checks, so the
+            // preview shows an honest progress indicator, never raw text.
+            streamEditor = new ChannelStreamEditor(target, {
+              mode: companionConversation || useCompanionProfile || semanticReviewPlanned
+                ? 'progress'
+                : 'text',
+            });
+          }
+        }
+        if (channel.type === 'telegram' && process.env.CODEBUDDY_TELEGRAM_WIDGETS === 'true' && message.channel.isDM === true) {
+          const { TelegramChannel } = await import('../../channels/telegram/client.js');
+          if (channel instanceof TelegramChannel) {
+            try {
+              const { TelegramRunWidget } = await import('../../channels/telegram/widget-run.js');
+              const initialCost = agent!.getSessionCost();
+              runWidget = new TelegramRunWidget(channel, message.channel.id, channel.runTracker, () => agent!.getSessionCost() - initialCost);
+              await runWidget.start();
+            } catch { channel.warnWidgetFallback(); }
+          }
+        }
+        const turnOptions = {
+          // Inbound autonomy: transport-owned cancellation of the agent turn.
+          ...(inboundGeneration ? { signal: turn.signal } : {}),
           surface: channel.type,
           ...(attachedImageEvidence || imageAttachmentCount > 0
             ? { introspectionText: message.content }
@@ -2051,7 +2785,34 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
                 relationshipSafety: companionConversation,
               }
             : {}),
-        });
+        };
+        let entries: ChatEntry[];
+        // processUserMessageStream takes no AbortSignal: under inbound autonomy the
+        // preview observes processUserMessage events so /stop still cancels the turn.
+        if (streamEditor && !inboundGeneration) {
+          const historyBefore = new Set(agent!.getChatHistory());
+          const chunker = new StreamingChunker(channel.type, async (content) => {
+            streamEditor!.observe({ type: 'content', content });
+          }, { mode: 'char', chunkDelayMs: 0, maxTotalLength: 0, maxChunkSize: 0, stripCodeBlocks: false });
+          for await (const event of agent!.processUserMessageStream(agentInput, turnOptions)) {
+            turn.throwIfAborted();
+            runWidget?.observe(event);
+            if (event.type === 'content' && event.content) {
+              if (isInternalStreamContent(event.content)) continue;
+              await chunker.write(event.content);
+            } else {
+              streamEditor.observe(event);
+            }
+          }
+          await chunker.flush();
+          entries = agent!.getChatHistory().filter((entry) => !historyBefore.has(entry));
+        } else {
+          entries = await agent!.processUserMessage(agentInput, {
+            ...turnOptions,
+            ...((streamEditor || runWidget) ? { onEvent: (event: import('../../agent/types.js').StreamingChunk) => { streamEditor?.observe(event); runWidget?.observe(event); } } : {}),
+          });
+        }
+        await runWidget?.finish('completed');
         successfulLisaSelfieToolResult = entries.some((entry) =>
           entry.type === 'tool_result' &&
           entry.toolResult?.success === true &&
@@ -2232,10 +2993,42 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           });
         }
       }
+      response = secretBoundary(response);
+      let queuedDelivery = 0;
       let deliveryMode = response.trim() ? 'native' : 'fallback';
       let deliveredChunks = 0;
       let delivered = false;
       let deliveredAssistantContent = '';
+      // With a stream preview, the first plain reply to the message becomes
+      // the final edit of that preview; anything else (photo, widget, empty
+      // text) or a refused edit removes it and sends exactly as before.
+      const sendReply = async (
+        outbound: Parameters<typeof channel.send>[0],
+      ): ReturnType<typeof channel.send> => {
+        const editor = streamEditor;
+        if (editor && !streamEditorSettled) {
+          streamEditorSettled = true;
+          const editable =
+            outbound.replyTo === message.id &&
+            !outbound.attachments?.length &&
+            outbound.channelData === undefined &&
+            outbound.content.trim().length > 0;
+          if (editable) {
+            const committed = await editor.commit(outbound.content, outbound.parseMode);
+            if (committed) return committed;
+          } else {
+            await editor.discard();
+          }
+        }
+        const result = await channel.send(outbound);
+        if (result?.queued) {
+          queuedDelivery++;
+          // Internally accepted for delivery: suppress the plain fallback, but
+          // never commit it below as a reply the user has already received.
+          return { ...result, success: true };
+        }
+        return result;
+      };
 
       // 6. Deliver the reply. On Telegram, render the agent's markdown to the
       //    robust HTML subset (bold / code / tables / links) so it doesn't show
@@ -2244,8 +3037,32 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       turn.throwIfAborted();
       turn.phase('delivery');
       deliveryState = 'started';
-      if (channel.type === 'telegram' && response.trim() && telegramWidget) {
-        const result = await channel.send({
+      if (channel.type === 'telegram' && response.trim() && companionMediaResult && companionMediaResult.length > 0) {
+        const media = companionMediaResult[0];
+        if (media) {
+          const pathMod = await import('path');
+          const ext = pathMod.extname(media.imagePath).slice(1) || 'png';
+          const result = await sendReply({
+            channelId: message.channel.id,
+            content: response,
+            replyTo: message.id,
+            attachments: [
+              {
+                type: 'image',
+                filePath: media.imagePath,
+                fileName: pathMod.basename(media.imagePath),
+                mimeType: ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`,
+              },
+            ],
+          });
+          delivered = result?.success === true;
+          deliveredChunks = delivered ? 1 : 0;
+          if (delivered) deliveredAssistantContent = response;
+          if (delivered) deliveryMode = 'telegram-photo';
+          else deliveryMode = 'failed';
+        }
+      } else if (channel.type === 'telegram' && response.trim() && telegramWidget) {
+        const result = await sendReply({
           channelId: message.channel.id,
           content: response,
           parseMode: 'plain',
@@ -2269,7 +3086,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         for (let i = 0; i < chunks.length; i++) {
           let res;
           try {
-            res = await channel.send({
+            res = await sendReply({
               channelId: message.channel.id,
               content: chunks[i]!,
               parseMode: 'html',
@@ -2296,7 +3113,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           if (deliveredChunks === 0) {
             // First HTML chunk rejected: no user-visible prefix exists, so a
             // complete plain fallback is safe and cannot duplicate content.
-            const fallback = await channel.send({
+            const fallback = await sendReply({
               channelId: message.channel.id,
               content: renderPlain(response),
               replyTo: message.id,
@@ -2325,7 +3142,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           if (delivered) deliveredAssistantContent = response;
         }
       } else {
-        const result = await channel.send({
+        const result = await sendReply({
           channelId: message.channel.id,
           content: response,
           replyTo: message.id,
@@ -2334,6 +3151,12 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         deliveredChunks = delivered && response.trim() ? 1 : 0;
         if (delivered) deliveredAssistantContent = response;
         if (!delivered) deliveryMode = 'failed';
+      }
+      if (queuedDelivery) {
+        delivered = false;
+        deliveredChunks = Math.max(0, deliveredChunks - queuedDelivery);
+        deliveredAssistantContent = '';
+        deliveryMode = 'queued';
       }
       logger.info('Channel response delivered', {
         channelType: channel.type,
@@ -2417,7 +3240,9 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         typeof voiceChannel.sendVoiceReply === 'function'
       ) {
         try {
-          await voiceChannel.sendVoiceReply(message.channel.id, response);
+          await voiceChannel.sendVoiceReply(message.channel.id,
+            companionSpeech?.text === response && companionSpeech.spoken
+              ? companionSpeech.spoken : renderOutput(response, 'spoken'));
         } catch (voiceErr) {
           logger.warn(
             `Voice reply skipped: ${voiceErr instanceof Error ? voiceErr.message : String(voiceErr)}`,
@@ -2452,14 +3277,49 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       turn.throwIfAborted();
       turn.phase('persistence');
       if (useCompanionProfile && response.trim()) {
-        rememberCompanionChannelTurn(sessionKey, message.content, response);
+        const recordedResponse = companionHistorySuffix
+          ? `${response}${companionHistorySuffix}`
+          : response;
+        rememberCompanionChannelTurn(sessionKey, message.content, recordedResponse);
       }
       if (shouldPersistChannelSession && agent) await persistChannelSession(agent, sessionKey);
       turn.throwIfAborted();
+      if (delivered && agent) {
+        const { getGoalManager } = await import('../../goals/goal-manager.js');
+        if (getGoalManager(sessionKey).isActive()) {
+          turn.phase('review');
+          const { maybeContinueGoalAfterTurn } = await import('../../goals/goal-loop.js');
+          goalOutcome = await maybeContinueGoalAfterTurn({
+            client: agent.getClient(), sessionKey, lastResponse: deliveredAssistantContent, interrupted: false,
+          });
+          turn.throwIfAborted();
+        }
+      }
       }, {
+        signal: inboundGeneration?.signal,
+        ...(inboundGeneration && inboundScope ? { onFailure: async () => {
+          evictChannelAgent(sessionKey, true);
+          // Notify while this generation still owns delivery. /stop or timeout
+          // may already have invalidated it; their notice remains the only one.
+          try {
+            if (!inboundGeneration!.signal.aborted) {
+              const { conversationFailureReply } = await import('../../conversation/conversation-orchestrator.js');
+              deliveryState = 'started';
+              const notice = await channel.send({ channelId: message.channel.id, replyTo: message.id,
+                content: secretBoundary(conversationFailureReply(message.content)) });
+              if (notice?.success) deliveryState = 'delivered';
+            }
+          } catch { /* transport unavailable or generation superseded */ }
+          finally { inboundControls?.invalidate(inboundScope!, inboundGeneration!); }
+        } } : {}),
         ...(() => {
           const typing = channelTypingLifecycle(channel, message.channel.id);
-          const wait = channelWaitNoticeLifecycle(channel, message.channel.id, message.id);
+          const wait = channelWaitNoticeLifecycle(
+            channel,
+            message.channel.id,
+            message.id,
+            () => streamEditor?.hasPreview === true,
+          );
           return {
             onStart: () => {
               typing.onStart();
@@ -2472,6 +3332,30 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           };
         })(),
         onTimeout: async () => {
+          if (inboundScope && inboundGeneration) {
+            // Invalidate and dispose BEFORE awaiting any remote settlement or
+            // transport cleanup. A stuck backend must not keep this generation alive.
+            const abandoned = cognitiveTurn as ChannelCognitiveTurn | null;
+            cognitiveTurn = null;
+            releaseTranscriptSnapshotHold?.();
+            releaseTranscriptSnapshotHold = undefined;
+            evictChannelAgent(sessionKey, true);
+            let notice: Promise<unknown> | undefined;
+            if (deliveryState === 'not_started' && !inboundGeneration.signal.aborted) {
+              deliveryState = 'started';
+              notice = channel.send({
+                channelId: message.channel.id,
+                content: speakChannelProviderFailure(new ChannelTurnTimeoutError(channelTurnTimeoutMs(), 'generation'), {
+                  copine: Boolean(process.env.CODEBUDDY_COMPANION_PERSONA),
+                }),
+                replyTo: message.id,
+              }).catch(() => undefined);
+            }
+            inboundControls?.invalidate(inboundScope, inboundGeneration);
+            void abandoned?.fail().catch(() => undefined);
+            await notice;
+            return;
+          }
           await (cognitiveTurn as ChannelCognitiveTurn | null)?.fail().catch(() => undefined);
           cognitiveTurn = null;
           releaseTranscriptSnapshotHold?.();
@@ -2481,6 +3365,10 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           }
           if (deliveryState === 'not_started') {
             deliveryState = 'started';
+            if (streamEditor && !streamEditorSettled) {
+              streamEditorSettled = true;
+              await streamEditor.discard().catch(() => undefined);
+            }
             const result = await channel.send({
               channelId: message.channel.id,
               content: speakChannelProviderFailure(
@@ -2499,15 +3387,41 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
           sessionHash: hashForLog(sessionKey),
           messageHash: hashForLog(message.id),
         },
-      });
+      }));
+      const continuation = goalOutcome as import('../../goals/goal-loop.js').GoalTurnOutcome | null;
+      if (continuation) {
+        const { getGoalManager } = await import('../../goals/goal-manager.js');
+        if (goalEpoch === channelTurnEpochs.get(sessionKey)) {
+          if (continuation.message) await channel.send({ channelId: message.channel.id, content: continuation.message });
+          if (getGoalManager(sessionKey).isActive() && continuation.continuationPrompt) {
+            await handleInbound({ ...message, id: `${message.id}:goal`, content: continuation.continuationPrompt, isCommand: false, contentType: 'text' }, channel);
+          }
+        }
+      }
     } catch (err) {
+      await runWidget?.finish(inboundGeneration?.signal.aborted ? 'cancelled' : 'failed').catch(() => undefined);
+      // An invalidated task must never evict the next generation's agent or
+      // emit a late failure reply. Its command/timeout already did cleanup.
+      if (err instanceof InboundTurnCancelled || inboundGeneration?.signal.aborted) {
+        void (cognitiveTurn as ChannelCognitiveTurn | null)?.fail().catch(() => undefined);
+        cognitiveTurn = null;
+        releaseTranscriptSnapshotHold?.();
+        releaseTranscriptSnapshotHold = undefined;
+        return;
+      }
       await (cognitiveTurn as ChannelCognitiveTurn | null)?.fail().catch(() => undefined);
       cognitiveTurn = null;
       releaseTranscriptSnapshotHold?.();
       releaseTranscriptSnapshotHold = undefined;
+      if (streamEditor && !streamEditorSettled && deliveryState === 'not_started') {
+        // The preview never became the reply: remove it before the failure line.
+        streamEditorSettled = true;
+        await streamEditor.discard().catch(() => undefined);
+      }
       if (generativeTurnEngaged && generativeSessionKey) {
         evictChannelAgent(generativeSessionKey, true);
       }
+      if (err instanceof ChannelTurnCancelledError) return;
       const timedOut = err instanceof ChannelTurnTimeoutError;
       logger.error('Channel AI response failed', {
         error: err instanceof Error ? err.message : String(err),
@@ -2537,8 +3451,17 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       } catch {
         /* delivery itself is unavailable; the error is already logged */
       }
+      if (inboundScope && inboundGeneration) inboundControls?.invalidate(inboundScope, inboundGeneration);
+    } finally {
+      await runWidget?.finish('cancelled').catch(() => undefined);
+      // A turn that ended before delivery (early return) must not leave a preview behind.
+      if (streamEditor && !streamEditorSettled) {
+        streamEditorSettled = true;
+        await streamEditor.discard().catch(() => undefined);
+      }
     }
-  });
+  };
+  manager.onMessage(inboundAIHandler);
 }
 
 export async function instantiateChannel(configEntry: ChannelConfigEntry): Promise<import('../../channels/index.js').BaseChannel | null> {
@@ -2680,7 +3603,11 @@ export async function instantiateChannel(configEntry: ChannelConfigEntry): Promi
     }
     case 'webchat': {
       const { WebChatChannel } = await import('../../channels/webchat/index.js');
-      return new WebChatChannel({ ...opts } as unknown as import('../../channels/index.js').WebChatConfig);
+      return new WebChatChannel({
+        ...opts,
+        options: opts,
+        ...inboundAllowlist,
+      } as unknown as import('../../channels/index.js').WebChatConfig);
     }
     case 'dingtalk': {
       const { DingTalkChannel } = await import('../../channels/dingtalk/index.js');
@@ -2798,6 +3725,28 @@ export async function instantiateChannel(configEntry: ChannelConfigEntry): Promi
         retryDelay: typeof opts.retryDelay === 'number' ? opts.retryDelay : undefined,
       } as import('../../channels/index.js').IMessageChannelConfig);
     }
+    case 'irc': {
+      const { IRCChannel } = await import('../../channels/irc/index.js');
+      return new IRCChannel({
+        ...channelConfig,
+        server: String(opts.server ?? ''),
+        nick: String(opts.nick ?? 'CodeBuddy'),
+        channels: Array.isArray(opts.channels) ? opts.channels.filter((value): value is string => typeof value === 'string') : [],
+        ...(typeof opts.port === 'number' ? { port: opts.port } : {}),
+        ...(typeof opts.useTLS === 'boolean' ? { useTLS: opts.useTLS } : {}),
+        ...(config.token ? { password: config.token } : {}),
+      });
+    }
+    case 'feishu': {
+      const { FeishuChannel } = await import('../../channels/feishu/index.js');
+      return new FeishuChannel({
+        ...channelConfig,
+        appId: String(opts.appId ?? ''),
+        appSecret: String(config.token ?? opts.appSecret ?? ''),
+        verificationToken: typeof opts.verificationToken === 'string' ? opts.verificationToken : undefined,
+        encryptKey: typeof opts.encryptKey === 'string' ? opts.encryptKey : undefined,
+      });
+    }
     case 'ntfy': {
       const { NtfyChannel } = await import('../../channels/ntfy/index.js');
       return new NtfyChannel({
@@ -2819,9 +3768,7 @@ export async function instantiateChannel(configEntry: ChannelConfigEntry): Promi
       } as import('../../channels/index.js').NtfyChannelConfig);
     }
     default: {
-      logger.warn(`Unsupported channel type: ${config.type}, using generic config`);
-      const { MockChannel } = await import('../../channels/index.js');
-      return new MockChannel(channelConfig);
+      throw new Error(`Unsupported channel type: ${config.type}`);
     }
   }
 }
