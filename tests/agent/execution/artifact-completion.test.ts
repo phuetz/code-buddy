@@ -31,6 +31,15 @@ describe('explicit artifact contracts', () => {
   });
 
   it.each([
+    'D:\\a\\code-buddy\\_qa\\headless-git\\ext/rapport.txt',
+    'C:\\workspace\\version.2\\dossier avec espace\\rapport.txt',
+    '\\\\server\\share\\dossier avec espace\\rapport.txt',
+    'reports\\version.2\\result.json',
+  ])('keeps the complete Windows destination %s', destination => {
+    expect(requestedArtifacts('Écris ok dans ' + destination + ', puis termine.')).toEqual([destination]);
+  });
+
+  it.each([
     ['Écris uniquement les faits dans facts.json au format JSON.', ['facts.json']],
     ['Termine les étapes restantes et produis continued.json. Ne recommence pas le sleep.', ['continued.json']],
     ['Read input.txt. Write output.json with the answer.', ['output.json']],

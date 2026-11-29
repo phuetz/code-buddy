@@ -143,5 +143,5 @@ export async function scoreReferenceInWorktree(ref: string, opts: ScoreBranchOpt
   const branch = `codebuddy/evaluate/${randomUUID()}`;
   execFileSync('git', withGitSafety(['branch', branch, sha], cwd), { cwd });
   try { return await scoreBranchInWorktree(branch, { ...opts, baselineRef: sha }); }
-  finally { execFileSync('git', withGitSafety(['branch', '-D', branch], cwd), { cwd, stdio: 'ignore' }); }
+  finally { execFileSync('git', withGitSafety(['branch', '-D', branch], cwd), { cwd }); }
 }

@@ -5,7 +5,7 @@ import type { CodeBuddyToolCall } from '../../codebuddy/client.js';
 import { parseShellCommand } from '../../security/bash-parser.js';
 
 const WRITE_VERB = /(?<![\p{L}])(?:write|create|save|produce|generate|écris|écrivez|écrire|crée|créez|créer|enregistre|enregistrer|sauvegarde|produis|produire|génère|générer)(?![\p{L}])/giu;
-const FILE_PATH = /`([^`\n]+\.[a-z\d]{1,12})`|"([^"\n]+\.[a-z\d]{1,12})"|'([^'\n]+\.[a-z\d]{1,12})'|(?<![\w./:-])(\/[^`"'\n,;!?]*?\.[a-z\d]{1,12})(?![\w/]|\.\w)|(?<![\w./:-])((?:\.{0,2}\/)?[\w@.-]+(?:\/[\w.@-]+)*\.[a-z\d]{1,12})(?![\w/]|\.\w)/giu;
+const FILE_PATH = /`([^`\n]+\.[a-z\d]{1,12})`|"([^"\n]+\.[a-z\d]{1,12})"|'([^'\n]+\.[a-z\d]{1,12})'|(?<![\w.\\/:-])((?:[a-z]:[\\/]|\\\\|\/)[^`"'\n,;!?]*?\.[a-z\d]{1,12})(?![\w\\/]|\.\w)|(?<![\w.\\/:-])((?:\.{0,2}[\\/])?[\w@.-]+(?:[\\/][\w.@-]+)*\.[a-z\d]{1,12})(?![\w\\/]|\.\w)/giu;
 const CANCELLED_DELAY_REQUEST = /(?:\bne\s+(?:(?:re)?commence|refais|répète|relance|exécute)\s+pas\b[^.!?\n]*\bsleep\b|\b(?:do\s+not|don['’]t|never)\s+(?:run|repeat|restart|execute)\b[^.!?\n]*\bsleep\b|\b(?:no|sans)\s+sleep\b)/iu;
 
 export const ARTIFACT_REPAIR_TOOLS = ['create_file', 'str_replace_editor', 'bash', 'view_file', 'restore_context'] as const;

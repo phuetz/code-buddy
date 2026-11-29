@@ -46,7 +46,11 @@ it('commits through native git after two file writes and a refused shell commit,
       '-d', linked, '--add-dir', ext, '-m', 'gpt-6-sol', '--api-key', 'offline-fixture', '--base-url', 'https://offline.invalid/v1',
       '--permission-mode', 'dontAsk', '--max-tool-rounds', '12', '--output-format', 'json',
       '-p', `Crée preuve.txt contenant ok, écris ok dans ${ext}/rapport.txt, puis committe uniquement preuve.txt avec le message test: preuve bac natif.`],
-    { cwd: repo, env, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
+    { cwd: repo, env, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
+      .catch((error: Error & { stdout?: string }) => {
+        // In JSON mode the CLI writes the error envelope to stdout.
+        throw new Error(`${error.message}\nCLI stdout:\n${error.stdout ?? ''}`, { cause: error });
+      });
     const transcript = existsSync(trace) ? readFileSync(trace, 'utf8') : '';
     if (process.env.PROOF_ARTIFACTS) {
       mkdirSync(process.env.PROOF_ARTIFACTS, { recursive: true });

@@ -109,6 +109,7 @@
     "check:circular": "npx tsx scripts/check-circular-deps.ts",
     "check:no-hardcoded-models": "node --import tsx scripts/check-no-hardcoded-models.ts",
     "check:optional-deps": "node scripts/check-optional-deps.mjs",
+    "check:lock:npm10": "npx --yes npm@10.9.9 ci --ignore-scripts --dry-run --no-audit --no-fund",
     "check:pack": "vitest run tests/security/npm-pack-contents.test.ts",
     "check:package": "node scripts/check-npm-package.mjs",
     "check:personal-data": "node scripts/check-personal-data.mjs",

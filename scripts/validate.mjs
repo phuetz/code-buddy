@@ -8,6 +8,7 @@ export function validationSteps(testArguments = []) {
   return [
     ['run', 'lint'],
     ['run', 'typecheck'],
+    ['run', 'check:lock:npm10'],
     ['run', 'check:pack'],
     ['run', 'check:package'],
     ['test', '--', ...testArguments],

@@ -104,8 +104,8 @@ export class WorktreeSessionManager {
 
     try {
       removeWorktreeSafely(session.repoRoot, session.worktreePath);
-    } catch {
-      logger.warn(`Failed to remove worktree for ${branch}`);
+    } catch (error) {
+      logger.warn(`Failed to remove worktree for ${branch}: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
 

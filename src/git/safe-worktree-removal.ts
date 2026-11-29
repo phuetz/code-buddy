@@ -7,7 +7,8 @@ import * as fs from 'fs';
 import path from 'path';
 
 function canonical(value: string): string {
-  return fs.realpathSync(path.resolve(value));
+  // Git for Windows can report a long path even when the caller used an 8.3 alias.
+  return fs.realpathSync.native(path.resolve(value));
 }
 
 /** Throws on missing evidence, any local data, or failed Git removal.

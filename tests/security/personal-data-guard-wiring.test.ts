@@ -27,7 +27,7 @@ describe('branchement de la garde personnelle', () => {
 
   it('fige gitleaks dans la CI Linux et refuse /dev/null', () => {
     const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-    expect(ci).toContain("matrix.os == 'ubuntu-latest' && matrix.node-version == '22.x'");
+    expect(ci).toContain("matrix.os == 'ubuntu-24.04' && matrix.node-version == '22.x'");
     expect(ci).toContain('bash scripts/ci/gitleaks.sh');
     expect(ci).toContain('npm run check:personal-data');
     const wrapper = readFileSync(new URL('../../scripts/ci/gitleaks.sh', import.meta.url), 'utf8');
