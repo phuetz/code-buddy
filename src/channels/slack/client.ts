@@ -278,7 +278,11 @@ export class SlackChannel extends BaseChannel {
       allowedUsers: this.config.allowedUsers,
       identities: event.user ? [event.user] : [],
       pairingRequired: getDMPairing().requiresPairing('slack'),
+      pairingApproved: getDMPairing().isApproved('slack', event.user ?? '')
+        && !getDMPairing().isBlocked(`slack:${event.user ?? ''}`),
+      ...(event.channel_type ? { isDirect: event.channel_type === 'im' } : {}),
     });
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       if (event.channel) {
         try {
@@ -325,7 +329,9 @@ export class SlackChannel extends BaseChannel {
       allowedUsers: this.config.allowedUsers,
       identities: event.user ? [event.user] : [],
       pairingRequired: getDMPairing().requiresPairing('slack'),
+      ...(event.channel_type ? { isDirect: event.channel_type === 'im' } : {}),
     });
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       if (event.channel) {
         try {
@@ -338,7 +344,7 @@ export class SlackChannel extends BaseChannel {
     }
     // DM pairing check: gate unapproved DM senders
     if (access !== 'allow') {
-      const pairingStatus = await checkDMPairing(parsed);
+      const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
       if (!pairingStatus.approved) {
         const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);
         if (pairingMessage && event.channel) {
@@ -346,7 +352,7 @@ export class SlackChannel extends BaseChannel {
             channelId: event.channel,
             content: pairingMessage,
           });
-        } else if (event.channel) {
+        } else if (event.channel && !pairingStatus.silent) {
           try {
             await this.send({ channelId: event.channel, content: UNPAIRED_SENDER_REPLY });
           } catch {
@@ -396,6 +402,7 @@ export class SlackChannel extends BaseChannel {
       // Attach session key for session isolation
       message.sessionKey = getSessionKey(message);
 
+      if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
     }
   }
@@ -427,6 +434,12 @@ export class SlackChannel extends BaseChannel {
     // Attach session key for session isolation
     message.sessionKey = getSessionKey(message);
 
+    // Inbound autonomy owns owner-only /stop and /new when enabled (no command router).
+    if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true' && /^\/(stop|new)$/.test(command.command)) {
+      this.emit('message', message);
+      return;
+    }
+    if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
     this.emit('command', message);
   }
 

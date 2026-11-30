@@ -10,9 +10,11 @@
  * restauration s'annule en restaurant la version « Avant restauration ».
  */
 import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { CheckpointTimeline } from './CheckpointTimeline';
 import type { CheckpointEntry } from './checkpoint-timeline-model';
+import { describeVersionLabel } from './version-labels';
 import { CheckpointDiffView } from './CheckpointDiffView';
 import { sortDiff, type DiffFileEntry } from './checkpoint-diff-model';
 
@@ -34,9 +36,15 @@ export function StudioVersionsPane({
   refreshKey?: number;
   onRestored?: () => void;
 }) {
+  const { t } = useTranslation();
   const [versions, setVersions] = useState<VersionWire[] | null>(null);
   const [diffEntries, setDiffEntries] = useState<DiffFileEntry[] | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  /*
+   * Ce que la note retient : un cas (et le message brut du moteur), jamais une phrase déjà
+   * traduite — elle suit un changement de langue, et le brut reste dans « Détails techniques ».
+   */
+  type Note = { kind: 'listUnavailable' | 'restoreFailed'; raw: string } | { kind: 'restored'; id: string };
+  const [note, setNote] = useState<Note | null>(null);
   const api = window.electronAPI?.studio?.versions;
 
   const refresh = useCallback(() => {
@@ -48,7 +56,7 @@ export function StudioVersionsPane({
       .list(cwd)
       .then((res) => {
         setVersions(res.ok ? res.data : []);
-        if (!res.ok) setNote(`Versions indisponibles : ${res.error}`);
+        if (!res.ok) setNote({ kind: 'listUnavailable', raw: res.error });
       })
       .catch(() => setVersions([]));
   }, [api, cwd]);
@@ -61,11 +69,7 @@ export function StudioVersionsPane({
     (id: string) => {
       if (!cwd || !api) return;
       void api.restore(cwd, id).then((res) => {
-        setNote(
-          res.ok
-            ? `Version ${id.slice(0, 7)} restaurée. L'état d'avant reste dans la liste : la restauration s'annule en le restaurant.`
-            : `Restauration impossible : ${res.error}`,
-        );
+        setNote(res.ok ? { kind: 'restored', id: id.slice(0, 7) } : { kind: 'restoreFailed', raw: res.error });
         refresh();
         if (res.ok) onRestored?.();
       });
@@ -85,16 +89,16 @@ export function StudioVersionsPane({
   if (!api) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-        Versions indisponibles dans cette version de Cowork.
+        {t('studio.versions.unavailable', 'Versions are unavailable in this version of Cowork.')}
       </div>
     );
   }
   if (versions === null) {
-    return <div className="flex h-full items-center justify-center text-xs text-muted-foreground">Chargement…</div>;
+    return <div className="flex h-full items-center justify-center text-xs text-muted-foreground">{t('studio.versions.loading', 'Loading…')}</div>;
   }
   const entries: CheckpointEntry[] = versions.map((v) => ({
     id: v.id,
-    label: v.label || v.id.slice(0, 7),
+    label: v.label ? describeVersionLabel(v.label, t) : v.id.slice(0, 7),
     createdAt: v.createdAt,
     files: v.files,
   }));
@@ -103,7 +107,20 @@ export function StudioVersionsPane({
     <div className="relative h-full overflow-y-auto p-3" data-testid="studio-versions">
       {note ? (
         <div className="mb-2 rounded-md border border-border bg-muted px-3 py-2 text-xs text-foreground" data-testid="studio-versions-note">
-          {note}
+          {note.kind === 'restored'
+            ? t('studio.versions.restored', {
+                id: note.id,
+                defaultValue: 'Version {{id}} restored. The previous state stays in the list: undo the restoration by restoring it.',
+              })
+            : note.kind === 'listUnavailable'
+              ? t('studio.versions.listUnavailable', 'Versions are unavailable.')
+              : t('studio.versions.restoreFailed', 'Could not restore.')}
+          {note.kind !== 'restored' && note.raw ? (
+            <details className="mt-1" data-testid="studio-versions-technical">
+              <summary className="cursor-pointer text-muted-foreground">{t('studio.versions.technicalDetails', 'Technical details')}</summary>
+              <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px]">{note.raw}</pre>
+            </details>
+          ) : null}
         </div>
       ) : null}
       <CheckpointTimeline checkpoints={entries} onRestore={restore} onDiff={showDiff} />

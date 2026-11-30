@@ -11,6 +11,7 @@ import {
   approveSandboxUnavailableEscalations,
   clearSandboxEscalationBridge,
 } from '../helpers/sandbox-escalation-bridge.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 import { canonical, canonicalShellPath } from '../helpers/shell-path.js';
 import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
 import { clearAllCodeExecSessions } from '../../src/tools/code-exec-tool.js';
@@ -68,7 +69,9 @@ function bashCall(id: string, command: string) {
 
 describe('ToolHandler code_exec logical-session isolation', () => {
   let handler: ToolHandler;
+  let fixtureRoot: string;
   let workDir: string;
+  let isolatedHome: string;
   const observedScopes: string[] = [];
 
   beforeEach(() => {
@@ -85,12 +88,13 @@ describe('ToolHandler code_exec logical-session isolation', () => {
     // without a sandbox backend (Windows CI) escalate it to an exact grant.
     ConfirmationService.getInstance().setSessionFlag('bashCommands', true);
     approveSandboxUnavailableEscalations(ConfirmationService.getInstance());
-    // Repo-local tmp (gitignored): Linux bubblewrap mounts a tmpfs over `/tmp`,
-    // so a cwd under os.tmpdir() disappears inside the sandbox. git rev-parse
-    // from this path still finds the workspace, so the bind stays visible.
-    workDir = makeTmpDir('code-exec-session-', path.join(REPO_ROOT, 'tmp'));
-    const isolatedHome = path.join(workDir, 'home');
-    fs.mkdirSync(isolatedHome, { recursive: true });
+    // Keep HOME beside, never inside, the Git workspace selected as the sandbox
+    // root. Initializing the workspace also makes the temp cwd an explicit bind
+    // on Linux, where bubblewrap otherwise hides the host's temporary directory.
+    fixtureRoot = makeTmpDir('code-exec-session-fixture-');
+    isolatedHome = makeTmpDir('home-', fixtureRoot);
+    workDir = makeTmpDir('workspace-', fixtureRoot);
+    initializeGitFixture(workDir);
     process.env.HOME = isolatedHome;
     process.env.USERPROFILE = isolatedHome;
     process.env.TMPDIR = workDir;
@@ -149,7 +153,7 @@ describe('ToolHandler code_exec logical-session isolation', () => {
     ConfirmationService.getInstance().setSessionFlag('bashCommands', false);
     clearSandboxEscalationBridge(ConfirmationService.getInstance());
     restoreHostProcess();
-    removeTmpDir(workDir);
+    removeTmpDir(fixtureRoot);
   });
 
   it('propagates executionExtra to tools called from code_exec', async () => {
@@ -206,14 +210,15 @@ describe('ToolHandler code_exec logical-session isolation', () => {
     const realSessionB = makeTmpDir('session-b-', workDir);
 
     handler.setRecoverySessionId('logical-session-a');
-    const changed = await handler.executeTool(bashCall('cd-a', `cd ${realSessionA}`));
+    const changed = await handler.executeTool(bashCall('cd-a', `cd "${realSessionA.replace(/\\/g, '/')}"`));
     expect(changed.success).toBe(true);
     expect(handler.getWorkingDirectory()).toBe(realSessionA);
     expect(process.cwd()).toBe(hostCwd);
 
     handler.restoreWorkingDirectory(realSessionB);
     handler.setRecoverySessionId('logical-session-b');
-    const pwdB = await handler.executeTool(bashCall('pwd-b', 'pwd'));
+    const pwdCommand = process.platform === 'win32' ? '(Get-Location).Path' : 'pwd';
+    const pwdB = await handler.executeTool(bashCall('pwd-b', pwdCommand));
     if (!pwdB.success) console.error('[macos-diag] pwd in restored cwd', realSessionB, ':', pwdB.error);
     // Carry the tool error in the assertion itself: reporters that drop console output
     // (dot/json) otherwise lose the cause of a rare failure under heavy parallel load.
@@ -226,7 +231,7 @@ describe('ToolHandler code_exec logical-session isolation', () => {
 
     handler.restoreWorkingDirectory(realSessionA);
     handler.setRecoverySessionId('logical-session-a');
-    const pwdA = await handler.executeTool(bashCall('pwd-a', 'pwd'));
+    const pwdA = await handler.executeTool(bashCall('pwd-a', pwdCommand));
     // `pwd` prints the shell's spelling (MSYS `/tmp/...` under Git Bash).
     expect(canonicalShellPath(pwdA.output ?? '')).toBe(canonical(realSessionA));
     expect(handler.getRecoverySessionId()).toBe('logical-session-a');

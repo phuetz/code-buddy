@@ -28,12 +28,20 @@ export interface MaisonDayContext {
 export interface MaisonPresence {
   state: MaisonPresenceState;
   displayName?: string;
+  /** Texte libre (repli) ; `detailCode` est préféré par l'interface, qui le traduit. */
   detail?: string;
+  detailCode?: 'confirmed-masked' | 'camera' | 'camera-confidence' | 'unidentified' | 'none-recent';
+  /** Confiance de la reconnaissance, 0..1, avec `detailCode: 'camera-confidence'`. */
+  confidence?: number;
 }
 
 export interface MaisonProvenance {
   kind: MaisonProvenanceKind;
+  /** Texte libre (repli) ; `basis` + `source` sont préférés par l'interface, qui les traduit. */
   label?: string;
+  basis?: 'clock' | 'calendar' | 'calendar-presence';
+  /** Origine du calendrier officiel (`network`, `cache`…), non traduite. */
+  source?: string;
   observedAt?: number | string | null;
 }
 
@@ -41,6 +49,12 @@ export type MaisonMealOrigin = 'manual' | 'leftovers' | 'recipe' | 'calendar' | 
 
 export interface MaisonMealPlan {
   title: string;
+  private?: boolean;
+  slot?: 'breakfast' | 'lunch' | 'dinner' | 'snack';
+  localDate?: string;
+  localTime?: string;
+  timeZone?: string;
+  detailCode?: 'gap-forward' | 'local-plan' | 'private';
   whenLabel?: string;
   detail?: string;
   origin?: MaisonMealOrigin;
@@ -56,6 +70,7 @@ export interface MaisonSnapshot {
 }
 
 export interface MaisonTimerSummary {
+  privateLabelIndex?: number;
   id: string;
   label: string;
   dueAt: string;

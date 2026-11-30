@@ -8,7 +8,7 @@
 
 // Mock child_process before imports
 
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { LinuxNativeProvider } from '../../src/desktop-automation/linux-native-provider.js';
 import { WindowsNativeProvider } from '../../src/desktop-automation/windows-native-provider.js';
 import { MacOSNativeProvider } from '../../src/desktop-automation/macos-native-provider.js';
@@ -18,6 +18,8 @@ jest.mock('child_process', async () => {
   return {
     ...actual,
     execSync: jest.fn(),
+    // Jamais le vrai binaire : un xdotool réel taperait dans la fenêtre active.
+    execFileSync: jest.fn(() => ''),
     exec: jest.fn(),
     spawn: jest.fn(function() { return {
       pid: 12345,
@@ -211,8 +213,10 @@ describe('LinuxNativeProvider', () => {
       });
 
       await provider.type('hello world');
-      expect(mockExecSync).toHaveBeenCalledWith(
-        expect.stringContaining('xdotool type'),
+      // 25bf00c6f33 : le texte passe en argument littéral, sans shell.
+      expect(vi.mocked(execFileSync)).toHaveBeenCalledWith(
+        'xdotool',
+        ['type', '--delay', '30', '--', 'hello world'],
         expect.any(Object)
       );
     });

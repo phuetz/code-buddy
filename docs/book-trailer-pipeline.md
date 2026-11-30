@@ -17,7 +17,7 @@ Le planificateur ne peut utiliser que les extraits déterministes présents dans
 ```bash
 npx tsx scripts/trailers/produce-book-trailer.ts \
   --stage plan \
-  --book ~/DEV/livres/<livre> \
+  --book /chemin/absolu/vers/<livre> \
   --out /chemin/absolu/vers/<workspace>
 ```
 

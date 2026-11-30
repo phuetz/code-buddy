@@ -1,0 +1,10 @@
+[Unit]
+Description=Prépare le résumé Alexa toutes les cinq minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

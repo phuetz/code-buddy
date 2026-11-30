@@ -148,6 +148,7 @@ export type ApiScope =
   | 'chat'
   | 'chat:stream'
   | 'tools'
+  | 'approvals'
   | 'tools:execute'
   | 'sessions'
   | 'sessions:write'
@@ -247,6 +248,8 @@ export interface ChatResponse {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    /** Present and true ONLY when the numbers are the server's own estimate. */
+    estimated?: true;
   };
   /** Tool calls made */
   toolCalls?: ToolCallResult[];

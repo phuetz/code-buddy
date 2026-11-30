@@ -35,15 +35,15 @@ describe('mobile SSE push events', () => {
   let baseUrl: string;
   let port: number;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     app = express();
     app.use(express.json());
     app.use('/api/mobile', mobileRouter);
-    server = app.listen(0);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
     const address = server.address();
     if (address && typeof address !== 'string') {
       port = address.port;
-      baseUrl = `http://localhost:${port}/api/mobile`;
+      baseUrl = `http://127.0.0.1:${port}/api/mobile`;
     }
   });
 
@@ -52,6 +52,7 @@ describe('mobile SSE push events', () => {
   });
 
   async function deviceToken(): Promise<string> {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -77,7 +78,7 @@ describe('mobile SSE push events', () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
       reqHandle = http.get(
-        { hostname: 'localhost', port, path: pathStr, headers },
+        { hostname: '127.0.0.1', port, path: pathStr, headers },
         (res) => {
           resolve(res);
           res.on('data', (chunk: Buffer) => {
@@ -225,14 +226,14 @@ describe('mobile dispatch gating', () => {
   let baseUrl: string;
   const originalEnv = process.env.CODEBUDDY_MOBILE_ALLOW_DISPATCH;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     app = express();
     app.use(express.json());
     app.use('/api/mobile', mobileRouter);
-    server = app.listen(0);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
     const address = server.address();
     if (address && typeof address !== 'string') {
-      baseUrl = `http://localhost:${address.port}/api/mobile`;
+      baseUrl = `http://127.0.0.1:${address.port}/api/mobile`;
     }
   });
 
@@ -247,6 +248,7 @@ describe('mobile dispatch gating', () => {
   });
 
   async function deviceToken(): Promise<string> {
+    await fetch(`${baseUrl}/pairing-status`);
     const res = await fetch(`${baseUrl}/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

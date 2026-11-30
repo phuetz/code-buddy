@@ -41,10 +41,18 @@ function fieldFromEpisodeLine(line: string, label: string): string {
   return cleanMemoryText(next === undefined ? tail : tail.slice(0, next));
 }
 
+/** Return only the latest open loop using the same episode parser as other callbacks. */
+export function episodeOpenLoop(episode: VoiceCallbackEpisode): string {
+  if (!episode) return '';
+  return typeof episode === 'string'
+    ? fieldFromEpisodeLine(episode, 'Point encore ouvert')
+    : cleanMemoryText(episode.openLoops?.at(-1));
+}
+
 function callbackCandidates(episode: VoiceCallbackEpisode): string[] {
   if (!episode) return [];
   if (typeof episode === 'string') {
-    const openLoop = fieldFromEpisodeLine(episode, 'Point encore ouvert');
+    const openLoop = episodeOpenLoop(episode);
     const commitment = fieldFromEpisodeLine(episode, 'Engagement ou prochaine étape');
     const lastUserPoint = fieldFromEpisodeLine(episode, "Dernier point de l'utilisateur");
     return [
@@ -54,7 +62,7 @@ function callbackCandidates(episode: VoiceCallbackEpisode): string[] {
     ].filter(Boolean);
   }
 
-  const openLoop = cleanMemoryText(episode.openLoops?.at(-1));
+  const openLoop = episodeOpenLoop(episode);
   const commitment = cleanMemoryText(episode.commitments?.at(-1));
   const lastUserPoint = cleanMemoryText(episode.lastUserPoint);
   return [

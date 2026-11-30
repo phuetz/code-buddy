@@ -23,6 +23,9 @@ import type {
 } from '../core.js';
 import { BaseChannel, getSessionKey, checkDMPairing } from '../core.js';
 import { logger } from '../../utils/logger.js';
+import { browserRequestRefusal } from '../../server/middleware/anonymous-browser-guard.js';
+import { isLoopbackHost, isOriginAllowed } from '../../server/origin-check.js';
+import { ALLOW_UNAUTHENTICATED_NETWORK_ENV, isUnauthenticatedNetworkAllowed } from '../../server/exposure-diagnostic.js';
 
 // ============================================================================
 // Types
@@ -35,9 +38,15 @@ export interface WebChatConfig extends ChannelConfig {
   type: 'webchat';
   /** HTTP port to listen on (default: 3001) */
   port?: number;
-  /** Host to bind to (default: '0.0.0.0') */
+  /**
+   * Host to bind to (default: '127.0.0.1'). A non-loopback host requires
+   * `authToken` (audit 2026-10-21, finding 7).
+   */
   host?: string;
-  /** Allowed CORS origins (default: ['*']) */
+  /**
+   * Other origins allowed to open the WebSocket and read the HTTP API, besides
+   * the channel's own page (default: none). `'*'` reopens every origin.
+   */
   corsOrigins?: string[];
   /** Title displayed in the chat UI */
   title?: string;
@@ -98,8 +107,8 @@ export class WebChatChannel extends BaseChannel {
     // Apply defaults
     const cfg = this.config as WebChatConfig;
     if (cfg.port === undefined) cfg.port = 3001;
-    if (!cfg.host) cfg.host = '0.0.0.0';
-    if (!cfg.corsOrigins) cfg.corsOrigins = ['*'];
+    if (!cfg.host) cfg.host = '127.0.0.1';
+    if (!cfg.corsOrigins) cfg.corsOrigins = [];
     if (!cfg.title) cfg.title = 'Code Buddy WebChat';
     if (cfg.maxMessageLength === undefined) cfg.maxMessageLength = 4096;
   }
@@ -132,7 +141,21 @@ export class WebChatChannel extends BaseChannel {
     }
 
     const port = this.webChatConfig.port ?? 3001;
-    const host = this.webChatConfig.host ?? '0.0.0.0';
+    const host = this.webChatConfig.host ?? '127.0.0.1';
+    // Every message reaches the tool-capable channel agent: no network bind
+    // without a credential, like `buddy server` (exposure-diagnostic.ts).
+    if (!isLoopbackHost(host) && !this.webChatConfig.authToken && !isUnauthenticatedNetworkAllowed()) {
+      throw new Error(
+        `WebChat refuses to listen on ${host} without authToken: set "authToken" in the webchat entry of channels.json, ` +
+        `or keep the default host 127.0.0.1 (${ALLOW_UNAUTHENTICATED_NETWORK_ENV}=true overrides, at your own risk).`,
+      );
+    }
+    if (!isLoopbackHost(host) && !this.webChatConfig.authToken) {
+      logger.warn(`WebChat listens on ${host} without authToken (${ALLOW_UNAUTHENTICATED_NETWORK_ENV}=true)`);
+    }
+    if ((this.config.allowedUsers?.length ?? 0) > 0 && !this.webChatConfig.authToken) {
+      logger.warn('WebChat allowedUsers needs authToken: without it no identity is authenticated and nobody is admitted');
+    }
 
     return new Promise<void>((resolve, reject) => {
       try {
@@ -143,7 +166,22 @@ export class WebChatChannel extends BaseChannel {
 
         // Create WebSocket server attached to the HTTP server
         const WebSocketServer = WebSocketModule.WebSocketServer;
-        this.wss = new WebSocketServer({ server: this.server });
+        this.wss = new WebSocketServer({
+          server: this.server,
+          // Same rule as the HTTP API: no page of another site, no foreign Host.
+          verifyClient: (info, cb) => {
+            const reason = browserRequestRefusal(info.req.headers, {
+              bindHost: host,
+              corsOrigins: this.webChatConfig.corsOrigins ?? [],
+            });
+            if (reason) {
+              logger.warn(`WebChat refused a WebSocket connection: ${reason}`);
+              cb(false, 403, 'Forbidden');
+              return;
+            }
+            cb(true);
+          },
+        });
 
         this.wss.on('connection', (ws, req) => {
           this.handleWsConnection(ws, req);
@@ -337,11 +375,23 @@ export class WebChatChannel extends BaseChannel {
    */
   private handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
     const url = req.url ?? '/';
-    const corsOrigins = this.webChatConfig.corsOrigins ?? ['*'];
-    const origin = req.headers.origin ?? '*';
+    const corsOrigins = this.webChatConfig.corsOrigins ?? [];
+    const origin = req.headers.origin;
 
-    // CORS headers
-    const allowedOrigin = corsOrigins.includes('*') ? '*' : (corsOrigins.includes(origin) ? origin : '');
+    const refusal = browserRequestRefusal(req.headers, {
+      bindHost: this.webChatConfig.host ?? '127.0.0.1',
+      corsOrigins,
+    });
+    if (refusal) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Forbidden', message: refusal }));
+      return;
+    }
+
+    // CORS headers (same-origin pages need none)
+    const allowedOrigin = corsOrigins.includes('*')
+      ? '*'
+      : (origin && isOriginAllowed(origin, corsOrigins) ? origin : '');
     if (allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -548,8 +598,16 @@ export class WebChatChannel extends BaseChannel {
       return;
     }
 
-    // Check user allowlist
-    if (!this.isUserAllowed(client.id)) return;
+    // Check user allowlist against the token-authenticated identity
+    if (!this.isSenderAllowed(client)) {
+      // Say why instead of dropping silently: the page asks for a user name
+      // when allowedUsers is set (2026-10-22 review of finding 7).
+      client.ws.send(JSON.stringify({
+        type: 'system',
+        content: 'This user is not allowed on this WebChat (allowedUsers). Reload and enter an allowed user name.',
+      }));
+      return;
+    }
 
     const now = new Date();
     const msgId = msg.id ?? randomUUID();
@@ -596,7 +654,7 @@ export class WebChatChannel extends BaseChannel {
     parsed.sessionKey = getSessionKey(parsed);
 
     // DM pairing check
-    const pairingStatus = await checkDMPairing(parsed);
+    const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
     if (!pairingStatus.approved) {
       const { getDMPairing } = await import('../dm-pairing.js');
       const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);
@@ -617,6 +675,19 @@ export class WebChatChannel extends BaseChannel {
   // ==========================================================================
   // Helpers
   // ==========================================================================
+
+  /**
+   * `allowedUsers` applies to the identity declared in the `auth` frame, which
+   * only a holder of `authToken` can send. Without a token no identity is
+   * authenticated, so a configured allowlist admits nobody (fail closed). The
+   * per-connection UUID is never compared: it is random, so it matched no one.
+   */
+  private isSenderAllowed(client: WebChatClient): boolean {
+    const allowed = this.config.allowedUsers;
+    if (!allowed || allowed.length === 0) return true;
+    if (!this.webChatConfig.authToken) return false;
+    return this.isUserAllowed(client.user.id);
+  }
 
   /**
    * Send welcome message and history to a newly connected client
@@ -693,6 +764,7 @@ export class WebChatChannel extends BaseChannel {
   private getChatHtml(): string {
     const title = this.webChatConfig.title ?? 'Code Buddy WebChat';
     const wsProtocol = 'ws';
+    const identityRequired = !!this.webChatConfig.authToken && (this.config.allowedUsers?.length ?? 0) > 0;
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -731,6 +803,7 @@ export class WebChatChannel extends BaseChannel {
 </div>
 <div id="messages"></div>
 <div id="auth-area">
+  <input id="user-input" type="text" placeholder="User name" autocomplete="username"${identityRequired ? '' : ' hidden'}>
   <input id="token-input" type="password" placeholder="Access token" autocomplete="off">
   <button id="auth-btn" type="button">Unlock</button>
 </div>
@@ -741,6 +814,9 @@ export class WebChatChannel extends BaseChannel {
 <script>
 (function() {
   const authRequired = ${this.webChatConfig.authToken ? 'true' : 'false'};
+  // With allowedUsers, the identity sent in the auth frame is what is checked.
+  const identityRequired = ${identityRequired ? 'true' : 'false'};
+  const userInput = document.getElementById('user-input');
   const messagesEl = document.getElementById('messages');
   const inputEl = document.getElementById('msg-input');
   const sendBtn = document.getElementById('send-btn');
@@ -776,7 +852,19 @@ export class WebChatChannel extends BaseChannel {
     if (!token) return;
     heldToken = token;
     if (!ws || ws.readyState !== 1) return;
-    ws.send(JSON.stringify({ type: 'auth', token: token }));
+    const userId = identityRequired && userInput ? userInput.value.trim() : '';
+    // With allowedUsers, wait for the user name (a #token= link would otherwise
+    // authenticate an anonymous identity that the allowlist then refuses).
+    if (identityRequired && !userId) {
+      if (tokenInput && !tokenInput.value) tokenInput.value = token;
+      if (authArea) authArea.style.display = 'flex';
+      if (userInput) userInput.focus();
+      return;
+    }
+    const frame = userId
+      ? { type: 'auth', token: token, user: { id: userId, username: userId, displayName: userId } }
+      : { type: 'auth', token: token };
+    ws.send(JSON.stringify(frame));
   }
 
   function connect() {

@@ -21,14 +21,14 @@ jobs:
     - name: Use Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '22.x'
         cache: 'npm'
 
     - name: Install Dependencies
       run: npm ci
 
     - name: Run Security Audit
-      run: npm audit --audit-level=high
+      run: node scripts/ci-audit-gate.mjs
 
     - name: Scan for Secrets
       uses: trufflesecurity/trufflehog@v3.90.1

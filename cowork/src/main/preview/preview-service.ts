@@ -16,8 +16,10 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { classifySecretPath } from '@codebuddy/security/secret-files.js';
 import { log, logWarn } from '../utils/logger';
 import { loadCoreModule } from '../utils/core-loader';
+import { isPathWithinRoot } from '../utils/path-containment';
 
 export type PreviewKind = 'text' | 'image' | 'pdf' | 'document' | 'binary' | 'error';
 
@@ -187,8 +189,39 @@ export class PreviewService {
   private pdfModule: CorePdfModule | null = null;
   private documentModule: CoreDocumentModule | null = null;
 
-  async getPreview(filePath: string): Promise<PreviewResult> {
-    const name = path.basename(filePath);
+  async getPreview(filePath: string, workspaceRoot?: string | null): Promise<PreviewResult> {
+    const name = path.basename(filePath || '');
+    const root = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : '';
+    if (!root) {
+      return {
+        kind: 'error',
+        path: filePath,
+        name,
+        size: 0,
+        mime: 'application/octet-stream',
+        error: 'No active workspace',
+      };
+    }
+    if (typeof filePath !== 'string' || !filePath.trim() || !isPathWithinRoot(root, filePath)) {
+      return {
+        kind: 'error',
+        path: filePath,
+        name,
+        size: 0,
+        mime: 'application/octet-stream',
+        error: 'File is outside the active workspace',
+      };
+    }
+    if (classifySecretPath(filePath).secret) {
+      return {
+        kind: 'error',
+        path: filePath,
+        name,
+        size: 0,
+        mime: 'application/octet-stream',
+        error: 'Secret file',
+      };
+    }
     try {
       if (!fs.existsSync(filePath)) {
         return {

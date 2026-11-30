@@ -11,7 +11,6 @@
 
 import ts from 'typescript';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 
 export interface PreflightWorkerPayload {
   code: string;
@@ -44,8 +43,9 @@ export const PREFLIGHT_LIMITS = Object.freeze({
   maxErrorBytes: 16 * 1024,
 });
 
-const require = createRequire(import.meta.url);
-const tsLibDir = path.dirname(require.resolve('typescript'));
+// Ask the compiler where its lib.*.d.ts live: `typescript` may be a re-export
+// package (TypeScript 6 API next to the native 7 compiler) without its own lib/.
+const tsLibDir = path.dirname(ts.getDefaultLibFilePath({}));
 const tsLibCache = new Map<string, ts.SourceFile>();
 
 function getCachedLibSourceFile(

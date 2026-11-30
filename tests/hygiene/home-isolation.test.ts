@@ -170,7 +170,7 @@ describe('garde : un test qui rend le HOME appelant échoue fort', () => {
       `  process.env.HOME = process.env.${CALLER_HOME_ENV};`,
       `  process.env.USERPROFILE = process.env.${CALLER_HOME_ENV};`,
       '});',
-      "it('corps du test', () => { console.log('CORPS_EXECUTE'); });",
+      "it('corps du test', () => { process.stdout.write('CORPS_EXECUTE\\n'); });",
     ]);
     expect(output).toContain('garde Vitest (HOME isolé)');
     expect(output).toContain('au début du test');
@@ -201,7 +201,7 @@ describe('dossier temporaire atteint par un lien (comme le TEMP 8.3 des runners 
           "  for (const k of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {",
           '    expect(isSameOrInside(process.env[k] ?? "", os.homedir()), k).toBe(true);',
           '  }',
-          "  console.log('XDG_SOUS_HOME');",
+          "  process.stdout.write('XDG_SOUS_HOME\\n');",
           '});',
         ],
         // os.tmpdir() lit TMPDIR sous POSIX, TEMP/TMP sous Windows.

@@ -24,7 +24,6 @@ Aucune liste ni réponse après /agent list, malgré 60 secondes d’attente. Le
 
 Attendu : Liste des agents personnalises disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays-async/cases/agent/terminal.txt)
 
 ## Invocation prévue
 

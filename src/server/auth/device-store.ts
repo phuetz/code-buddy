@@ -188,14 +188,14 @@ export class DeviceAuthStore {
       let valid = false;
       for (const candidate of candidates) {
         if (await webcrypto.subtle.verify(
-          { name: 'ECDSA', hash: 'SHA-256' }, key, candidate, Buffer.from(`${deviceId}.${nonce}`, 'utf8'),
+          { name: 'ECDSA', hash: 'SHA-256' }, key, new Uint8Array(candidate), new TextEncoder().encode(`${deviceId}.${nonce}`),
         )) {
           valid = true;
           break;
         }
       }
       if (!valid) throw new DeviceAuthError(401);
-      if (!secret || secret === 'change-me-in-production') throw new DeviceAuthError(503);
+      if (!secret || secret.length < 32 || secret === 'change-me-in-production') throw new DeviceAuthError(503);
       // Re-read inside the transaction: revoke may have run during verification.
       const token = this.update(data => {
         const current = data.devices.find(item => item.deviceId === deviceId && !item.revokedAt);

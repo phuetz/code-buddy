@@ -50,9 +50,9 @@ const preview: LessonsVaultPreview = {
   },
   generatedAt: '2026-05-19T01:00:00.000Z',
   kind: 'lessons_vault_preview',
-  rootDir: 'D:/CascadeProjects/grok-cli-weekend',
+  rootDir: 'D:/ExampleProjects/grok-cli-weekend',
   schemaVersion: 1,
-  vaultDir: 'D:/CascadeProjects/grok-cli-weekend/.codebuddy/lessons-vault',
+  vaultDir: 'D:/ExampleProjects/grok-cli-weekend/.codebuddy/lessons-vault',
 };
 
 describe('LessonsVaultStrip', () => {
@@ -177,12 +177,12 @@ describe('LessonsVaultStrip', () => {
     root = createRoot(target);
 
     await act(async () => {
-      root?.render(React.createElement(LessonsVaultStrip, { cwd: 'D:/CascadeProjects/grok-cli-weekend' }));
+      root?.render(React.createElement(LessonsVaultStrip, { cwd: 'D:/ExampleProjects/grok-cli-weekend' }));
       await Promise.resolve();
     });
 
     expect(previewLoader).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       includeKeywords: false,
       limit: 20,
     });

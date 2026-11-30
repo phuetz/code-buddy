@@ -1,3 +1,4 @@
+import fleetModels from '../config/data/fleet-models.json' with { type: 'json' };
 import { getModelPricing } from '../config/model-pricing.js';
 
 /**
@@ -28,12 +29,14 @@ import { getModelPricing } from '../config/model-pricing.js';
  */
 
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
+import { discoverProviderModels } from '../providers/model-discovery.js';
 import * as fs from 'node:fs';
 import * as os from 'os';
 import * as path from 'node:path';
 import { logger } from '../utils/logger.js';
 import { getFleetLoad } from './fleet-load.js';
-import { getModelStrengths } from '../config/model-tools.js';
+import { getModelStrengths, getModelToolConfig } from '../config/model-tools.js';
+import { CLIENT_RUNTIME, getFleetLmStudioBaseURL } from '../config/client-runtime.js';
 import { findRuntimeProvider } from '../providers/provider-catalog.js';
 import { classifyModelEgress } from '../providers/model-egress.js';
 import type {
@@ -132,7 +135,12 @@ async function buildCapabilitySnapshot(): Promise<PeerCapability> {
   if (detectGeminiCliBinary()) {
     models.push(...buildGeminiCliCatalog());
   }
-  models.push(...await probeAgyCli());
+  // These probes are independent. Share the discovery window so one slow CLI
+  // cannot consume the router's deadline before HTTP providers get a turn.
+  const [agyModels, ollamaModels, lmStudioModels, lemonadeModels, omnirouteModels] = await Promise.all([
+    probeAgyCli(), probeOllama(), probeLmStudio(), probeLemonade(), probeOmniRoute(),
+  ]);
+  models.push(...agyModels);
   if (process.env.GROK_API_KEY || process.env.XAI_API_KEY) {
     models.push(...buildGrokCatalog());
   }
@@ -143,21 +151,7 @@ async function buildCapabilitySnapshot(): Promise<PeerCapability> {
     models.push(...buildOpenRouterCatalog());
   }
 
-  // Layer 3 — local Ollama probe.
-  const ollamaModels = await probeOllama();
-  models.push(...ollamaModels);
-
-  // Layer 4 — local LM Studio probe.
-  const lmStudioModels = await probeLmStudio();
-  models.push(...lmStudioModels);
-
-  // Layer 5 — local Lemonade Server (OpenAI-compatible, Ryzen NPU/GPU/CPU).
-  const lemonadeModels = await probeLemonade();
-  models.push(...lemonadeModels);
-
-  // Layer 6 — local OmniRoute gateway (OpenAI-compatible, $0, cloud egress).
-  const omnirouteModels = await probeOmniRoute();
-  models.push(...omnirouteModels);
+  models.push(...ollamaModels, ...lmStudioModels, ...lemonadeModels, ...omnirouteModels);
 
   const egress: PeerCapability['egress'] = models.some((model) => model.egress === 'cloud')
     ? 'cloud' // any cloud key present → peer is a cloud-egress peer
@@ -297,7 +291,7 @@ function parseConcurrency(raw: string | undefined): number | undefined {
 
 /** Representative Anthropic models the router knows about. */
 function buildAnthropicCatalog(): FleetModelDescriptor[] {
-  const ids = ['claude-opus-4', 'claude-sonnet-4', 'claude-haiku-4'];
+  const ids = fleetModels.anthropic;
   return ids.map((id) => ({
     id,
     contextWindow: 200_000,
@@ -310,10 +304,10 @@ function buildAnthropicCatalog(): FleetModelDescriptor[] {
 }
 
 function buildOpenAICatalog(): FleetModelDescriptor[] {
-  const ids = ['gpt-5.6-sol', 'gpt-5', 'gpt-5-codex', 'gpt-5-mini'];
+  const ids = fleetModels.openai;
   return ids.map((id) => ({
     id,
-    contextWindow: id === 'gpt-5.6-sol' ? 1_050_000 : 200_000,
+    contextWindow: id === fleetModels.openaiLongContext ? 1_050_000 : 200_000,
     strengths: deriveStrengths(id, 'openai'),
     costInputUsdPerMtok: getModelPricing(id).inputPerMillion,
     costOutputUsdPerMtok: getModelPricing(id).outputPerMillion,
@@ -323,38 +317,25 @@ function buildOpenAICatalog(): FleetModelDescriptor[] {
 }
 
 function buildChatGptOAuthCatalog(): FleetModelDescriptor[] {
-  const preferred = process.env.CHATGPT_MODEL || 'gpt-6-sol';
-  const ids = [
-    preferred,
-    'gpt-6-sol',
-    'gpt-6-astra',
-    'gpt-6-luna',
-    'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'gpt-5.6-luna',
-    'gpt-5.5',
-    'gpt-5.4',
-    'gpt-5.4-mini',
-  ].filter((id, index, all) => all.indexOf(id) === index);
+  const preferred = process.env.CHATGPT_MODEL || fleetModels.chatgptDefault;
+  const ids = [preferred, ...fleetModels.chatgpt].filter((id, index, all) => all.indexOf(id) === index);
 
-  return ids.map((id) => ({
-    id,
-    // GPT-6: the window the backend catalogue serves (2026-09-23).
-    contextWindow: id === 'gpt-5.6-sol'
-      ? 372_000
-      : /^gpt-6-/.test(id) || /^gpt-5\.[45](?:-|$)/.test(id)
-        ? 272_000
-        : 200_000,
-    strengths: deriveStrengths(id, 'chatgpt-oauth'),
-    costInputUsdPerMtok: 0,
-    costOutputUsdPerMtok: 0,
-    provider: 'chatgpt-oauth',
-    egress: 'cloud',
-  }));
+  return ids.map((id) => {
+    const config = getModelToolConfig(id);
+    return {
+      id,
+      contextWindow: config.chatGptContextWindow ?? config.contextWindow ?? 200_000,
+      strengths: deriveStrengths(id, 'chatgpt-oauth'),
+      costInputUsdPerMtok: 0,
+      costOutputUsdPerMtok: 0,
+      provider: 'chatgpt-oauth',
+      egress: 'cloud',
+    };
+  });
 }
 
 function buildGeminiCatalog(): FleetModelDescriptor[] {
-  const ids = ['gemini-2.5-pro', 'gemini-2.5-flash'];
+  const ids = fleetModels.gemini;
   return ids.map((id) => ({
     id,
     contextWindow: 1_000_000,
@@ -376,14 +357,7 @@ function buildGeminiCatalog(): FleetModelDescriptor[] {
 function buildGeminiCliCatalog(): FleetModelDescriptor[] {
   // Concrete versions pinned first (so the router scoring keys on
   // stable identifiers), then the auto-bumping aliases as fallbacks.
-  const ids = [
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-flash-preview',
-    'gemini-3-pro-preview',
-    'gemini-3-flash-preview',
-    'gemini-2.5-pro',
-    'gemini-2.5-flash',
-  ];
+  const ids = fleetModels.geminiCli;
   return ids.map((id) => ({
     id,
     contextWindow: 1_000_000,
@@ -457,7 +431,7 @@ async function probeAgyModelsWithPty(binaryPath: string): Promise<string[]> {
       timer = setTimeout(() => {
         try { child.kill(); } catch { /* process already exited */ }
         finish([]);
-      }, 5_000);
+      }, CLIENT_RUNTIME.defaults.fleetAgyDiscoveryTimeoutMs);
     });
   } catch (error) {
     logger.debug?.('[capability-registry] agy PTY discovery skipped', {
@@ -483,14 +457,14 @@ function deriveAgyStrengths(modelId: string): ModelStrength[] {
     strengths.add('reasoning');
     strengths.add('thinking');
   }
-  if (normalized.includes('claude') || normalized.includes('gpt-oss')) {
+  if (normalized.includes('claude') || normalized.includes(fleetModels.agyCodeFamily)) {
     strengths.add('code');
   }
   return Array.from(strengths);
 }
 
 function buildGrokCatalog(): FleetModelDescriptor[] {
-  const ids = ['grok-3-latest', 'grok-3-fast', 'grok-2-vision'];
+  const ids = fleetModels.grok;
   return ids.map((id) => ({
     id,
     contextWindow: 128_000,
@@ -503,15 +477,7 @@ function buildGrokCatalog(): FleetModelDescriptor[] {
 }
 
 function buildMistralCatalog(): FleetModelDescriptor[] {
-  const ids = [
-    'mistral-large-latest',
-    'mistral-medium-latest',
-    'mistral-small-latest',
-    'codestral-latest',
-    'devstral-latest',
-    'magistral-medium-latest',
-    'ministral-8b-latest',
-  ];
+  const ids = fleetModels.mistral;
   return ids.map((id) => ({
     id,
     contextWindow: 128_000,
@@ -542,18 +508,12 @@ function buildOpenRouterCatalog(): FleetModelDescriptor[] {
 async function probeOllama(): Promise<FleetModelDescriptor[]> {
   const url = process.env.OLLAMA_BASE_URL || getOllamaBaseUrl();
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 800);
-    const res = await fetch(`${url}/api/tags`, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return [];
-    const data = (await res.json()) as { models?: Array<{ name: string; size?: number }> };
-    if (!Array.isArray(data.models)) return [];
-    return data.models.map((m): FleetModelDescriptor => ({
-      id: m.name,
+    const ids = await discoverProviderModels({ provider: 'ollama', baseURL: url, timeoutMs: 800 });
+    return ids.map((id): FleetModelDescriptor => ({
+      id,
       // Ollama doesn't expose ctx via /api/tags — best-effort heuristic.
-      contextWindow: guessOllamaContext(m.name),
-      strengths: deriveStrengths(m.name, 'ollama'),
+      contextWindow: guessOllamaContext(id),
+      strengths: deriveStrengths(id, 'ollama'),
       provider: 'ollama',
       egress: classifyModelEgress(url, true),
     }));
@@ -566,19 +526,13 @@ async function probeOllama(): Promise<FleetModelDescriptor[]> {
 }
 
 async function probeLmStudio(): Promise<FleetModelDescriptor[]> {
-  const url = process.env.LM_STUDIO_BASE_URL || 'http://127.0.0.1:1234';
+  const url = getFleetLmStudioBaseURL(process.env);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 800);
-    const res = await fetch(`${url}/v1/models`, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return [];
-    const data = (await res.json()) as { data?: Array<{ id: string }> };
-    if (!Array.isArray(data.data)) return [];
-    return data.data.map((m): FleetModelDescriptor => ({
-      id: m.id,
+    const ids = await discoverProviderModels({ provider: 'lmstudio', baseURL: url, timeoutMs: 800 });
+    return ids.map((id): FleetModelDescriptor => ({
+      id,
       contextWindow: 32_000,
-      strengths: deriveStrengths(m.id, 'lm-studio'),
+      strengths: deriveStrengths(id, 'lm-studio'),
       provider: 'lm-studio',
       egress: classifyModelEgress(url, true),
     }));
@@ -596,15 +550,12 @@ async function probeLemonade(): Promise<FleetModelDescriptor[]> {
     ? (/^https?:\/\//i.test(configured) ? configured : `http://${configured}`)
     : 'http://127.0.0.1:13305';
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 800);
     const res = await fetch(`${url.replace(/\/+$/, '')}/v1/models`, {
-      signal: ctrl.signal,
+      signal: AbortSignal.timeout(800),
       headers: process.env.LEMONADE_API_KEY
         ? { Authorization: `Bearer ${process.env.LEMONADE_API_KEY}` }
         : undefined,
     });
-    clearTimeout(timer);
     if (!res.ok) return [];
     const data = (await res.json()) as { data?: Array<{ id?: unknown }> };
     if (!Array.isArray(data.data)) return [];
@@ -649,14 +600,11 @@ export function omnirouteModelsUrl(baseURL: string | undefined): string {
 async function probeOmniRoute(): Promise<FleetModelDescriptor[]> {
   const url = omnirouteModelsUrl(process.env.OMNIROUTE_BASE_URL);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), OMNIROUTE_PROBE_TIMEOUT_MS);
     const apiKey = process.env.OMNIROUTE_API_KEY?.trim();
     const res = await fetch(url, {
-      signal: ctrl.signal,
+      signal: AbortSignal.timeout(OMNIROUTE_PROBE_TIMEOUT_MS),
       headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
     });
-    clearTimeout(timer);
     if (!res.ok) return [];
     const data = (await res.json()) as { data?: Array<{ id?: unknown }> };
     if (!Array.isArray(data.data)) return [];

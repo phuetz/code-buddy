@@ -29,7 +29,7 @@ La synchronisation d'état Cowork → moteur passe par des méthodes optionnelle
 | Build & bundling | Vite |
 | Interface | React (renderer `cowork/src/renderer/`) |
 | Stockage local | better-sqlite3 (module natif, recompilé contre les en-têtes Electron) |
-| Node requis | **≥ 22** pour Cowork (le CLI racine reste compatible **≥ 18**) |
+| Node requis | **≥ 22.23.4**, le même minimum pour Cowork et le CLI racine (`engines.node`) |
 
 `better-sqlite3` étant natif, il est reconstruit pour Electron via `npm run rebuild` (déclenché au `postinstall`). C'est attendu, pas un bug : si Electron refuse de démarrer après un changement de version de Node, relancer la reconstruction.
 
@@ -38,7 +38,7 @@ La synchronisation d'état Cowork → moteur passe par des méthodes optionnelle
 Cowork **ne se télécharge pas séparément** : il vit dans le monorepo Code Buddy. On installe Code Buddy, puis on construit et lance la GUI.
 
 ```bash
-# 1. Récupérer Code Buddy (Cowork exige Node.js >= 22 ; le CLI racine >= 18)
+# 1. Récupérer Code Buddy (Cowork et le CLI racine exigent Node.js >= 22.23.4)
 git clone https://github.com/phuetz/code-buddy.git
 cd code-buddy && npm install && npm run build && npm link   # expose la commande `buddy`
 
@@ -57,7 +57,7 @@ Depuis le dossier `cowork/`, en rechargement à chaud :
 cd cowork && npm run dev          # Vite + Electron depuis les sources
 ```
 
-> **Note Linux** (cible de dev principale) : le `npm run dev` complet est lourd et parfois fragile (téléchargement de Node, préparation du runtime Python embarqué). Pour itérer vite, construire seulement le renderer avec `npx vite build` (~30 s) et booter Electron avec `--no-sandbox --disable-gpu`. Détails dans `cowork/DEV-LINUX.md`.
+> **Note Linux** (cible de dev principale) : le `npm run dev` complet est lourd et parfois fragile (téléchargement de Node, préparation du runtime Python embarqué). Pour itérer vite, construire seulement le renderer avec `npm run build:vite` depuis `cowork/` (~30 s ; le script relève la limite de tas de Node à 8 Gio, prévoir environ 6 Go de mémoire libre) et booter Electron avec `--no-sandbox --disable-gpu`. Détails dans `cowork/DEV-LINUX.md`.
 
 ## Pour aller plus loin
 

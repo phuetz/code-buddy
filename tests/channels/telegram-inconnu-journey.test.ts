@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/voice/local-whisper.js', () => ({
@@ -22,20 +23,21 @@ import {
   pushPhotoMessage,
   pushTextMessage,
   pushVoiceMessage,
-} from '../../_qa/gk10/fake-telegram.mjs';
+} from '../fixtures/telegram/fake-telegram.mjs';
 import { sendTelegramVoice } from '../../src/sensory/alert.js';
 import { hasOllamaModel } from '../helpers/cifix2-dependencies.js';
 
 const TOKEN = '123456:gk10-fake-token';
 const MODEL = 'qwen2.5:1.5b-instruct';
-const QA_HOME_ROOT = path.join(process.cwd(), '_qa', 'gk10', 'home');
 const ollamaProbe = hasOllamaModel(MODEL);
 
-async function readOutbound(base: string): Promise<Array<{ method?: string; text?: string }>> {
+type OutboundRow = { method?: string; text?: string; chat_id?: string | number };
+
+async function readOutbound(base: string): Promise<Array<OutboundRow>> {
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
       const payload = await fetch(`${base}/_qa/outbound`).then((r) => r.json()) as {
-        outbound: Array<{ method?: string; text?: string }>;
+        outbound: Array<OutboundRow>;
       };
       return payload.outbound;
     } catch {
@@ -47,11 +49,11 @@ async function readOutbound(base: string): Promise<Array<{ method?: string; text
 
 async function waitForOutbound(
   base: string,
-  predicate: (row: { method?: string; text?: string }) => boolean,
+  predicate: (row: OutboundRow) => boolean,
   timeoutMs: number,
 ) {
   const started = Date.now();
-  let outbound: Array<{ method?: string; text?: string }> = [];
+  let outbound: Array<OutboundRow> = [];
   while (Date.now() - started < timeoutMs) {
     outbound = await readOutbound(base);
     if (outbound.some(predicate)) return outbound;
@@ -66,8 +68,7 @@ describe.skipIf(!ollamaProbe.available)('GK10 stranger Telegram journey', () => 
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
 
   beforeEach(() => {
-    fs.mkdirSync(QA_HOME_ROOT, { recursive: true });
-    home = fs.mkdtempSync(path.join(QA_HOME_ROOT, 'journey-'));
+    home = makeTmpDir('gk10-journey-');
     process.env.HOME = home;
     process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = home;
     process.env.CODEBUDDY_DISABLE_MCP = 'true';
@@ -87,6 +88,7 @@ describe.skipIf(!ollamaProbe.available)('GK10 stranger Telegram journey', () => 
     __resetChannelAIHandlerForTests();
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
     for (const key of ['HOME', 'CODEBUDDY_TELEGRAM_OFFSET_DIR', 'CODEBUDDY_DISABLE_MCP', 'CODEBUDDY_PROVIDER', 'OLLAMA_HOST', 'CODEBUDDY_PEER_MODEL', 'CODEBUDDY_CHANNEL_CONVERSATION', 'TELEGRAM_API_BASE', 'TELEGRAM_BOT_TOKEN', 'CODEBUDDY_CHANNEL_CONFIG', 'CODEBUDDY_VOICE_TO_TELEGRAM', 'CODEBUDDY_SENSORY_ALERT_CHAT']) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
@@ -198,15 +200,20 @@ describe.skipIf(!ollamaProbe.available)('GK10 stranger Telegram journey', () => 
  * journey above now lists the fake sender (`4242`). This block proves the
  * fail-closed default: no allowlist, pairing off → polite refuse, nothing
  * sent to the LLM.
+ *
+ * The stranger uses its own chat id: a reply still in flight from the journey
+ * above (photo answered by Ollama after that test ends) targets chat 4242 and
+ * can land in this fake, because the API base is read from the environment at
+ * send time. Assertions only consider the stranger's chat.
  */
 describe('GK10 stranger Telegram journey — fail-closed without allowlist', () => {
+  const STRANGER = 5151;
   const previous = { ...process.env };
   let home: string;
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
 
   beforeEach(() => {
-    fs.mkdirSync(QA_HOME_ROOT, { recursive: true });
-    home = fs.mkdtempSync(path.join(QA_HOME_ROOT, 'refuse-'));
+    home = makeTmpDir('gk10-refuse-');
     process.env.HOME = home;
     process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = home;
     process.env.CODEBUDDY_DISABLE_MCP = 'true';
@@ -225,6 +232,7 @@ describe('GK10 stranger Telegram journey — fail-closed without allowlist', () 
     resetDMPairing();
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
     for (const key of ['HOME', 'CODEBUDDY_TELEGRAM_OFFSET_DIR', 'CODEBUDDY_DISABLE_MCP', 'TELEGRAM_API_BASE', 'TELEGRAM_BOT_TOKEN', 'CODEBUDDY_CHANNEL_CONFIG', 'DM_PAIRING_ENABLED']) {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
@@ -250,13 +258,14 @@ describe('GK10 stranger Telegram journey — fail-closed without allowlist', () 
     const started = await startConfiguredChannels(configPath, 'telegram');
     expect(started.registered).toEqual(['telegram']);
 
-    pushTextMessage(fake.state, { text: 'Réponds uniquement par le mot PONG.' });
+    pushTextMessage(fake.state, { text: 'Réponds uniquement par le mot PONG.', chatId: STRANGER, userId: STRANGER });
+    const toStranger = (row: OutboundRow) => String(row.chat_id) === String(STRANGER);
     const outbound = await waitForOutbound(
       fake.base,
-      (row) => row.method === 'sendMessage' && Boolean(row.text && row.text.includes("personnes appairées")),
+      (row) => toStranger(row) && row.method === 'sendMessage' && Boolean(row.text && row.text.includes("personnes appairées")),
       8_000,
     );
-    expect(outbound.some((row) => row.text === UNPAIRED_SENDER_REPLY)).toBe(true);
-    expect(outbound.some((row) => /PONG/i.test(row.text || ''))).toBe(false);
+    expect(outbound.some((row) => toStranger(row) && row.text === UNPAIRED_SENDER_REPLY)).toBe(true);
+    expect(outbound.some((row) => toStranger(row) && /PONG/i.test(row.text || ''))).toBe(false);
   }, 20_000);
 });

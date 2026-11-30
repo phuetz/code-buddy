@@ -26,7 +26,7 @@ jobs:
 
     env:
       # Inherited by CLI subprocesses too; Vitest execArgv only caps its forks.
-      NODE_OPTIONS: --max-old-space-size=${{ matrix.os == 'ubuntu-latest' && '8192' || '4096' }}
+      NODE_OPTIONS: --max-old-space-size=${{ matrix.os == 'ubuntu-24.04' && '8192' || '4096' }}
       # This suite remains mandatory, but gets a fresh parent on both Windows versions.
       # Repeated shard-4 runs lost its fork after 14 tests; native standalone 26/26 passed.
       SEMANTIC_SEARCH_SHARD_FILTER: ${{ matrix.os == 'windows-latest' && '--exclude=tests/unit/hybrid-search-semantic.test.ts' || '' }}
@@ -38,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         # Supported CI toolchain versions; the runtime engine requirement is in package.json.
-        node-version: [20.x, 22.x]
+        node-version: [22.x, 24.x]
         # macOS runners sont facturés dix fois le tarif Linux, Windows deux fois.
         # Sur une pull request, la matrice se limite donc à Ubuntu — la cible
         # bloquante — et à Windows, où vivent de vraies différences de chemins et
@@ -46,7 +46,8 @@ jobs:
         # (continue-on-error ci-dessus), s'exécute à la fusion sur main et
         # develop, là où sa couverture sert encore à quelque chose.
         # Coût observé : environ 0,25 $ par pull request au lieu de 1 $.
-        os: ${{ (github.event_name == 'pull_request' && fromJSON('["ubuntu-latest","windows-latest"]')) || fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') }}
+        # Playwright Chromium system dependencies require a supported Ubuntu release.
+        os: ${{ (github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04","windows-latest"]')) || fromJSON('["ubuntu-24.04","windows-latest","macos-latest"]') }}
 
     steps:
     - name: Checkout code
@@ -75,7 +76,7 @@ jobs:
       run: node scripts/check-optional-deps.mjs --install
 
     - name: Install Chromium for blocking Ubuntu browser tests
-      if: matrix.os == 'ubuntu-latest'
+      if: matrix.os == 'ubuntu-24.04'
       run: npx playwright install --with-deps chromium
 
     - name: Rebuild native modules (better-sqlite3) for the CI Node ABI
@@ -89,11 +90,24 @@ jobs:
     - name: Run type check
       run: npm run typecheck
 
+    - name: Check for hardcoded model identifiers
+      run: npm run check:no-hardcoded-models
+
     - name: Run linter
       run: npm run lint
 
     - name: Build project
       run: npm run build
+
+    # Une seule cellule Linux : Pillow + ffprobe + OCR hors ligne, puis gitleaks figé.
+    # Hors de `npm test` pour ne pas allonger les autres jambes.
+    - name: Scan personal data and pinned gitleaks
+      if: matrix.os == 'ubuntu-24.04' && matrix.node-version == '22.x'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y python3-pil ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra
+        bash scripts/ci/gitleaks.sh
+        npm run check:personal-data
 
     - name: Run tests
       if: runner.os != 'Windows' && runner.os != 'macOS'
@@ -129,7 +143,7 @@ jobs:
       run: npm test -- --shard=6/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=6/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
 
     - name: Upload coverage to Codecov
-      if: matrix.os == 'ubuntu-latest' && matrix.node-version == '20.x'
+      if: matrix.os == 'ubuntu-24.04' && matrix.node-version == '22.x'
       uses: codecov/codecov-action@v4
       with:
         file: ./coverage/lcov.info
@@ -147,7 +161,7 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '22.x'
 
     - name: Install dependencies
       env:
@@ -180,7 +194,7 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '20.x'
+        node-version: '22.x'
         cache: 'npm'
 
     - name: Install dependencies

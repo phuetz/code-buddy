@@ -26,7 +26,7 @@ const approvedCandidate: LessonCandidate = {
   content: 'Keep successful review gates visible.',
   createdAt: Date.UTC(2026, 4, 30, 14, 35),
   reviewedAt: Date.UTC(2026, 4, 30, 14, 40),
-  reviewedBy: 'Patrice',
+  reviewedBy: 'Auteur',
   source: 'manual',
   status: 'approved',
 };

@@ -1,3 +1,4 @@
+import { renderOutput } from '../conversation/output-presentation.js';
 /**
  * Stock quote tool — real market quotes through a free-first provider ladder:
  * optional Finnhub, Yahoo, CNBC indices, Nasdaq, Euronext and Stooq. Returns BOTH
@@ -484,6 +485,17 @@ export function formatQuoteSummary(d: StockWidgetData): string {
   return parts.join(', ') + '.';
 }
 
+/** Speech uses the confirmed quote, its change and its timestamp, without the chart details. */
+export function formatQuoteForSpeech(data: StockWidgetData): string {
+  const unit = data.type === 'market' || data.type === 'bourse' ? 'points'
+    : data.currency === 'EUR' ? '€' : data.currency === 'USD' ? 'dollars' : data.currency ?? '';
+  const price = data.price === undefined ? 'cours indisponible' : `${data.price} ${unit}`;
+  const change = num(data.changePercent);
+  return renderOutput(`${data.name ?? data.symbol ?? 'Cours'} : ${price}.` +
+    (change !== undefined && change !== null ? ` ${change < 0 ? 'En baisse' : 'En hausse'} de ${Math.abs(change)} %.` : '') +
+    (data.time ? ` Cours daté du ${data.time}.` : ''), 'spoken');
+}
+
 function quoteResult(
   data: StockWidgetData,
   provider: StockQuoteProvider,
@@ -499,7 +511,7 @@ function quoteResult(
     fetchedAt,
     quoteTime: dated.time,
   };
-  return { success: true, output: formatQuoteSummary(dated), data: dated, metadata };
+  return { success: true, output: formatQuoteSummary(dated), spokenOutput: formatQuoteForSpeech(dated), data: dated, metadata };
 }
 
 function announceFallback(
@@ -513,6 +525,7 @@ function announceFallback(
   return {
     ...result,
     output: `${sources} ${verb}. Repli ${provider} : ${result.output}`,
+    spokenOutput: `${sources} ${verb}. Repli ${provider} : ${result.spokenOutput ?? result.output}`,
     metadata: {
       ...(result.metadata ?? {}),
       fallbackFrom: [...failed],

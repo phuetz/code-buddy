@@ -54,6 +54,7 @@ function createDbMock(): DatabaseInstance {
     messages: {} as never,
     traceSteps: {} as never,
     scheduledTasks: {} as never,
+    projects: {} as never,
     prepare: vi.fn(() => statement as never),
     exec: vi.fn(),
     pragma: vi.fn(),

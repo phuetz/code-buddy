@@ -105,6 +105,16 @@ describe('SettingsManager', () => {
       expect(settings.defaultModel).toBeDefined();
     });
 
+    it('can preserve missing model fields for a diagnostic without changing runtime defaults', () => {
+      (fs.existsSync as jest.Mock).mockReturnValue(true);
+      (fs.readFileSync as jest.Mock).mockReturnValue(JSON.stringify({ provider: 'ollama', model: 'local-model:latest' }));
+
+      const saved = manager.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+      expect(saved?.model).toBe('local-model:latest');
+      expect(saved?.defaultModel).toBeUndefined();
+      expect(manager.loadUserSettings().defaultModel).toBeDefined();
+    });
+
     it('should save user settings', () => {
       manager.saveUserSettings({ defaultModel: 'grok-3-latest' });
       expect(fs.writeFileSync).toHaveBeenCalled();

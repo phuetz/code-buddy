@@ -25,6 +25,10 @@ export interface ThinkingConfig {
  */
 const DEFAULT_MAX_THINKING_TOKENS = 31999;
 
+export const THINKING_LEVEL_BUDGETS: Readonly<Record<string, number>> = {
+  minimal: 1024, low: 2048, medium: 4096, high: 8192, xhigh: 16384,
+};
+
 /**
  * Manages extended thinking mode for LLM API requests.
  *
@@ -35,6 +39,7 @@ export class ExtendedThinkingManager {
   private enabled: boolean;
   private maxThinkingTokens: number;
   private alwaysEnabled: boolean;
+  private explicitlyConfigured = false;
 
   constructor() {
     const envTokens = process.env.MAX_THINKING_TOKENS;
@@ -50,6 +55,7 @@ export class ExtendedThinkingManager {
    * @returns The new enabled state
    */
   toggle(): boolean {
+    this.explicitlyConfigured = true;
     this.enabled = !this.enabled;
     logger.info(`Extended thinking ${this.enabled ? 'enabled' : 'disabled'} (budget: ${this.maxThinkingTokens} tokens)`);
     return this.enabled;
@@ -74,6 +80,7 @@ export class ExtendedThinkingManager {
    */
   setTokenBudget(n: number): void {
     if (n > 0) {
+      this.explicitlyConfigured = true;
       this.maxThinkingTokens = n;
       logger.info(`Extended thinking budget set to ${n} tokens`);
     }
@@ -83,6 +90,7 @@ export class ExtendedThinkingManager {
    * Set whether extended thinking is always enabled
    */
   setAlwaysEnabled(value: boolean): void {
+    this.explicitlyConfigured = true;
     this.alwaysEnabled = value;
     logger.info(`Extended thinking always-enabled: ${value}`);
   }
@@ -95,14 +103,8 @@ export class ExtendedThinkingManager {
    * {@link getThinkingConfig} fresh per request, so the change takes effect next turn.
    */
   applyThinkingLevel(level: string): void {
-    const budgets: Record<string, number> = {
-      minimal: 1024,
-      low: 2048,
-      medium: 4096,
-      high: 8192,
-      xhigh: 16384,
-    };
-    const budget = budgets[level];
+    this.explicitlyConfigured = true;
+    const budget = THINKING_LEVEL_BUDGETS[level];
     if (budget === undefined) {
       this.enabled = false;
       this.alwaysEnabled = false;
@@ -113,6 +115,11 @@ export class ExtendedThinkingManager {
     this.enabled = false; // the configured level drives state via alwaysEnabled
     this.alwaysEnabled = true;
     logger.info(`Extended thinking level=${level} (budget: ${budget} tokens)`);
+  }
+
+  /** Whether the operator has selected a thinking mode, including off. */
+  isExplicitlyConfigured(): boolean {
+    return this.explicitlyConfigured;
   }
 
   /**

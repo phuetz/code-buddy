@@ -24,7 +24,6 @@ analyse du projet à la recherche de secrets et identifiants en clair.
 
 Attendu : Analyse du repertoire a la recherche de secrets et cles d'API en clair
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/secrets-scan/terminal.txt)
 
 ## Invocation prévue
 

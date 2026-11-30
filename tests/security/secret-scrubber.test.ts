@@ -260,3 +260,11 @@ describe('OTEL span export scrubbing', () => {
     await tracer.dispose();
   });
 });
+
+it('ignore les secrets runtime de moins de huit caractères sans bloquer la sortie', async () => {
+  const { scrubBoundaryValue } = await import('../../src/security/secret-scrubber.js');
+  vi.stubEnv('TEST_SECRET', 'RE');
+  vi.stubEnv('TEST_TOKEN', 'abcdefgh');
+  expect(scrubBoundaryValue('texte abcdefgh').value).toBe('texte [REDACTED:runtime]');
+  vi.unstubAllEnvs();
+});

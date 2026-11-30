@@ -283,6 +283,15 @@ function memoryEquals(left: Memory | undefined, right: Memory | undefined): bool
     && leftTags.every((tag, index) => tag === rightTags[index]);
 }
 
+/** Same entry apart from the recall reinforcement (accessCount, lastAccessedAt). */
+function memoryContentEquals(left: Memory | undefined, right: Memory | undefined): boolean {
+  if (!left || !right) return left === right;
+  return memoryEquals(
+    { ...left, accessCount: 0, lastAccessedAt: undefined },
+    { ...right, accessCount: 0, lastAccessedAt: undefined },
+  );
+}
+
 function mergeMemoryMaps(
   diskMemories: Map<string, Memory>,
   localMemories: Map<string, Memory>,
@@ -293,9 +302,28 @@ function mergeMemoryMaps(
   // Apply only local additions/updates. Unchanged entries were loaded from
   // the same snapshot and must not overwrite a newer process' changes.
   for (const [key, memory] of localMemories) {
-    if (!memoryEquals(memory, persistedSnapshot.get(key))) {
-      merged.set(key, cloneMemoryMap(new Map([[key, memory]])).get(key)!);
+    const snapshot = persistedSnapshot.get(key);
+    if (memoryEquals(memory, snapshot)) continue;
+    const disk = merged.get(key);
+    if (snapshot && !disk && memoryContentEquals(memory, snapshot)) {
+      // Only a recall reinforcement happened here while another process
+      // deleted (or archived) the entry: its deletion wins.
+      continue;
     }
+    if (snapshot && disk && memoryContentEquals(memory, snapshot) && !memoryContentEquals(disk, snapshot)) {
+      // Only a recall reinforcement happened here while another process
+      // rewrote the entry: keep its content, carry our accesses over.
+      const lastAccessedAt = [disk.lastAccessedAt, memory.lastAccessedAt]
+        .filter((date): date is Date => date instanceof Date)
+        .sort((x, y) => y.getTime() - x.getTime())[0];
+      merged.set(key, {
+        ...disk,
+        accessCount: disk.accessCount + Math.max(0, memory.accessCount - snapshot.accessCount),
+        ...(lastAccessedAt ? { lastAccessedAt: new Date(lastAccessedAt) } : {}),
+      });
+      continue;
+    }
+    merged.set(key, cloneMemoryMap(new Map([[key, memory]])).get(key)!);
   }
 
   // Propagate local deletions only when the disk entry is still the version
@@ -603,8 +631,9 @@ export class PersistentMemoryManager extends EventEmitter {
         continue;
       }
 
-      // Check for memory entries (format: - **key**: value)
-      const memoryMatch = line.match(/^-\s*\*\*([^*]+)\*\*:\s*(.*)$/);
+      // Check for memory entries (format: - **key**: value). `[^\n]*`, not `.*`:
+      // a value may hold `\r` or U+2028/2029, which `.` refuses to match.
+      const memoryMatch = line.match(/^-\s*\*\*([^*]+)\*\*:\s*([^\n]*)$/);
       if (memoryMatch) {
         pushCurrent();
         // Group 1 (`[^*]+`) always matches at least one char; group 2 (`.*`) defaults to "" when empty.
@@ -617,7 +646,7 @@ export class PersistentMemoryManager extends EventEmitter {
 
       // Hand-written bullet without a key (`- text`). Canonical continuation
       // lines always start with two spaces, so a column-0 bullet is never one.
-      const bareMatch = line.match(/^-\s+(\S.*)$/);
+      const bareMatch = line.match(/^-\s+(\S[^\n]*)$/);
       if (bareMatch) {
         pushCurrent();
         const text = (bareMatch[1] ?? "").trim();
@@ -641,7 +670,7 @@ export class PersistentMemoryManager extends EventEmitter {
       // sans cette branche, la ligne était refondue dans la valeur au 1er
       // reload puis détruite au 2e — `pinned` ne protégeait plus rien après
       // un redémarrage.
-      const tagsMatch = line.match(/^ {2}Tags:\s*(.*)$/);
+      const tagsMatch = line.match(/^ {2}Tags:\s*([^\n]*)$/);
       if (tagsMatch && inMemoryBlock && currentTags === undefined) {
         currentTags = (tagsMatch[1] ?? "")
           .split(",")
@@ -706,7 +735,7 @@ export class PersistentMemoryManager extends EventEmitter {
       provenance?: MemoryProvenance;
     } = {}
   ): Promise<MemoryWriteResult> {
-    const { scope = "project", category = "context", tags } = options;
+    const { scope = "project" } = options;
     const memories = scope === "project" ? this.projectMemories : this.userMemories;
     const normalizedKey = key.trim();
     const normalizedValue = value.trim();
@@ -715,6 +744,12 @@ export class PersistentMemoryManager extends EventEmitter {
     this.assertProvenanceWriteSafe(normalizedKey, normalizedValue, options.provenance);
 
     const existing = memories.get(normalizedKey);
+    // An update without options keeps the entry's category and tags: falling
+    // back to the `context` default dropped `preferences` / `pinned`, which
+    // the forgetting pass never deletes, so an ordinary update made the entry
+    // forgettable. Explicit options still win.
+    const category: MemoryCategory = options.category ?? existing?.category ?? "context";
+    const tags = options.tags ?? existing?.tags;
     if (this.config.rejectExactDuplicates && existing?.value === normalizedValue
       && !(this.config.provenanceEnabled && (options.kind || options.provenance))) {
       return {
@@ -906,7 +941,13 @@ export class PersistentMemoryManager extends EventEmitter {
       throw err;
     }
 
-    await this.saveMemories(scope);
+    try {
+      await this.saveMemories(scope);
+    } catch (error) {
+      memories.clear();
+      for (const [key, memory] of previousMemories) memories.set(key, memory);
+      throw error;
+    }
     this.emit("memory:replaced", { key: normalizedKey, scope, category: category ?? existing.category });
 
     return {
@@ -949,6 +990,16 @@ export class PersistentMemoryManager extends EventEmitter {
     if (!key || !value) {
       throw new MemoryWriteRejectedError(
         'Memory key and value must be non-empty.',
+        'memory_security_rejected',
+      );
+    }
+
+    // The canonical line is `- **key**: value`: a `*` or a line break in the
+    // key cannot be read back, and the entry would reappear under a generated
+    // `note-…` key. Refuse it instead of storing something unrecallable.
+    if (/[*\r\n\u2028\u2029]/u.test(key)) {
+      throw new MemoryWriteRejectedError(
+        'Memory key cannot contain "*" or a line break (it is stored as **key** on one markdown line).',
         'memory_security_rejected',
       );
     }
@@ -1062,6 +1113,28 @@ export class PersistentMemoryManager extends EventEmitter {
     };
   }
 
+  /** Refresh the shared user file before a command reads or deletes it.
+   * Merge against the previous snapshot so pending local edits are retained,
+   * but an access-count update cannot resurrect a remotely deleted entry.
+   */
+  async refreshUserMemory(): Promise<void> {
+    const disk = new Map<string, Memory>();
+    try {
+      const content = await fs.readFile(this.config.userMemoryPath, 'utf-8');
+      const parsed = this.parseMemoryFileDetailed(content);
+      this.assertRecoverableMemoryFile(content, parsed);
+      for (const memory of parsed.memories) disk.set(memory.key, memory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw new MemoryPersistenceError('user', `could not refresh user memory: ${String(error)}`);
+      }
+    }
+    const merged = mergeMemoryMaps(disk, this.userMemories, this.persistedMemorySnapshots.get('user') ?? new Map());
+    this.userMemories.clear();
+    for (const [key, memory] of merged) this.userMemories.set(key, memory);
+    this.persistedMemorySnapshots.set('user', cloneMemoryMap(disk));
+  }
+
   /**
    * Recall something from memory
    */
@@ -1165,10 +1238,17 @@ export class PersistentMemoryManager extends EventEmitter {
   async forget(key: string, scope: "project" | "user" = "project"): Promise<boolean> {
     this.assertScopeReadable(scope);
     const memories = scope === "project" ? this.projectMemories : this.userMemories;
+    const previousMemories = cloneMemoryMap(memories);
     const deleted = memories.delete(key);
 
     if (deleted) {
-      await this.saveMemories(scope);
+      try {
+        await this.saveMemories(scope);
+      } catch (error) {
+        memories.clear();
+        for (const [memoryKey, memory] of previousMemories) memories.set(memoryKey, memory);
+        throw error;
+      }
       this.emit("memory:forgotten", { key, scope });
     }
 
@@ -1182,7 +1262,8 @@ export class PersistentMemoryManager extends EventEmitter {
     this.assertScopeReadable('project');
     this.assertScopeReadable('user');
     const queryLower = query.toLowerCase();
-    const queryWords = queryLower.split(/\s+/);
+    // `"alpha ".split(/\s+/)` yields an empty word that every text "includes".
+    const queryWords = queryLower.split(/\s+/).filter((word) => word.length > 0);
 
     const allMemories: Array<{ memory: Memory; scope: MemoryScope }> = [
       ...Array.from(this.projectMemories.values(), (memory) => ({ memory, scope: "project" as const })),
@@ -1200,8 +1281,9 @@ export class PersistentMemoryManager extends EventEmitter {
         }
       }
 
-      // Boost by access count
-      score += memory.accessCount * 0.1;
+      // Boost by access count, among matches only: otherwise a memory recalled
+      // once is returned (and reinforced again) for every unrelated query.
+      if (score > 0) score += memory.accessCount * 0.1;
 
       return { memory, scope, score };
     });
@@ -1295,7 +1377,11 @@ export class PersistentMemoryManager extends EventEmitter {
 
     try {
       await fs.ensureDir(path.dirname(archivePath));
-      await fs.appendFile(archivePath, `\n## Forgotten ${now.toISOString()}\n${lines.join("\n")}\n`);
+      // Same lock as the restore cleanup, whose read-modify-write would
+      // otherwise drop a section appended between its read and its write.
+      await withSessionLock(archivePath, () =>
+        fs.appendFile(archivePath, `\n## Forgotten ${now.toISOString()}\n${lines.join("\n")}\n`),
+      );
     } catch (err) {
       logger.warn(
         `[persistent-memory] forgetting aborted — archive write failed, keeping all ${scope} memories: ${err instanceof Error ? err.message : String(err)}`,
@@ -1332,7 +1418,7 @@ export class PersistentMemoryManager extends EventEmitter {
     const out: ArchivedMemory[] = [];
     for (const s of scopes) {
       const parsed = await this.parseArchive(s);
-      out.push(...parsed.map(({ lineIndex: _lineIndex, ...entry }) => entry));
+      out.push(...parsed.map(({ lineIndex: _lineIndex, rawLine: _rawLine, ...entry }) => entry));
     }
     return out.sort((a, b) => (a.forgottenAt < b.forgottenAt ? 1 : a.forgottenAt > b.forgottenAt ? -1 : 0));
   }
@@ -1368,10 +1454,10 @@ export class PersistentMemoryManager extends EventEmitter {
       });
       if (result.status === "stored" || result.status === "updated") {
         await this.verifyPersistedMemory(s, result.key, entry.value);
-        await this.removeArchiveLine(s, entry.lineIndex);
+        await this.removeArchiveLine(s, entry.lineIndex, entry.rawLine);
         this.emit("memory:restored", { key: entry.key, scope: s });
       }
-      const { lineIndex: _lineIndex, ...restored } = entry;
+      const { lineIndex: _lineIndex, rawLine: _rawLine, ...restored } = entry;
       return { result, restored };
     }
     return null;
@@ -1396,7 +1482,7 @@ export class PersistentMemoryManager extends EventEmitter {
   }
 
   /** Parse one scope's archive file into entries carrying their raw line index. */
-  private async parseArchive(scope: MemoryScope): Promise<Array<ArchivedMemory & { lineIndex: number }>> {
+  private async parseArchive(scope: MemoryScope): Promise<Array<ArchivedMemory & { lineIndex: number; rawLine: string }>> {
     const archivePath = this.getArchivePath(scope);
     let content: string;
     try {
@@ -1410,7 +1496,7 @@ export class PersistentMemoryManager extends EventEmitter {
         `${scope} memory archive is unreadable (${reason}); it is not empty`,
       );
     }
-    const entries: Array<ArchivedMemory & { lineIndex: number }> = [];
+    const entries: Array<ArchivedMemory & { lineIndex: number; rawLine: string }> = [];
     let forgottenAt = "";
     const lines = content.split("\n");
     for (let i = 0; i < lines.length; i++) {
@@ -1421,7 +1507,7 @@ export class PersistentMemoryManager extends EventEmitter {
         continue;
       }
       const entry = line.match(
-        /^- \*\*(.+?)\*\* \((\w+)(?: \[([^\]]*)\])?, accessed \d+×, age \d+d, retention [\d.]+(?:, attribution ([A-Za-z0-9_-]+))?\): (.*)$/,
+        /^- \*\*(.+?)\*\* \((\w+)(?: \[([^\]]*)\])?, accessed \d+×, age \d+d, retention [\d.]+(?:, attribution ([A-Za-z0-9_-]+))?\): ([^\n]*)$/,
       );
       if (!entry) continue;
       const [, entryKey, rawCategory, rawTags, encodedAttribution, value] = entry;
@@ -1456,36 +1542,44 @@ export class PersistentMemoryManager extends EventEmitter {
         scope,
         ...attribution,
         lineIndex: i,
+        rawLine: line,
       });
     }
     return entries;
   }
 
   /** Drop one restored line from the archive (and any now-empty section), atomically. */
-  private async removeArchiveLine(scope: MemoryScope, lineIndex: number): Promise<void> {
+  private async removeArchiveLine(scope: MemoryScope, lineIndex: number, rawLine: string): Promise<void> {
     const archivePath = this.getArchivePath(scope);
     try {
-      const lines = (await fs.readFile(archivePath, "utf-8")).split("\n");
-      lines.splice(lineIndex, 1);
-      // Remove sections left with no entry lines before the next section.
-      const cleaned: string[] = [];
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (/^## Forgotten /.test(line)) {
-          let j = i + 1;
-          let hasEntry = false;
-          while (j < lines.length && !/^## Forgotten /.test(lines[j]!)) {
-            if (lines[j]!.startsWith("- ")) hasEntry = true;
-            j++;
+      // The index was computed when the archive was parsed; a concurrent
+      // restore or forgetting pass may have shifted the lines since. Re-read
+      // under the archive lock and remove the line by content, never blindly.
+      await withSessionLock(archivePath, async () => {
+        const lines = (await fs.readFile(archivePath, "utf-8")).split("\n");
+        const target = lines[lineIndex] === rawLine ? lineIndex : lines.lastIndexOf(rawLine);
+        if (target < 0) return; // already removed by a concurrent restore
+        lines.splice(target, 1);
+        // Remove sections left with no entry lines before the next section.
+        const cleaned: string[] = [];
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i]!;
+          if (/^## Forgotten /.test(line)) {
+            let j = i + 1;
+            let hasEntry = false;
+            while (j < lines.length && !/^## Forgotten /.test(lines[j]!)) {
+              if (lines[j]!.startsWith("- ")) hasEntry = true;
+              j++;
+            }
+            if (!hasEntry) {
+              i = j - 1; // skip the empty section (header + blank filler)
+              continue;
+            }
           }
-          if (!hasEntry) {
-            i = j - 1; // skip the empty section (header + blank filler)
-            continue;
-          }
+          cleaned.push(line);
         }
-        cleaned.push(line);
-      }
-      await writeFileAtomic(archivePath, cleaned.join("\n"), { mode: 0o600 });
+        await writeFileAtomic(archivePath, cleaned.join("\n"), { mode: 0o600 });
+      });
     } catch (err) {
       logger.warn(
         `[persistent-memory] archive cleanup after restore failed (restore itself succeeded): ${err instanceof Error ? err.message : String(err)}`,
@@ -1933,7 +2027,7 @@ export class PersistentMemoryManager extends EventEmitter {
     }
 
     output += `${"═".repeat(50)}\n`;
-    output += `💡 Commands: /remember <key> <value>, /memory replace <key> <value>, /recall <key>, /forget <key>\n`;
+    output += `💡 Commands: /remember <key> <value>, /memory replace <key> <value>, /memory recall <key>, /memory forget <key>\n`;
 
     return output;
   }

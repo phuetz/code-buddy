@@ -24,7 +24,6 @@ Gérer les prompts personnalisés.
 
 Attendu : Liste des prompts personnalises disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/prompt/terminal.txt)
 
 ## Invocation prévue
 

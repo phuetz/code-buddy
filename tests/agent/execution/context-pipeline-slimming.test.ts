@@ -11,10 +11,13 @@ vi.mock('../../../src/context/transcript-repair.js', async (importOriginal) => {
 });
 
 import {
+  compactTurnMessagesInPlace,
   prepareTurnMessages,
   TRUNCATED_TOOL_OUTPUT_STUB,
 } from '../../../src/agent/execution/context-pipeline.js';
 import { repairToolCallPairs } from '../../../src/context/transcript-repair.js';
+import { RestorableCompressor } from '../../../src/context/restorable-compression.js';
+import { toOllamaNativeMessages } from '../../../src/codebuddy/providers/ollama-native-transport.js';
 
 function call(id: string): CodeBuddyMessage {
   return {
@@ -78,8 +81,8 @@ describe('prepareTurnMessages tool-output slimming', () => {
     const toolResults = prepared.filter((message) => message.role === 'tool');
 
     expect(toolResults.map((message) => message.content)).toEqual([
-      TRUNCATED_TOOL_OUTPUT_STUB,
-      TRUNCATED_TOOL_OUTPUT_STUB,
+      `${TRUNCATED_TOOL_OUTPUT_STUB}\nExact output: restore_context({"identifier":"old-1"})`,
+      `${TRUNCATED_TOOL_OUTPUT_STUB}\nExact output: restore_context({"identifier":"old-2"})`,
       'recent output',
     ]);
     expect(toolResults.map((message) => message.tool_call_id)).toEqual([
@@ -103,6 +106,27 @@ describe('prepareTurnMessages tool-output slimming', () => {
     expect(repairToolCallPairs).not.toHaveBeenCalled();
   });
 
+  it.each(['provider', 'middleware', 'proactive'])(
+    'matches canonical repair for a damaged call at the %s preparation site',
+    (site) => {
+      const manager = thresholdManager(10_000);
+      const messages = [
+        { role: 'assistant', content: '', tool_calls: [{ id: 'broken', type: 'function' }] },
+        result('broken', 'ok'),
+        call('valid'),
+        result('valid', 'preserve'),
+      ] as CodeBuddyMessage[];
+      const expected = repairToolCallPairs(messages);
+      expect(expected).toEqual([{ role: 'assistant', content: '' }, call('valid'), result('valid', 'preserve')]);
+      if (site === 'provider') {
+        expect(prepareTurnMessages(manager, messages)).toEqual(expected);
+      } else {
+        compactTurnMessagesInPlace(manager, messages, site === 'proactive' ? { pendingToolCallIds: ['valid'] } : {});
+        expect(messages).toEqual(expected);
+      }
+    },
+  );
+
   it('repairs a dirty transcript even when it is under threshold', () => {
     const manager = thresholdManager(10_000);
     const messages = [call('missing')];
@@ -115,4 +139,21 @@ describe('prepareTurnMessages tool-output slimming', () => {
       expect.objectContaining({ role: 'tool', tool_call_id: 'missing' }),
     ]);
   });
+});
+
+
+it('M-017 keeps an exact recoverable ID inside the slimmed native observation', () => {
+  const id = 'call_native_exact';
+  const raw = 'EXACT_OBSERVATION '.repeat(1000);
+  const store = new RestorableCompressor();
+  store.writeToolResult(id, raw, process.cwd(), 'session-plan', 'view_file', false);
+  const prepared = prepareTurnMessages(thresholdManager(250), [call(id), result(id, raw)]);
+  const native = toOllamaNativeMessages(prepared as Array<Record<string, unknown>>);
+  const content = native[1]!.content as string;
+  expect(content).toContain(`restore_context(${JSON.stringify({ identifier: id })})`);
+  const payload = content.match(/restore_context\(([^\n]+)\)/)?.[1];
+  expect(payload).toBeDefined();
+  const identifier = (JSON.parse(payload!) as { identifier: string }).identifier;
+  expect(store.restore(identifier, process.cwd(), 'session-plan')).toMatchObject({ found: true, content: raw });
+  expect(store.restore(identifier, process.cwd(), 'another-session').found).toBe(false);
 });

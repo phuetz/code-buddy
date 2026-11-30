@@ -27,13 +27,16 @@ export function importMCPFile(filename: string, source: 'hermes' | 'openclaw', o
       existing = parsed;
     } catch { throw new Error('Existing MCP configuration is invalid; not replaced'); }
   }
-  const servers = object(existing.mcpServers) ? existing.mcpServers : {};
+  // The loaders read `mcpServers || servers`: keep merging into the key they actually read.
+  const key = existing.mcpServers === undefined && object(existing.servers) ? 'servers' : 'mcpServers';
+  const current = existing[key];
+  const servers = object(current) ? current : {};
   for (const server of normalized.servers) {
     if (Object.hasOwn(servers, server.name)) normalized.warnings.push(`${server.name}: existing configuration preserved`);
     else servers[server.name] = server;
   }
   fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
-  writeJsonAtomicSync(output, { ...existing, mcpServers: servers }, { mode: 0o600 });
+  writeJsonAtomicSync(output, { ...existing, [key]: servers }, { mode: 0o600 });
   return { ...normalized, written: true };
 }
 

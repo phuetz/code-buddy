@@ -29,6 +29,8 @@ jest.mock('../../src/utils/logger.js', () => ({
 // Mock dm-pairing (imported dynamically inside handleWsMessage)
 jest.mock('../../src/channels/dm-pairing.js', () => ({
   getDMPairing: jest.fn(function() { return {
+    isApproved: () => true, // This fixture represents an already paired sender.
+    isBlocked: () => false,
     requiresPairing: jest.fn(() => false),
     checkSender: jest.fn(async () => ({ approved: true })),
     getPairingMessage: jest.fn(() => ''),
@@ -324,14 +326,15 @@ describe('WebChatChannel', () => {
       expect((channel as any).config.port).toBe(3001);
     });
 
-    it('should apply default host 0.0.0.0', () => {
+    // Secure defaults since the 2026-10-21 security audit (finding 7).
+    it('should apply default host 127.0.0.1', () => {
       channel = new WebChatChannel(createConfig());
-      expect((channel as any).config.host).toBe('0.0.0.0');
+      expect((channel as any).config.host).toBe('127.0.0.1');
     });
 
-    it('should apply default corsOrigins ["*"]', () => {
+    it('should apply no extra CORS origin by default', () => {
       channel = new WebChatChannel(createConfig());
-      expect((channel as any).config.corsOrigins).toEqual(['*']);
+      expect((channel as any).config.corsOrigins).toEqual([]);
     });
 
     it('should apply default title', () => {
@@ -419,7 +422,8 @@ describe('WebChatChannel', () => {
     });
 
     it('should set status.info with port/host/url', async () => {
-      channel = new WebChatChannel(createConfig({ port: 3001, host: '0.0.0.0' }));
+      // A network bind requires a token (audit 2026-10-21, finding 7).
+      channel = new WebChatChannel(createConfig({ port: 3001, host: '0.0.0.0', authToken: 'jeton-factice' }));
       await channel.connect();
 
       const status = channel.getStatus();
@@ -431,7 +435,7 @@ describe('WebChatChannel', () => {
     });
 
     it('should use host in URL when not 0.0.0.0', async () => {
-      channel = new WebChatChannel(createConfig({ port: 4000, host: '192.168.1.5' }));
+      channel = new WebChatChannel(createConfig({ port: 4000, host: '192.168.1.5', authToken: 'jeton-factice' }));
       await channel.connect();
 
       expect(channel.getStatus().info?.url).toBe('http://192.168.1.5:4000');
@@ -1086,7 +1090,7 @@ describe('WebChatChannel', () => {
 
       const handler = getHttpHandler();
       const anonymous = fakeRes();
-      handler(fakeReq('/api/history', 'GET', { origin: 'https://attacker.example' }), anonymous);
+      handler(fakeReq('/api/history', 'GET'), anonymous);
       expect(anonymous._status, 'historique anonyme malgré authToken').toBe(401);
       expect(anonymous._body, 'fuite du message sans jeton').not.toContain('CONFIDENTIEL');
 
@@ -1196,7 +1200,8 @@ describe('WebChatChannel', () => {
     });
 
     it('should set CORS method and header headers', async () => {
-      channel = new WebChatChannel(createConfig());
+      // CORS headers are only sent for an origin the operator listed.
+      channel = new WebChatChannel(createConfig({ corsOrigins: ['*'] }));
       await channel.connect();
 
       const handler = getHttpHandler();

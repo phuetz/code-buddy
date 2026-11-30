@@ -1,6 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   generateToolDeclarations,
+  resolvePreflightTimeoutMs,
   resolveScopedToolCatalog,
   runCodeExecPreflight,
   jsonSchemaPropertyToTs,
@@ -14,6 +15,37 @@ import {
 } from '../../src/tools/code-exec-tool.js';
 import { CODE_EXEC_TOOL } from '../../src/codebuddy/tool-definitions/code-exec-tools.js';
 import { executePreflightCompilation } from '../../src/tools/code-exec-preflight-runner.js';
+
+// G3 (24/11/2026) : chaque test lance un vrai worker (Node, tsx, TypeScript). Sous la charge de
+// la suite, son démarrage dépassait le délai de production de 5 s (« timed out after 5000ms »,
+// 2 échecs dans un validate à charge 17-20 ; banc de gel 5,5 s/0,3 s : 5 échecs sur 9). Les
+// tests portent sur le résultat du typage, pas sur ce délai : ils l'allongent par la variable
+// prévue, et le délai de Vitest de ce fichier passe au-dessus pour garder le message du préflight.
+const PREFLIGHT_TEST_TIMEOUT_MS = '45000';
+vi.setConfig({ testTimeout: 60_000 });
+beforeEach(() => { vi.stubEnv('CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS', PREFLIGHT_TEST_TIMEOUT_MS); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+describe('délai du préflight (CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS)', () => {
+  it('garde 5000 ms sans variable ou avec une valeur invalide, et plafonne à 120 s', () => {
+    expect(resolvePreflightTimeoutMs({})).toBe(5000);
+    for (const invalid of ['', '0', '-1', 'abc', 'NaN', 'Infinity']) {
+      expect(resolvePreflightTimeoutMs({ CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS: invalid }), invalid).toBe(5000);
+    }
+    expect(resolvePreflightTimeoutMs({ CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS: '7500' })).toBe(7500);
+    expect(resolvePreflightTimeoutMs({ CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS: '0.5' })).toBe(1);
+    expect(resolvePreflightTimeoutMs({ CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS: '999999' })).toBe(120_000);
+  });
+
+  it('applique la valeur de la variable au vrai worker', async () => {
+    vi.stubEnv('CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS', '1');
+    const result = await runCodeExecPreflight('text(1);', {
+      scopeId: 'timeout-scope', availableTools: [], executor: async () => ({ success: true }),
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('TypeScript preflight validation timed out after 1ms');
+  });
+});
 
 describe('code_exec TypeScript preflight', () => {
   const sampleCatalog: ToolCatalogEntry[] = [

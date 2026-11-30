@@ -229,11 +229,34 @@ function countColumns(line: string): number {
 function findTables(content: string): TableInfo[] {
   const lines = content.split('\n');
   const tables: TableInfo[] = [];
+  // Opening marker of the fenced code block being traversed (``` or ~~~),
+  // null outside any block: a table inside a code block is example text.
+  let openFence: string | null = null;
 
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (line === undefined) {
+      i++;
+      continue;
+    }
+
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      const marker = fence[1] ?? '';
+      if (openFence === null) {
+        openFence = marker;
+      } else if (
+        marker[0] === openFence[0] &&
+        marker.length >= openFence.length &&
+        (fence[2] ?? '').trim() === ''
+      ) {
+        openFence = null;
+      }
+      i++;
+      continue;
+    }
+    if (openFence !== null) {
       i++;
       continue;
     }
@@ -527,6 +550,8 @@ const TableSegment = React.memo(function TableSegment({
   );
 });
 
+import { MaxSizedBox } from '../shared/max-sized-box.js';
+
 // ============================================================================
 // MAIN COMPONENT
 // ============================================================================
@@ -534,6 +559,8 @@ const TableSegment = React.memo(function TableSegment({
 interface MarkdownRendererProps {
   content: string;
   isStreaming?: boolean;
+  maxHeight?: number;
+  maxWidth?: number;
 }
 
 /**
@@ -548,10 +575,48 @@ interface MarkdownRendererProps {
 export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   content,
   isStreaming = false,
+  maxHeight,
+  maxWidth,
 }: MarkdownRendererProps) {
   const segments = useMemo(() => splitContent(content, isStreaming), [content, isStreaming]);
 
   try {
+    if (typeof maxHeight === 'number' && maxHeight > 0) {
+      return (
+        <MaxSizedBox maxHeight={maxHeight} maxWidth={maxWidth}>
+          {segments.map((segment, index) => {
+            switch (segment.type) {
+              case 'text': {
+                const result = marked.parse(segment.content);
+                const rendered = typeof result === 'string' ? result : segment.content;
+                return <Text key={`text-${index}`}>{rendered.replace(/\n+$/, '')}</Text>;
+              }
+              case 'table':
+                return (
+                  <TableSegment
+                    key={`table-${index}`}
+                    content={segment.content}
+                    tableData={segment.tableData}
+                  />
+                );
+              case 'pending-table': {
+                const lineCount = segment.content.split('\n').length;
+                return (
+                  <PendingTable
+                    key={`pending-${index}`}
+                    lineCount={lineCount}
+                    raw={segment.content}
+                  />
+                );
+              }
+              default:
+                return null;
+            }
+          })}
+        </MaxSizedBox>
+      );
+    }
+
     // Single text segment - use TextSegment
     if (segments.length === 1 && segments[0]?.type === 'text') {
       return <TextSegment content={content} />;

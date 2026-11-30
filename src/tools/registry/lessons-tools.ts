@@ -9,6 +9,7 @@
  * - TaskVerifyTool    (`task_verify`)    — run tsc/tests/lint verification contract
  */
 
+import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -595,6 +596,9 @@ export class TaskVerifyTool implements ITool {
   async execute(input: Record<string, unknown>, execContext?: IToolExecutionContext): Promise<ToolResult> {
     const checksInput = input.checks as VerifyCheck[] | undefined;
     const workDir = (input.workDir as string) ?? execContext?.cwd ?? process.cwd();
+
+    const refusal = await refuseTrackedSecretExecution(workDir);
+    if (refusal) return refusal;
 
     const checks: VerifyCheck[] = checksInput ?? ['typescript', 'tests'];
     const validChecks: VerifyCheck[] = ['typescript', 'tests', 'lint'];

@@ -67,3 +67,27 @@ export async function readRecentDialogueHearing(
     return [];
   }
 }
+
+/** Timestamped projection for stable relative-date consolidation. */
+export async function readRecentDialogueHearingWithTime(
+  limit: number,
+  cwd?: string
+): Promise<Array<{ text: string; at?: number }>> {
+  const boundedLimit = Math.max(0, Math.floor(limit));
+  if (!boundedLimit) return [];
+  try {
+    const { readRecentCompanionPercepts } = await import('./percepts.js');
+    const recent = await readRecentCompanionPercepts({
+      modality: 'hearing',
+      limit: Math.min(100, Math.max(limit, limit * 5)),
+      ...(cwd ? { cwd } : {}),
+    });
+    return [...recent].reverse().filter(isCanonicalDialogueHearingPercept)
+      .slice(-boundedLimit).map(percept => ({
+        text: dialogueHearingText(percept),
+        at: Date.parse(percept.timestamp),
+      }));
+  } catch {
+    return [];
+  }
+}

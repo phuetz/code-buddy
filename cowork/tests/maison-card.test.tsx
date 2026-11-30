@@ -14,7 +14,7 @@ const NOW = new Date('2026-07-12T10:00:00.000Z').getTime();
 
 const READY_SNAPSHOT: MaisonSnapshot = {
   day: { kind: 'weekend' },
-  presence: { state: 'present', displayName: 'Patrice', detail: 'Salon' },
+  presence: { state: 'present', displayName: 'Auteur', detail: 'Salon' },
   mode: 'free-day',
   provenance: { kind: 'calendar', observedAt: NOW - 3 * 60_000 },
   nextMeal: {
@@ -61,7 +61,7 @@ describe('MaisonCard', () => {
 
     expect(screen.getByRole('region', { name: 'Le temps peut rester vraiment libre' })).toBeInTheDocument();
     expect(screen.getByTestId('maison-day')).toHaveTextContent('Week-end');
-    expect(screen.getByTestId('maison-presence')).toHaveTextContent('Patrice est là');
+    expect(screen.getByTestId('maison-presence')).toHaveTextContent('Auteur est là');
     expect(screen.getByTestId('maison-presence')).toHaveTextContent('Salon');
     expect(screen.getByTestId('maison-mode')).toHaveTextContent('Journée libre');
     expect(screen.getByTestId('maison-provenance')).toHaveTextContent('Calendrier local · il y a 3 min');

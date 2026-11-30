@@ -39,11 +39,14 @@ import type {
 } from '../../src/agent/repair/types';
 
 // Mock fs module for iterative repair tests
-jest.mock('fs', () => {
+jest.mock('fs', async () => {
+  const actual = await vi.importActual<typeof import('fs')>('fs');
   const impl = {
-  readFileSync: jest.fn().mockReturnValue('const x = null;'),
-  writeFileSync: jest.fn(),
-};
+    ...actual,
+    readFileSync: jest.fn((...args: Parameters<typeof actual.readFileSync>) =>
+      typeof args[0] === 'string' && args[0].endsWith('.ts') ? 'const x = null;' : actual.readFileSync(...args)),
+    writeFileSync: jest.fn(),
+  };
   return { ...impl, default: impl };
 });
 

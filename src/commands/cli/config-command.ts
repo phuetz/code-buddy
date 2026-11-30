@@ -182,15 +182,15 @@ export function registerConfigCommand(program: Command): void {
 
   config
     .allowUnknownOption(true)
-    .option('--section <name>', 'Assistant : model, gateway, channels, mcp, sandbox ou exec')
-    .option('--answers <file>', 'Réponses JSON. « - » lit l\'entrée standard')
+    .option('--section <name>', 'Assistant: model, gateway, channels, mcp, sandbox or exec')
+    .option('--answers <file>', 'JSON answers. Use - to read standard input')
     .action(async (opts: { section?: string; answers?: string }) => {
       const tokens = config.args;
       const json = tokens.includes('--json');
       const dryRun = tokens.includes('--dry-run');
       if (!opts.section) {
         config.outputHelp();
-        process.exitCode = 1;
+        if (tokens.length > 0 || opts.answers) process.exitCode = 1;
         return;
       }
       const { parseAnswersText, runConfigAssistant } = await import('../../config/config-assistant.js');

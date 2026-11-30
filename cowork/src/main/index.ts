@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from './utils/path-containment.js';
 /**
  * @module main/index
  *
@@ -28,9 +29,10 @@ import {
   nativeImage,
   screen,
 } from 'electron';
-import { join, resolve, dirname, isAbsolute, basename, relative } from 'path';
+import { join, resolve, dirname, isAbsolute, basename } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as fs from 'fs';
+import { resolveAppVersion } from './app-version';
 import { execFileSync } from 'child_process';
 import { config } from 'dotenv';
 import { registerProjectIpcHandlers } from './ipc/project-ipc';
@@ -44,6 +46,7 @@ import {
 import { wireFleetAggregator } from './fleet/aggregator-wiring';
 import { registerOsIpcHandlers } from './ipc/os-ipc';
 import { setMainWindow, setTray, getMainWindow } from './window-management';
+import { initUpdater } from './updater';
 import {
   activeSessionIdFromMainWindow,
   registerQuickAskAppshot,
@@ -425,12 +428,6 @@ for (const envPath of resolveEnvFileCandidates(__dirname, app.getPath('home'))) 
   } else {
     log('[dotenv] Loaded:', envPath);
   }
-}
-
-// Apply saved config (this overrides .env if config exists)
-if (configStore.isConfigured()) {
-  log('[Config] Applying saved configuration...');
-  configStore.applyToEnv();
 }
 
 // Disable hardware acceleration for better compatibility
@@ -1157,7 +1154,9 @@ function createWindow() {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
 
+  mainWindow.webContents.on('render-process-gone', () => cancelEnginePermissions?.());
   mainWindow.on('closed', () => {
+    cancelEnginePermissions?.();
     meetingDisplayAudioBroker.dispose();
     globalShortcut.unregister('CommandOrControl+Alt+S');
     quickAskAppshotHandles?.dispose();
@@ -1421,6 +1420,13 @@ remoteBackendManager.init({
 app
   .whenReady()
   .then(async () => {
+    // Saved config overrides .env. The encrypted stores stay closed until
+    // here: safeStorage is unavailable before the app is ready.
+    if (configStore.isConfigured()) {
+      log('[Config] Applying saved configuration...');
+      configStore.applyToEnv();
+    }
+
     meetingDisplayAudioBroker.install(session.defaultSession, desktopCapturer);
     // Media permission is confined to the canonical Cowork renderer. Preview
     // webviews share defaultSession but must never inherit microphone or
@@ -1735,6 +1741,7 @@ app
       engineAdapter,
       new InProcessCoworkCognition(() => getServerBridge().getCognitionPort()),
       (sessionId) => remoteManager.isRemoteSession(sessionId),
+      projectSecrets,
     );
     sessionManager.setPermissionCanceller(cancelEnginePermissions);
     setPermissionResponder((toolUseId, response, bridgeId) => {
@@ -2241,17 +2248,10 @@ app
     // only ships inside the packaged binary — a NODE_ENV=production
     // dev launch (which DEV-LINUX.md actually recommends) would
     // otherwise emit a misleading "Failed to load electron-updater"
-    // warning at every boot.
+    // warning at every boot. initUpdater drives the in-app UpdateNotification
+    // banner (download and restart on the user's click).
     if (app.isPackaged && !isE2E) {
-      import('electron-updater')
-        .then(({ autoUpdater }) => {
-          autoUpdater.checkForUpdatesAndNotify().catch((err: unknown) => {
-            log('[AutoUpdater] Update check failed:', err);
-          });
-        })
-        .catch((err: unknown) => {
-          log('[AutoUpdater] Failed to load electron-updater:', err);
-        });
+      void initUpdater();
     }
 
     if (!isE2E) {
@@ -2700,7 +2700,12 @@ ipcMain.handle('client-invoke', async (_event, data: ClientEvent) => {
 
 ipcMain.handle('get-version', () => {
   try {
-    return app.getVersion();
+    return resolveAppVersion({
+      isPackaged: app.isPackaged,
+      electronVersion: app.getVersion(),
+      appPath: app.getAppPath(),
+      readFile: (path) => fs.readFileSync(path, 'utf8'),
+    });
   } catch (error) {
     logError('[IPC] Error getting version:', error);
     return 'unknown';
@@ -2708,7 +2713,8 @@ ipcMain.handle('get-version', () => {
 });
 
 // ── Checkpoint IPC handlers ────────────────────────────────────────────
-registerCheckpointIpcHandlers();
+// E8: undo/redo name their session; the SessionManager resolves its workspace (no global fallback).
+registerCheckpointIpcHandlers({ getSession: (sessionId) => sessionManager?.getSession(sessionId) ?? null });
 
 // ── Workspace IPC handlers ────────────────────────────────────────────
 ipcMain.handle('workspace.readDir', async (_event, dirPath: string) => {
@@ -2830,7 +2836,12 @@ registerDevServerIpc(
 // contexte joint aux demandes (fichiers choisis, élément → fichier/lignes).
 registerPreviewBridgeIpc(ipcMain, new PreviewBridge({ redact: redactProjectSecrets }));
 registerStudioContextIpc(ipcMain, new StudioContextService({ trustedRoots: () => creativeWorkspaceRoots() }));
-registerStudioFilesIpc(ipcMain);
+registerStudioFilesIpc(ipcMain, {
+  isTrustedWorkspace: async (root) => {
+    try { await assertTrustedRoot(root, () => creativeWorkspaceRoots()); return true; }
+    catch { return false; }
+  },
+});
 // Commandes du studio (npm install, terminal) : dossier de confiance exigé,
 // environnement en liste blanche + secrets du projet (jamais les clés de Cowork).
 registerCommandRunnerIpc(ipcMain, new CommandRunner(), () => getMainWindow()?.webContents ?? null, async (cwd) => {
@@ -2906,8 +2917,10 @@ const activeCreativeWorkspace = () => projectManager?.getActive()?.workspacePath
 const creativeAssetRegistry = new CreativeAssetRegistry({
   roots: creativeWorkspaceRoots,
   activeRoot: activeCreativeWorkspace,
-  mySoulmateRoot: join(app.getPath('home'), 'DEV', 'MySoulmate', 'companion-image-cache'),
 });
+if (!process.env.MYSOULMATE_IMAGE_CATALOG_ROOT?.trim()) {
+  log('[Creative assets] External companion catalog disabled. Set MYSOULMATE_IMAGE_CATALOG_ROOT to enable it.');
+}
 registerCreativeAssetIpc(ipcMain, creativeAssetRegistry);
 registerOfficeExportIpcHandlers(ipcMain, {
   getSession: (id) => sessionManager?.listSessions().find((session) => session.id === id) ?? null,
@@ -3281,8 +3294,7 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
       try { return await fs.promises.realpath(candidate); } catch { return null; }
     }))).filter((candidate): candidate is string => Boolean(candidate));
     const trusted = trustedRoots.some((candidate) => {
-      const child = relative(candidate, root);
-      return child === '' || (!child.startsWith('..') && !isAbsolute(child));
+      return isPathWithinRoot(candidate, root);
     });
     if (!trusted) return { ok: false, error: 'project is outside trusted workspaces' };
     const st = await fs.promises.stat(root);
@@ -3290,7 +3302,13 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
     // Un secret du projet écrit en clair dans un fichier exporté : export refusé.
     const zipLeaks = await projectSecrets.findZipLeaks(root).catch(() => [] as string[]);
     if (zipLeaks.length > 0) {
-      return { ok: false, error: `Export annulé : un secret du projet figure en clair dans ${zipLeaks.slice(0, 3).join(', ')}.` };
+      return {
+        ok: false,
+        error: `Export annulé : un secret du projet figure en clair dans ${zipLeaks.slice(0, 3).join(', ')}.`,
+        // Cas stable pour l'interface : la phrase est écrite au rendu, dans la langue active.
+        code: 'secretLeak',
+        files: zipLeaks.slice(0, 3),
+      };
     }
     const win = getMainWindow();
     const defaultName = `${basename(root) || 'projet'}.zip`;
@@ -3304,6 +3322,9 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
       const output = fsMod.createWriteStream(result.filePath!);
       const archive = archiver('zip', { zlib: { level: 9 } });
       output.on('close', () => resolvePromise());
+      // Un chemin non inscriptible (droits, disque plein) lève l'erreur sur le flux de sortie :
+      // sans écouteur, la promesse ne se résolvait jamais et l'export restait muet.
+      output.on('error', (err: Error) => rejectPromise(err));
       archive.on('error', (err: Error) => rejectPromise(err));
       archive.pipe(output);
       archive.glob('**/*', {
@@ -5855,7 +5876,10 @@ ipcMain.handle('preview.get', async (_event, filePath: string) => {
     };
   }
   try {
-    return await previewService.getPreview(filePath);
+    return await previewService.getPreview(
+      filePath,
+      projectManager?.getActive()?.workspacePath ?? currentWorkingDir,
+    );
   } catch (err) {
     logError('[preview.get] failed:', err);
     return {
@@ -5955,7 +5979,9 @@ ipcMain.handle('model.capabilities', async (_event, model: string) => {
 });
 
 // Git status panel + commit composer — Claude Cowork parity Phase 3 step 2
-registerGitIpcHandlers();
+registerGitIpcHandlers(
+  () => projectManager?.getActive()?.workspacePath ?? currentWorkingDir,
+);
 
 // Hunk diff accept/reject — Claude Cowork parity Phase 3 step 1
 registerDiffIpcHandlers(

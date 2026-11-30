@@ -25,7 +25,6 @@ exportation de la session active interrompue par une erreur interne de base de d
 
 Attendu : Exportation de la session active au format markdown
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/export/terminal.txt)
 
 ## Invocation prévue
 

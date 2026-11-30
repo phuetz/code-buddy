@@ -18,7 +18,7 @@ import {
 } from '../observability/run-trajectory-export.js';
 import type { RunStore } from '../observability/run-store.js';
 import { getLessonCandidateQueue } from './lesson-candidate-queue.js';
-import type { LessonCategory } from './lessons-tracker.js';
+import { getLessonsTracker, type LessonCategory } from './lessons-tracker.js';
 import { parseSkillFile, validateSkill } from '../skills/parser.js';
 import { logger } from '../utils/logger.js';
 import { writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
@@ -285,6 +285,7 @@ interface LearningSkillCandidateReviewManifest {
 
 const LEARNING_DIR = path.join('.codebuddy', 'learning');
 const SKILL_CANDIDATE_ROOT = path.join('.codebuddy', 'skill-candidates', 'learning');
+const RECOVERED_TOOL_LESSON = 'When a tool fails, preserve the exact error, adjust the smallest input, and retry with the same real path instead of switching to a mock path.';
 const MIN_COMPLEX_TOOL_CALLS = 3;
 const MIN_PATTERN_SEQUENCE_LENGTH = 3;
 const MIN_SKILL_CANDIDATE_OBSERVATIONS = 2;
@@ -365,6 +366,26 @@ export async function runLearningRetrospective(
   let lessonCandidateCount = 0;
   if (proposeLessons) {
     lessonCandidateCount = proposeRetrospectiveLessons(retrospective, workDir);
+    // Explicit opt-in: only the fixed recovery lesson may bypass human review.
+    if (process.env.CODEBUDDY_LESSON_AUTO_PROMOTE === 'true' && retrospective.run.status === 'completed') {
+      const failed = new Set<string>();
+      let recovered = false;
+      for (const event of store.getEvents(runId)) {
+        if (event.type !== 'tool_result' || typeof event.data.toolName !== 'string') continue;
+        if (event.data.success === false) failed.add(event.data.toolName);
+        if (event.data.success === true && failed.has(event.data.toolName)) recovered = true;
+      }
+      if (recovered) {
+        const lesson = retrospective.lessonCandidates.find(item => item.content === RECOVERED_TOOL_LESSON);
+        if (lesson) {
+          const tracker = getLessonsTracker(workDir);
+          if (!tracker.list().some(item => item.content === lesson.content)) {
+            tracker.add(lesson.category, lesson.content, 'self_observed', undefined, { runId, note: 'Recovered tool failure' });
+            await tracker.save();
+          }
+        }
+      }
+    }
   }
 
   let retrospectiveArtifact: string | undefined;
@@ -808,7 +829,7 @@ function buildLessonCandidates(
   if (frictionPoints.some((point) => point.severity === 'high')) {
     lessons.push({
       category: 'PATTERN',
-      content: 'When a tool fails, preserve the exact error, adjust the smallest input, and retry with the same real path instead of switching to a mock path.',
+      content: RECOVERED_TOOL_LESSON,
       context: `Derived from run ${exported.run.runId}`,
     });
   }

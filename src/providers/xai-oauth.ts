@@ -33,7 +33,9 @@ import * as path from 'path';
 import * as os from 'os';
 import * as readline from 'readline';
 import open from 'open';
+import { XAI_SUBSCRIPTION_BASE_URL } from '../config/xai-subscription-data.js';
 import { logger } from '../utils/logger.js';
+import { normalizeBaseURL } from '../utils/base-url.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 /** xAI's public Grok CLI OAuth client id (PKCE public client; not a secret). */
@@ -71,8 +73,8 @@ const REFERRER = 'code-buddy';
 
 const AUTH_FILE_PATH = path.join(os.homedir(), '.codebuddy', 'xai-auth.json');
 
-/** Default inference base URL for the xAI OAuth path. */
-export const XAI_OAUTH_BASE_URL = 'https://api.x.ai/v1';
+/** Default inference base URL for the xAI OAuth path (offline JSON policy). */
+export const XAI_OAUTH_BASE_URL = XAI_SUBSCRIPTION_BASE_URL;
 
 /** Token bundle returned by the xAI token endpoint. */
 interface XaiOauthTokens {
@@ -106,6 +108,102 @@ export interface XaiAuth {
   expires_in_seconds?: number;
 }
 
+/** Why the last xAI refresh failed. Never contains token material. */
+export interface XaiRefreshFailure {
+  kind: 'http' | 'network' | 'timeout' | 'invalid-response';
+  status?: number;
+  /** OAuth error code (`invalid_grant`) or a short marker such as `no-refresh-token`. */
+  code?: string;
+  /** Temporary failure (network, timeout, 429, 5xx): a still-valid access token is kept. */
+  transient: boolean;
+}
+
+/** Login state safe to print. The access and refresh tokens are not fields. */
+export interface XaiLoginStatus {
+  state: 'connected' | 'expired' | 'absent';
+  email?: string;
+  plan?: string;
+  expiresInSeconds?: number;
+  refreshCode?: string;
+}
+
+class XaiRefreshError extends Error {
+  constructor(readonly failure: XaiRefreshFailure) {
+    super(
+      ['xAI refresh', failure.kind, failure.status, failure.code]
+        .filter((part) => part !== undefined)
+        .join(' ')
+    );
+    this.name = 'XaiRefreshError';
+  }
+}
+
+let lastXaiRefreshFailure: XaiRefreshFailure | null = null;
+
+/** Last refresh failure in this process, or null after a success. */
+export function getLastXaiRefreshFailure(): XaiRefreshFailure | null {
+  return lastXaiRefreshFailure;
+}
+
+function safeOauthCode(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(value) ? value : undefined;
+}
+
+/** OAuth `error` code only. The description and the raw body are dropped. */
+function oauthErrorCode(body: string): string | undefined {
+  try {
+    const json = JSON.parse(body) as Record<string, unknown>;
+    const err = json.error;
+    if (typeof err === 'string') return safeOauthCode(err);
+    if (err && typeof err === 'object') {
+      const record = err as Record<string, unknown>;
+      return safeOauthCode(record.code) ?? safeOauthCode(record.type);
+    }
+  } catch {
+    /* not JSON */
+  }
+  return undefined;
+}
+
+function classifyTransportFailure(err: unknown): XaiRefreshFailure {
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'TimeoutError' || name === 'AbortError') {
+    return { kind: 'timeout', transient: true };
+  }
+  return { kind: 'network', transient: true };
+}
+
+const PLAN_CLAIM_KEYS = ['plan', 'plan_type', 'subscription'] as const;
+
+/** Short display text. Rejects empty values and strings that look like tokens. */
+function claimText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text || text.length > max) return undefined;
+  if (/^[A-Za-z0-9_-]{40,}(?:\.[A-Za-z0-9_-]+)*$/.test(text)) return undefined;
+  return text;
+}
+
+function identityFromAccessToken(
+  token: string
+): Pick<XaiLoginStatus, 'email' | 'plan' | 'expiresInSeconds'> {
+  const claims = decodeJwtClaims(token);
+  const email = claimText(claims?.email, 254);
+  let plan: string | undefined;
+  if (claims) {
+    for (const key of PLAN_CLAIM_KEYS) {
+      plan = claimText(claims[key], 80);
+      if (plan) break;
+    }
+  }
+  const ttl = accessTokenTtlSeconds(token);
+  return {
+    ...(email ? { email } : {}),
+    ...(plan ? { plan } : {}),
+    ...(ttl !== null && ttl > 0 ? { expiresInSeconds: ttl } : {}),
+  };
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // Storage
 // ─────────────────────────────────────────────────────────────────────
@@ -129,6 +227,7 @@ function saveAuthFile(auth: XaiAuthDotJson): void {
 
 /** Remove cached tokens. `buddy logout xai` calls this. */
 export function clearXaiCredentials(): void {
+  lastXaiRefreshFailure = null;
   try {
     if (fs.existsSync(AUTH_FILE_PATH)) {
       fs.unlinkSync(AUTH_FILE_PATH);
@@ -153,6 +252,28 @@ export function hasXaiCredentials(): boolean {
 /** Absolute path to the auth file. Exposed for doctor / debug. */
 export function getXaiAuthFilePath(): string {
   return AUTH_FILE_PATH;
+}
+
+/**
+ * True when this request is the SuperGrok OAuth login: the base URL is the
+ * configured subscription host and the bearer equals the stored access token.
+ * An API key on the same host stays pay-per-use. The token is never logged.
+ */
+export function isXaiSubscriptionCredential(baseURL: string | undefined, apiKey: string | undefined): boolean {
+  if (typeof baseURL !== 'string' || typeof apiKey !== 'string' || apiKey.length === 0) return false;
+  let presented: string;
+  try {
+    presented = normalizeBaseURL(baseURL);
+  } catch {
+    return false;
+  }
+  if (presented !== XAI_OAUTH_BASE_URL) return false;
+  const stored = loadAuthFile()?.tokens?.access_token;
+  if (typeof stored !== 'string' || stored.length === 0) return false;
+  const left = Buffer.from(stored);
+  const right = Buffer.from(apiKey);
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -363,14 +484,13 @@ async function refreshTokens(
 
   if (!response.ok) {
     const body = await response.text().catch(() => '');
-    // 403 = entitlement gate (account not authorized for api.x.ai inference).
-    if (response.status === 403) {
-      throw new Error(
-        `xAI refused the token (403): your subscription may not include API ` +
-          `inference access. Set XAI_API_KEY to use the metered API instead.`
-      );
-    }
-    throw new Error(`Token refresh failed (${response.status}): ${body.slice(0, 300)}`);
+    const code = oauthErrorCode(body) ?? (response.status === 403 ? 'entitlement' : undefined);
+    throw new XaiRefreshError({
+      kind: 'http',
+      status: response.status,
+      ...(code ? { code } : {}),
+      transient: response.status === 429 || response.status >= 500,
+    });
   }
   return (await response.json()) as XaiOauthTokens;
 }
@@ -737,29 +857,99 @@ export async function getValidXaiAccessToken(forceRefresh = false): Promise<stri
   const accessToken = file?.tokens?.access_token;
   if (!file || !accessToken) return null;
 
+  const ttl = accessTokenTtlSeconds(accessToken);
+  const expired = ttl !== null && ttl <= 0;
   const needsRefresh = forceRefresh || isAccessTokenExpiring(accessToken);
-  if (!needsRefresh) return accessToken;
+  if (!needsRefresh) {
+    lastXaiRefreshFailure = null;
+    return accessToken;
+  }
 
   const refreshToken = file.tokens?.refresh_token;
   if (!refreshToken) {
-    // No refresh token (e.g. consent without offline_access). Hand back the
-    // current token; a 401 will tell the user to re-login.
+    // No refresh token (e.g. consent without offline_access). A still-valid
+    // access token is usable; an already-expired one cannot be renewed.
+    if (expired) {
+      lastXaiRefreshFailure = { kind: 'invalid-response', code: 'no-refresh-token', transient: false };
+      return null;
+    }
     return accessToken;
   }
 
   const tokenEndpoint = file.discovery?.token_endpoint ?? FALLBACK_TOKEN_ENDPOINT;
   try {
     const refreshed = await refreshTokens(tokenEndpoint, refreshToken);
+    if (!refreshed.access_token) {
+      lastXaiRefreshFailure = { kind: 'invalid-response', transient: false };
+      return null;
+    }
     saveAuthFile({
       ...file,
       tokens: { ...file.tokens, ...refreshed },
       last_refresh: new Date().toISOString(),
     });
+    lastXaiRefreshFailure = null;
     return refreshed.access_token;
   } catch (err) {
-    logger.error('xAI token refresh failed', err instanceof Error ? err : { error: String(err) });
+    const failure = err instanceof XaiRefreshError ? err.failure : classifyTransportFailure(err);
+    lastXaiRefreshFailure = failure;
+    const label = [failure.kind, failure.status, failure.code].filter((part) => part !== undefined).join(' ');
+    logger.warn(`xAI token refresh failed (${label}).`);
+    if (failure.status === 403) {
+      logger.warn(
+        'xAI refused the refresh (403): the subscription may not include API inference. Set XAI_API_KEY to use the metered API instead.',
+      );
+    }
+    // A network blip must not discard an access token that is still inside its lifetime.
+    if (failure.transient && !expired) return accessToken;
     return null;
   }
+}
+
+/**
+ * True when stored xAI credentials cannot be renewed and the user must
+ * run `buddy login xai` again. A transient network error does not count.
+ */
+export function xaiLoginNeedsReauth(): boolean {
+  const failure = lastXaiRefreshFailure;
+  if (!failure || failure.transient) return false;
+  if (!hasXaiCredentials() && failure.code !== 'no-refresh-token') return false;
+  return (
+    failure.code === 'invalid_grant' ||
+    failure.code === 'no-refresh-token' ||
+    (failure.kind === 'http' && (failure.status === 400 || failure.status === 401))
+  );
+}
+
+/** Status for `buddy whoami`. Refreshes when the access token is due, and never returns a token. */
+export async function readXaiLoginStatus(): Promise<XaiLoginStatus> {
+  if (!hasXaiCredentials()) return { state: 'absent' };
+  const file = loadAuthFile();
+  const access = file?.tokens?.access_token;
+  if (!file || !access) return { state: 'absent' };
+
+  const ttl = accessTokenTtlSeconds(access);
+  const expired = ttl !== null && ttl <= 0;
+  const expiring = isAccessTokenExpiring(access);
+  if (!expired && !expiring) return { state: 'connected', ...identityFromAccessToken(access) };
+
+  if (!file.tokens?.refresh_token) {
+    if (expired) return { state: 'expired', ...identityFromAccessToken(access) };
+    return { state: 'connected', ...identityFromAccessToken(access) };
+  }
+
+  const refreshed = await getValidXaiAccessToken();
+  if (!refreshed) {
+    const code = lastXaiRefreshFailure?.code;
+    return {
+      state: 'expired',
+      ...identityFromAccessToken(access),
+      ...(code && code !== 'no-refresh-token' ? { refreshCode: code } : {}),
+    };
+  }
+  const nextTtl = accessTokenTtlSeconds(refreshed);
+  if (nextTtl !== null && nextTtl <= 0) return { state: 'expired', ...identityFromAccessToken(refreshed) };
+  return { state: 'connected', ...identityFromAccessToken(refreshed) };
 }
 
 // ─────────────────────────────────────────────────────────────────────

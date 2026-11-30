@@ -24,7 +24,6 @@ Exécuter les workflows de développement guidés.
 
 Attendu : Statut des workflows de developpement golden-path
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/dev/terminal.txt)
 
 ## Invocation prévue
 

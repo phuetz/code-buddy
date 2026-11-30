@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statfsSync: vi.fn(actual.statfsSync) };
+});
+
 import {
   getFreeSpaceInfo,
   getFreeBytes,
@@ -71,14 +76,15 @@ describe('disk-guard', () => {
 
     it('uses bavail (non-root available), not bfree', () => {
       const raw = nodeFs.statfsSync(sandbox);
-      const bsize = Number(raw.bsize);
+      vi.mocked(nodeFs.statfsSync).mockReturnValueOnce({
+        ...raw,
+        bavail: 17,
+        bfree: 23,
+      });
+
       const info = getFreeSpaceInfo(sandbox)!;
-      expect(info.freeBytes).toBe(Number(raw.bavail) * bsize);
-      // On filesystems with root-reserved blocks bavail < bfree; assert we did
-      // NOT use bfree. (Skipped only on the rare fs where they coincide.)
-      if (Number(raw.bavail) !== Number(raw.bfree)) {
-        expect(info.freeBytes).not.toBe(Number(raw.bfree) * bsize);
-      }
+      expect(info.freeBytes).toBe(17 * Number(raw.bsize));
+      expect(info.freeBytes).not.toBe(23 * Number(raw.bsize));
     });
   });
 

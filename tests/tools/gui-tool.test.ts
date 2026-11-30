@@ -375,7 +375,8 @@ describe('guiControl', () => {
     const result = await guiControl({ action: 'screenshot' });
     expect(result.success).toBe(true);
     expect(result.output).toContain('screenshot');
-    expect(result.output).toContain('data:image/png;base64,');
+    expect(result.output).not.toContain('data:image/png;base64,');
+    expect(result.data).toEqual({ screenshot: expect.any(String), screenshotContentType: 'image/png' });
   });
 
   it('returns failure on bad action', async () => {

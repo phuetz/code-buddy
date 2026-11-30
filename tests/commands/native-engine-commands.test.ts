@@ -1216,6 +1216,20 @@ describe('Native Engine CLI Commands', () => {
       expect(getLogOutput()).toContain('Autonomy service installed');
     });
 
+    it('prints the installer warnings (linger) without acting on them', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(function() {});
+      mockServiceInstall.mockResolvedValueOnce({
+        success: true, servicePath: '/x.service', platform: 'linux',
+        warnings: ['Linger is disabled for this user. If desired, an administrator can run: loginctl enable-linger 1000'],
+      } as never);
+      try {
+        const tmp = require('path').join(require('os').tmpdir(), 'cb-autonomy-svc-test');
+        await program.parseAsync(['node', 'test', 'autonomy', 'install', '--dir', tmp]);
+        expect(warn.mock.calls.map((c: unknown[]) => c.join(' ')).join('\n')).toContain('loginctl enable-linger 1000');
+        expect(getLogOutput()).toContain('Autonomy service installed');
+      } finally { warn.mockRestore(); }
+    });
+
     it('uninstalls the autonomy service', async () => {
       await program.parseAsync(['node', 'test', 'autonomy', 'uninstall']);
       expect(mockServiceUninstall).toHaveBeenCalled();

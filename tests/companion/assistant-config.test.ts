@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
+import { afterAll, vi } from 'vitest';
 import { getCodeBuddyPath } from '../../src/utils/codebuddy-home.js';
 import {
   ASSISTANT_SETTINGS,
@@ -12,6 +13,12 @@ import {
   voicePreviewCachePath,
   writeAssistantConfig,
 } from '../../src/companion/assistant-config.js';
+
+vi.hoisted(() => {
+  vi.stubEnv('OLLAMA_HOST', '');
+  vi.stubEnv('OLLAMA_BASE_URL', '');
+});
+afterAll(() => vi.unstubAllEnvs());
 
 describe('assistant TTS defaults', () => {
   it('keeps Pocket first/default and exposes opt-in Kyutai before the legacy engines', () => {

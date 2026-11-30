@@ -22,7 +22,6 @@ détection et affichage de la configuration de l'espace de travail.
 
 Attendu : Affichage de la configuration detectee de l'espace de travail
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/workspace/terminal.txt)
 
 ## Invocation prévue
 

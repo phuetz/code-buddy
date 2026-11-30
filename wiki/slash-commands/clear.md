@@ -22,7 +22,6 @@ réinitialisation et effacement de l'historique de conversation affiché.
 
 Attendu : Effacement de l'historique d'affichage du chat
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/clear/terminal.txt)
 
 ## Invocation prévue
 

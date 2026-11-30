@@ -70,9 +70,9 @@ describe('a2a_call loop fingerprint (lot 3)', () => {
     expect(loopFingerprintOutput('bash', raw)).toBe(raw);
   });
 
-  it('errors stay separate from successes and repeated identical errors still loop', () => {
+  it('identical failures stop at 3 while alternating success clears their count', () => {
     const error = { success: false, error: 'A2A peer or outbound credential is not configured' };
-    expect(run('a2a_call', eight(() => error))).toEqual(WARN_STOP);
+    expect(run('a2a_call', eight(() => error))).toEqual(['none', 'warn', 'stop', 'none', 'none', 'none', 'none', 'none']);
     const mixed = eight((i) => (i % 2 ? error : { success: true, output: a2aOutput({ text: `ok ${i}` }) }));
     expect(run('a2a_call', mixed)).toEqual(NEVER);
   });

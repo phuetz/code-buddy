@@ -10,7 +10,7 @@
 
 Ce n'est pas une coïncidence que les deux buts arrivent ensemble. Ton propre `README.md` du repo **`world-model`** l'écrit noir sur blanc :
 
-> *« World model inspiré de JEPA (Yann LeCun) […]. **Brique d'un projet robot long terme** par Patrice Huetz (le repo **GitNexus** en est **une autre brique**). »*
+> *« World model inspiré de JEPA (Yann LeCun) […]. **Brique d'un projet robot long terme** (le repo **GitNexus** en est **une autre brique**). »*
 
 GitNexus = Code Explorer. Donc :
 

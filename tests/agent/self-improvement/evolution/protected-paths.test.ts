@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { readdirSync, existsSync } from 'fs';
+import { mkdtempSync, readdirSync, existsSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  assertNoProtectedChanges,
+  changedPathsVsBase,
   isProtectedPath,
   findProtectedChanges,
 } from '../../../../src/agent/self-improvement/evolution/protected-paths.js';
@@ -19,6 +22,8 @@ describe('protected-paths', () => {
       'src/agent/self-improvement/tool-proposer.ts',
       'src/agent/self-improvement/self-knowledge.ts',
       'src/security/skill-scanner.ts',
+      'src/agent/self-improvement/skill-mutator.ts',
+      'src/agent/self-improvement/strategy-leak-guard.ts',
       'tests/agent/self-improvement/evolution/protected-paths.test.ts',
     ]) {
       expect(isProtectedPath(p), p).toBe(true);
@@ -56,6 +61,12 @@ describe('protected-paths', () => {
   });
 
   // The load-bearing completeness guard: a gap here is how reward-hacking gets in.
+  it('protects the skill mutator and the strategy leak guard', () => {
+    expect(isProtectedPath('src/agent/self-improvement/skill-mutator.ts')).toBe(true);
+    expect(isProtectedPath('src/agent/self-improvement/strategy-leak-guard.ts')).toBe(true);
+    expect(isProtectedPath('src/agent/self-improvement/strategy-runtime.ts')).toBe(true);
+  });
+
   it('EVERY *-gate.ts and *-benchmark.ts under self-improvement is protected', () => {
     const root = 'src/agent/self-improvement';
     if (!existsSync(root)) return; // defensive
@@ -68,6 +79,18 @@ describe('protected-paths', () => {
     expect(critical.length).toBeGreaterThan(0);
     for (const f of critical) {
       expect(isProtectedPath(f), `${f} must be protected`).toBe(true);
+    }
+  });
+
+  it('fails closed when git diff cannot run, without treating the branch as clean', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cb-protected-'));
+    try {
+      const result = assertNoProtectedChanges('candidate', 'HEAD', dir);
+      expect(result.ok).toBe(false);
+      expect(result.violations.some((item) => item.startsWith('git diff failed:'))).toBe(true);
+      expect(changedPathsVsBase('candidate', 'HEAD', dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

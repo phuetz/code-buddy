@@ -9,6 +9,7 @@
  * Native Engine v2026.3.19 — AWS Bedrock provider plugin.
  */
 
+import { getStartupProviderModels } from '../../config/provider-model-data.js';
 import { logger } from '../../utils/logger.js';
 import type { PluginProvider, DiscoveredModel, ProviderOnboardingHooks } from '../types.js';
 
@@ -52,84 +53,7 @@ function getBedrockManagementUrl(region: string): string {
 /**
  * Known Bedrock foundation models with context windows and descriptions.
  */
-const KNOWN_BEDROCK_MODELS: Array<{
-  id: string;
-  name: string;
-  contextWindow: number;
-  description: string;
-  capabilities: string[];
-}> = [
-  {
-    id: 'anthropic.claude-3-5-sonnet-20241022-v2:0',
-    name: 'Claude 3.5 Sonnet v2',
-    contextWindow: 200000,
-    description: 'Anthropic Claude 3.5 Sonnet v2 — fast, intelligent',
-    capabilities: ['anthropic', 'claude', 'chat', 'code'],
-  },
-  {
-    id: 'anthropic.claude-3-opus-20240229-v1:0',
-    name: 'Claude 3 Opus',
-    contextWindow: 200000,
-    description: 'Anthropic Claude 3 Opus — most capable',
-    capabilities: ['anthropic', 'claude', 'chat', 'code', 'reasoning'],
-  },
-  {
-    id: 'anthropic.claude-3-sonnet-20240229-v1:0',
-    name: 'Claude 3 Sonnet',
-    contextWindow: 200000,
-    description: 'Anthropic Claude 3 Sonnet — balanced performance',
-    capabilities: ['anthropic', 'claude', 'chat', 'code'],
-  },
-  {
-    id: 'anthropic.claude-3-haiku-20240307-v1:0',
-    name: 'Claude 3 Haiku',
-    contextWindow: 200000,
-    description: 'Anthropic Claude 3 Haiku — fast and compact',
-    capabilities: ['anthropic', 'claude', 'chat'],
-  },
-  {
-    id: 'amazon.titan-text-express-v1',
-    name: 'Titan Text Express',
-    contextWindow: 8192,
-    description: 'Amazon Titan Text Express — general purpose',
-    capabilities: ['amazon', 'titan', 'chat'],
-  },
-  {
-    id: 'amazon.titan-text-premier-v1:0',
-    name: 'Titan Text Premier',
-    contextWindow: 32768,
-    description: 'Amazon Titan Text Premier — advanced',
-    capabilities: ['amazon', 'titan', 'chat', 'code'],
-  },
-  {
-    id: 'meta.llama3-1-70b-instruct-v1:0',
-    name: 'Llama 3.1 70B Instruct',
-    contextWindow: 131072,
-    description: 'Meta Llama 3.1 70B Instruct',
-    capabilities: ['meta', 'llama', 'chat', 'code'],
-  },
-  {
-    id: 'meta.llama3-1-8b-instruct-v1:0',
-    name: 'Llama 3.1 8B Instruct',
-    contextWindow: 131072,
-    description: 'Meta Llama 3.1 8B Instruct — compact',
-    capabilities: ['meta', 'llama', 'chat'],
-  },
-  {
-    id: 'mistral.mistral-large-2407-v1:0',
-    name: 'Mistral Large',
-    contextWindow: 131072,
-    description: 'Mistral Large — high capability',
-    capabilities: ['mistral', 'chat', 'code'],
-  },
-  {
-    id: 'cohere.command-r-plus-v1:0',
-    name: 'Command R+',
-    contextWindow: 131072,
-    description: 'Cohere Command R+ — retrieval-augmented',
-    capabilities: ['cohere', 'chat', 'rag'],
-  },
-];
+const bedrock = getStartupProviderModels().bedrock;
 
 /**
  * Bedrock ListFoundationModels response shape
@@ -301,7 +225,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
           if (activeModels.length > 0) {
             return activeModels.map(m => {
               // Try to find known model info
-              const known = KNOWN_BEDROCK_MODELS.find(k => k.id === m.modelId);
+              const known = bedrock.foundationModels.find(k => k.id === m.modelId);
               return {
                 id: m.modelId,
                 name: known?.name ?? m.modelName ?? m.modelId,
@@ -317,7 +241,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
       }
 
       // Fall back to known models list
-      return KNOWN_BEDROCK_MODELS.map(m => ({
+      return bedrock.foundationModels.map(m => ({
         id: m.id,
         name: m.name,
         contextWindow: m.contextWindow,
@@ -328,7 +252,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
 
     async 'wizard.modelPicker'(models: DiscoveredModel[]) {
       // Default: prefer Claude 3.5 Sonnet, then first available
-      const preferred = models.find(m => m.id.includes('claude-3-5-sonnet'));
+      const preferred = models.find(m => m.id.includes(bedrock.preferredFamily));
       return preferred?.id ?? models[0]?.id ?? '';
     },
 
@@ -369,7 +293,8 @@ export function createBedrockProvider(): PluginProvider | null {
 
     async chat(messages: Array<{ role: string; content: string }>) {
       // Use Bedrock's Converse API for a unified interface
-      const url = `${baseUrl}/model/anthropic.claude-3-5-sonnet-20241022-v2:0/converse`;
+      const modelId = encodeURIComponent(bedrock.defaultModel).replace(/%3A/g, ':');
+      const url = `${baseUrl}/model/${modelId}/converse`;
       const body = JSON.stringify({
         messages: messages.map(m => ({
           role: m.role === 'system' ? 'user' : m.role,

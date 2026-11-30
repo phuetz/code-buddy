@@ -4097,7 +4097,7 @@ describe('autonomous-code CLI command', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Preview reviewed in Cowork.',
     }), 'utf8');
     registerAutonomousCodeCommand(program);
@@ -4129,7 +4129,7 @@ describe('autonomous-code CLI command', () => {
     expect(output.approvalDecision).toEqual(expect.objectContaining({
       decision: 'approved',
       file: approvalDecisionFile,
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
     }));
     expect(output.editPreviews).toEqual([
       expect.objectContaining({ path: 'docs/note.md', status: 'previewed' }),

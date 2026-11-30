@@ -262,6 +262,8 @@ describe('buildSelfDescription', () => {
 
   it('does not reuse identity or brick evidence from a rejected v2 runtime', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-selfmodel-rejected-runtime-'));
+    // Give the rejected package its own boundary even when TEMP is in this repo.
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }));
     fs.mkdirSync(path.join(root, 'dist', 'identity'), { recursive: true });
     fs.writeFileSync(
       path.join(root, 'codebuddy-runtime.json'),

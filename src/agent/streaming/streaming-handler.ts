@@ -8,8 +8,10 @@
  * @module agent/streaming
  */
 
+import type { AnthropicContentBlock } from '../../codebuddy/providers/anthropic-message-codec.js';
 import { CodeBuddyToolCall } from '../../codebuddy/client.js';
 import { TokenCounter, createTokenCounter } from '../../context/token-counter.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../../config/model-fallbacks.js';
 import { sanitizeLLMOutput, extractCommentaryToolCalls, ExtractedToolCall } from '../../utils/sanitize.js';
 import { reduceStreamChunk } from './message-reducer.js';
 
@@ -99,9 +101,14 @@ export interface RawStreamingChunk {
 
   /** Usage information (may be provided at end of stream) */
   usage?: {
+    costParts?: import('../../codebuddy/providers/anthropic-advisor.js').AdvisorCostPart[];
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    /** USD billed for this call (OpenRouter). Absent on most providers. */
+    cost?: number;
+    cached_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
   };
 }
 
@@ -110,8 +117,13 @@ export interface RawStreamingChunk {
  * A field is present only when the provider actually sent it.
  */
 export interface ProviderStreamUsage {
+  costParts?: import('../../codebuddy/providers/anthropic-advisor.js').AdvisorCostPart[];
   promptTokens?: number;
   completionTokens?: number;
+  cost?: number;
+  cachedTokens?: number;
+  /** USD the provider billed for this round, when it sent `usage.cost`. */
+  reportedCostUsd?: number;
 }
 
 function normalizeUsageCount(value: number | undefined): number | undefined {
@@ -169,6 +181,8 @@ export interface AccumulatedMessage {
 
   /** Accumulated tool calls */
   tool_calls?: CodeBuddyToolCall[];
+  anthropic_content?: AnthropicContentBlock[];
+  anthropic_advisor_state?: import('../../codebuddy/providers/anthropic-advisor.js').AdvisorConversationState;
 
   /**
    * The terminal `finish_reason`/`stop_reason` reported by the provider on the
@@ -272,7 +286,7 @@ export class StreamingHandler {
       sanitizeOutput: config.sanitizeOutput ?? true,
       extractToolCalls: config.extractToolCalls ?? true,
       trackTokens: config.trackTokens ?? true,
-      model: config.model ?? 'gpt-4',
+      model: config.model ?? DEFAULT_TOKENIZER_MODEL,
       tokenUpdateInterval: config.tokenUpdateInterval ?? 500,
     };
 
@@ -560,10 +574,28 @@ export class StreamingHandler {
     if (!usage) return;
     const promptTokens = normalizeUsageCount(usage.prompt_tokens);
     const completionTokens = normalizeUsageCount(usage.completion_tokens);
-    if (promptTokens === undefined && completionTokens === undefined) return;
+    const cachedTokens = normalizeUsageCount(
+      usage.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens,
+    );
+    const reportedCostUsd = typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
+      ? usage.cost
+      : undefined;
+    if (
+      promptTokens === undefined
+      && completionTokens === undefined
+      && cachedTokens === undefined
+      && reportedCostUsd === undefined
+    ) {
+      return;
+    }
     this.providerUsage = {
+      ...(this.providerUsage ?? {}),
+      ...(usage.costParts ? { costParts: usage.costParts } : {}),
+      ...(reportedCostUsd !== undefined ? { cost: reportedCostUsd } : {}),
       ...(promptTokens !== undefined ? { promptTokens } : {}),
       ...(completionTokens !== undefined ? { completionTokens } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+      ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
     };
   }
 

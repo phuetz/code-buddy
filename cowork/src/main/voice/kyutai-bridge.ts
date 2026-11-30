@@ -1,3 +1,4 @@
+import { renderOutput } from '../../../../src/conversation/output-presentation.js';
 /**
  * KyutaiBridge — optional low-latency DSM voice path.
  *
@@ -572,6 +573,7 @@ export class KyutaiBridge {
   }
 
   async synthesize(text: string, options: { timeoutMs?: number; voice?: string } = {}): Promise<KyutaiTTSResult> {
+    text = renderOutput(text, 'spoken');
     const clean = text.replace(/\s+/g, ' ').trim();
     if (!clean) throw new Error('Kyutai TTS text is empty');
     const startedAt = Date.now();

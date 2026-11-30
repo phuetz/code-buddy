@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Undo/Checkpoint System
  *
@@ -194,12 +195,39 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   private async saveIndex(): Promise<void> {
     const indexPath = path.join(this.checkpointsDir, 'index.json');
-    await fs.writeJSON(indexPath, {
+    await fs.writeJSON(indexPath, this.indexDocument(), { spaces: 2 });
+  }
+
+  /**
+   * Same bytes as saveIndex, finished before the caller continues.
+   * dispose() used to fire writeJSON and return: the next manager then saved
+   * over that in-flight write, or was overwritten by it, and names disappeared.
+   */
+  private saveIndexSync(): void {
+    const indexPath = path.join(this.checkpointsDir, 'index.json');
+    try {
+      fs.writeJSONSync(indexPath, this.indexDocument(), { spaces: 2 });
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      // Init never created the directory: there is no index to race over.
+      if (code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+
+  private indexDocument(): {
+    workingDirectory: string;
+    checkpoints: Checkpoint[];
+    currentIndex: number;
+    updatedAt: string;
+  } {
+    return {
       workingDirectory: this.workingDirectory,
       checkpoints: this.checkpoints,
       currentIndex: this.currentIndex,
       updatedAt: new Date().toISOString(),
-    }, { spaces: 2 });
+    };
   }
 
   /**
@@ -213,6 +241,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     files?: string[];
     tags?: string[];
     automatic?: boolean;
+    preserveCheckpointId?: string;
   }): Promise<Checkpoint> {
     if (!this.config.enabled) {
       throw new Error('Checkpoint system is disabled. Enable it in settings with: codebuddy config set checkpoints.enabled true');
@@ -259,7 +288,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     };
 
     // Remove any checkpoints after current index (for redo clearing)
-    if (this.currentIndex < this.checkpoints.length - 1) {
+    if (!options.preserveCheckpointId && this.currentIndex < this.checkpoints.length - 1) {
       const removed = this.checkpoints.splice(this.currentIndex + 1);
       // Delete checkpoint files in parallel for better performance
       await Promise.allSettled(
@@ -271,7 +300,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     this.currentIndex = this.checkpoints.length - 1;
 
     // Enforce max checkpoints
-    await this.enforceMaxCheckpoints();
+    await this.enforceMaxCheckpoints(options.preserveCheckpointId);
 
     await this.saveIndex();
     this.emit('checkpoint:created', {
@@ -413,7 +442,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   private execGitCommand(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      const proc = spawn('git', args, { cwd: this.workingDirectory });
+      const proc = spawn('git', withGitSafety(args, this.workingDirectory), { cwd: this.workingDirectory });
       let stdout = '';
       let stderr = '';
 
@@ -499,6 +528,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     // Create a safety checkpoint before restore
     await this.createCheckpoint({
       name: `Before ${operation}`,
+      preserveCheckpointId: checkpoint.id,
       operation: operation,
       automatic: true,
     });
@@ -528,6 +558,8 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
             await fs.copy(storagePath, targetPath);
             await fs.chmod(targetPath, file.mode);
             restoredFiles.push(file.relativePath);
+          } else {
+            throw new Error('Stored checkpoint content is missing');
           }
         }
       } catch (error) {
@@ -542,6 +574,8 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     const checkpointIndex = this.checkpoints.findIndex(c => c.id === checkpoint.id);
     if (checkpointIndex !== -1) {
       this.currentIndex = checkpointIndex;
+    } else {
+      errors.push({ path: checkpoint.id, error: 'Checkpoint is no longer in history' });
     }
 
     await this.saveIndex();
@@ -674,11 +708,13 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
   /**
    * Enforce maximum checkpoints
    */
-  private async enforceMaxCheckpoints(): Promise<void> {
+  private async enforceMaxCheckpoints(preserveCheckpointId?: string): Promise<void> {
     while (this.checkpoints.length > this.config.maxCheckpoints) {
-      const oldest = this.checkpoints.shift()!;
-      await this.deleteCheckpointFiles(oldest);
-      if (this.currentIndex > 0) {
+      const index = this.checkpoints.findIndex(cp => cp.id !== preserveCheckpointId);
+      if (index === -1) break;
+      const [oldest] = this.checkpoints.splice(index, 1);
+      if (oldest) await this.deleteCheckpointFiles(oldest);
+      if (this.currentIndex >= index && this.currentIndex > 0) {
         this.currentIndex--;
       }
     }
@@ -874,9 +910,12 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   dispose(): void {
     this.stopAutoCheckpoint();
-    this.saveIndex();
-    // Use TypedEventEmitter's dispose method to clean up listeners and history
-    super.dispose();
+    try {
+      this.saveIndexSync();
+    } finally {
+      // Use TypedEventEmitter's dispose method to clean up listeners and history
+      super.dispose();
+    }
   }
 }
 

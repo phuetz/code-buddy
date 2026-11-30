@@ -89,6 +89,8 @@ export interface CodeBuddySettings {
   // -- Model & provider --------------------------------------------------
   /** Default model identifier (e.g. 'grok-3-fast', 'claude-sonnet') */
   model?: string;
+  /** Codex client version announced to the ChatGPT model catalogue. */
+  codexClientVersion?: string;
 
   // -- Security ----------------------------------------------------------
   /** Permission mode: 'suggest' (confirm all), 'auto-edit', 'full-auto' */

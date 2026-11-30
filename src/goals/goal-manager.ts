@@ -32,6 +32,8 @@ import {
   renderSubgoalsBlock,
 } from './goal-state.js';
 import { GoalStore } from './goal-store.js';
+import { resetInconsistentTestFlags } from '../agent/dev-loop/inconsistent-tests.js';
+import { disarmImplementationTestLock } from '../security/implementation-test-lock.js';
 
 export interface GoalTurnDecision {
   status: GoalStatus | null;
@@ -142,10 +144,12 @@ export class GoalManager {
   }
 
   clear(): void {
+    resetInconsistentTestFlags();
     if (!this._state) return;
     this._state.status = 'cleared';
     this.store.save(this.sessionKey, this._state);
     this._state = null;
+    disarmImplementationTestLock();
   }
 
   markDone(reason: string): void {
@@ -154,6 +158,7 @@ export class GoalManager {
     this._state.lastVerdict = 'done';
     this._state.lastReason = reason;
     this.store.save(this.sessionKey, this._state);
+    disarmImplementationTestLock();
   }
 
   addSubgoal(text: string): string {

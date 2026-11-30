@@ -92,6 +92,8 @@ export function createLoggingMiddleware(config: ServerConfig) {
 
     const startTime = Date.now();
     const requestId = req.headers['x-request-id'] as string || 'unknown';
+    // Mounted routers can temporarily strip their prefix before response finish.
+    const requestPath = req.path;
 
     // Log on response finish
     res.on('finish', () => {
@@ -102,7 +104,7 @@ export function createLoggingMiddleware(config: ServerConfig) {
         timestamp: new Date().toISOString(),
         requestId,
         method: req.method,
-        path: req.path,
+        path: requestPath,
         query: req.query as Record<string, unknown>,
         ip: req.ip || req.socket.remoteAddress || 'unknown',
         userAgent: req.headers['user-agent'] || 'unknown',
@@ -147,7 +149,7 @@ export function createLoggingMiddleware(config: ServerConfig) {
       recentRequests.push({
         timestamp: Date.now(),
         method: req.method,
-        path: req.path,
+        path: requestPath,
         statusCode: res.statusCode,
         responseTimeMs: responseTime,
         ip: entry.ip,
@@ -237,7 +239,11 @@ export function createJsonLoggingMiddleware(config: ServerConfig) {
           id: req.headers['x-request-id'],
           method: req.method,
           path: req.path,
-          query: Object.keys(req.query).length > 0 ? req.query : undefined,
+          query: Object.keys(req.query).length > 0
+            ? Object.fromEntries(Object.entries(req.query).map(([key, value]) => [
+              key, ['token', 'access_token', 'code'].includes(key.toLowerCase()) ? '[REDACTED]' : value,
+            ]))
+            : undefined,
           ip: req.ip,
           userAgent: req.headers['user-agent'],
         },

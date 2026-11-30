@@ -21,6 +21,7 @@ import {
   resetPlanMode,
 } from '../../src/agent/plan-mode.js';
 import { getOperatingModeManager } from '../../src/agent/operating-modes.js';
+import { getPermissionModeManager, resetPermissionModeManager } from '../../src/security/permission-modes.js';
 
 /** Scriptable fake provider — captures the context it received and returns
  *  a scripted decision (or throws). */
@@ -54,12 +55,24 @@ describe('ExitPlanMode Core', () => {
   });
 
   afterEach(() => {
+    resetPermissionModeManager();
     resetExitPlanModeUIProvider();
     resetPlanMode();
     getOperatingModeManager().setMode('balanced');
   });
 
   describe('plan-mode gating', () => {
+    it('requests approval when plan mode was selected through CLI permissions', async () => {
+      getOperatingModeManager().setMode('balanced');
+      getPermissionModeManager().setMode('plan');
+      provider.decision = { approved: false };
+      expect((await executeExitPlanMode({ planSummary: 'Read app.js' })).success).toBe(false);
+      expect(provider.capturedCtx?.input.planSummary).toBe('Read app.js');
+      expect(getPermissionModeManager().getMode()).toBe('plan');
+      provider.decision = { approved: true };
+      expect((await executeExitPlanMode({})).success).toBe(true);
+      expect(getPermissionModeManager().getMode()).toBe('default');
+    });
     it('rejects when not in plan mode', async () => {
       getOperatingModeManager().setMode('balanced');
       const result = await executeExitPlanMode({});

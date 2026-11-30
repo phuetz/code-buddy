@@ -326,7 +326,7 @@ export class SandboxToolExecutor {
         error instanceof Error &&
         (error.name === 'AbortError' || error.name === 'TimeoutError')
       ) {
-        throw new Error('请求超时，请检查网络连接后重试');
+        throw new Error('[REQUEST_TIMEOUT] Request timed out. Check the network connection and try again.');
       }
       throw error;
     }
@@ -373,7 +373,7 @@ export class SandboxToolExecutor {
         error instanceof Error &&
         (error.name === 'AbortError' || error.name === 'TimeoutError')
       ) {
-        throw new Error('请求超时，请检查网络连接后重试');
+        throw new Error('[REQUEST_TIMEOUT] Request timed out. Check the network connection and try again.');
       }
       throw error;
     }

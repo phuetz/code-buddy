@@ -1,7 +1,9 @@
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
 
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { commandExists } from '../utils/command-exists.js';
 
 export type TextToSpeechProvider = 'auto' | 'system' | 'edge-tts' | 'espeak' | 'say' | 'audioreader' | 'piper';
@@ -26,12 +28,14 @@ export interface TextToSpeechInput {
   rate?: number;
   volume?: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface TextToSpeechResult {
   kind: 'text_to_speech_result';
   ok: boolean;
-  provider: Exclude<TextToSpeechProvider, 'auto'>;
+  provider: Exclude<TextToSpeechProvider, 'auto'> | 'pocket' | 'voicebox';
+  selection?: import('../voice/speech-service.js').SpeechSelection;
   outputPath: string;
   mediaPath: string;
   format: 'wav' | 'mp3' | 'aiff';
@@ -71,15 +75,27 @@ export async function synthesizeTextToSpeech(
   options: TextToSpeechOptions = {},
 ): Promise<TextToSpeechResult> {
   const text = sanitizeSpeechText(input.text);
-  if (!text) {
+  if (!text && process.env.CODEBUDDY_VOICE_CONTRACT !== 'true') {
     throw new Error('text is required');
   }
 
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+    const { renderSpeechFile } = await import('../voice/speech-service.js');
+    if (input.provider && input.provider !== 'auto' && input.provider !== 'piper') {
+      const { SpeechError } = await import('../voice/speech-service.js');
+      throw new SpeechError('INVALID_REQUEST', 'tts');
+    }
+    const outputPath = input.outputPath ? path.resolve(options.rootDir ?? process.cwd(), input.outputPath) : undefined;
+    if (outputPath) assertTtsDestination(outputPath);
+    const result = await renderSpeechFile(text, { outputPath, format: input.format ?? 'wav', engine: input.provider === 'piper' ? 'piper' : undefined, voice: input.voice, language: input.language, timeoutMs: input.timeoutMs, signal: input.signal });
+    return { kind: 'text_to_speech_result', ok: true, provider: result.engine as 'piper' | 'pocket' | 'voicebox', outputPath: result.outputPath, mediaPath: `MEDIA:${result.outputPath}`, format: input.format ?? 'wav', textLength: text.length, generatedAt: (options.now ?? (() => new Date()))().toISOString(), sizeBytes: result.sizeBytes, selection: result };
+  }
   const provider = await resolveProvider(input.provider ?? 'auto', options);
   const format = resolveOutputFormat(input.format, provider, input.outputPath);
   validateProviderFormat(provider, format);
   const rootDir = path.resolve(options.rootDir ?? process.cwd());
   const outputPath = resolveOutputPath(rootDir, input.outputPath, format, options);
+  assertTtsDestination(outputPath);
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
 
   const command = buildProviderCommand(provider, {
@@ -143,19 +159,7 @@ export async function listAvailableTextToSpeechProviders(options: TextToSpeechOp
 }
 
 function sanitizeSpeechText(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/\*(.+?)\*/g, '$1')
-    .replace(/`(.+?)`/g, '$1')
-    .replace(/^#+\s*/gm, '')
-    .replace(/^\s*[-*]\s+/gm, '')
-    .replace(/---+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, DEFAULT_MAX_TEXT_LENGTH);
+  return (prepareSpeech(text.replace(/```[\s\S]*?```/g, ' ')) ?? '').slice(0, DEFAULT_MAX_TEXT_LENGTH);
 }
 
 async function resolveProvider(
@@ -240,6 +244,13 @@ function resolveOutputPath(
   }
   const id = sanitizeId(options.createId?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   return path.join(rootDir, '.codebuddy', 'tts', `tts-${id}.${format}`);
+}
+
+function assertTtsDestination(outputPath: string): void {
+  const checked = validateWorkspacePath(outputPath, 'text_to_speech', 'write');
+  if (!checked.valid) {
+    throw new Error(`TTS output refused: ${checked.error ?? 'invalid output path'}`);
+  }
 }
 
 function hasTraversal(candidate: string): boolean {

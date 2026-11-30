@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import {
   JobNotepadStore,
   JobNotepadBusyError,
@@ -17,20 +18,21 @@ import {
 } from '../../src/scheduler/job-notepad.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const QA_HOME = path.join(REPO_ROOT, '_qa', 'home');
 
 describe('JobNotepadStore', () => {
   let previousHome: string | undefined;
   let previousCronHome: string | undefined;
+  let qaHome: string;
   let tmpDir: string;
   let store: JobNotepadStore;
 
   beforeEach(() => {
     previousHome = process.env.HOME;
     previousCronHome = process.env.CODEBUDDY_CRON_HOME;
-    mkdirSync(QA_HOME, { recursive: true, mode: 0o700 });
-    process.env.HOME = QA_HOME;
-    tmpDir = mkdtempSync(path.join(QA_HOME, 'notepad-'));
+    qaHome = makeTmpDir('notepad-home-');
+    process.env.HOME = qaHome;
+    tmpDir = path.join(qaHome, 'notepad');
+    mkdirSync(tmpDir, { recursive: true });
     process.env.CODEBUDDY_CRON_HOME = tmpDir;
     store = new JobNotepadStore(path.join(tmpDir, 'notepads'));
   });
@@ -40,7 +42,7 @@ describe('JobNotepadStore', () => {
     else process.env.HOME = previousHome;
     if (previousCronHome === undefined) delete process.env.CODEBUDDY_CRON_HOME;
     else process.env.CODEBUDDY_CRON_HOME = previousCronHome;
-    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(qaHome);
   });
 
   it('keeps jobs isolated and durable across store restart', async () => {

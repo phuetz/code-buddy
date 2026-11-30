@@ -127,11 +127,12 @@ describe('WorkspaceIsolation — la liste de refus passe avant la liste blanche'
     expect(iso().validatePath(file, 'test read').valid).toBe(true);
   });
 
-  it("la liste blanche système est en lecture seule : écrire dans ~/.codebuddy est refusé, /tmp reste inscriptible", () => {
+  it("la liste blanche système est en lecture seule : écrire dans ~/.codebuddy ou dans le répertoire temporaire partagé est refusé", () => {
     const result = iso().validatePath(path.join(CB, 'settings.json'), 'test write', 'write');
     expect(result.valid).toBe(false);
     expect(result.reason).toBe('read_only_path');
-    expect(iso().validatePath(path.join(os.tmpdir(), 'qa-ecriture.txt'), 'test write', 'write').valid).toBe(true);
+    // Audit 2.3.0 : le répertoire temporaire partagé n'est plus inscriptible hors projet.
+    expect(iso().validatePath(path.join(os.tmpdir(), 'qa-ecriture.txt'), 'test write', 'write').valid).toBe(false);
   });
 
   it('refuse le jeton même quand le workspace EST le HOME', () => {

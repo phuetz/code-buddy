@@ -90,9 +90,9 @@ HX 470, Ollama Vulkan) · Verified against live installs: Hermes Agent `v0.16.0`
 > on this install). (6) Agentic loop + tool execution + the `buddy goal` Ralph loop proven on a real LLM (Ollama `$0`, gpt-5.5).
 
 > **This is the single source of truth** for where Code Buddy stands versus Hermes Agent and OpenClaw. It supersedes the
-> dated audit/status/TODO docs now under [`archive/2026-q2-hermes-audits/`](archive/2026-q2-hermes-audits/). Living
+> dated internal audit/status/TODO notes. Living
 > reference docs that remain authoritative for their own topic: [`hermes-memory-providers-selfhost.md`](hermes-memory-providers-selfhost.md)
-> (connector how-to), [`hermes-agent-strategy.md`](archive/internal/hermes-agent-strategy.md) (strategy), and the Fleet bus itself in
+> (connector how-to), and the Fleet bus itself in
 > [`fleet-guide.md`](fleet-guide.md).
 
 ## TL;DR
@@ -114,7 +114,7 @@ HX 470, Ollama Vulkan) · Verified against live installs: Hermes Agent `v0.16.0`
   is now **detected and archived 0600** — validated against the live 2026.6.1 install (import 1 / archive 5 / skip 30, was
   0 / 4 / 32). The remaining ~30 skips are **correct on this fresh/empty install** (no MCP/persona/agent-overrides/memory
   configured), not bugs; the identity/memory readers stay unverified until an install actually has that data. See
-  [§4](#4-the-one-open-code-gap--openclaw-migrator-readers).
+  [§4](#4-openclaw-migrator-readers--closed-flipped-to-covered-partial-2026-07-03).
 
 ## 1. Already shipped — do not re-open
 
@@ -143,7 +143,7 @@ The multi-AI comparison doc that called TTL/DAG/swarm "the honest gap" predates 
 | Feature (manifest id) | Status / gate | Why it isn't `covered` (2026-07-03) | Module |
 |---|---|---|---|
 | `messaging-gateway` | covered-partial — **External** (accounts) | ~11 adapters now have a real persistent transport (discord/slack/telegram/whatsapp/signal/matrix/imessage + **irc/nostr/mattermost/nextcloud-talk** — real TCP/WS/long-poll clients added 2026-06-14, loopback-mock-proven, ReconnectionManager-wired); ~a dozen are functional REST/webhook adapters (dingtalk/qq/ntfy/line/teams/…, reconnection N/A). **Feishu inbound is now wired to the official Lark SDK** (optional runtime import; live use needs the SDK installed + a real Feishu app — an external-account gate, no longer a code stub). **Nostr publishing works with a configured key** (BIP-340 Schnorr signing via @noble/curves, sign→verify round-trip tested). Live multi-platform delivery still needs ~20 platform tokens. | `src/channels/*` |
-| `browser-automation` | covered-partial — **External** (accounts) | Local Playwright/Chromium validated. **Camofox WORKS end-to-end** (`camoufox server` + `firefox.connect()`, real page round-trip at repo-pinned Playwright 1.58.2). **Browser Use now runs locally** (pip browser-use + Ollama + Chromium, validated) in addition to the managed gateway. Only Browserbase/Stagehand still needs a paid account. | `src/agent/hermes-browser-backends.ts`, `src/browser-automation/camofox-runner.ts` |
+| `browser-automation` | covered-partial — **External** (accounts) | Local Playwright/Chromium validated. **Camofox WORKS end-to-end** (`camoufox server` + `firefox.connect()`, real page round-trip at repo-pinned Playwright 1.58.2). **Browser Use now runs locally** (pip browser-use + Ollama + Chromium, validated) in addition to the managed gateway. Only Browserbase/Stagehand still needs a paid account (and, since 2.3.0, the optional peer `npm install -g "@browserbasehq/stagehand@^3.6.0"`). | `src/agent/hermes-browser-backends.ts`, `src/browser-automation/camofox-runner.ts` |
 | `runtime-backends` | covered-partial — **External** (accounts) | **Docker hibernate/wake validated for real** (running→paused→running, `docker inspect` proof). **SSH connection lifecycle validated on localhost** (real `ssh` round-trips; hibernate is a no-op by design). Modal/Daytona need accounts. | `src/agent/hermes-runtime-backends.ts`, `src/agent/hermes-runtime-lifecycle.ts` |
 | `mobile-supervision` | covered-partial — **Product** (by design) | Silent remote execution is refused on purpose; local-operator-gated. **Off-device TLS is now supported** (`CODEBUDDY_HTTPS=1` + cert/key, real HTTPS round-trip validated). Polished mobile client UX remains product work. | `src/server/routes/mobile.ts` |
 | `openclaw-migration` | **covered-partial** — flipped 2026-07-03 (see §4) | The full reader set is now exercised against the populated live install: identity/model/providers (2026-06-13) **+ MEMORY/MCP/cron (2026-07-03**, after populating the install through OpenClaw itself; two real 2026.6.x schema-drift bugs found and fixed — nested `mcp.servers`, cron in the gateway state DB**)**. Not `covered` because two long-tail readers stay honestly unverified for lack of source data: the legacy pre-sqlite `cron/jobs.json` file store and a migratable memory-backend config (no such concept in 2026.6.x — that skip is correct, legacy-only). | `src/agent/hermes-claw-migrate.ts` |

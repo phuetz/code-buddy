@@ -141,7 +141,7 @@ describe('SettingsCodeBuddy auto-start connection test', () => {
     await act(async () => {
       if (!modelSelect) throw new Error('model select missing');
       modelSelect.value = 'qwen-remote:32b';
-      Simulate.change(modelSelect, { target: { value: 'qwen-remote:32b' } } as unknown as Event);
+      Simulate.change(modelSelect, { target: Object.assign(modelSelect, { value: 'qwen-remote:32b' }) });
     });
 
     const saveButton = Array.from(target.querySelectorAll('button'))

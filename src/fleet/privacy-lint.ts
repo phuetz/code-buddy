@@ -222,6 +222,15 @@ function findIbanRanges(text: string): Array<{ start: number; end: number }> {
  * Scan a prompt for secrets. Returns matches with previews.
  */
 export function scanForSecrets(prompt: string): PrivacyLintResult {
+  return collectSecretMatches(prompt, false);
+}
+
+/**
+ * Shared scanner. With `keepOverlapping`, a lower-priority match that
+ * overlaps an earlier one is kept too, so redaction can cover the union
+ * (a `.env` block holding an `sk-…` key must still be masked whole).
+ */
+function collectSecretMatches(prompt: string, keepOverlapping: boolean): PrivacyLintResult {
   const matches: PrivacyMatch[] = [];
   const seen: Array<[number, number]> = [];
   let highConfidence = false;
@@ -245,7 +254,7 @@ export function scanForSecrets(prompt: string): PrivacyLintResult {
       const end = start + m[0].length;
       const matched = m[0];
       // Skip if this range overlaps with an earlier (higher priority) match.
-      if (seen.some(([s, e]) => start < e && end > s)) continue;
+      if (!keepOverlapping && seen.some(([s, e]) => start < e && end > s)) continue;
       // Credit-card pattern: filter through Luhn to drop arbitrary
       // digit runs that just happened to start with 4 or 5.
       if (kind === 'pii-credit-card' && !luhnValid(matched.replace(/\D/g, ''))) {
@@ -292,12 +301,17 @@ function redactPreview(text: string, start: number, end: number): string {
  * Used by every memory-persistence path (WS3 guard-rail).
  */
 export function redactSecrets(text: string): string {
-  const lint = scanForSecrets(text);
+  const lint = collectSecretMatches(text, true);
   if (!lint.hasSecrets) return text;
   let out = '';
   let cursor = 0;
   for (const match of [...lint.matches].sort((a, b) => a.start - b.start)) {
-    if (match.start < cursor) continue; // overlapping match already covered
+    if (match.start < cursor) {
+      // Overlapping match: already marked, but extend the masked range so
+      // no tail of the wider match leaks in clear.
+      cursor = Math.max(cursor, match.end);
+      continue;
+    }
     out += text.slice(cursor, match.start) + `[REDACTED:${match.kind}]`;
     cursor = match.end;
   }

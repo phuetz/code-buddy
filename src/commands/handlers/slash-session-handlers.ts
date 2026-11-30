@@ -17,6 +17,15 @@ function result(content: string): CommandHandlerResult {
 
 /** Read the checkpoint timeline and redo the next checkpoint when available. */
 export async function handleRedo(_args: string[]): Promise<CommandHandlerResult> {
+  const { getCheckpointManager } = await import('../../checkpoints/checkpoint-manager.js');
+  const toolCheckpoints = getCheckpointManager();
+  if (toolCheckpoints.canRedo()) {
+    const redo = toolCheckpoints.redoLast();
+    if (!redo.success) {
+      return { ...result(`Redo failed: ${redo.errors.join(', ')}`), failed: true };
+    }
+    return result(`Redo successful. Files restored:\n${redo.restored.map(file => `  - ${file}`).join('\n')}`);
+  }
   const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
   const checkpointManager = createCheckpointManager(process.cwd(), { autoCheckpoint: false });
 

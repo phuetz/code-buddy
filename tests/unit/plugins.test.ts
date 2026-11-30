@@ -84,6 +84,7 @@ import {
 // ============================================================================
 
 const mockAxios = axios as jest.Mocked<typeof axios>;
+const TEST_REGISTRY_URL = 'https://registry.example.test';
 const mockSemver = semver as jest.Mocked<typeof semver>;
 
 function createMockManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {
@@ -897,7 +898,7 @@ describe('PluginMarketplace', () => {
 
       mockAxios.get.mockResolvedValue(mockResults);
 
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
       const results = await marketplace.search('test');
 
       expect(mockAxios.get).toHaveBeenCalledWith(
@@ -913,7 +914,7 @@ describe('PluginMarketplace', () => {
     it('should handle search errors gracefully', async () => {
       mockAxios.get.mockRejectedValue(new Error('Network error'));
 
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
       const errorHandler = jest.fn();
       marketplace.on('error', errorHandler);
 
@@ -926,7 +927,7 @@ describe('PluginMarketplace', () => {
     it('should apply search options', async () => {
       mockAxios.get.mockResolvedValue({ data: { plugins: [] } });
 
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
       await marketplace.search('test', {
         category: 'tools',
         limit: 10,
@@ -952,7 +953,7 @@ describe('PluginMarketplace', () => {
     it('should return null on error', async () => {
       mockAxios.get.mockRejectedValue(new Error('Not found'));
 
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
       const plugin = await marketplace.getPluginDetails('nonexistent');
 
       expect(plugin).toBeNull();
@@ -971,7 +972,7 @@ describe('PluginMarketplace', () => {
     it('should throw error when plugin not found', async () => {
       mockAxios.get.mockRejectedValue(new Error('Not found'));
 
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
 
       await expect(marketplace.install('nonexistent')).rejects.toThrow(
         /plugin.*not found/i
@@ -981,7 +982,7 @@ describe('PluginMarketplace', () => {
     it('should emit install:start and install:error events', async () => {
       mockAxios.get.mockRejectedValue(new Error('Not found'));
 
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
 
       const startHandler = jest.fn();
       const errorHandler = jest.fn();
@@ -992,6 +993,78 @@ describe('PluginMarketplace', () => {
 
       expect(startHandler).toHaveBeenCalledWith({ pluginId: 'test-plugin' });
       expect(errorHandler).toHaveBeenCalled();
+    });
+  });
+
+  describe('without a configured registry', () => {
+    const savedRegistryUrl = process.env.CODEBUDDY_PLUGIN_REGISTRY_URL;
+
+    beforeEach(() => {
+      delete process.env.CODEBUDDY_PLUGIN_REGISTRY_URL;
+    });
+
+    afterEach(() => {
+      if (savedRegistryUrl === undefined) {
+        delete process.env.CODEBUDDY_PLUGIN_REGISTRY_URL;
+      } else {
+        process.env.CODEBUDDY_PLUGIN_REGISTRY_URL = savedRegistryUrl;
+      }
+    });
+
+    it('search makes no network call and returns nothing', async () => {
+      marketplace = new PluginMarketplace({ autoUpdate: false });
+
+      await expect(marketplace.search('test')).resolves.toEqual([]);
+      expect(mockAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('getPluginDetails makes no network call', async () => {
+      marketplace = new PluginMarketplace({ autoUpdate: false });
+
+      await expect(marketplace.getPluginDetails('test-plugin')).resolves.toBeNull();
+      expect(mockAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('install fails closed with a message naming the variable', async () => {
+      marketplace = new PluginMarketplace({ autoUpdate: false });
+
+      await expect(marketplace.install('test-plugin')).rejects.toThrow(
+        /CODEBUDDY_PLUGIN_REGISTRY_URL/
+      );
+      expect(mockAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('update of an installed plugin names the variable, not a missing plugin', async () => {
+      marketplace = new PluginMarketplace({ autoUpdate: false });
+      (marketplace as unknown as { installedPlugins: Map<string, unknown> }).installedPlugins.set(
+        'test-plugin',
+        { id: 'test-plugin', version: '1.0.0' }
+      );
+
+      await expect(marketplace.update('test-plugin')).rejects.toThrow(
+        /CODEBUDDY_PLUGIN_REGISTRY_URL/
+      );
+      expect(mockAxios.get).not.toHaveBeenCalled();
+    });
+
+    it('reports whether a registry is configured', () => {
+      expect(new PluginMarketplace({ autoUpdate: false }).isRegistryConfigured()).toBe(false);
+      expect(
+        new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL }).isRegistryConfigured()
+      ).toBe(true);
+    });
+
+    it('uses CODEBUDDY_PLUGIN_REGISTRY_URL when set', async () => {
+      process.env.CODEBUDDY_PLUGIN_REGISTRY_URL = ' https://registry.example.test ';
+      mockAxios.get.mockResolvedValue({ data: { plugins: [] } });
+      marketplace = new PluginMarketplace({ autoUpdate: false });
+
+      await marketplace.search('test');
+
+      expect(mockAxios.get).toHaveBeenCalledWith(
+        'https://registry.example.test/api/plugins/search',
+        expect.any(Object)
+      );
     });
   });
 
@@ -1190,7 +1263,7 @@ describe('PluginMarketplace', () => {
 
   describe('checkUpdates', () => {
     it('should return updates when newer versions available', async () => {
-      marketplace = new PluginMarketplace({ autoUpdate: false });
+      marketplace = new PluginMarketplace({ autoUpdate: false, registryUrl: TEST_REGISTRY_URL });
 
       const installedPlugin = createMockPlugin({ version: '1.0.0' });
       (marketplace as unknown as { installedPlugins: Map<string, InstalledPlugin> })

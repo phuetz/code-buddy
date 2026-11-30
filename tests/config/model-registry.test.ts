@@ -2,6 +2,7 @@
  * Tests for ModelRegistry — Sprint 2 of Model Architecture refactor.
  */
 
+import { MODEL_DEFAULTS, MODEL_ROLES } from '../../src/config/model-defaults.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ModelRegistry, getModelRegistry, resetModelRegistry } from '../../src/config/model-registry.js';
 
@@ -40,7 +41,7 @@ describe('ModelRegistry', () => {
       const pricing = registry.getPricing('test-model-with-cost');
       expect(pricing).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
       const conflicting = new ModelRegistry({ 'gpt-4o': { input_cost_per_token: 99, output_cost_per_token: 99 } });
-      expect(conflicting.getPricing('gpt-4o')).toEqual({ inputPerMillion: 2.5, outputPerMillion: 10 });
+      expect(conflicting.getPricing('gpt-4o')).toEqual({ inputPerMillion: 2.5, outputPerMillion: 10, cachedInputPerMillion: 1.25 });
     });
 
     it('should do prefix matching for models with suffixes', () => {
@@ -86,7 +87,8 @@ describe('ModelRegistry', () => {
 
     it('resolves aliases before looking up prices', () => {
       expect(registry.getPricing('grok')).toEqual({ inputPerMillion: 0.2, outputPerMillion: 1.5 });
-      expect(registry.getPricing('SONNET')).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
+      expect(registry.resolveAlias('SONNET')).toBe('claude-sonnet-5-5');
+      expect(registry.getPricing('SONNET')).toEqual({ inputPerMillion: 2, outputPerMillion: 10, cachedInputPerMillion: 0.1 });
       registry.setAlias('custom', 'grok-code-fast-1');
       expect(registry.getPricing('custom')).toEqual({ inputPerMillion: 0.2, outputPerMillion: 1.5 });
     });
@@ -100,9 +102,9 @@ describe('ModelRegistry', () => {
 
   describe('resolveAlias', () => {
     it('should resolve built-in aliases', () => {
-      expect(registry.resolveAlias('sonnet')).toBe('claude-sonnet-4-20250514');
-      expect(registry.resolveAlias('opus')).toBe('claude-opus-4-6');
-      expect(registry.resolveAlias('haiku')).toBe('claude-haiku-4-5-20251001');
+      expect(registry.resolveAlias('sonnet')).toBe(MODEL_DEFAULTS.anthropic);
+      expect(registry.resolveAlias('opus')).toBe(MODEL_ROLES.architect.anthropic);
+      expect(registry.resolveAlias('haiku')).toBe(MODEL_ROLES.fast.anthropic);
       expect(registry.resolveAlias('gpt4')).toBe('gpt-4o');
       expect(registry.resolveAlias('gpt-5.6')).toBe('gpt-5.6-sol');
       expect(registry.resolveAlias('gemini')).toBe('gemini-2.5-flash');
@@ -110,8 +112,8 @@ describe('ModelRegistry', () => {
     });
 
     it('should be case-insensitive', () => {
-      expect(registry.resolveAlias('SONNET')).toBe('claude-sonnet-4-20250514');
-      expect(registry.resolveAlias('Opus')).toBe('claude-opus-4-6');
+      expect(registry.resolveAlias('SONNET')).toBe(MODEL_DEFAULTS.anthropic);
+      expect(registry.resolveAlias('Opus')).toBe(MODEL_ROLES.architect.anthropic);
     });
 
     it('should return input unchanged for unknown aliases', () => {
@@ -152,7 +154,7 @@ describe('ModelRegistry', () => {
     it('should return a map of all aliases', () => {
       const aliases = registry.getAliases();
       expect(aliases.size).toBeGreaterThan(0);
-      expect(aliases.get('sonnet')).toBe('claude-sonnet-4-20250514');
+      expect(aliases.get('sonnet')).toBe(MODEL_DEFAULTS.anthropic);
     });
   });
 });

@@ -1,3 +1,5 @@
+import { withGitSafety } from '../../../../src/utils/git-safety.js';
+import { isPathWithinRoot, isContainedRelativePath } from '../utils/path-containment.js';
 /**
  * Versions locales d'un projet App Studio (main process).
  *
@@ -53,7 +55,7 @@ const defaultGit: GitRun = (args, options) =>
   new Promise((resolve) => {
     execFile(
       'git',
-      args,
+      withGitSafety(args),
       { cwd: options.cwd, env: options.env, maxBuffer: 32 * 1024 * 1024, windowsHide: true },
       (error, stdout, stderr) => {
         const code = error ? (typeof (error as { code?: unknown }).code === 'number' ? ((error as { code: number }).code) : 1) : 0;
@@ -145,8 +147,7 @@ export async function assertTrustedRoot(root: unknown, trustedRoots?: () => stri
       )
     ).filter((c): c is string => Boolean(c));
     const inside = trusted.some((candidate) => {
-      const child = path.relative(candidate, real);
-      return child === '' || (!child.startsWith('..') && !path.isAbsolute(child));
+      return isPathWithinRoot(candidate, real);
     });
     if (!inside) throw new Error('project is outside trusted workspaces');
   }
@@ -164,7 +165,7 @@ function isUnder(child: string, parent: string, caseInsensitive: boolean, p: typ
   const c = caseInsensitive ? child.toLowerCase() : child;
   const par = caseInsensitive ? parent.toLowerCase() : parent;
   const rel = p.relative(par, c);
-  return rel === '' || (!rel.startsWith('..') && !p.isAbsolute(rel));
+  return isContainedRelativePath(rel, p);
 }
 
 /**
@@ -368,9 +369,9 @@ export class StudioVersionsService {
         ok: true,
         data: await this.serialize(root, async () => {
           await this.ensureRepo(root);
-          const backup = await this.commitAll(root, 'Avant restauration');
+          const backup = await this.commitAll(root, 'auto/before-restore');
           await this.must(root, ['read-tree', '-u', '--reset', id]);
-          const restored = await this.commitAll(root, `Restauration de ${id.slice(0, 7)}`);
+          const restored = await this.commitAll(root, `auto/restore/${id.slice(0, 7)}`);
           return { id: restored.id, backupId: backup.id };
         }),
       };

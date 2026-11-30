@@ -10,6 +10,7 @@
 // Mock fs
 
 import fs from 'fs';
+import path from 'path';
 import { MCPServerConfig } from '../../src/mcp/client';
 import { logger } from '../../src/utils/logger';
 
@@ -75,6 +76,10 @@ import {
   getMCPConfigPaths,
   setMCPServerEnabled,
 } from '../../src/mcp/config';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 
 mockReadJsonAtomicSync.mockImplementation((filePath: string) =>
   JSON.parse((fs.readFileSync as jest.Mock)(filePath, 'utf8'))
@@ -391,6 +396,7 @@ describe('addMCPServer', () => {
 describe('removeMCPServer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (fs.existsSync as jest.Mock).mockReturnValue(false);
   });
 
   it('should remove server from config', () => {
@@ -415,12 +421,11 @@ describe('removeMCPServer', () => {
       },
     });
 
-    removeMCPServer('non-existent');
+    const result = removeMCPServer('non-existent');
 
-    // Should still call update but with same config
-    expect(mockUpdateProjectSetting).toHaveBeenCalledWith('mcpServers', {
-      'existing': expect.any(Object),
-    });
+    // Nothing to remove: report it instead of rewriting the unchanged settings.
+    expect(result).toEqual({ removed: [], remaining: [] });
+    expect(mockUpdateProjectSetting).not.toHaveBeenCalled();
   });
 
   it('should handle empty mcpServers', () => {
@@ -430,6 +435,78 @@ describe('removeMCPServer', () => {
 
     // Should not call update if mcpServers is undefined
     expect(mockUpdateProjectSetting).not.toHaveBeenCalled();
+  });
+
+  describe('across configuration files', () => {
+    const projectPath = path.join(process.cwd(), '.codebuddy', 'mcp.json');
+    const userPath = path.join('/home/testuser', '.codebuddy', 'mcp.json');
+    const server = { transport: { type: 'stdio', command: 'node' } };
+    let files: Record<string, unknown>;
+
+    beforeEach(() => {
+      files = {};
+      mockLoadProjectSettings.mockReturnValue({});
+      (fs.existsSync as jest.Mock).mockImplementation((filePath: string) => filePath in files);
+      (fs.readFileSync as jest.Mock).mockImplementation((filePath: string) => JSON.stringify(files[filePath]));
+    });
+
+    it('removes an entry that only the user mcp.json defines', () => {
+      files[userPath] = { mcpServers: { solo: server, other: server } };
+
+      const result = removeMCPServer('solo');
+
+      expect(result).toEqual({ removed: [{ source: 'user-mcp', path: userPath }], remaining: [] });
+      expect(mockWriteJsonAtomicSync).toHaveBeenCalledWith(userPath, { mcpServers: { other: server } }, { mode: 0o600 });
+    });
+
+    it('removes from the key the runtime reads (servers when mcpServers is absent)', () => {
+      files[projectPath] = { servers: { solo: server } };
+
+      removeMCPServer('solo');
+
+      expect(mockWriteJsonAtomicSync).toHaveBeenCalledWith(projectPath, { servers: {} }, { mode: 0o600 });
+    });
+
+    it('leaves every file untouched when several files define the name and no scope is given', () => {
+      files[projectPath] = { mcpServers: { dup: server } };
+      files[userPath] = { mcpServers: { dup: server } };
+
+      const result = removeMCPServer('dup');
+
+      expect(result).toEqual({
+        removed: [],
+        remaining: [{ source: 'project-mcp', path: projectPath }, { source: 'user-mcp', path: userPath }],
+      });
+      expect(mockWriteJsonAtomicSync).not.toHaveBeenCalled();
+    });
+
+    it('removes only the requested scope and reports the definition that takes over', () => {
+      files[projectPath] = { mcpServers: { dup: server } };
+      mockLoadProjectSettings.mockReturnValue({ mcpServers: { dup: server } });
+
+      const result = removeMCPServer('dup', 'project');
+
+      expect(result).toEqual({
+        removed: [{ source: 'project-mcp', path: projectPath }],
+        remaining: [{ source: 'project-settings', path: path.join(process.cwd(), '.codebuddy', 'settings.json') }],
+      });
+      expect(mockWriteJsonAtomicSync).toHaveBeenCalledTimes(1);
+      expect(mockUpdateProjectSetting).not.toHaveBeenCalled();
+    });
+
+    it('removes every definition with scope all', () => {
+      files[projectPath] = { mcpServers: { dup: server } };
+      files[userPath] = { mcpServers: { dup: server } };
+      mockLoadProjectSettings.mockReturnValue({ mcpServers: { dup: server, keep: server } });
+
+      const result = removeMCPServer('dup', 'all');
+
+      expect(result.removed.map((location) => location.source)).toEqual(['project-mcp', 'project-settings', 'user-mcp']);
+      expect(result.remaining).toEqual([]);
+      expect(mockWriteJsonAtomicSync).toHaveBeenCalledWith(projectPath, { mcpServers: {} }, { mode: 0o600 });
+      expect(mockWriteJsonAtomicSync).toHaveBeenCalledWith(userPath, { mcpServers: {} }, { mode: 0o600 });
+      expect(mockUpdateProjectSetting).toHaveBeenCalledWith('mcpServers', { keep: server });
+    });
   });
 });
 

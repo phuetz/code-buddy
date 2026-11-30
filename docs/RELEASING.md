@@ -20,6 +20,11 @@ it is not part of this procedure. Its dry run is not a publication approval.
 3. Update `package.json`, the root entries in `package-lock.json`, `CHANGELOG.md`,
    and `docs/RELEASE-NOTES-X.Y.Z.md`. Keep README installation instructions and
    feature limitations consistent. Cowork is a separate package and release.
+   With dependencies installed, `npm version X.Y.Z --no-git-tag-version`
+   regenerates the versioned source links in `docs/environment-variables.md`.
+   For a manual version edit, run `npx tsx scripts/generate-environment-reference.ts`.
+   Include the generated page in the candidate and verify it with
+   `npx tsx scripts/generate-environment-reference.ts --check`.
 4. Run `npm run validate` with appropriate test path filters for the change,
    plus the deterministic release suites `npm test -- tests/fleet tests/kanban`
    and `node scripts/ci-audit-gate.mjs`. Build and inspect a fresh package.

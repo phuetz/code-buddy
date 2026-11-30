@@ -31,3 +31,9 @@ export function normalizeBaseURL(input: string): string {
 
   return parsed.toString().replace(/\/$/, '');
 }
+
+export function normalizeLocalV1BaseURL(value: string): string {
+  const base = value.trim().replace(/\/+$/, '');
+  const url = /^https?:\/\//i.test(base) ? base : `http://${base}`;
+  return /\/v1$/i.test(url) ? url : `${url}/v1`;
+}

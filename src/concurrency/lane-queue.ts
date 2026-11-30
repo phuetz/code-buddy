@@ -25,6 +25,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { TaskTimeoutClock } from './task-timeout-clock.js';
 
 // ============================================================================
 // Types
@@ -317,13 +318,20 @@ export class LaneQueue extends EventEmitter {
 
     let attempts = 0;
     const maxAttempts = (task.options.retries ?? 0) + 1;
+    // The work of the current attempt, settled or not. A timeout rejects the
+    // caller but cannot stop the function: the lane stays occupied until it
+    // really ends, otherwise the next serial task ran concurrently with it.
+    let inFlight: Promise<void> = Promise.resolve();
 
     while (attempts < maxAttempts) {
       attempts++;
 
       try {
+        const clock = new TaskTimeoutClock();
+        const attempt = Promise.resolve().then(() => clock.run(() => task.fn()));
+        inFlight = attempt.then(() => undefined, () => undefined);
         // Execute with timeout
-        const result = await this.executeWithTimeout(task.fn, task.options.timeout!);
+        const result = await this.raceTimeout(attempt, task.options.timeout!, clock);
 
         task.status = 'completed';
         task.completedAt = new Date();
@@ -343,7 +351,8 @@ export class LaneQueue extends EventEmitter {
         const err = error instanceof Error ? error : new Error(String(error));
 
         if (attempts < maxAttempts && task.options.idempotent) {
-          // Retry after delay
+          // Retry after delay, never on top of a still-running attempt
+          await inFlight;
           await this.delay(task.options.retryDelay!);
         } else {
           // Final failure
@@ -354,9 +363,12 @@ export class LaneQueue extends EventEmitter {
 
           this.emit('task:failed', task, err);
           task.reject(err);
+          break; // a non-idempotent task is never re-run
         }
       }
     }
+
+    await inFlight;
 
     // Remove from running
     const runningIndex = lane.running.indexOf(task);
@@ -371,19 +383,40 @@ export class LaneQueue extends EventEmitter {
   /**
    * Execute function with timeout
    */
-  private async executeWithTimeout<T>(fn: () => Promise<T>, timeout: number): Promise<T> {
+  private async raceTimeout<T>(work: Promise<T>, timeout: number, clock: TaskTimeoutClock): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error(`Task timed out after ${timeout}ms`));
-      }, timeout);
-
-      fn()
-        .then(result => {
+      let remaining = timeout;
+      let started = performance.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        clock.off('change', changed);
+      };
+      const arm = () => {
+        started = performance.now();
+        timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(`Task timed out after ${timeout}ms`));
+        }, Math.max(0, remaining));
+      };
+      const changed = () => {
+        if (clock.paused) {
+          remaining -= performance.now() - started;
           clearTimeout(timer);
+        } else {
+          arm();
+        }
+      };
+      clock.on('change', changed);
+      arm();
+
+      work
+        .then(result => {
+          cleanup();
           resolve(result);
         })
         .catch(error => {
-          clearTimeout(timer);
+          cleanup();
           reject(error);
         });
     });

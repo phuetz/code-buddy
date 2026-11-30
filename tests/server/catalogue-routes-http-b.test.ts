@@ -309,9 +309,7 @@ describe('catalogue HTTP partie B', () => {
     expect(payload.authRequired).toBe(true);
     const capabilities = asRecord(payload.capabilities, 'capabilities');
     const methods = asArray(capabilities.methods, 'methods');
-    expect(methods).toContain('authenticate');
-    expect(methods).toContain('ping');
-    expect(methods).toContain('session.attach');
+    expect(methods).toEqual(['authenticate', 'ping']);
 
     socket.ws.send(JSON.stringify({ type: 'session.attach', payload: { sessionId: 'session_absente' } }));
     const refused = await socket.next('attach anonyme');
@@ -319,15 +317,16 @@ describe('catalogue HTTP partie B', () => {
     expect(asRecord(refused.error, 'erreur').code).toBe('UNAUTHORIZED');
     expect(asRecord(refused.error, 'erreur').message).toBe('Authentication required');
 
+    socket.ws.send(JSON.stringify({ type: 'authenticate', payload: { token: ctx.token } }));
+    const authenticated = await socket.next('authentifié');
+    expect(authenticated.type).toBe('authenticated');
+    expect(asRecord(authenticated.payload, 'authenticated.payload').userId).toBe('catalogue-http-user');
+
     socket.ws.send(JSON.stringify({ type: 'ping' }));
     const pong = await socket.next('pong');
     expect(pong.type).toBe('pong');
     expect(typeof pong.timestamp).toBe('string');
 
-    socket.ws.send(JSON.stringify({ type: 'authenticate', payload: { token: ctx.token } }));
-    const authenticated = await socket.next('authentifié');
-    expect(authenticated.type).toBe('authenticated');
-    expect(asRecord(authenticated.payload, 'authenticated.payload').userId).toBe('catalogue-http-user');
     socket.close();
   });
 

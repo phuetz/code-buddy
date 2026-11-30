@@ -26,7 +26,9 @@
  * @module sensory/agent-reply
  */
 
+import { traceVoiceLatency } from './voice-latency.js';
 import { logger } from '../utils/logger.js';
+import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
 import type { ReplyFn, StreamReplyFn, VoiceStepOptions } from './voice-loop.js';
 import { voiceDeliveryGuidance } from './voice-entrainment.js';
 import type { PermissionMode } from '../security/permission-modes.js';
@@ -237,21 +239,6 @@ function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Mirrors `isChatGptSubscriptionModel` in commands/llm-provider-resolution.ts (kept local to
- *  avoid sensory→commands coupling). A pinned voice agent model in this set routes to the fast,
- *  $0 ChatGPT OAuth / Codex Responses backend instead of the local Ollama endpoint. */
-function isChatGptSubscriptionModel(model: string): boolean {
-  const m = model.trim().toLowerCase();
-  return (
-    m === 'gpt-5.2' ||
-    m === 'gpt-5.5' ||
-    m.startsWith('gpt-5.5-') ||
-    m.includes('-codex') ||
-    m === 'codex-1' ||
-    m.startsWith('codex-mini')
-  );
-}
-
 type GroundedAgentRoute = { model: string; apiKey: string; baseURL?: string };
 type PreparedVoiceAgent = {
   route: GroundedAgentRoute;
@@ -271,6 +258,9 @@ function routeKey(route: GroundedAgentRoute): string {
 async function resolveGroundedAgentRoute(transcript: string): Promise<GroundedAgentRoute> {
   const { resolveVoiceModel } = await import('./voice-loop.js');
   const pinned = process.env.CODEBUDDY_SENSORY_SPEAK_AGENT_MODEL;
+  // Shared rule (same as voice-loop's codexOAuthVoiceRoute): a local copy here only knew
+  // gpt-5.2/gpt-5.5 and sent newer pinned models (gpt-5.6-luna, gpt-6-*) to Ollama → 404.
+  // The rule now lives in the pure `chatgpt-subscription-model` module imported above.
   if (pinned && isChatGptSubscriptionModel(pinned)) {
     // Fast + correct + $0: route the grounded turn to the ChatGPT OAuth / Codex Responses
     // backend (the same brain as the Telegram companion), NOT the slow local Ollama path.
@@ -288,6 +278,21 @@ async function resolveGroundedAgentRoute(transcript: string): Promise<GroundedAg
   }
   if (pinned) {
     const fallback = await resolveVoiceModel(transcript);
+    // FACT/FAST can select OAuth independently of ACT's local/gateway pin.
+    if (
+      fallback.apiKey === 'oauth-chatgpt' ||
+      fallback.baseURL?.includes('chatgpt.com/backend-api/codex')
+    ) {
+      const { getOllamaV1BaseUrl } = await import('../utils/ollama-url.js');
+      return {
+        model: pinned,
+        apiKey: process.env.OLLAMA_API_KEY || 'ollama',
+        baseURL:
+          process.env.CODEBUDDY_SENSORY_SPEAK_BASE_URL ||
+          process.env.CODEBUDDY_VISION_BASE_URL ||
+          getOllamaV1BaseUrl(process.env),
+      };
+    }
     return { model: pinned, apiKey: fallback.apiKey, baseURL: fallback.baseURL };
   }
 
@@ -356,7 +361,8 @@ export async function runInterruptibleVoiceAgentTurn(
 
 function agentEventContent(event: unknown): string {
   if (typeof event !== 'object' || event === null) return '';
-  const candidate = event as { type?: unknown; content?: unknown };
+  const candidate = event as { type?: unknown; content?: unknown; origin?: unknown };
+  if (process.env.CODEBUDDY_VOICE_ACT_SHORT === 'true' && candidate.origin !== 'provider') return '';
   return candidate.type === 'content' && typeof candidate.content === 'string'
     ? candidate.content
     : '';
@@ -424,7 +430,8 @@ function makeDefaultAgentRunner(cwd: string): AgentRunner {
       true,
       undefined,
       cwd,
-      GROUNDED_VOICE_SYSTEM_PROMPT_APPEND
+      GROUNDED_VOICE_SYSTEM_PROMPT_APPEND + (process.env.CODEBUDDY_VOICE_ACT_SHORT === 'true'
+        ? '\nRéponds en une ou deux phrases courtes, environ 25 mots. Commence directement par le résultat utile vérifié, sans préambule.' : '')
     );
     // This agent is a one-shot private draft producer. The accepted spoken
     // answer is journalled by the voice bridge later; its pre-audit transcript
@@ -802,6 +809,10 @@ export function makeAgentReply(options: AgentReplyOptions = {}): AgentReplyHandl
   ): AsyncGenerator<string, void, unknown> {
     if (!agentRunner.stream || replyOpts?.signal?.aborted) return;
     let agentProvider: Parameters<NonNullable<VoiceStepOptions['onProviderResolved']>>[0] | undefined;
+    const shortAct = process.env.CODEBUDDY_VOICE_ACT_SHORT === 'true';
+    if (shortAct) replyOpts?.onShortFirstReady?.({ maxSentences: 2, noAgentReplay: true });
+    let buffered = '';
+    let direct = false;
     const iterator = agentRunner.stream(heard, {
       ...(replyOpts ?? {}),
       onProviderResolved: (route) => {
@@ -812,13 +823,32 @@ export function makeAgentReply(options: AgentReplyOptions = {}): AgentReplyHandl
       while (true) {
         const next = await runInVoiceTurn(() => iterator.next());
         if (next.done || replyOpts?.signal?.aborted) break;
-        if (next.value) yield next.value;
+        if (!next.value) continue;
+        if (!shortAct || direct) { yield next.value; continue; }
+        buffered += next.value;
+        // Release only a complete, speakable first sentence. Unsuitable output
+        // is summarized once, without executing the action a second time.
+        const first = buffered.match(/^([\s\S]*?[.!?…])(?:\s|$)/)?.[1];
+        if (first && isAlreadySpeakableAgentResult(first)) {
+          direct = true;
+          traceVoiceLatency('act_direct');
+          yield buffered;
+          buffered = '';
+        }
+      }
+      if (shortAct && buffered.trim() && !replyOpts?.signal?.aborted) {
+        const alreadySpeakable = isAlreadySpeakableAgentResult(buffered)
+          || (buffered.trim().split(/\s+/u).length <= 25 && isAlreadySpeakableAgentResult(`${buffered.trim()}.`));
+        traceVoiceLatency(alreadySpeakable ? 'act_direct' : 'act_summary_fallback');
+        const spoken = alreadySpeakable ? buffered : await summarize(buffered, heard, replyOpts);
+        if (!replyOpts?.signal?.aborted && spoken.trim()) yield spoken.trim();
       }
       if (!replyOpts?.signal?.aborted && agentProvider) {
         replyOpts?.onProviderResolved?.(agentProvider);
       }
     } catch (error) {
       logger.warn(`[voice-act] agent stream failed: ${msg(error)}`);
+      if (shortAct && !replyOpts?.signal?.aborted && !direct) yield apology;
     } finally {
       try {
         await runInVoiceTurn(async () => {

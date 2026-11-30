@@ -155,6 +155,11 @@ export interface ProviderDefinition {
 }
 
 export interface MarketplaceConfig {
+  /**
+   * Remote plugin registry base URL. Empty means no remote registry: the
+   * marketplace never contacts the network for search, details, installs or
+   * update checks. Defaults to `CODEBUDDY_PLUGIN_REGISTRY_URL` when set.
+   */
   registryUrl: string;
   autoUpdate: boolean;
   checkUpdatesInterval: number;
@@ -163,14 +168,24 @@ export interface MarketplaceConfig {
   maxPlugins: number;
 }
 
-const DEFAULT_CONFIG: MarketplaceConfig = {
-  registryUrl: 'https://plugins.code-buddy.dev',
-  autoUpdate: true,
-  checkUpdatesInterval: 86400000, // 24 hours
-  allowUntrusted: false,
-  sandboxPlugins: true,
-  maxPlugins: 50,
-};
+/** Environment variable naming the remote plugin registry (no built-in default). */
+export const PLUGIN_REGISTRY_URL_ENV = 'CODEBUDDY_PLUGIN_REGISTRY_URL';
+
+export function noRegistryConfiguredMessage(): string {
+  return `No remote plugin registry is configured. Set ${PLUGIN_REGISTRY_URL_ENV} ` +
+    '(or pass registryUrl to the plugin marketplace).';
+}
+
+function defaultConfig(): MarketplaceConfig {
+  return {
+    registryUrl: (process.env[PLUGIN_REGISTRY_URL_ENV] ?? '').trim(),
+    autoUpdate: true,
+    checkUpdatesInterval: 86400000, // 24 hours
+    allowUntrusted: false,
+    sandboxPlugins: true,
+    maxPlugins: 50,
+  };
+}
 
 const GROK_VERSION = '1.0.0'; // Should be imported from package.json
 
@@ -191,7 +206,7 @@ export class PluginMarketplace extends EventEmitter {
 
   constructor(config: Partial<MarketplaceConfig> = {}) {
     super();
-    this.config = { ...DEFAULT_CONFIG, ...config };
+    this.config = { ...defaultConfig(), ...config };
     this.pluginsDir = path.join(os.homedir(), '.codebuddy', 'plugins');
     this.initialize();
   }
@@ -248,6 +263,13 @@ export class PluginMarketplace extends EventEmitter {
   }
 
   /**
+   * Whether a remote registry address is configured
+   */
+  isRegistryConfigured(): boolean {
+    return this.config.registryUrl !== '';
+  }
+
+  /**
    * Search plugins in marketplace
    */
   async search(query: string, options: {
@@ -256,6 +278,10 @@ export class PluginMarketplace extends EventEmitter {
     offset?: number;
     sort?: 'downloads' | 'rating' | 'updated' | 'name';
   } = {}): Promise<PluginSearchResult[]> {
+    if (!this.config.registryUrl) {
+      return [];
+    }
+
     try {
       const response = await axios.get(`${this.config.registryUrl}/api/plugins/search`, {
         params: {
@@ -279,6 +305,10 @@ export class PluginMarketplace extends EventEmitter {
    * Get plugin details
    */
   async getPluginDetails(pluginId: string): Promise<Plugin | null> {
+    if (!this.config.registryUrl) {
+      return null;
+    }
+
     try {
       const response = await axios.get(
         `${this.config.registryUrl}/api/plugins/${pluginId}`,
@@ -302,6 +332,10 @@ export class PluginMarketplace extends EventEmitter {
     this.emit('install:start', { pluginId });
 
     try {
+      if (!this.config.registryUrl) {
+        throw new Error(noRegistryConfiguredMessage());
+      }
+
       // Get plugin info
       const plugin = await this.getPluginDetails(pluginId);
       if (!plugin) {
@@ -423,6 +457,10 @@ export class PluginMarketplace extends EventEmitter {
     const installed = this.installedPlugins.get(pluginId);
     if (!installed) {
       throw new Error('Plugin is not installed. Use "plugins list" to see installed plugins.');
+    }
+
+    if (!this.config.registryUrl) {
+      throw new Error(noRegistryConfiguredMessage());
     }
 
     const latest = await this.getPluginDetails(pluginId);

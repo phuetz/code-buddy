@@ -18,11 +18,11 @@
   ],
   "sideEffects": false,
   "engines": {
-    "node": ">=20"
+    "node": ">=22.23.4"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "node scripts/tsc.mjs -p tsconfig.build.json",
+    "typecheck": "node scripts/tsc.mjs --noEmit -p tsconfig.json",
     "prepare": "npm run build"
   },
   "dependencies": {

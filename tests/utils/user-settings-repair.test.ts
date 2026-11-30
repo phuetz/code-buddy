@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { SettingsManager, getSettingsManager } from '../../src/utils/settings-manager.js';
 import { logger } from '../../src/utils/logger.js';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 function resetSettingsManager(): void {
   (SettingsManager as unknown as { instance: SettingsManager | undefined }).instance = undefined;
@@ -14,9 +15,7 @@ describe('user-settings.json empty-file repair', () => {
   let projectSettingsPath: string;
 
   beforeEach(() => {
-    const root = path.join(process.cwd(), '_qa', 'tg');
-    fs.mkdirSync(root, { recursive: true });
-    tmpDir = fs.mkdtempSync(path.join(root, 'settings-'));
+    tmpDir = makeTmpDir('settings-repair-');
     const cfg = path.join(tmpDir, '.codebuddy');
     fs.mkdirSync(cfg, { recursive: true });
     userSettingsPath = path.join(cfg, 'user-settings.json');
@@ -26,7 +25,7 @@ describe('user-settings.json empty-file repair', () => {
 
   afterEach(() => {
     resetSettingsManager();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeTestDir(tmpDir);
   });
 
   it('rewrites an empty user-settings.json with defaults, once, and logs it', () => {

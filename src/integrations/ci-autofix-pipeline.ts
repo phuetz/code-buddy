@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * CI Auto-Fix Pipeline
  *
@@ -116,9 +117,9 @@ export class CIAutoFixPipeline {
             logger.debug(`CI AutoFix: commit skipped: ${commit.error || 'no named files'}`);
             break;
           }
-          const origin = (await this.bash.execute('git remote get-url origin')).output?.trim() || '';
+          const origin = (await this.bash.execute(safeGitCommand('git remote get-url origin'))).output?.trim() || '';
           if (origin && isLocalGitRemote(origin)) {
-            const pushResult = await this.bash.execute('git push -u origin HEAD');
+            const pushResult = await this.bash.execute(safeGitCommand('git push -u origin HEAD'));
             fixAttempt.pushed = Boolean(pushResult.success);
           } else {
             logger.info('CI AutoFix: skipping push (origin is not a local git remote and gh is not used here)');

@@ -11,7 +11,7 @@ const NOW = new Date('2026-07-12T10:00:00.000Z').getTime();
 function snapshot(overrides: Partial<MaisonSnapshot> = {}): MaisonSnapshot {
   return {
     day: { kind: 'weekend' },
-    presence: { state: 'present', displayName: 'Patrice', detail: 'Salon' },
+    presence: { state: 'present', displayName: 'Auteur', detail: 'Salon' },
     mode: 'free-day',
     provenance: {
       kind: 'calendar',
@@ -34,7 +34,7 @@ describe('buildMaisonCardModel', () => {
 
     expect(model.headline).toBe('Le temps peut rester vraiment libre');
     expect(model.day).toMatchObject({ label: 'Week-end', tone: 'accent' });
-    expect(model.presence).toMatchObject({ label: 'Patrice est là', detail: 'Salon', tone: 'success' });
+    expect(model.presence).toMatchObject({ label: 'Auteur est là', detail: 'Salon', tone: 'success' });
     expect(model.mode).toMatchObject({ mode: 'free-day', label: 'Journée libre' });
     expect(model.provenance).toEqual({
       sourceLabel: 'Calendrier local',

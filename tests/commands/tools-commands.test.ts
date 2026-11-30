@@ -258,7 +258,7 @@ describe('Tools CLI commands', () => {
       'local',
       '--consent-granted',
       '--granted-by',
-      'Patrice',
+      'Auteur',
       '--generated-at',
       '2026-05-18T21:10:00.000Z',
       '--json',
@@ -295,7 +295,7 @@ describe('Tools CLI commands', () => {
     expect(output.draft.consent).toMatchObject({
       required: true,
       granted: true,
-      grantedBy: 'Patrice',
+      grantedBy: 'Auteur',
     });
     expect(output.draft.consent.scopes).toContain('browser_interaction');
     expect(output.draft.actionLog.every((entry) => entry.requiresConsent)).toBe(true);
@@ -450,7 +450,7 @@ describe('Tools CLI commands', () => {
         'install',
         candidateDir,
         '--approved-by',
-        'Patrice',
+        'Auteur',
         '--json',
       ]);
 
@@ -463,13 +463,13 @@ describe('Tools CLI commands', () => {
       };
 
       expect(output.installed).toMatchObject({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         installedPath: '.codebuddy/skills/research-cli-reviewed-workflow/SKILL.md',
         skillName: 'research-cli-reviewed-workflow',
       });
       await expect(
         fs.readFile(path.join(rootDir, '.codebuddy', 'skills', 'research-cli-reviewed-workflow', 'SKILL.md'), 'utf8'),
-      ).resolves.toContain('- Approved by: Patrice');
+      ).resolves.toContain('- Approved by: Auteur');
     } finally {
       process.chdir(previousCwd);
       await fs.rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -569,7 +569,7 @@ describe('Tools CLI commands', () => {
         'install',
         candidateDir,
         '--approved-by',
-        'Patrice',
+        'Auteur',
         '--json',
       ]);
       const installOutput = JSON.parse(getLogOutput()) as {
@@ -580,13 +580,13 @@ describe('Tools CLI commands', () => {
         };
       };
       expect(installOutput.installed).toMatchObject({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         installedPath: '.codebuddy/skills/learned-real-review/SKILL.md',
         skillName: 'learned-real-review',
       });
       await expect(
         fs.readFile(path.join(rootDir, '.codebuddy', 'skills', 'learned-real-review', 'SKILL.md'), 'utf8'),
-      ).resolves.toContain('- Approved by: Patrice');
+      ).resolves.toContain('- Approved by: Auteur');
     } finally {
       process.chdir(previousCwd);
       await fs.rm(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

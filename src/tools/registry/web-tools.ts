@@ -7,7 +7,7 @@
  */
 
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType, IToolExecutionContext } from './types.js';
 import { WebSearchTool, WeatherTool, StockQuoteTool } from '../index.js';
 import { WebScrapeTool, type WebScrapeInput } from '../web-scrape-tool.js';
 
@@ -382,11 +382,12 @@ export class WeatherExecuteTool implements ITool {
   readonly description =
     'Current weather and forecast for a city via Open-Meteo (no API key). Use for weather/météo/forecast questions.';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
     return await getWeather().getWeather(
       input.location as string,
       input.days as number | undefined,
       input.units as 'metric' | 'imperial' | undefined,
+      { surface: typeof context?.extra?.surface === 'string' ? context.extra.surface : undefined },
     );
   }
 

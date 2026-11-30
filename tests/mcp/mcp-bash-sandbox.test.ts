@@ -25,7 +25,7 @@ const disposables: string[] = [];
 const openChildren: Array<{ pid: () => number | null; close: () => Promise<void> }> = [];
 
 function shellQuote(value: string): string {
-  return JSON.stringify(value);
+  return JSON.stringify(value.split(path.sep).join('/'));
 }
 
 function childEnv(homeDir: string, codebuddyHome: string, extra: Record<string, string> = {}): Record<string, string> {
@@ -35,6 +35,9 @@ function childEnv(homeDir: string, codebuddyHome: string, extra: Record<string, 
     USERPROFILE: homeDir,
     CODEBUDDY_HOME: codebuddyHome,
     TMPDIR: os.tmpdir(),
+    // Plafond Git posé par tests/setup/home-isolation.ts : un dépôt qui englobe le TMPDIR ne
+    // doit pas devenir la racine de l'espace de travail du serveur MCP enfant.
+    ...(process.env.GIT_CEILING_DIRECTORIES ? { GIT_CEILING_DIRECTORIES: process.env.GIT_CEILING_DIRECTORIES } : {}),
     NO_COLOR: '1',
     CI: '1',
     LOG_LEVEL: 'error',

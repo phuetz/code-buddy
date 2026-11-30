@@ -257,8 +257,10 @@ export class ToolSearchTool extends BaseTool {
     const tools = results.map(result => ({
       ...result,
       effect: resolveToolEffect(result.name),
-      parameters: index.getTool(result.name)?.parameters ??
-        (deferredSchemas?.get(result.name) as { function?: { parameters?: unknown } } | undefined)?.function?.parameters,
+      // Assembly indexes stubs with {} parameters. Prefer the archived full
+      // schema: nullish fallback after the stub would silently keep {}.
+      parameters: (deferredSchemas?.get(result.name) as { function?: { parameters?: unknown } } | undefined)?.function?.parameters
+        ?? index.getTool(result.name)?.parameters,
     }));
     const lines = tools.map((r, i) => {
       const effect = resolveToolEffect(r.name);

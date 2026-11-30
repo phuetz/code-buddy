@@ -80,7 +80,13 @@ import type {
   Session,
   Message,
 } from '../renderer/types';
-import type { DiagnosticInput, DiagnosticResult } from '../renderer/types';
+import type {
+  CheckpointListResult,
+  CheckpointOpResult,
+  CheckpointRestoreResult,
+  DiagnosticInput,
+  DiagnosticResult,
+} from '../renderer/types';
 import type {
   MissionCreateInput,
   MissionFilter,
@@ -1293,7 +1299,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   studio: {
     exportZip: (
       root: string
-    ): Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string }> =>
+    ): Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string; code?: 'secretLeak'; files?: string[] }> =>
       ipcRenderer.invoke('studio.exportZip', { root }),
     exportSite: (root: string): Promise<SiteExportOutcome> => ipcRenderer.invoke('studio.exportSite', { root }),
     preview: {
@@ -1447,10 +1453,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Checkpoint operations
   checkpoint: {
-    list: () => ipcRenderer.invoke('checkpoint.list'),
-    undo: () => ipcRenderer.invoke('checkpoint.undo'),
-    redo: () => ipcRenderer.invoke('checkpoint.redo'),
-    restore: (snapshotId: string) => ipcRenderer.invoke('checkpoint.restore', snapshotId),
+    // E8: every timeline call names its session; the main process refuses a missing/unknown id.
+    list: (sessionId: string): Promise<CheckpointListResult> =>
+      ipcRenderer.invoke('checkpoint.list', sessionId),
+    undo: (sessionId: string): Promise<CheckpointOpResult> =>
+      ipcRenderer.invoke('checkpoint.undo', sessionId),
+    redo: (sessionId: string): Promise<CheckpointOpResult> =>
+      ipcRenderer.invoke('checkpoint.redo', sessionId),
+    restore: (sessionId: string, turnId: string): Promise<CheckpointRestoreResult> =>
+      ipcRenderer.invoke('checkpoint.restore', sessionId, turnId),
     compare: (
       cwd: string,
       fromCommit: string,
@@ -6249,12 +6260,12 @@ declare global {
       studio: {
         exportZip: (
           root: string
-        ) => Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string }>;
+        ) => Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string; code?: 'secretLeak'; files?: string[] }>;
         exportSite?: (root: string) => Promise<SiteExportOutcome>;
         preview?: {
           probe: (request: { cwd: string; url: string; build?: boolean; settleMs?: number }) => Promise<unknown>;
           watch?: (request: { url: string; root: string }) => Promise<{ ok: boolean; error?: string }>;
-          inspect?: (request: { url: string; enable: boolean }) => Promise<{ ok: boolean; error?: string }>;
+          inspect?: (request: { url: string; enable: boolean }) => Promise<{ ok: boolean; error?: string; code?: 'not-loopback' | 'frame-missing' | 'script-failed' }>;
           locate?: (root: string, element: unknown) => Promise<StudioResult<StudioElementLocation | null>>;
           onConsole?: (listener: (entry: StudioPreviewConsoleEntry) => void) => () => void;
         };
@@ -6359,10 +6370,10 @@ declare global {
         }) => Promise<OneClickReport>;
       };
       checkpoint: {
-        list: () => Promise<unknown>;
-        undo: () => Promise<unknown>;
-        redo: () => Promise<unknown>;
-        restore: (snapshotId: string) => Promise<unknown>;
+        list: (sessionId: string) => Promise<CheckpointListResult>;
+        undo: (sessionId: string) => Promise<CheckpointOpResult>;
+        redo: (sessionId: string) => Promise<CheckpointOpResult>;
+        restore: (sessionId: string, turnId: string) => Promise<CheckpointRestoreResult>;
         compare: (
           cwd: string,
           fromCommit: string,

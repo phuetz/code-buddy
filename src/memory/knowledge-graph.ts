@@ -1101,6 +1101,8 @@ export class KnowledgeGraph {
   }
 
   private markDirty(): void {
+    // A deferred save can run after the headless CLI restores its environment.
+    if (!shouldWriteProjectRuntimeFiles()) return;
     this.dirty = true;
     // Debounced auto-save (5 seconds)
     if (this.saveTimer) clearTimeout(this.saveTimer);

@@ -294,8 +294,8 @@ export class RepairEngine extends EventEmitter {
             this.recordLearning(fault, patch, candidates.filter(c => c !== patch));
 
             // Update template success rates
-            if (patch.generatedBy === "template") {
-              this.templateEngine.recordResult(patch.id, true);
+            if (patch.generatedBy === "template" && patch.templateId) {
+              this.templateEngine.recordResult(patch.templateId, true);
             }
 
             this.emit("repair:success", { result });
@@ -303,8 +303,8 @@ export class RepairEngine extends EventEmitter {
             return result;
           } else {
             // Record failure for template
-            if (patch.generatedBy === "template") {
-              this.templateEngine.recordResult(patch.id, false);
+            if (patch.generatedBy === "template" && patch.templateId) {
+              this.templateEngine.recordResult(patch.templateId, false);
             }
           }
         }
@@ -591,16 +591,45 @@ Please provide an improved fix that addresses the issues with the previous attem
     for (const change of patch.changes) {
       const content = await this.fileReader(change.file);
       const lines = content.split("\n");
+      const span = this.resolveChangeSpan(lines, change);
 
       // Replace lines
       const newLines = [
-        ...lines.slice(0, change.startLine - 1),
+        ...lines.slice(0, span.startLine - 1),
         change.newCode,
-        ...lines.slice(change.endLine),
+        ...lines.slice(span.endLine),
       ];
 
       await this.fileWriter(change.file, newLines.join("\n"));
     }
+  }
+
+  /**
+   * Line range actually covered by a change. Template and fallback patches
+   * carry the whole context snippet as originalCode/newCode while declaring
+   * only the faulty line: replacing that single line with the snippet would
+   * duplicate the surrounding lines. When originalCode spans more lines than
+   * the declared range, use its line-aligned occurrence that contains the
+   * declared start line.
+   */
+  private resolveChangeSpan(
+    lines: string[],
+    change: { startLine: number; endLine: number; originalCode: string }
+  ): { startLine: number; endLine: number } {
+    const declared = { startLine: change.startLine, endLine: change.endLine };
+    if (!change.originalCode) return declared;
+    const original = change.originalCode.split("\n");
+    if (original.length <= change.endLine - change.startLine + 1) return declared;
+
+    for (let i = 0; i + original.length <= lines.length; i++) {
+      const start = i + 1;
+      const end = i + original.length;
+      if (start > change.startLine || end < change.startLine) continue;
+      if (original.every((line, k) => lines[i + k] === line)) {
+        return { startLine: start, endLine: end };
+      }
+    }
+    throw new Error('Repair context no longer matches the target file');
   }
 
   /**

@@ -24,7 +24,6 @@ validation de la présence de l'argument prompt requis.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/ultraplan/terminal.txt)
 
 ## Invocation prévue
 

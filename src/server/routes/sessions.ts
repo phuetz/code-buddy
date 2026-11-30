@@ -6,6 +6,7 @@
 
 import { Router, Request, Response } from 'express';
 import { requireScope, asyncHandler, ApiServerError, validateRequired } from '../middleware/index.js';
+import { canAccessResumeSession } from '../mobile/resume-sessions.js';
 import type { SessionInfo, SessionListResponse } from '../types.js';
 
 // Session interface for server routes
@@ -52,6 +53,19 @@ async function getSessionStore(): Promise<SessionStoreAPI> {
 }
 
 const router = Router();
+
+// Scope checks authorize an operation; ownership separately authorizes its data.
+router.use((req, _res, next) => {
+  if (typeof req.auth?.userId !== 'string' || !req.auth.userId.trim()) {
+    next(ApiServerError.unauthorized('Session access requires an authenticated subject'));
+    return;
+  }
+  next();
+});
+
+function canAccessSession(req: Request, session: SessionData): boolean {
+  return canAccessResumeSession(session, req.auth?.userId);
+}
 
 // Helper to extract string param (Express params can be string | string[])
 function getStringParam(param: string | string[] | undefined): string {
@@ -105,7 +119,7 @@ router.get(
     const allSessions = search && typeof search === 'string' && store.searchSessions
       ? await store.searchSessions(search)
       : await store.listSessions();
-    let sessions = allSessions;
+    let sessions = allSessions.filter((session) => canAccessSession(req, session));
 
     // Apply search filter if provided and the store has no content search.
     if (search && typeof search === 'string' && !store.searchSessions) {
@@ -167,7 +181,7 @@ router.get(
   requireScope('sessions'),
   asyncHandler(async (req: Request, res: Response) => {
     const store = await getSessionStore();
-    const sessions = await store.listSessions();
+    const sessions = (await store.listSessions()).filter((session) => canAccessSession(req, session));
 
     if (sessions.length === 0) {
       throw ApiServerError.notFound('No sessions found');
@@ -209,7 +223,7 @@ router.get(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
@@ -273,7 +287,7 @@ router.post(
       model || process.env.GROK_MODEL || 'grok-3-latest',
     );
     session.description = description;
-    session.metadata = metadata;
+    session.metadata = { ...metadata, ownerUserId: req.auth!.userId };
     await store.saveSession(session);
 
     res.status(201).json({
@@ -298,17 +312,22 @@ router.put(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
     const { name, description, metadata } = req.body;
+    const updatedMetadata = metadata ? {
+      ...metadata,
+      ownerUserId: session.metadata?.ownerUserId,
+      authorizedUserIds: session.metadata?.authorizedUserIds,
+    } : session.metadata;
 
     if (store.updateSession) {
       const updated = await store.updateSession(id, {
         name: name ?? session.name,
         description: description ?? session.description,
-        metadata: metadata ?? session.metadata,
+        metadata: updatedMetadata,
       });
 
       res.json({
@@ -322,7 +341,7 @@ router.put(
 
     session.name = name ?? session.name;
     session.description = description ?? session.description;
-    session.metadata = metadata ?? session.metadata;
+    session.metadata = updatedMetadata;
     await store.saveSession(session);
 
     res.json({
@@ -346,7 +365,7 @@ router.delete(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
@@ -370,7 +389,7 @@ router.get(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
@@ -399,7 +418,7 @@ router.post(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
@@ -443,7 +462,7 @@ router.post(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
@@ -493,7 +512,7 @@ router.post(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 

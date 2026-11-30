@@ -11,20 +11,25 @@
  * renders NewShell when `newShellEnabled` is set.
  */
 import { useAppStore } from '../store';
-import type { PrimaryView } from '../store';
+import type { PrimarySection, PrimaryView } from '../store';
+import { DEVELOPER_SECTIONS, VIEW_SECTIONS, effectiveSection, effectiveView } from '../store/primary-view';
 import { DockWorkspace } from './DockWorkspace';
-import { ActivityPane } from './ActivityPane';
 import { PlanPanel } from './PlanPanel';
-import { FileActivityPanel } from './FileActivityPanel';
 import { HomeView } from './HomeView';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppWindow, History, House, MessagesSquare, Network, Settings, Sparkles, type LucideIcon } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+// NewShell translates its own labels: it initialises the i18n instance it uses. Before E8 this came
+// transitively (FileActivityPanel → utils/i18n-format → i18n/config); the Studio wiring benches mount
+// StudioView from here without importing i18n themselves and rely on it.
+import '../i18n/config';
+import type { TFunction } from 'i18next';
 import { useAppStudio } from './studio/use-app-studio';
 import { useStudioRequestContext } from './studio/use-studio-request-context';
 import type { AttachedLogs } from './studio/request-context';
 import type { ContentBlock } from '../types';
 import { isNpmProject, isStaticProject } from './studio/static-project-model';
 import {
-  IMPLEMENT_PLAN_PROMPT,
   buildIterationPrompt,
   lockedPathsTouched,
   revertNote,
@@ -40,7 +45,6 @@ import {
 } from './studio/auto-build-model';
 import { sessionToStudioMessages } from './studio/studio-chat-adapter';
 import {
-  APP_STUDIO_AUTO_CONTINUE_PROMPT,
   MAX_APP_STUDIO_AUTO_CONTINUATIONS,
   advancePlan,
   buildDevPlan,
@@ -51,6 +55,11 @@ import {
   latestLlmPlan,
   type DevPlanProgressSnapshot,
 } from './studio/dev-plan';
+import { describeBuildNote, type BuildNote } from './studio/build-notes';
+import type { PreviewProblemCase } from './studio/build-errors';
+import { consoleFixRequest, implementPlanRequest, planContinuePrompt, verifyPrompt, withActionHeader } from './studio/action-prompts';
+import { promptLang, type PromptLang } from './studio/prompt-lang';
+import { VERSION_BASELINE, VERSION_MANUAL, encodeTurnVersion, type TurnLabelKey } from './studio/version-labels';
 import { changedFilesFromTrace } from './studio/trace-changes';
 import { flattenFiles } from './studio/utils/file-tree-model';
 import { latestWebTestReport } from './studio/web-test-report-model';
@@ -67,10 +76,12 @@ import {
 import { useIPC } from '../hooks/useIPC';
 import { getInitialSessionTitle } from '../../shared/session-title';
 import { ConversationHistoryDrawer } from './ConversationHistoryDrawer';
+import { ThreadList } from './threads/ThreadList';
+import { ThreadsLanding } from './threads/ThreadsLanding';
 import { OnboardingTour } from './onboarding/OnboardingTour';
 import { GuidedTooltip } from './Tooltip';
-import { CapabilitiesView } from './capabilities/CapabilitiesView';
 import { resolveLazyNamedExport } from '../utils/vite-preload-recovery';
+import { StatusBar } from './shell/StatusBar';
 
 const AppStudioView = lazy(() =>
   import('./studio/AppStudioView').then((module) =>
@@ -102,11 +113,6 @@ const VideoStudioView = lazy(() =>
     resolveLazyNamedExport(module, (loaded) => loaded.VideoStudioView)
   )
 );
-const AssistantView = lazy(() =>
-  import('./assistant/AssistantView').then((module) =>
-    resolveLazyNamedExport(module, (loaded) => loaded.AssistantView)
-  )
-);
 const MeetingLiveView = lazy(() =>
   import('./MeetingLiveView').then((module) =>
     resolveLazyNamedExport(module, (loaded) => loaded.MeetingLiveView)
@@ -121,106 +127,86 @@ const AdvancedCommandCenter = lazy(() =>
 interface RailItem {
   view: PrimaryView;
   label: string;
-  glyph: string;
+  /** Icône au trait (même famille que le reste de l'interface), pas un emoji. */
+  icon: LucideIcon;
   help: string;
 }
 
+// Cinq destinations (plan E7). Les anciennes entrées (Plan, Activité, Fichiers, Bibliothèque,
+// Video Studio, Réunion, Mission Control, Labs, Avancé) sont des sous-vues : voir SECTIONS.
 const RAIL: RailItem[] = [
   {
-    view: 'chat',
-    label: 'Chat',
-    glyph: '💬',
-    help: 'Chat with Code Buddy, attach files, and turn a request into action.',
+    view: 'home',
+    label: 'Home',
+    icon: House,
+    help: 'Start something new, resume a recent session, and see what needs your attention.',
   },
   {
-    view: 'plan',
-    label: 'Plan',
-    glyph: '📋',
-    help: 'Break a mission into readable steps before letting the agent execute.',
-  },
-  {
-    view: 'activity',
-    label: 'Activity',
-    glyph: '📊',
-    help: 'Watch the tools, files, models, and decisions produced during the session.',
-  },
-  {
-    view: 'workspace',
-    label: 'Files',
-    glyph: '📁',
-    help: 'Browse the project files and open the artifacts generated by the agents.',
+    view: 'threads',
+    label: 'Threads',
+    icon: MessagesSquare,
+    help: 'Chat with Code Buddy, attach files, follow the plan and the activity of a session.',
   },
   {
     view: 'studio',
     label: 'App Studio',
-    glyph: '🛠️',
+    icon: AppWindow,
     help: 'Build an application with a generate, test, and improve loop.',
   },
   {
-    view: 'creations',
-    label: 'Creations',
-    glyph: '✨',
-    help: 'Find your deliverables: documents, sheets, presentations, and exports.',
+    view: 'atelier',
+    label: 'Atelier',
+    icon: Sparkles,
+    help: 'Find your deliverables and media: documents, sheets, decks, videos, and exports.',
   },
   {
-    view: 'videostudio',
-    label: 'Video Studio',
-    glyph: '🎬',
-    help: 'Prepare a storyboard, generate scenes, and assemble a verifiable video.',
-  },
-  {
-    view: 'assistant',
-    label: 'Assistant',
-    glyph: '🎙️',
-    help: 'Configure real-time voice mode, Pocket TTS, volume, and interruptions.',
-  },
-  {
-    view: 'meeting',
-    label: 'Meeting',
-    glyph: '📝',
-    help: 'Record a local meeting with consent, recoverable checkpoints, and automatic notes.',
-  },
-  {
-    view: 'library',
-    label: 'Library',
-    glyph: '🖼️',
-    help: 'Browse the workspace media and reusable resources.',
-  },
-  {
-    view: 'capabilities',
-    label: 'Capabilities',
-    glyph: '🧰',
-    help: 'Enable the skills, tools, MCP servers, and providers available to the agent.',
-  },
-  {
-    view: 'os',
-    label: 'Mission Control',
-    glyph: '🛰️',
-    help: 'Drive loop 2.0: Constitution, multi-LLM Exchange, Shadow Twin, and proofs.',
-  },
-  {
-    view: 'labs',
-    label: 'Labs',
-    glyph: '🧪',
-    help: 'Discover experimental features and new orchestration modes.',
-  },
-  {
-    view: 'advanced',
-    label: 'Advanced',
-    glyph: '⚙️',
-    help: 'Access expert settings, supervision, and advanced integrations.',
+    view: 'fleet',
+    label: 'Fleet',
+    icon: Network,
+    help: 'Drive your agents and machines: tasks, load, constitution, and proofs.',
   },
 ];
 
+interface SectionMeta {
+  id: PrimarySection;
+  label: string;
+}
+
+/** Sous-vues d'une destination, dans l'ordre des onglets. Les libellés sont dans `shell.section.*`. */
+const SECTION_META: Record<PrimarySection, SectionMeta> = {
+  chat: { id: 'chat', label: 'Conversation' },
+  plan: { id: 'plan', label: 'Plan' },
+  activity: { id: 'activity', label: 'Activity' },
+  workspace: { id: 'workspace', label: 'Files' },
+  creations: { id: 'creations', label: 'Creations' },
+  library: { id: 'library', label: 'Library' },
+  videostudio: { id: 'videostudio', label: 'Video Studio' },
+  meeting: { id: 'meeting', label: 'Meeting' },
+  mission: { id: 'mission', label: 'Mission Control' },
+  labs: { id: 'labs', label: 'Labs' },
+  advanced: { id: 'advanced', label: 'Advanced' },
+};
+
+// `labelKey` : libellé traduit (Clair / Sombre / Système) ; les autres thèmes
+// portent un nom propre, identique dans toutes les langues.
 const THEME_OPTIONS = [
-  { value: 'light', label: 'Clair', glyph: '☀️' },
-  { value: 'dark', label: 'Sombre', glyph: '🌙' },
-  { value: 'system', label: 'Système', glyph: '🖥️' },
+  { value: 'light', label: 'Light', labelKey: 'shell.theme.light', glyph: '☀️' },
+  { value: 'dark', label: 'Dark', labelKey: 'shell.theme.dark', glyph: '🌙' },
+  { value: 'system', label: 'System', labelKey: 'shell.theme.system', glyph: '🖥️' },
   { value: 'ember', label: 'Ember', glyph: '🔥' },
   { value: 'genspark', label: 'Genspark', glyph: '✨' },
   { value: 'codex', label: 'Codex', glyph: '◼️' },
   { value: 'anthropic', label: 'Anthropic', glyph: '🟠' },
 ] as const;
+
+/** Suggestions d'itération d'App Studio, dans la langue de l'interface. */
+export function studioSuggestions(t: TFunction): string[] {
+  return [
+    t('studio.suggestions.theme', 'Change the theme'),
+    t('studio.suggestions.darkMode', 'Add a dark mode'),
+    t('studio.suggestions.responsive', 'Make it responsive'),
+  ];
+}
 
 function themeGlyph(theme: string): string {
   return THEME_OPTIONS.find((option) => option.value === theme)?.glyph ?? '🎨';
@@ -233,6 +219,13 @@ function themeGlyph(theme: string): string {
  * calm empty state ("Décris une app pour commencer").
  */
 export function StudioView() {
+  const { t, i18n } = useTranslation();
+  // Langue des consignes fabriquées pour le modèle : celle de l'interface AU MOMENT de l'envoi.
+  const promptLangRef = useRef<PromptLang>('en');
+  promptLangRef.current = promptLang(i18n.language);
+  // Lue dans l'effet de continuation automatique sans le relancer à chaque changement de langue.
+  const tRef = useRef(t);
+  tRef.current = t;
   const apis = useMemo(() => createStudioApis(), []);
   const activeSessionId = useAppStore((st) => st.activeSessionId);
   const sessions = useAppStore((st) => st.sessions);
@@ -319,7 +312,7 @@ export function StudioView() {
   // lecture initiale est en vol ne doit pas être écrasé par son résultat.
   const locksLoadRef = useRef(0);
   const [versionsKey, setVersionsKey] = useState(0);
-  const [turnNote, setTurnNote] = useState<string | null>(null);
+  const [turnNote, setTurnNote] = useState<BuildNote | null>(null);
   const turnRef = useRef<{ root: string; preId: string | null; mode: IterationMode; label: string }>({
     root: '',
     preId: null,
@@ -370,18 +363,37 @@ export function StudioView() {
   // Studio : les valeurs des secrets du projet sont masquées par le processus
   // principal (qui seul les connaît). Si le masquage échoue, rien ne part.
   const secretsApi = window.electronAPI?.studio?.secrets;
-  const [sendNote, setSendNote] = useState<string | null>(null);
+  // L'annulation retient un CAS (`send` ou `generation`), jamais la phrase déjà traduite : elle est
+  // calculée à l'affichage, dans la langue active, et suit donc un changement de langue.
+  // `raw` : diagnostic du refus de masquage (message du service, jamais traduit), conservé pour les
+  // « Détails techniques » du chat ; il ne part jamais vers le modèle (l'envoi est annulé avant).
+  const [sendNoteCase, setSendNote] = useState<{ kind: 'send' | 'generation'; raw?: string } | null>(null);
+  const redactDiagnosticRef = useRef<string | undefined>(undefined);
+  const sendNote =
+    sendNoteCase?.kind === 'send'
+      ? t('studio.sendCancelledSecrets', 'Send cancelled: the project secrets could not be masked.')
+      : sendNoteCase?.kind === 'generation'
+        ? t('studio.generationCancelledSecrets', 'Generation cancelled: the project secrets could not be masked.')
+        : null;
   const redactForModel = useCallback(
     async (root: string, text: string): Promise<string | null> => {
       if (!secretsApi || !root) return text;
-      const res = await secretsApi.redact(root, text).catch(() => null);
-      return res?.ok ? res.data : null;
+      const res = await secretsApi
+        .redact(root, text)
+        .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error), code: undefined }));
+      if (res?.ok) return res.data;
+      const failure = res as { error?: string; code?: string } | null | undefined;
+      redactDiagnosticRef.current = failure?.error ? `${failure.error}${failure.code ? ` (${failure.code})` : ''}` : undefined;
+      return null;
     },
     [secretsApi],
   );
 
   const sendTurn = useCallback(
-    async (content: string | ContentBlock[], opts: { mode: IterationMode; label: string }): Promise<boolean> => {
+    async (
+      content: string | ContentBlock[],
+      opts: { mode: IterationMode; label?: string; labelKey?: TurnLabelKey; attempt?: number },
+    ): Promise<boolean> => {
       if (!activeSessionId) return false;
       const blocks: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
       const safe: ContentBlock[] = [];
@@ -392,7 +404,7 @@ export function StudioView() {
         }
         const text = await redactForModel(sessionCwd, block.text);
         if (text === null) {
-          setSendNote('Envoi annulé : impossible de masquer les secrets du projet.');
+          setSendNote({ kind: 'send', raw: redactDiagnosticRef.current });
           return false;
         }
         safe.push({ type: 'text', text });
@@ -400,8 +412,12 @@ export function StudioView() {
       setSendNote(null);
       // Le libellé (début de la demande) devient le nom de la version : masqué
       // lui aussi ; s'il ne peut pas l'être, libellé neutre.
-      const label = (await redactForModel(sessionCwd, opts.label)) ?? 'modification';
-      const preId = await takeVersion('Modifications manuelles');
+      // Nom persisté de la version : un identifiant neutre pour les libellés fixes (traduits à
+      // l'affichage), le texte de l'utilisateur masqué pour le reste (neutre si le masquage échoue).
+      const label = opts.labelKey
+        ? encodeTurnVersion({ key: opts.labelKey, attempt: opts.attempt })
+        : encodeTurnVersion({ text: (await redactForModel(sessionCwd, opts.label ?? '')) ?? '' });
+      const preId = await takeVersion(VERSION_MANUAL);
       turnRef.current = { root: sessionCwd, preId, mode: opts.mode, label };
       const only = safe.length === 1 ? safe[0] : undefined;
       await continueSession(activeSessionId, only && only.type === 'text' ? only.text : safe);
@@ -414,7 +430,7 @@ export function StudioView() {
   // fichiers du contexte, noms des secrets (voir use-studio-request-context).
   const appModel = useAppStore((state) => state.appConfig?.model ?? '');
   const [contextRefresh, setContextRefresh] = useState(0);
-  const onFixWithLogsRef = useRef<(text: string, logs: AttachedLogs) => void>(() => undefined);
+  const onFixWithLogsRef = useRef<(logs: AttachedLogs) => void>(() => undefined);
   const requestCtx = useStudioRequestContext({
     root: sessionCwd,
     previewUrl: viewProps.previewUrl,
@@ -422,14 +438,15 @@ export function StudioView() {
     devPid: state.devPid,
     model: activeSession?.model || appModel,
     lockedFiles: () => lockedRef.current,
-    onFixWithLogs: (text, logs) => onFixWithLogsRef.current(text, logs),
+    onFixWithLogs: (logs) => onFixWithLogsRef.current(logs),
     refreshKey: contextRefresh,
   });
   const compose = requestCtx.compose;
-  onFixWithLogsRef.current = (text, logs) => {
+  onFixWithLogsRef.current = (logs) => {
     autoBuildRef.current.attempts = 0;
-    void compose(text, 'build', { logs })
-      .then((content) => sendTurn(content, { mode: 'build', label: 'Correction des erreurs de la console' }))
+    const source = logs.source === 'serveur' ? 'server' : 'browser';
+    void compose(consoleFixRequest(source, promptLangRef.current), 'build', { logs, action: { key: 'consoleFix', source } })
+      .then((content) => sendTurn(content, { mode: 'build', labelKey: 'consoleFix' }))
       .then((sent) => {
         if (sent) requestCtx.clearOneShot();
       });
@@ -514,7 +531,7 @@ export function StudioView() {
     current.count += 1;
     current.inFlight = true;
     current.baseline = snapshot;
-    void sendTurn(APP_STUDIO_AUTO_CONTINUE_PROMPT, { mode: 'build', label: 'Suite du plan' });
+    void sendTurn(planContinuePrompt(promptLangRef.current), { mode: 'build', labelKey: 'planContinue' });
   }, [
     activeSession?.status,
     activeSessionId,
@@ -550,7 +567,9 @@ export function StudioView() {
   const [autoFixAttempt, setAutoFixAttempt] = useState<number | null>(null);
   // Dernier problème d'aperçu quand le budget automatique est épuisé : affiché
   // avec un bouton « Corriger » (une tentative à la demande, comme bolt.new).
-  const [previewProblem, setPreviewProblem] = useState<{ summary: string; prompt: string } | null>(null);
+  // Genres de problème (traduits au rendu) + diagnostic d'origine de la sonde ou du serveur, jamais une phrase.
+  // `prompt` : corps de la consigne de correction, écrit dans la langue de l'interface au moment du clic.
+  const [previewProblem, setPreviewProblem] = useState<(PreviewProblemCase & { prompt: (lang: PromptLang) => string }) | null>(null);
 
   // Fresh project → fresh auto-build state.
   useEffect(() => {
@@ -588,21 +607,32 @@ export function StudioView() {
       setPreviewProblem(null);
       return;
     }
-    const fixPrompt =
-      health && !health.ok ? buildPreviewFixPrompt(health) : buildFixPrompt(result.error ?? '', terminalRef.current);
-    const summary = health && !health.ok ? health.summary : (result.error ?? 'échec du démarrage').slice(0, 120);
+    // Corps de la consigne de correction dans une langue donnée (l'en-tête d'action est ajouté à l'envoi).
+    const failedHealth = health && !health.ok ? health : null;
+    const logTail = [...terminalRef.current];
+    const fixPrompt = (lang: PromptLang) =>
+      failedHealth ? buildPreviewFixPrompt(failedHealth, lang) : buildFixPrompt(result.error ?? '', logTail, lang);
+    const problem: PreviewProblemCase =
+      health && !health.ok
+        ? { kinds: health.problems.map((p) => p.kind), raw: health.problems.map((p) => `${p.kind}: ${p.detail}`).join('\n') }
+        : { kinds: ['start'], raw: result.error ?? '' };
     if (!canRetry(st.attempts)) {
       // Budget spent — leave the error visible and hand back to the user.
       st.awaitingFix = false;
       setAutoFixAttempt(null);
-      setPreviewProblem({ summary, prompt: fixPrompt });
+      setPreviewProblem({ ...problem, prompt: fixPrompt });
       return;
     }
     setPreviewProblem(null);
     st.attempts += 1;
     st.awaitingFix = true;
     setAutoFixAttempt(st.attempts);
-    void sendTurn(fixPrompt, { mode: 'build', label: `Correction automatique ${st.attempts}` });
+    const lang = promptLangRef.current;
+    void sendTurn(withActionHeader({ key: 'autoFix', attempt: st.attempts }, fixPrompt(lang), lang), {
+      mode: 'build',
+      labelKey: 'autoFix',
+      attempt: st.attempts,
+    });
   }, [activeSessionId, sessionCwd, ensurePreview, sendTurn]);
 
   // Falling edge of the agent turn = generation, a message, or a fix just finished.
@@ -615,7 +645,7 @@ export function StudioView() {
     const turn = turnRef.current;
     void (async () => {
       // 1. Verrous et mode discussion : remettre en l'état ce que le tour n'avait pas le droit de toucher.
-      let note: string | null = null;
+      let note: BuildNote | null = null;
       if (root && turn.preId && versionsApi && (turn.mode === 'discuss' || lockedRef.current.length > 0)) {
         const changed = await versionsApi.changedSince(root, turn.preId).catch(() => null);
         if (changed?.ok) {
@@ -629,7 +659,7 @@ export function StudioView() {
       setTurnNote(note);
       setContextRefresh((k) => k + 1);
       // 2. Une version par tour (aucune si rien n'a changé).
-      if (turn.mode !== 'discuss') await takeVersion(`Tour : ${turn.label || 'modification'}`, root);
+      if (turn.mode !== 'discuss') await takeVersion(turn.label || encodeTurnVersion({}), root);
       // 3. Aperçu : correction en attente, sinon re-sonde après chaque tour de construction.
       const st = autoBuildRef.current;
       if (st.awaitingFix) {
@@ -672,7 +702,11 @@ export function StudioView() {
     }
   }, [turnActive, tree, previewUrl, previewStatus, runBuild]);
 
-  const buildNote = [autoFixNote(autoFixAttempt), turnNote, activeSessionId ? null : sendNote].filter(Boolean).join(' · ') || null;
+  const buildNote =
+    [describeBuildNote(autoFixNote(autoFixAttempt), t), describeBuildNote(turnNote, t), activeSessionId ? null : sendNote].filter(Boolean).join(' · ') || null;
+  // Écran vide (pas de session, donc pas de chat) : le diagnostic du refus de masquage de la génération
+  // est replié sous la note de la barre d'état. Il ne part jamais vers le modèle (la génération est annulée).
+  const buildNoteDetails = !activeSessionId && sendNoteCase ? (sendNoteCase.raw ?? null) : null;
   const onFixProblem = useCallback(() => {
     const problem = previewProblem;
     if (!problem) return;
@@ -681,7 +715,8 @@ export function StudioView() {
     st.attempts = MAX_FIX_ATTEMPTS;
     st.awaitingFix = true;
     setPreviewProblem(null);
-    void sendTurn(problem.prompt, { mode: 'build', label: 'Correction demandée' });
+    const lang = promptLangRef.current;
+    void sendTurn(withActionHeader({ key: 'fixRequested' }, problem.prompt(lang), lang), { mode: 'build', labelKey: 'fixRequested' });
   }, [previewProblem, sendTurn]);
 
   // AI generation: start a project-scoped agent session and STAY in App Studio —
@@ -721,18 +756,18 @@ export function StudioView() {
       // Dossier cible relatif (« app-studio-project ») : résolu sous le dossier de travail.
       const isAbs = (p: string) => p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p);
       const redactRoot = cwd && isAbs(cwd) ? cwd : cwd && workingDir ? `${workingDir.replace(/[\\/]+$/, '')}/${cwd}` : '';
-      const rawPrompt = buildAiGenerationPrompt(enrichedRequest, { starterSeeded });
+      const rawPrompt = buildAiGenerationPrompt(enrichedRequest, { starterSeeded, lang: promptLangRef.current });
       const rawTitle = getInitialSessionTitle(request.prompt);
       const prompt = redactRoot ? await redactForModel(redactRoot, rawPrompt) : rawPrompt;
       const title = redactRoot ? await redactForModel(redactRoot, rawTitle) : rawTitle;
       if (prompt === null || title === null) {
-        setSendNote('Génération annulée : impossible de masquer les secrets du projet.');
+        setSendNote({ kind: 'generation', raw: redactDiagnosticRef.current });
         return;
       }
       setSendNote(null);
       // Version de départ (squelette ou dossier existant) : on peut toujours y revenir.
-      const preId = cwd ? await takeVersion('État de départ', cwd) : null;
-      turnRef.current = { root: cwd ?? '', preId, mode: 'build', label: 'Génération' };
+      const preId = cwd ? await takeVersion(VERSION_BASELINE, cwd) : null;
+      turnRef.current = { root: cwd ?? '', preId, mode: 'build', label: encodeTurnVersion({ key: 'generation' }) };
       autoBuildRef.current.attempts = 0;
       const session = await startSession(
         title,
@@ -758,14 +793,8 @@ export function StudioView() {
   const onVerifyPreview = useCallback(() => {
     const url = viewProps.previewUrl;
     if (!activeSessionId || !url) return;
-    void sendTurn(
-      `Vérifie l'application web sur ${url} avec l'outil \`web_test\` : lance web_test avec cette URL, ` +
-        `confirme qu'il n'y a aucune erreur console ni erreur de page et que l'interface principale s'affiche, ` +
-        `puis résume le rapport (PASSED/FAILED + points clés). Corrige si tu détectes une erreur. ` +
-        `Si \`web_test\` n'apparaît pas dans tes outils, appelle d'abord \`tool_search\` avec "web_test" pour le charger — ` +
-        `n'écris PAS ton propre script navigateur (le rapport web_test alimente la carte de vérification de l'interface).`,
-      { mode: 'build', label: 'Vérification web_test' },
-    );
+    // Consigne dans la langue de l'interface ; la bulle du chat affiche le libellé traduit de l'action.
+    void sendTurn(verifyPrompt(url, promptLangRef.current), { mode: 'build', labelKey: 'verifyWebTest' });
   }, [activeSessionId, viewProps.previewUrl, sendTurn]);
 
   // The bolt.new iterate chat, driven by the active project session (a session
@@ -787,16 +816,16 @@ export function StudioView() {
         ...(st?.partialMessage ? { partial: st.partialMessage } : {}),
       }),
       busy,
-      suggestions: ['Change the theme', 'Add a dark mode', 'Make it responsive'],
+      suggestions: studioSuggestions(t),
       plan,
       changes,
       verifyReport,
       mode: chatMode,
       onModeChange: setChatMode,
-      onSend: (text: string) => {
+      onSend: (text: string, composerMode?: 'act' | 'discuss' | 'plan') => {
         // Nouveau message de l'utilisateur = nouveau budget de corrections automatiques.
         autoBuildRef.current.attempts = 0;
-        void compose(text, chatMode)
+        void compose(text, chatMode, composerMode ? { composerMode } : undefined)
           .then((content) =>
             sendTurn(content, {
               mode: chatMode,
@@ -811,15 +840,22 @@ export function StudioView() {
       attachments: requestCtx.attachments,
       onAttachImage: requestCtx.attachImage,
       notice: sendNote ?? requestCtx.notice,
+      noticeDetails: sendNote ? (sendNoteCase?.raw ?? null) : requestCtx.noticeDetails,
       contextPanel: requestCtx.contextPanel(chatMode, 0),
       estimateTokens: (draft: string) => requestCtx.estimate(draft, chatMode),
       onImplementPlan: () => {
         setChatMode('build');
         autoBuildRef.current.attempts = 0;
-        void sendTurn(buildIterationPrompt(IMPLEMENT_PLAN_PROMPT, { lockedFiles: lockedRef.current, mode: 'build' }), {
-          mode: 'build',
-          label: 'Implémentation du plan',
-        });
+        const lang = promptLangRef.current;
+        void sendTurn(
+          buildIterationPrompt(implementPlanRequest(lang), {
+            lockedFiles: lockedRef.current,
+            mode: 'build',
+            lang,
+            action: { key: 'implementPlan' },
+          }),
+          { mode: 'build', labelKey: 'implementPlan' },
+        );
       },
       onStop: () => stopSession(activeSessionId),
     };
@@ -835,16 +871,19 @@ export function StudioView() {
     compose,
     requestCtx,
     sendNote,
+    sendNoteCase,
+    t,
   ]);
 
   return (
     <AppStudioView
       {...viewProps}
       buildNote={buildNote}
+      buildNoteDetails={buildNoteDetails}
       {...(viewProps.previewUrl
         ? { onOpenPreviewExternal: () => void window.electronAPI?.openExternal?.(viewProps.previewUrl ?? '') }
         : {})}
-      buildProblem={previewProblem?.summary ?? null}
+      buildProblem={previewProblem ? { kinds: previewProblem.kinds, raw: previewProblem.raw } : null}
       {...(previewProblem ? { onFixProblem } : {})}
       onGenerateWithAI={onGenerateWithAI}
       onVerifyPreview={onVerifyPreview}
@@ -866,21 +905,28 @@ export function StudioView() {
 
 interface NewShellProps {
   onboardingActive: boolean;
+  settingsOpen?: boolean;
 }
 
-export function NewShell({ onboardingActive }: NewShellProps) {
-  const primaryView = useAppStore((st) => st.primaryView);
+export function NewShell({ onboardingActive, settingsOpen = false }: NewShellProps) {
+  const { t } = useTranslation();
+  const rawView = useAppStore((st) => st.primaryView);
+  const rawSection = useAppStore((st) => st.primarySection);
+  const developerMode = useAppStore((st) => st.developerMode);
   const setPrimaryView = useAppStore((st) => st.setPrimaryView);
   const setShowCommandPalette = useAppStore((st) => st.setShowCommandPalette);
   const setShowShortcutsDialog = useAppStore((st) => st.setShowShortcutsDialog);
   const activeSessionId = useAppStore((st) => st.activeSessionId);
+  // Défensif : un état brut peut encore porter une ancienne valeur (état restauré, setState direct).
+  const hasSession = Boolean(activeSessionId);
+  const view = effectiveView(rawView, { hasSession });
+  const section = effectiveSection(rawView, rawSection, { hasSession }, developerMode);
   const { getSessionMessages, getSessionTraceSteps } = useIPC();
   const setMessages = useAppStore((st) => st.setMessages);
   const setTraceSteps = useAppStore((st) => st.setTraceSteps);
   const theme = useAppStore((st) => st.settings.theme);
   const updateSettings = useAppStore((st) => st.updateSettings);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
-  const backToChat = () => setPrimaryView('chat');
 
   useEffect(() => {
     if (!themePickerOpen) return;
@@ -890,6 +936,8 @@ export function NewShell({ onboardingActive }: NewShellProps) {
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [themePickerOpen]);
+  // E7, reprise 4 : le menu de thème (état local du rail) se referme quand la destination change.
+  useEffect(() => setThemePickerOpen(false), [view, section]);
 
   // Hydrate ANY cold session from the DB — resuming from Home after a reload
   // showed « Démarrez la conversation » on a session full of persisted
@@ -909,38 +957,69 @@ export function NewShell({ onboardingActive }: NewShellProps) {
       if (steps?.length && !current?.traceSteps?.length) setTraceSteps(activeSessionId, steps);
     });
   }, [activeSessionId, getSessionMessages, getSessionTraceSteps, setMessages, setTraceSteps]);
-  // Chat with no active session → the calm Home center-of-gravity, not the
-  // dense workspace (REDESIGN.md § Home).
-  const showHome = primaryView === 'chat' && !activeSessionId;
+  // Home owns the only empty-chat composer (REDESIGN.md § Home). E8: Fils without a selected thread
+  // shows the thread list and an invitation to choose one — no second composer.
+  const showHome = view === 'home';
+  const showThreadsLanding = view === 'threads' && section === 'chat' && !activeSessionId;
+  const threadsChat = view === 'threads' && section === 'chat';
+  const visibleSections = VIEW_SECTIONS[view].filter(
+    (id) => developerMode || !DEVELOPER_SECTIONS.includes(id),
+  );
+  // Threads without a session shows Home, so its tabs would float over it: hide them until a session exists.
+  const showSectionTabs = visibleSections.length > 1 && !(view === 'threads' && !hasSession && section === 'chat');
 
   return (
-    <div className="h-full min-h-0 flex overflow-hidden bg-background" data-testid="new-shell">
+    <div className="h-full min-h-0 flex flex-col overflow-hidden bg-background" data-testid="new-shell">
+      <div className={`flex flex-1 min-h-0 overflow-hidden ${settingsOpen ? 'invisible' : ''}`} aria-hidden={settingsOpen || undefined}>
       {/* Thin rail — one calm nav, not three. */}
-      <nav className="flex w-16 shrink-0 flex-col items-stretch border-r border-border py-2">
+      <nav
+        className="flex w-rail shrink-0 flex-col items-stretch border-r border-border py-2"
+        aria-label={t('shell.navLabel', 'Main navigation')}
+        data-testid="shell-rail"
+      >
         <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain">
           {RAIL.map((item) => {
-            const active = primaryView === item.view;
+            const active = view === item.view;
+            const label = t(`shell.rail.${item.view}.label`, item.label);
             return (
               <GuidedTooltip
                 key={item.view}
-                title={item.label}
-                description={item.help}
-                kicker="Espace Cowork"
+                title={label}
+                description={t(`shell.rail.${item.view}.help`, item.help)}
+                kicker={t('shell.railKicker', 'Cowork workspace')}
                 side="right"
+                block
               >
+                {/* Recette du 11/10 (DEF-07) : la pastille d'état n'entoure que l'icône, le libellé
+                    est dessous, sur toute la largeur du rail — il ne déborde plus et « App Studio »
+                    tient sur une ligne ; le libellé actif suit text-foreground, l'icône active
+                    text-accent-foreground (sombre sur brun donnait 2,1:1). */}
                 <button
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => setPrimaryView(item.view)}
-                  title={item.label}
-                  className={`mx-1 flex flex-col items-center gap-0.5 rounded-md py-2 text-[10px] transition-colors ${
-                    active
-                      ? 'bg-accent text-foreground'
-                      : 'text-muted-foreground hover:bg-accent/60'
-                  }`}
+                  title={label}
+                  data-testid={`rail-${item.view}`}
+                  data-rail-destination={item.view}
+                  className="group flex w-full flex-col items-center gap-1 px-1 py-1.5 text-[11px] leading-tight outline-none transition-colors"
                 >
-                  <span className="text-lg leading-none">{item.glyph}</span>
-                  <span>{item.label}</span>
+                  <span
+                    className={`flex h-8 w-11 items-center justify-center rounded-lg transition-colors group-focus-visible:ring-2 group-focus-visible:ring-accent ${
+                      active
+                        ? 'bg-accent text-accent-foreground'
+                        : 'text-muted-foreground group-hover:bg-surface-hover group-hover:text-foreground'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <item.icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.25 : 1.75} />
+                  </span>
+                  <span
+                    className={`max-w-full text-center ${
+                      active ? 'font-semibold text-foreground' : 'text-muted-foreground group-hover:text-foreground'
+                    }`}
+                  >
+                    {label}
+                  </span>
                 </button>
               </GuidedTooltip>
             );
@@ -950,29 +1029,47 @@ export function NewShell({ onboardingActive }: NewShellProps) {
         {/* Footer: the discoverability net. ⌘K reaches every capability; "?" lists all shortcuts. */}
         <div className="shrink-0 border-t border-border/70 pt-1">
           <GuidedTooltip
-            title="History"
-            description="Find a previous session, its messages, and its proofs without leaving your workspace."
-            kicker="Navigation"
+            title={t('shell.history.label', 'History')}
+            description={t(
+              'shell.history.help',
+              'Find a previous session, its messages, and its proofs without leaving your workspace.'
+            )}
+            kicker={t('shell.navKicker', 'Navigation')}
             side="right"
+            block
           >
             <button
               type="button"
               onClick={() => useAppStore.getState().setShowConversationHistory(true)}
-              title="Conversation history"
-              className="mx-1 flex flex-col items-center gap-0.5 rounded-md py-1 text-[10px] text-muted-foreground transition-colors hover:bg-accent/60"
+              title={t('shell.history.title', 'Conversation history')}
+              className="group flex w-full flex-col items-center gap-0.5 px-1 py-1 text-[11px] leading-tight text-muted-foreground transition-colors hover:text-foreground"
               data-testid="rail-history"
             >
-              <span className="text-base leading-none">🕘</span>
-              <span>History</span>
+              <span className="flex h-7 w-11 items-center justify-center rounded-lg group-hover:bg-surface-hover" aria-hidden="true">
+                <History className="h-4 w-4" strokeWidth={1.75} />
+              </span>
+              <span className="max-w-full text-center">{t('shell.history.label', 'History')}</span>
             </button>
           </GuidedTooltip>
+          <button
+            type="button"
+            onClick={() => useAppStore.getState().setShowSettings(true)}
+            title={t('shell.settings.title', 'Settings')}
+            className="group flex w-full flex-col items-center gap-0.5 px-1 py-1 text-[11px] leading-tight text-muted-foreground transition-colors hover:text-foreground"
+            data-testid="rail-settings"
+          >
+            <span className="flex h-7 w-11 items-center justify-center rounded-lg group-hover:bg-surface-hover" aria-hidden="true">
+              <Settings className="h-4 w-4" strokeWidth={1.75} />
+            </span>
+            <span className="max-w-full text-center">{t('shell.settings.label', 'Settings')}</span>
+          </button>
           <div className="grid grid-cols-3 gap-0.5 px-1 pt-1">
           <div className="relative">
             <button
               type="button"
               onClick={() => setThemePickerOpen((open) => !open)}
-              title="Choisir le thème de l’application"
-              aria-label="Choisir le thème"
+              title={t('shell.theme.buttonTitle', 'Choose the app theme')}
+              aria-label={t('shell.theme.button', 'Choose the theme')}
               aria-haspopup="menu"
               aria-expanded={themePickerOpen}
               className="flex h-9 w-full items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60"
@@ -985,12 +1082,12 @@ export function NewShell({ onboardingActive }: NewShellProps) {
             {themePickerOpen && (
               <div
                 role="menu"
-                aria-label="Choisir le thème"
+                aria-label={t('shell.theme.button', 'Choose the theme')}
                 className="absolute bottom-0 left-full z-50 ml-2 w-52 overflow-hidden rounded-xl border border-border bg-surface p-2 shadow-xl"
                 data-testid="theme-picker"
               >
                 <div className="px-2 pb-2 pt-1 text-xs font-semibold text-foreground">
-                  Apparence
+                  {t('shell.theme.heading', 'Appearance')}
                 </div>
                 <div className="grid grid-cols-2 gap-1">
                   {THEME_OPTIONS.map((option) => {
@@ -1013,7 +1110,7 @@ export function NewShell({ onboardingActive }: NewShellProps) {
                         data-testid={`theme-option-${option.value}`}
                       >
                         <span aria-hidden="true">{option.glyph}</span>
-                        <span>{option.label}</span>
+                        <span>{'labelKey' in option ? t(option.labelKey, option.label) : option.label}</span>
                       </button>
                     );
                   })}
@@ -1024,8 +1121,8 @@ export function NewShell({ onboardingActive }: NewShellProps) {
           <button
             type="button"
             onClick={() => setShowCommandPalette(true)}
-            title="Palette de commandes (⌘K) — atteindre n'importe quelle fonctionnalité"
-            aria-label="Palette de commandes"
+            title={t('shell.commandPalette.title', 'Command palette (⌘K) — reach any feature')}
+            aria-label={t('shell.commandPalette.label', 'Command palette')}
             className="flex h-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60"
           >
             <span className="text-xs leading-none font-mono" aria-hidden="true">
@@ -1035,8 +1132,8 @@ export function NewShell({ onboardingActive }: NewShellProps) {
           <button
             type="button"
             onClick={() => setShowShortcutsDialog(true)}
-            title="Raccourcis clavier (⌘/)"
-            aria-label="Raccourcis clavier"
+            title={t('shell.shortcuts.title', 'Keyboard shortcuts (⌘/)')}
+            aria-label={t('shell.shortcuts.label', 'Keyboard shortcuts')}
             className="flex h-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/60"
           >
             <span className="text-base leading-none" aria-hidden="true">
@@ -1048,7 +1145,37 @@ export function NewShell({ onboardingActive }: NewShellProps) {
       </nav>
 
       {/* Primary area */}
-      <div className="flex-1 min-w-0 min-h-0 relative">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        {showSectionTabs && (
+          <div
+            role="tablist"
+            aria-label={t(`shell.rail.${view}.label`, RAIL.find((item) => item.view === view)?.label ?? view)}
+            className="flex shrink-0 items-center gap-1 border-b border-border bg-background px-3 py-1.5"
+            data-testid="section-tabs"
+          >
+            {visibleSections.map((id) => {
+              const selected = section === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setPrimaryView(view, id)}
+                  data-testid={`section-${id}`}
+                  className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
+                    selected
+                      ? 'bg-accent text-accent-foreground'
+                      : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground'
+                  }`}
+                >
+                  {t(`shell.section.${id}`, SECTION_META[id].label)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="flex-1 min-w-0 min-h-0 relative">
         {/* Home owns the only empty-chat composer. DockWorkspace stays mounted
             while an active session exists so peeking at another view does not
             tear that session down, but it is not mounted before then. */}
@@ -1057,33 +1184,42 @@ export function NewShell({ onboardingActive }: NewShellProps) {
             <HomeView />
           </div>
         )}
-        {activeSessionId && (
-          <div className={`absolute inset-0 ${primaryView === 'chat' ? '' : 'hidden'}`}>
-            <DockWorkspace />
+        {showThreadsLanding && (
+          <div className="absolute inset-0">
+            <ThreadsLanding />
           </div>
         )}
-        {primaryView === 'plan' && <PlanPanel />}
-        {primaryView === 'activity' && <ActivityPane />}
-        {primaryView === 'workspace' && <FileActivityPanel open onClose={backToChat} />}
+        {/* Fils = thread list + conversation (+ its Result panel, inside the chat view). The dock stays
+            mounted (hidden) while another view is shown, so the session and its draft survive. */}
+        {activeSessionId && (
+          <div className={`absolute inset-0 ${threadsChat ? 'flex' : 'hidden'}`} data-testid="threads-workspace">
+            {threadsChat && <ThreadList />}
+            <div className={`relative min-w-0 flex-1 ${threadsChat ? '' : 'hidden'}`}>
+              <DockWorkspace />
+            </div>
+          </div>
+        )}
+        {view === 'threads' && section === 'plan' && <PlanPanel />}
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-              Chargement…
+              {t('shell.loading', 'Loading…')}
             </div>
           }
         >
-          {primaryView === 'studio' && <StudioView />}
-          {primaryView === 'creations' && <CreationsView />}
-          {primaryView === 'videostudio' && <VideoStudioView />}
-          {primaryView === 'assistant' && <AssistantView />}
-          {primaryView === 'meeting' && <MeetingLiveView />}
-          {primaryView === 'library' && <MediaLibraryView />}
-          {primaryView === 'capabilities' && <CapabilitiesView />}
-          {primaryView === 'os' && <MissionControlView />}
-          {primaryView === 'labs' && <LabsGallery />}
-          {primaryView === 'advanced' && <AdvancedCommandCenter />}
+          {view === 'studio' && <StudioView />}
+          {view === 'atelier' && section === 'creations' && <CreationsView />}
+          {view === 'atelier' && section === 'videostudio' && <VideoStudioView />}
+          {view === 'atelier' && section === 'meeting' && <MeetingLiveView />}
+          {view === 'atelier' && section === 'library' && <MediaLibraryView />}
+          {view === 'fleet' && section === 'mission' && <MissionControlView />}
+          {view === 'fleet' && section === 'labs' && <LabsGallery />}
+          {view === 'fleet' && section === 'advanced' && <AdvancedCommandCenter />}
         </Suspense>
+        </div>
       </div>
+      </div>
+      <StatusBar />
       <ConversationHistoryDrawer />
       <OnboardingTourHost onboardingActive={onboardingActive} />
     </div>
@@ -1093,15 +1229,26 @@ export function NewShell({ onboardingActive }: NewShellProps) {
 /**
  * OnboardingTourHost — shows the tour on FIRST launch (localStorage latch)
  * and whenever ⌘K « Visite guidée » flips the store flag.
+ *
+ * Recette du 11/10 (DEF-01) : l'assistant de premier lancement EST l'accueil. Dès qu'il
+ * s'affiche, la visite est marquée vue et ne s'empile plus derrière lui à sa fermeture ;
+ * elle reste accessible par ⌘K.
  */
 function OnboardingTourHost({ onboardingActive }: { onboardingActive: boolean }) {
   const show = useAppStore((st) => st.showOnboardingTour);
   const setShow = useAppStore((st) => st.setShowOnboardingTour);
+  const wizardShown = useRef(false);
   useEffect(() => {
-    if (!localStorage.getItem('cowork.tourSeen')) {
+    if (onboardingActive) {
+      wizardShown.current = true;
+      localStorage.setItem('cowork.tourSeen', '1');
+      setShow(false);
+      return;
+    }
+    if (!wizardShown.current && !localStorage.getItem('cowork.tourSeen')) {
       setShow(true);
     }
-  }, [setShow]);
+  }, [onboardingActive, setShow]);
   return (
     <OnboardingTour
       open={!onboardingActive && show}

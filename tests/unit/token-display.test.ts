@@ -10,17 +10,17 @@ import { formatTokenUsage, estimateCost } from '../../src/utils/token-display';
 describe('formatTokenUsage', () => {
   it('formats basic token usage with cost', () => {
     const result = formatTokenUsage({ inputTokens: 1234, outputTokens: 567, cost: 0.003 });
-    expect(result).toBe('[tokens: 1,234 in / 567 out | cost: $0.0030]');
+    expect(result).toBe('[tokens: 1,234 in / 567 out | cost: $0.003]');
   });
 
   it('formats zero tokens', () => {
     const result = formatTokenUsage({ inputTokens: 0, outputTokens: 0, cost: 0 });
-    expect(result).toBe('[tokens: 0 in / 0 out | cost: $0.0000]');
+    expect(result).toBe('[tokens: 0 in / 0 out | cost: $0.00]');
   });
 
   it('formats large token counts with commas', () => {
     const result = formatTokenUsage({ inputTokens: 128000, outputTokens: 4096, cost: 0.45 });
-    expect(result).toBe('[tokens: 128,000 in / 4,096 out | cost: $0.45]');
+    expect(result).toBe('[tokens: 128,000 in / 4,096 out | cost: $0.450]');
   });
 
   it('formats small cost with 4 decimal places', () => {
@@ -37,11 +37,16 @@ describe('formatTokenUsage', () => {
     const result = formatTokenUsage({ inputTokens: -1, outputTokens: NaN, cost: -0.5 });
     expect(result).toContain('0 in');
     expect(result).toContain('0 out');
-    expect(result).toContain('$0.0000');
+    expect(result).toContain('$0.00');
   });
 });
 
 describe('estimateCost', () => {
+  it.each(['gpt-5.6-luna', 'gpt-6.1-sol', 'o1', 'codex-mini-latest'])(
+    'reports zero marginal cost for subscription model %s', (model) => {
+      expect(estimateCost(1000, 1000, 1, 2, model)).toBe(0);
+    },
+  );
   it('estimates cost with default pricing', () => {
     const cost = estimateCost(1000, 500);
     // 1000/1000 * 0.003 + 500/1000 * 0.015 = 0.003 + 0.0075 = 0.0105

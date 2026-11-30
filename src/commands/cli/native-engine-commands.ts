@@ -5,10 +5,13 @@
  * and auth-profile subcommands on the given program.
  */
 
+import { registerCampaignCommands } from './campaign-command.js';
 import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 import type { Command } from 'commander';
 import type { ChannelType, ContentType } from '../../channels/core.js';
 import { buildHeartbeatStatusReport } from '../../daemon/status-reports.js';
+import type { DaemonRunSummary } from '../../daemon/autonomous-daemon.js';
 import type {
   CompanionCardKind,
   CompanionCardPriority,
@@ -809,6 +812,8 @@ export function registerFleetAutonomyCommands(program: Command): void {
     .alias('colab')
     .description('Autonomous fleet loop — claim and run colab tasks on local-first models');
 
+  if (process.env.CODEBUDDY_AUTONOMY_CAMPAIGN === 'true') registerCampaignCommands(fleet);
+
   fleet
     .command('run')
     .description('Run the autonomous loop (default: one tick; --watch for continuous)')
@@ -847,60 +852,96 @@ export function registerFleetAutonomyCommands(program: Command): void {
         return;
       }
       const allowVerify = Boolean(opts.verify) || process.env['CODEBUDDY_AUTONOMY_VERIFY_COMMANDS'] === '1';
-      const loop = await createDefaultAutonomousLoop({
-        ...(opts.dir ? { dir: opts.dir } : {}),
-        ...(opts.outputDir ? { outputDir: opts.outputDir } : {}),
-        executorMode,
-        ...(workspaceRoot ? { workspaceRoot } : {}),
-        ...(allowVerify ? { allowVerifyCommand: true } : {}),
-      });
       // Same dir resolution the store uses, so the watcher observes the live queue.
       const colabDir = opts.dir || process.env['CODEBUDDY_FLEET_COLAB_DIR'] || path.join(process.cwd(), '.codebuddy');
-      const briefing = new AutonomyBriefingJournal({ dir: colabDir });
-      let briefingErrorReported = false;
       const runStore = RunStore.getInstance();
-      const autonomyRunId = openAutonomyRun(runStore, 'autonomy run');
-      const daemon = new FleetAutonomousDaemon({
-        loop,
-        intervalMs: parseInt(opts.interval, 10) || 30000,
-        onTick: (result, n) => {
-          recordAutonomyTick(runStore, autonomyRunId, result, n);
-          const recorded = briefing.recordTick(result, n);
-          if (!recorded.ok && !briefingErrorReported && !opts.json) {
-            briefingErrorReported = true;
-            console.warn(`Morning briefing degraded: ${recorded.error ?? 'unknown write error'}`);
-          }
-          if (!opts.json) {
-            const tier = result.model ? ` [${result.model.tier}${result.model.paid ? ' $' : ''}]` : '';
-            const detail = result.detail && result.detail !== 'self-improve on cooldown'
-              ? ` (${result.detail})`
-              : '';
-            console.log(`tick ${n}: ${result.outcome}${result.taskTitle ? ` — ${result.taskTitle}` : ''}${tier}${detail}`);
-          }
-        },
-        // Event-driven only for continuous runs: a write to the queue wakes the
-        // daemon at once; the interval stays as a fallback heartbeat.
-        ...(opts.watch ? { eventSourceFactory: (wake: () => void) => watchFleetTasks(colabDir, wake) } : {}),
-      });
+      let autonomyRunId = '';
+      const buildDaemon = async (signal?: AbortSignal) => {
+        const loop = await createDefaultAutonomousLoop({
+          ...(opts.dir ? { dir: opts.dir } : {}),
+          ...(opts.outputDir ? { outputDir: opts.outputDir } : {}),
+          executorMode,
+          ...(workspaceRoot ? { workspaceRoot } : {}),
+          ...(allowVerify ? { allowVerifyCommand: true } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        const briefing = new AutonomyBriefingJournal({ dir: colabDir });
+        let briefingErrorReported = false;
+        autonomyRunId = openAutonomyRun(runStore, 'autonomy run');
+        const runId = autonomyRunId;
+        return new FleetAutonomousDaemon({
+          loop,
+          intervalMs: parseInt(opts.interval, 10) || 30000,
+          onTick: (result, n) => {
+            recordAutonomyTick(runStore, runId, result, n);
+            const recorded = briefing.recordTick(result, n);
+            if (!recorded.ok && !briefingErrorReported && !opts.json) {
+              briefingErrorReported = true;
+              console.warn(`Morning briefing degraded: ${recorded.error ?? 'unknown write error'}`);
+            }
+            if (!opts.json) {
+              const tier = result.model ? ` [${result.model.tier}${result.model.paid ? ' $' : ''}]` : '';
+              const detail = result.detail && result.detail !== 'self-improve on cooldown'
+                ? ` (${result.detail})`
+                : '';
+              console.log(`tick ${n}: ${result.outcome}${result.taskTitle ? ` — ${result.taskTitle}` : ''}${tier}${detail}`);
+            }
+          },
+          // Event-driven only for continuous runs: a write to the queue wakes the
+          // daemon at once; the interval stays as a fallback heartbeat.
+          ...(opts.watch ? { eventSourceFactory: (wake: () => void) => watchFleetTasks(colabDir, wake) } : {}),
+        });
+      };
+      const printSummary = (summary: DaemonRunSummary): void => {
+        if (opts.json) {
+          console.log(JSON.stringify({ ...summary, runId: autonomyRunId }, null, 2));
+        } else {
+          console.log(`\nDone: ${summary.ticks} tick(s), ${JSON.stringify(summary.outcomes)} (${summary.stoppedReason}).`);
+          console.log(`Run journal: ${autonomyRunId}  (buddy run show ${autonomyRunId})`);
+        }
+      };
 
+      const maxTicks = opts.watch
+        ? (opts.maxTicks ? parseInt(opts.maxTicks, 10) : undefined)
+        : 1;
+
+      // Supervised service (CODEBUDDY_SERVICE_RELIABILITY): READY once the loop
+      // exists, watchdog heartbeat, a stop cancels the running turn, bounded exit.
+      const { isServiceReliabilityEnabled } = await import('../../daemon/service-reliability.js');
+      if (opts.watch && isServiceReliabilityEnabled()) {
+        const { runAutonomyService } = await import('../../daemon/autonomy-service.js');
+        let finalSummary: DaemonRunSummary | undefined;
+        const code = await runAutonomyService({
+          statePath: path.join(colabDir, 'autonomy-service-state.json'),
+          init: (signal) => buildDaemon(signal),
+          ...(maxTicks !== undefined ? { maxTicks } : {}),
+          onStopRequested: () => { console.log('\nstopping: cancelling the current turn…'); },
+          finish: async (summary) => {
+            finalSummary = summary;
+            if (!autonomyRunId) return;
+            if (summary) {
+              closeAutonomyRun(runStore, autonomyRunId, summary);
+            } else {
+              runStore.endRun(autonomyRunId, 'failed');
+            }
+            await runStore.whenStreamsClosed();
+          },
+        });
+        if (finalSummary) printSummary(finalSummary);
+        process.exit(code);
+        return;
+      }
+
+      const daemon = await buildDaemon();
       if (opts.watch) {
         const onSig = () => { console.log('\nstopping after current tick…'); daemon.stop(); };
         process.once('SIGINT', onSig);
         process.once('SIGTERM', onSig);
       }
 
-      const maxTicks = opts.watch
-        ? (opts.maxTicks ? parseInt(opts.maxTicks, 10) : undefined)
-        : 1;
       const summary = await daemon.run(maxTicks !== undefined ? { maxTicks } : {});
       closeAutonomyRun(runStore, autonomyRunId, summary);
-
-      if (opts.json) {
-        console.log(JSON.stringify({ ...summary, runId: autonomyRunId }, null, 2));
-      } else {
-        console.log(`\nDone: ${summary.ticks} tick(s), ${JSON.stringify(summary.outcomes)} (${summary.stoppedReason}).`);
-        console.log(`Run journal: ${autonomyRunId}  (buddy run show ${autonomyRunId})`);
-      }
+      printSummary(summary);
     });
 
   fleet
@@ -1240,7 +1281,7 @@ export function registerFleetAutonomyCommands(program: Command): void {
     .description('Install the autonomous daemon as an always-on systemd service (survives reboot)')
     .option('--dir <path>', 'colab queue dir (default ~/.codebuddy/fleet)')
     .option('--output-dir <path>', 'artifact dir (default <dir>/out)')
-    .option('--model <model>', 'local model', 'qwen2.5:7b-instruct')
+    .option('--model <model>', 'local model', fallbackData.autonomyDefaults.localModel)
     .option('--ollama-url <url>', 'Ollama OpenAI-compatible base URL', getOllamaV1BaseUrl())
     .option('--interval <ms>', 'fallback heartbeat interval (events drive the rest)', '60000')
     .option('--executor <mode>', 'executor: "artifact" (v0, no repo edits) or "agent" (real edits; needs --workspace)', 'artifact')
@@ -1278,8 +1319,9 @@ export function registerFleetAutonomyCommands(program: Command): void {
         fs.mkdirSync(ws, { recursive: true });
         agentEnv['CODEBUDDY_AUTONOMY_EXECUTOR'] = 'agent';
         agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] = ws;
-        if (opts.model === 'qwen2.5:7b-instruct') {
-          console.warn('⚠️  --executor agent needs a tool-capable model; qwen2.5:7b is chat-only and cannot edit. Pass --model qwen3.6:35b-a3b-q4_K_M (or another qwen3/devstral/mistral).');
+        if (opts.model === fallbackData.autonomyDefaults.localModel) {
+          const { chatOnlyExample, toolCapableExample, toolCapableFamily } = fallbackData.autonomyDefaults;
+          console.warn(`⚠️  --executor agent needs a tool-capable model; ${chatOnlyExample} is chat-only and cannot edit. Pass --model ${toolCapableExample} (or another ${toolCapableFamily}/devstral/mistral).`);
         }
       }
 
@@ -1305,6 +1347,7 @@ export function registerFleetAutonomyCommands(program: Command): void {
       });
       const result = await installer.install();
       if (opts.json) { console.log(JSON.stringify({ result, dir, outputDir, model: opts.model, executor: executorMode, ...(agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] ? { workspace: agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] } : {}) }, null, 2)); return; }
+      for (const warning of result.warnings ?? []) console.warn(`Warning: ${warning}`);
       if (!result.success) {
         console.error(`Failed to install autonomy service: ${result.error}`);
         process.exit(1);

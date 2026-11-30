@@ -185,6 +185,17 @@ describe('EnhancedMemory', () => {
     memory.dispose();
   });
 
+  it('forgets only exact command keys and scopes, including more than ten entries', async () => {
+    for (let i = 0; i < 12; i++) await memory.store({ type: 'fact', content: `api: value ${i}`, tags: ['api', 'project'], metadata: { commandMemoryOwner: 'project-a' } });
+    await memory.store({ type: 'fact', content: 'api-extra: neighbour', tags: ['api-extra', 'project'] });
+    await memory.store({ type: 'fact', content: 'api: user value', tags: ['api', 'user'] });
+    await memory.store({ type: 'fact', content: 'unrelated', tags: ['api', 'project'] });
+    expect(await memory.forgetCommandKey('api', 'project', 'project-a')).toEqual({ removed: 12, legacy: 0 });
+    const remaining = await memory.recall({ limit: 100 });
+    expect(remaining.map(m => m.content)).toEqual(expect.arrayContaining(['api-extra: neighbour', 'api: user value', 'unrelated']));
+    expect(remaining).toHaveLength(3);
+  });
+
   describe('Constructor and Initialization', () => {
     it('should create with default config', () => {
       const m = new EnhancedMemory();
@@ -1568,6 +1579,8 @@ describe('PersistentMemoryManager', () => {
     it('should format memories for display', () => {
       const formatted = manager.formatMemories();
 
+      expect(formatted).toContain('/memory recall <key>');
+      expect(formatted).toContain('/memory forget <key>');
       expect(formatted).toContain('Persistent Memory');
       expect(formatted).toContain('Project Memory');
       expect(formatted).toContain('User Memory');
@@ -1591,8 +1604,8 @@ describe('PersistentMemoryManager', () => {
       const formatted = manager.formatMemories();
 
       expect(formatted).toContain('/remember');
-      expect(formatted).toContain('/recall');
-      expect(formatted).toContain('/forget');
+      expect(formatted).toContain('/memory recall');
+      expect(formatted).toContain('/memory forget');
     });
   });
 

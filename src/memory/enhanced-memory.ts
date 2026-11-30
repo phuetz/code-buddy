@@ -26,6 +26,34 @@ import { BayesianQualifier } from '../ml/bayesian-qualifier.js';
 import { mmrSelect, type RankedCandidate } from './hybrid-mmr.js';
 import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 
+// Query-ranking heuristic only: normalized FR/EN function words and request
+// fillers. Keep short domain terms (go, ip, os, ci, cd, ...) eligible. This is
+// deliberately independent of the historical recall() substring filter.
+const QUERY_STOP_WORDS = new Set([
+  // French determiners, pronouns, prepositions, auxiliaries and question forms.
+  'alors au aucun aucune aussi aux avec ce ceci cela ces cet cette ceux chaque comme comment',
+  'dans de des du elle elles en entre et eux il ils je la le lequel laquelle les lesquels lesquelles',
+  'leur leurs lui mais me mes moi mon ne nos notre nous on ou par pas pendant pour pourquoi',
+  'qu quand que quel quelle quelles quels qui quoi sa sans se ses si soi son sous sur ta te tes toi',
+  'ton tous tout toute toutes tu un une vos votre vous',
+  'ai aie aient aies ait as avons avez avoir ayant ont eu eue eus eut suis es est sommes',
+  'etes sont etre etais etait etions etiez etaient ete etant serai seras sera serons serez seront',
+  'serais serait serions seriez seraient sois soit soyons soyez soient',
+  'peux peut pouvons pouvez peuvent puis puisse puisses puissions puissiez puissent',
+  'faire fait fonctionne dis dit dites dire',
+  // English determiners, pronouns, prepositions, auxiliaries and question forms.
+  'about above after again against all also am an and any are as at be because been before being',
+  'below between both but by can could did do does doing down during each either few for from',
+  'further had has have having he her here hers herself him himself his how if in into is it its itself',
+  'just may me might mine more most must my myself neither no nor not of off on once only or',
+  'other our ours ourselves out over own same shall she should so some such than that the their',
+  'theirs them themselves then there these they this those through to too under until up very',
+  'was we were what when where which while who whom whose why will with would you your yours yourself yourselves',
+  // Apostrophes split contractions into tokens; the one-letter suffix is ignored.
+  'ain aren couldn didn doesn don hadn hasn haven isn mightn mustn needn shan shouldn wasn weren won wouldn',
+  'll re ve tell please',
+].join(' ').split(' '));
+
 export interface MemoryEntry {
   id: string;
   type: MemoryType;
@@ -37,6 +65,7 @@ export interface MemoryEntry {
   createdAt: Date;
   updatedAt: Date;
   lastAccessedAt: Date;
+  lastDecayedAt?: Date;
   expiresAt?: Date;
   tags: string[];
   metadata: Record<string, unknown>;
@@ -161,7 +190,7 @@ const DEFAULT_CONFIG: MemoryConfig = {
   minImportance: 0.1,
   autoSummarize: true,
   summarizeThreshold: 20,
-  embeddingEnabled: true, // Enable local embeddings with @xenova/transformers
+  embeddingEnabled: true, // Enable local embeddings with @huggingface/transformers
   useSQLite: true, // SQLite by default
 };
 
@@ -215,7 +244,7 @@ export class EnhancedMemory extends EventEmitter {
     if (this.config.embeddingEnabled) {
       try {
         this.embeddingProvider = getEmbeddingProvider({
-          provider: 'local', // Use @xenova/transformers by default
+          provider: 'local', // Use @huggingface/transformers by default
           modelName: this.config.embeddingModel || 'Xenova/all-MiniLM-L6-v2',
         });
       } catch {
@@ -554,7 +583,7 @@ export class EnhancedMemory extends EventEmitter {
   }
 
   /**
-   * Generate embedding using @xenova/transformers (local) or fallback to hash
+   * Generate embedding using @huggingface/transformers (local) or fallback to hash
    */
   private async generateEmbedding(text: string): Promise<number[]> {
     // Use real embedding provider if available
@@ -569,7 +598,7 @@ export class EnhancedMemory extends EventEmitter {
       }
     }
 
-    // Fallback: hash-based pseudo-embedding (for when @xenova/transformers is not available)
+    // Fallback: hash-based pseudo-embedding (for when @huggingface/transformers is not available)
     const hash = crypto.createHash('sha256').update(text).digest();
     const embedding: number[] = [];
 
@@ -587,6 +616,13 @@ export class EnhancedMemory extends EventEmitter {
    * Recall memories
    */
   async recall(options: MemorySearchOptions = {}): Promise<MemoryEntry[]> {
+    const results = await this.selectMemories(options);
+    await this.recordAccess(results);
+    return results;
+  }
+
+  /** Select candidates without changing access statistics or persisting them. */
+  private async selectMemories(options: MemorySearchOptions): Promise<MemoryEntry[]> {
     await this.ready;
     let results = Array.from(this.memories.values());
 
@@ -711,15 +747,17 @@ export class EnhancedMemory extends EventEmitter {
       results = results.slice(0, options.limit);
     }
 
-    // Update access stats
+    return results;
+  }
+
+  private async recordAccess(results: MemoryEntry[]): Promise<void> {
+    // Only the final selection counts as an access.
     for (const memory of results) {
       memory.accessCount++;
       memory.lastAccessedAt = new Date();
     }
 
     await this.saveAll();
-
-    return results;
   }
 
   /**
@@ -742,6 +780,31 @@ export class EnhancedMemory extends EventEmitter {
     }
 
     return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
+  }
+
+  /** Exact command-key lookup, independent of semantic ranking or result limits. */
+  async recallCommandKey(key: string, projectOwner: string, userOwner: string, scope?: 'project' | 'user'): Promise<MemoryEntry[]> {
+    await this.ready;
+    return Array.from(this.memories.values()).filter(m =>
+      m.type === 'fact' && m.tags.length === 2 && m.tags[0] === key &&
+      (!scope || m.tags[1] === scope) && m.content.startsWith(`${key}: `) &&
+      ((m.tags[1] === 'project' && m.metadata?.commandMemoryOwner === projectOwner) ||
+       (m.tags[1] === 'user' && m.metadata?.commandMemoryOwner === userOwner)) &&
+      (!m.expiresAt || new Date(m.expiresAt) > new Date()));
+  }
+
+  /** Keep legacy entries without an owner: their project cannot be inferred. */
+  async forgetCommandKey(key: string, scope: 'project' | 'user', owner: string): Promise<{ removed: number; legacy: number }> {
+    await this.ready;
+    const matches = Array.from(this.memories.values()).filter(m =>
+      m.type === 'fact' && m.tags.length === 2 && m.tags[0] === key &&
+      m.tags[1] === scope && m.content.startsWith(`${key}: `));
+    const legacy = matches.filter(m => typeof m.metadata?.commandMemoryOwner !== 'string').length;
+    let removed = 0;
+    for (const memory of matches) {
+      if (memory.metadata?.commandMemoryOwner === owner && await this.forget(memory.id)) removed++;
+    }
+    return { removed, legacy };
   }
 
   /**
@@ -783,10 +846,13 @@ export class EnhancedMemory extends EventEmitter {
     const now = new Date();
 
     for (const [id, memory] of this.memories) {
-      // Calculate days since last access
-      const daysSinceAccess =
-        (now.getTime() - new Date(memory.lastAccessedAt).getTime()) /
-        (1000 * 60 * 60 * 24);
+      // Only charge elapsed time not already accounted for by an earlier pass.
+      const since = Math.max(
+        new Date(memory.lastAccessedAt).getTime(),
+        new Date(memory.lastDecayedAt ?? memory.lastAccessedAt).getTime(),
+      );
+      const daysSinceAccess = Math.max(0, now.getTime() - since) / (1000 * 60 * 60 * 24);
+      memory.lastDecayedAt = now;
 
       // Apply decay
       const decay = this.config.decayRate * daysSinceAccess;
@@ -1012,6 +1078,37 @@ export class EnhancedMemory extends EventEmitter {
   }
 
   /**
+   * Whole-word lexical hits precede semantic/Bayesian hits, then importance
+   * fills the remaining slots. Lexical hits can therefore enter even when the
+   * semantic tier is full. Candidate selection never records an access.
+   */
+  private async recallRankedByQuery(query: string, limit: number, minImportance: number): Promise<MemoryEntry[]> {
+    const rest = await this.selectMemories({ minImportance });
+    const words = (text: string): string[] => text.toLowerCase().normalize('NFD')
+      .replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+    const tokens = new Set(words(query).filter(t => t.length >= 2 && !QUERY_STOP_WORDS.has(t)));
+    const lexical = rest.map((m, i) => {
+      const terms = new Set(words(`${m.content} ${m.summary ?? ''} ${m.tags.join(' ')}`));
+      const n = [...tokens].filter(t => terms.has(t)).length;
+      return { m, i, n };
+    }).filter(r => r.n > 0)
+      .sort((a, b) => b.n - a.n || a.i - b.i)
+      .map(r => r.m);
+    // The historical non-embedding query path uses substring matching. Do not
+    // reintroduce its false positives into this opt-in whole-word ranking.
+    const relevant = this.config.embeddingEnabled ||
+      (this.bayesianQualifier as unknown as { isTrained: boolean } | null)?.isTrained
+      ? await this.selectMemories({ query, limit, minImportance }) : [];
+    const picked = new Map<string, MemoryEntry>();
+    for (const m of [...lexical, ...relevant, ...rest]) {
+      if (!picked.has(m.id)) picked.set(m.id, m);
+    }
+    const results = [...picked.values()].slice(0, limit);
+    await this.recordAccess(results);
+    return results;
+  }
+
+  /**
    * Build context from memories
    */
   async buildContext(options: {
@@ -1020,6 +1117,12 @@ export class EnhancedMemory extends EventEmitter {
     includePreferences?: boolean;
     includeRecentSummaries?: boolean;
     query?: string;
+    /**
+     * Opt-in (CODEBUDDY_MEMORY_QUERY_RECALL): whole-word lexical matches come
+     * before semantic/Bayesian matches, then importance/recency fills the limit.
+     * Without it, `query` keeps its historical meaning (a filter inside recall()).
+     */
+    rankByQuery?: boolean;
   } = {}): Promise<string> {
     await this.ready;
     const parts: string[] = [];
@@ -1060,11 +1163,13 @@ export class EnhancedMemory extends EventEmitter {
     }
 
     // Add relevant memories
-    const memories = await this.recall({
-      query: options.query,
-      limit: 10,
-      minImportance: 0.5,
-    });
+    const memories = options.rankByQuery && options.query
+      ? await this.recallRankedByQuery(options.query, 10, 0.5)
+      : await this.recall({
+          query: options.query,
+          limit: 10,
+          minImportance: 0.5,
+        });
 
     if (memories.length > 0) {
       parts.push('\nRelevant memories:');

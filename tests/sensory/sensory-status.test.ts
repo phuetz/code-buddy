@@ -1,9 +1,9 @@
 /**
  * Sensory status snapshot writer — hermetic, isolated file, no running server.
  */
-import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { getGlobalEventBus } from '../../src/events/event-bus.js';
 import { FALLBACK_HEARTBEAT_SOURCE } from '../../src/sensory/heartbeat-fallback.js';
 import {
@@ -12,15 +12,15 @@ import {
   wireSensoryStatusSnapshot,
 } from '../../src/sensory/sensory-status.js';
 
-const QA = join(process.cwd(), '_qa/grok-v2/sensory-status-snap');
-const SNAP = join(QA, 'sensory-status.json');
+let QA = '';
+let SNAP = '';
 
 let unwire: (() => void) | undefined;
 const originalFile = process.env.CODEBUDDY_SENSORY_STATUS_FILE;
 
 beforeEach(async () => {
-  await rm(QA, { recursive: true, force: true });
-  await mkdir(QA, { recursive: true });
+  QA = makeTmpDir('sensory-status-snap-');
+  SNAP = join(QA, 'sensory-status.json');
   process.env.CODEBUDDY_SENSORY_STATUS_FILE = SNAP;
   delete process.env.CODEBUDDY_SENSORY;
   delete process.env.CODEBUDDY_SYSTEM_VITALS;
@@ -35,7 +35,7 @@ afterEach(async () => {
   unwire = undefined;
   if (originalFile === undefined) delete process.env.CODEBUDDY_SENSORY_STATUS_FILE;
   else process.env.CODEBUDDY_SENSORY_STATUS_FILE = originalFile;
-  await rm(QA, { recursive: true, force: true });
+  removeTestDir(QA);
 });
 
 describe('sensory-status snapshot', () => {

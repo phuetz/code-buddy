@@ -3,7 +3,7 @@
  *
  * Verifies the priority chain: chatgpt OAuth > ollama > grok > gemini >
  * openai > anthropic > null. The chatgpt-vs-ollama priority is the
- * critical one Patrice asked for: an explicit `buddy login chatgpt`
+ * critical one Auteur asked for: an explicit `buddy login chatgpt`
  * should NOT be hijacked by a stale OLLAMA_HOST in the user's shell rc.
  */
 

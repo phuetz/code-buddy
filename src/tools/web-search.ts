@@ -1,3 +1,5 @@
+import { outputPresentationConfig } from '../config/output-presentation.js';
+import { renderOutput } from '../conversation/output-presentation.js';
 import axios, { type AxiosRequestConfig } from 'axios';
 import { ToolResult, getErrorMessage } from '../types/index.js';
 import { logger } from '../utils/logger.js';
@@ -346,7 +348,7 @@ export class WebSearchTool {
       const cacheKey = this.buildCacheKey(query, count, options);
       const cached = this.cache.get(cacheKey);
       if (cached && Date.now() - cached.timestamp < this.cacheTTL) {
-        return { success: true, output: this.formatResults(cached.results, query) };
+        return { success: true, output: this.formatResults(cached.results, query), spokenOutput: this.formatSpokenResults(cached.results) };
       }
 
       // Check if this query recently failed (avoid wasting 20s+ on repeated timeouts)
@@ -415,13 +417,13 @@ export class WebSearchTool {
     const cacheKey = `perplexity:${query}`;
     const cached = this.perplexityCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < this.cacheTTL) {
-      return { success: true, output: this.formatPerplexityResult(cached.result, query) };
+      return { success: true, output: this.formatPerplexityResult(cached.result, query), spokenOutput: renderOutput(cached.result.content, 'spoken') };
     }
 
     const result = await this.runPerplexitySearch(query, options);
 
     this.perplexityCache.set(cacheKey, { result, timestamp: Date.now() });
-    return { success: true, output: this.formatPerplexityResult(result, query) };
+    return { success: true, output: this.formatPerplexityResult(result, query), spokenOutput: renderOutput(result.content, 'spoken') };
   }
 
   // ============================================================================
@@ -457,7 +459,7 @@ export class WebSearchTool {
     }
 
     this.cache.set(cacheKey, { results, timestamp: Date.now() });
-    return { success: true, output: this.formatResults(results, query) };
+    return { success: true, output: this.formatResults(results, query), spokenOutput: this.formatSpokenResults(results) };
   }
 
   /**
@@ -1024,6 +1026,14 @@ export class WebSearchTool {
   // search results, with no weather data behind it) was removed 2026-07-03.
   // Weather questions are served by the dedicated `weather` tool (real
   // Open-Meteo data); weather-ish searches now get normal result formatting.
+
+  private formatSpokenResults(results: SearchResult[]): string {
+    const filtered = results.filter((result) => !result.url || isDomainAllowed(result.url));
+    const limit = outputPresentationConfig().CODEBUDDY_OUTPUT_SPOKEN_MAX_ITEMS;
+    const selected = filtered.slice(0, limit);
+    const lead = filtered.length > limit ? `Voici les ${limit} premiers résultats sur ${filtered.length}. ` : '';
+    return renderOutput(lead + selected.map((result) => `${result.title}. ${result.snippet}`).join('. '), 'spoken');
+  }
 
   private formatResults(results: SearchResult[], query: string): string {
     // Apply domain policy filter (Codex-inspired allowlist/denylist)

@@ -95,6 +95,24 @@ describe('shell navigation help coverage', () => {
     expect(rendered).toEqual(screenIds);
   });
 
+  it('affiche les libellés français du rail historique', async () => {
+    await i18n.changeLanguage('fr');
+    await renderNav();
+    const expected: Record<string, string> = {
+      'work-home': 'Espace de travail',
+      orchestrator: 'Lancer une équipe multi-agents',
+      'fleet-events': 'Événements des pairs',
+      autonomy: 'Autonomie',
+      devices: 'Appareils appariés',
+    };
+    for (const [id, label] of Object.entries(expected)) {
+      const control = document.querySelector(`[data-help-screen="${id}"]`);
+      expect(control?.getAttribute('aria-label'), id).toBe(label);
+    }
+    expect(container?.textContent).toContain('Travail');
+    expect(container?.textContent).toContain('Agents et flotte');
+  });
+
   it('opens the help index from the F1 shortcut handler', () => {
     useAppStore.setState({ showHelpDocs: false, helpDocsAnchor: 'devices' });
     const ignored = { key: 'F2', preventDefault() {} };
@@ -169,11 +187,16 @@ describe('shell navigation help coverage', () => {
     }
   });
 
-  it('keeps the cowork lockfile root license as MIT', () => {
+  it('keeps the cowork lockfile license consistent with its manifest', () => {
     const lock = JSON.parse(
       fs.readFileSync(path.join(coworkRoot, 'package-lock.json'), 'utf8')
     ) as { packages: { '': { license?: string } } };
-    expect(lock.packages[''].license).toBe('MIT');
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(coworkRoot, 'package.json'), 'utf8')
+    ) as { license: string };
+    expect(manifest.license).toBe('MIT');
+    expect(fs.readFileSync(path.join(coworkRoot, 'LICENSE'), 'utf8')).toMatch(/^MIT License\b/);
+    expect(lock.packages[''].license).toBe(manifest.license);
   });
 
   it('does not leave the stray APPDATA directory at the repo root', () => {

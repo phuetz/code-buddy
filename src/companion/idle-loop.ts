@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Idle loop — what the companion usefully does when it's ALONE.
  *
@@ -145,7 +146,7 @@ export function selectIdleJournalSummaries(percepts: CompanionPercept[]): string
 async function defaultRepoStatus(): Promise<string[]> {
   return new Promise((resolve) => {
     try {
-      const child = spawn('git', ['status', '--porcelain=v1', '-b'], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
+      const child = spawn('git', withGitSafety(['status', '--porcelain=v1', '-b'], process.cwd()), { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
       const t = setTimeout(() => child.kill(), 5000);
       child.stdout.on('data', (d) => (out += String(d)));

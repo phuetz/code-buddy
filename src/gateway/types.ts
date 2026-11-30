@@ -259,6 +259,8 @@ export interface GatewayConfig {
   authMode: GatewayAuthMode;
   /** Password for password auth mode */
   authPassword?: string;
+  /** Expected bearer token when authMode is `token`. Absent ⇒ fail closed. */
+  authToken?: string;
   /** Tailscale integration config */
   tailscale: GatewayTailscaleConfig;
   /** Ping interval in ms */
@@ -294,7 +296,7 @@ export interface GatewayConfig {
  */
 export const DEFAULT_GATEWAY_CONFIG: GatewayConfig = {
   port: 3001,
-  host: '0.0.0.0',
+  host: '127.0.0.1',
   bind: 'loopback',
   authEnabled: true,
   authMode: 'token',

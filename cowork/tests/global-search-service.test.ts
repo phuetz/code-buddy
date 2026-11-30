@@ -24,7 +24,7 @@ function makeService(
                 {
                   id: 'session-1',
                   title: 'Progress 100% review',
-                  cwd: 'D:/CascadeProjects/grok-cli-weekend',
+                  cwd: 'D:/ExampleProjects/grok-cli-weekend',
                   created_at: 1,
                 },
               ];
@@ -44,7 +44,7 @@ function makeService(
           },
         })),
       },
-    } as DatabaseInstance,
+    } as unknown as DatabaseInstance,
   });
 }
 

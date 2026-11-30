@@ -27,6 +27,7 @@ export default function App({ agent }: Props) {
 
     return () => {
       confirmationService.off('confirmation-requested', handleConfirmationRequest);
+      confirmationService.resetSession();
     };
   }, [confirmationService]);
 
@@ -41,12 +42,14 @@ export default function App({ agent }: Props) {
       return;
     }
     if (key.ctrl && inputChar === 'c') {
+      confirmationService.resetSession();
       process.exit(0);
       return;
     }
 
     if (key.return) {
       if (input.trim() === 'exit' || input.trim() === 'quit') {
+        confirmationService.resetSession();
         process.exit(0);
         return;
       }
@@ -98,12 +101,14 @@ export default function App({ agent }: Props) {
   };
 
   const handleConfirmation = (dontAskAgain?: boolean) => {
-    confirmationService.confirmOperation(true, dontAskAgain);
+    if (!confirmationOptions) return;
+    confirmationService.confirmOperation(true, dontAskAgain, confirmationOptions.requestId);
     setConfirmationOptions(null);
   };
 
   const handleRejection = (feedback?: string) => {
-    confirmationService.rejectOperation(feedback);
+    if (!confirmationOptions) return;
+    confirmationService.rejectOperation(feedback, confirmationOptions.requestId);
     setConfirmationOptions(null);
   };
 

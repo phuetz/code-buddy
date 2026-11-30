@@ -46,7 +46,7 @@ describe('long-form production', () => {
     expect(result.outputPath).toBe(output);
     expect(JSON.parse(await fs.readFile(result.metadataPath, 'utf8'))).toMatchObject({ visibility: 'private', autoPublish: false });
     await expect(reviewLongFormMaster({
-      videoPath: output, reviewer: 'Patrice', reason: 'Episode watched from start to finish',
+      videoPath: output, reviewer: 'Auteur', reason: 'Episode watched from start to finish',
       checks: { voice: true, identity: true, anatomy: true, captions: true, disclosure: true, chapters: true, editorial: true },
     })).resolves.toMatchObject({ status: 'ready-for-private-upload', autoPublish: false });
   });

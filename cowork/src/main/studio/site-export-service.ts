@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from '../utils/path-containment.js';
 /**
  * « Exporter le site » d'App Studio (main process).
  *
@@ -33,7 +34,7 @@ export interface SiteExportResult {
 
 export type SiteExportOutcome =
   | { ok: true; data: SiteExportResult }
-  | { ok: false; canceled?: boolean; error: string; buildLog?: string[] };
+  | { ok: false; canceled?: boolean; error: string; buildLog?: string[]; code?: 'secretLeak'; files?: string[] };
 
 export interface SiteExportDeps {
   trustedRoots?: () => string[];
@@ -188,8 +189,7 @@ export class SiteExportService {
       const parent = await this.deps.chooseDirectory(path.dirname(root));
       if (!parent) return { ok: false, canceled: true, error: 'annulé' };
       const target = await freeTarget(parent, `${path.basename(root) || 'projet'}-site`);
-      const inside = path.relative(root, target);
-      if (!inside.startsWith('..') && !path.isAbsolute(inside)) {
+      if (isPathWithinRoot(root, target)) {
         return { ok: false, error: 'Choisis un dossier HORS du projet pour y exporter le site.' };
       }
       await fs.cp(source, target, {

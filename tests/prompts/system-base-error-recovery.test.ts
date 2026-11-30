@@ -51,4 +51,12 @@ describe('getBaseSystemPrompt() — error-recovery escalation ladder', () => {
       expect(getSystemPromptForMode(mode, false, '/tmp/project')).toContain('<error_recovery>');
     }
   });
+
+  it('préfère les références portables et préserve les valeurs littérales demandées', () => {
+    const compact = getSystemPromptForMode('code', false, '/data/qa/project', undefined, true);
+    expect(compact).toContain('Prefer workspace-relative paths when choosing source references in answers and output files');
+    expect(compact).toContain('Preserve literal values supplied by the user, including paths');
+    expect(compact).toContain('explicit user requirements take precedence');
+    expect(compact).toContain('normal permission checks');
+  });
 });

@@ -20,13 +20,14 @@ vi.mock('../src/main/utils/core-loader', () => ({
 const mockedLoadCoreModule = vi.mocked(loadCoreModule);
 
 function stubHandler() {
-  const calls: string[] = [];
+  const calls: unknown[] = [];
   mockedLoadCoreModule.mockImplementation(async (path: string) => {
     if (path !== 'commands/handlers/backup-handlers.js') return null;
     return {
-      handleBackup: async (args: string) => {
+      handleBackup: async (args: string | readonly string[]) => {
         calls.push(args);
-        return { handled: true, response: `OK: ${args}` };
+        const text = Array.isArray(args) ? args.join(' ') : args;
+        return { handled: true, response: `OK: ${text}` };
       },
     };
   });
@@ -48,11 +49,11 @@ describe('backup bridge', () => {
     expect((await restoreBackupForReview('/tmp/b.tar.gz')).output).toBe('OK: restore /tmp/b.tar.gz');
 
     expect(calls).toEqual([
-      'create',
-      'create --only-config',
-      'list',
-      'verify /tmp/b.tar.gz',
-      'restore /tmp/b.tar.gz',
+      ['create'],
+      ['create', '--only-config'],
+      ['list'],
+      ['verify', '/tmp/b.tar.gz'],
+      ['restore', '/tmp/b.tar.gz'],
     ]);
   });
 

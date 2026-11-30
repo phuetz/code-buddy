@@ -100,7 +100,7 @@ describe('VoiceChatOverlay background missions', () => {
       missionRuntime: {},
       missionRuntimeEvents: {},
       missionRuntimeHeartbeats: {},
-      primaryView: 'chat',
+      primaryView: 'threads',
     });
   });
 
@@ -349,7 +349,7 @@ describe('VoiceChatOverlay background missions', () => {
       await flush();
     });
     expect(useAppStore.getState().activeSessionId).toBe('background-session-1');
-    expect(useAppStore.getState().primaryView).toBe('chat');
+    expect(useAppStore.getState().primaryView).toBe('threads');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

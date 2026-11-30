@@ -23,11 +23,13 @@ it('queues turns in order and preserves the next draft while the queued turn sta
   const calls: string[] = [];
   const events: string[] = [];
   const release: Array<() => void> = [];
+  const onAskUser = vi.fn(async () => {});
   const agent = {
     async *processUserMessageStream(text: string) {
       calls.push(text);
       events.push(`turn:${text}`);
       await new Promise<void>(resolve => release.push(resolve));
+      yield { type: 'ask_user', askUser: { question: 'Open terminal?', options: ['Yes', 'No'], interactiveShell: { initialCommand: 'printf marker' } } };
       yield { type: 'done' };
     },
     getClient: () => ({}),
@@ -40,7 +42,7 @@ it('queues turns in order and preserves the next draft while the queued turn sta
     const [isProcessing, setIsProcessing] = useState(false);
     const [isStreaming, setIsStreaming] = useState(false);
     editor = useInputHandler({ agent, chatHistory, setChatHistory, isProcessing, setIsProcessing,
-      isStreaming, setIsStreaming, setTokenCount() {}, setProcessingTime() {}, processingStartTime: useRef(0) });
+      isStreaming, setIsStreaming, setTokenCount() {}, setProcessingTime() {}, processingStartTime: useRef(0), onAskUser });
     return <Text>{editor.input}</Text>;
   }
   const app = render(<App />, { stdin: stdin as unknown as NodeJS.ReadStream,
@@ -61,6 +63,8 @@ it('queues turns in order and preserves the next draft while the queued turn sta
     release[1]!();
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     await vi.waitFor(() => expect(events).toEqual(['turn:first', 'persist', 'turn:second', 'persist']));
+    expect(onAskUser).toHaveBeenCalledTimes(2);
+    expect(onAskUser).toHaveBeenCalledWith(expect.objectContaining({ interactiveShell: { initialCommand: 'printf marker' } }));
   } finally {
     release.forEach(resolve => resolve());
     app.unmount();

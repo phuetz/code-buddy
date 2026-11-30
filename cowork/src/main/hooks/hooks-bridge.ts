@@ -18,6 +18,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { spawn } from 'child_process';
+import { buildStudioChildEnv } from '../studio/child-env';
 
 export type UserHookEvent =
   | 'SessionStart'
@@ -302,7 +303,7 @@ export class HooksBridge {
       let finished = false;
       const child = spawn(shell, [shellFlag, handler.command as string], {
         cwd: this.workspaceDir as string,
-        env: { ...process.env, CODEBUDDY_HOOK_DRY_RUN: '1' },
+        env: buildStudioChildEnv({ CODEBUDDY_HOOK_DRY_RUN: '1' }),
       });
       const timer = setTimeout(() => {
         if (finished) return;

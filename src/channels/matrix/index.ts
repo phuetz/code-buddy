@@ -2,7 +2,7 @@
  * Matrix Channel Adapter
  *
  * Matrix integration via the matrix-js-sdk.
- * Supports text, media messaging, room events, and end-to-end encryption (if olm is available).
+ * Supports text, media messaging and room events. End-to-end encryption is not supported.
  *
  * Requires: npm install matrix-js-sdk (optional dependency, loaded dynamically)
  *
@@ -19,6 +19,7 @@ import type {
   ContentType,
   MessageAttachment,
 } from '../core.js';
+import { randomUUID } from 'crypto';
 import { BaseChannel, getSessionKey, checkDMPairing } from '../core.js';
 import { ReconnectionManager } from '../reconnection-manager.js';
 import { logger } from '../../utils/logger.js';
@@ -38,15 +39,15 @@ export interface MatrixConfig extends ChannelConfig {
   userId: string;
   /** Access token for authentication */
   accessToken: string;
-  /** Device ID (optional, for E2EE sessions) */
+  /** SDK device ID (does not enable encryption) */
   deviceId?: string;
   /** Auto-join rooms on invite (default: true) */
   autoJoin?: boolean;
   /** Room IDs to join on startup */
   initialRooms?: string[];
-  /** Store path for sync/crypto state */
+  /** Reserved store path (currently unused) */
   storePath?: string;
-  /** Enable end-to-end encryption support (requires olm) */
+  /** Unsupported: setting true fails explicitly before connecting. */
   enableEncryption?: boolean;
 }
 
@@ -106,6 +107,110 @@ export interface MatrixRoomEvent {
   state_key?: string;
 }
 
+interface MatrixSdkEvent {
+  getId(): string | undefined;
+  getType(): string;
+  getRoomId(): string | undefined;
+  getSender(): string | undefined;
+  getTs(): number;
+  getContent(): MatrixEventContent;
+  /** Server-provided `unsigned.age` when the event arrived. */
+  getAge?(): number | undefined;
+  /** `unsigned.age` plus the time this client has held the event. */
+  getLocalAge?(): number;
+}
+
+interface MatrixSdkRoom {
+  roomId: string;
+  getMyMembership(): string;
+  currentState?: {
+    getStateEvents(type: string, stateKey: string): {
+      getId(): string | undefined;
+      getTs(): number;
+      getContent(): { membership?: string };
+    } | null;
+  };
+}
+
+interface MatrixTimelineData {
+  liveEvent?: boolean;
+  timeline?: { getEvents(): Array<Pick<MatrixSdkEvent, 'getId'>> };
+}
+
+type IncomingMatrixEvent = MatrixRoomEvent | MatrixSdkEvent;
+
+function isSyncReady(state: unknown): boolean {
+  return state === 'PREPARED' || state === 'SYNCING';
+}
+
+function eventRoomId(event: IncomingMatrixEvent): string | undefined {
+  return 'getRoomId' in event ? event.getRoomId() : event.room_id;
+}
+
+function timelineEvent(event: IncomingMatrixEvent): MatrixRoomEvent | undefined {
+  if (!('getType' in event)) return event;
+  const id = event.getId();
+  const roomId = event.getRoomId();
+  const sender = event.getSender();
+  if (!id || !roomId || !sender) return undefined;
+  return {
+    event_id: id,
+    type: event.getType(),
+    room_id: roomId,
+    sender,
+    origin_server_ts: event.getTs(),
+    content: event.getContent(),
+  };
+}
+
+/**
+ * Milliseconds since the homeserver received the event, from `unsigned.age`.
+ * The homeserver computes this duration on its own clock when it serializes
+ * the response, so it never mixes the server clock with the local one.
+ * Without `unsigned.age`, returns undefined: `origin_server_ts` is not a
+ * substitute because the local and server clocks may differ.
+ */
+function eventAgeMs(event: IncomingMatrixEvent): number | undefined {
+  let age: number | undefined;
+  if ('getType' in event) {
+    if (event.getAge?.() === undefined) return undefined;
+    age = event.getLocalAge?.() ?? event.getAge?.();
+  } else {
+    age = event.unsigned?.age;
+  }
+  return typeof age === 'number' && Number.isFinite(age) && age >= 0 ? age : undefined;
+}
+
+/** Maximum number of event IDs remembered to drop replays within the process. */
+const HANDLED_EVENT_IDS_LIMIT = 1000;
+
+function homeserverOf(userId: string): string {
+  return userId.slice(userId.indexOf(':') + 1);
+}
+
+function followsRoomJoin(
+  event: MatrixRoomEvent, room: MatrixSdkRoom | undefined, userId: string, data?: MatrixTimelineData,
+): boolean {
+  const join = room?.currentState?.getStateEvents('m.room.member', userId);
+  if (join?.getContent().membership !== 'join') return false;
+  const joinedAt = join.getTs();
+  if (!Number.isFinite(joinedAt) || joinedAt <= 0) return false;
+
+  // The SDK may apply state_after before replaying the timeline. A join in
+  // currentState alone does not make the whole timeline newer than that join.
+  if (homeserverOf(event.sender) === homeserverOf(userId)) {
+    return Number.isFinite(event.origin_server_ts) && event.origin_server_ts > joinedAt;
+  }
+
+  // With independent homeserver clocks, require the join to precede the
+  // message in the same timeline.
+  const joinId = join.getId();
+  const events = data?.timeline?.getEvents();
+  if (!joinId || !events) return false;
+  const joinIndex = events.findIndex(candidate => candidate.getId() === joinId);
+  return joinIndex >= 0 && events.findIndex(candidate => candidate.getId() === event.event_id) > joinIndex;
+}
+
 /**
  * Minimal typed interface for the dynamically imported matrix-js-sdk module.
  * Only the members actually used in this adapter are declared.
@@ -113,6 +218,7 @@ export interface MatrixRoomEvent {
 interface MatrixSdkModule {
   createClient: (opts: Record<string, unknown>) => MatrixClient;
   MemoryStore?: new () => unknown;
+  Filter?: new (userId: string) => { setDefinition(definition: Record<string, unknown>): void };
 }
 
 /**
@@ -124,8 +230,10 @@ interface MatrixClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- matrix-js-sdk event handlers have varied signatures
   removeListener: (event: string, handler: (...args: any[]) => void) => void;
   startClient: (opts?: Record<string, unknown>) => Promise<void>;
+  getSyncState: () => string | null;
   stopClient: () => void;
   getUserId: () => string;
+  getRooms: () => MatrixSdkRoom[];
   joinRoom: (roomIdOrAlias: string) => Promise<{ roomId: string }>;
   leave: (roomId: string) => Promise<void>;
   getJoinedRooms: () => Promise<{ joined_rooms: string[] }>;
@@ -148,7 +256,8 @@ interface MatrixClient {
 export class MatrixChannel extends BaseChannel {
   private client: unknown = null;
   private roomCache = new Map<string, MatrixRoom>();
-  private syncing = false;
+  /** Timeline events already passed on, kept across reconnections (bounded). */
+  private handledEventIds = new Set<string>();
   private reconnectionManager: ReconnectionManager;
 
   constructor(config: MatrixConfig) {
@@ -187,6 +296,9 @@ export class MatrixChannel extends BaseChannel {
    * Connect to Matrix using matrix-js-sdk
    */
   async connect(): Promise<void> {
+    if (this.matrixConfig.enableEncryption) {
+      throw new Error('Matrix end-to-end encryption is not supported by this adapter (enableEncryption=true)');
+    }
     let sdk: MatrixSdkModule;
     try {
       // Indirect specifier on purpose: matrix-js-sdk is an optional dependency, and a
@@ -226,18 +338,34 @@ export class MatrixChannel extends BaseChannel {
       // Register event handlers before starting sync
       this.registerEventHandlers(client);
 
+      // Synapse caches /sync responses (2 minutes by default) per request,
+      // filter included. The SDK sends its first /sync with an inline filter:
+      // one unique to this client keeps the homeserver from serving the
+      // initial snapshot of a previous process or client, whose incremental
+      // follow-up would replay messages from before this start. The SDK's
+      // `_cacheBuster` query parameter is not part of that cache key. Excluding
+      // an account data type that nobody sends filters out no real data. This
+      // filter replaces the SDK default, which only asks for unread thread
+      // notification counts; this adapter does not read them.
+      const startOpts: Record<string, unknown> = { initialSyncLimit: 10 };
+      if (sdk.Filter) {
+        const filter = new sdk.Filter(this.matrixConfig.userId);
+        filter.setDefinition({ account_data: { not_types: [`org.codebuddy.sync_start.${randomUUID()}`] } });
+        startOpts.filter = filter;
+      }
+
       // Start the sync loop
-      await client.startClient({ initialSyncLimit: 10 });
-      this.syncing = true;
+      await client.startClient(startOpts);
 
       // Wait for initial sync
       await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => {
+          client.removeListener('sync', onSync);
           reject(new Error('Matrix initial sync timed out after 30 seconds'));
         }, 30000);
 
-        const onSync = (state: string) => {
-          if (state === 'PREPARED' || state === 'SYNCING') {
+        const onSync = (state: string | null) => {
+          if (isSyncReady(state)) {
             clearTimeout(timeout);
             client.removeListener('sync' as string, onSync);
             resolve();
@@ -249,6 +377,7 @@ export class MatrixChannel extends BaseChannel {
         };
 
         client.on('sync' as string, onSync);
+        onSync(client.getSyncState());
       });
 
       // Join initial rooms if configured
@@ -311,7 +440,6 @@ export class MatrixChannel extends BaseChannel {
       this.client = null;
     }
 
-    this.syncing = false;
     this.roomCache.clear();
     this.status.connected = false;
     this.status.authenticated = false;
@@ -462,26 +590,65 @@ export class MatrixChannel extends BaseChannel {
    */
   private registerEventHandlers(client: MatrixClient): void {
     const c = client;
+    let initialSyncComplete = false;
+    // Rooms whose join has been processed: every later message is newer.
+    const openRooms = new Set<string>();
+    const userId = this.matrixConfig.userId;
+    // Monotonic start of listening for this client. A message whose server
+    // age places it before this point predates the bot (stale /sync snapshot
+    // served from the homeserver cache, offline messages, reconnection replay).
+    const listeningSince = performance.now();
 
     // Room timeline events (messages)
-    c.on('Room.timeline', (event: unknown, room: unknown, toStartOfTimeline: unknown) => {
-      if (toStartOfTimeline) return; // Ignore backfill
-      this.handleTimelineEvent(event as MatrixRoomEvent, room);
+    c.on('Room.timeline', (event: IncomingMatrixEvent, room: MatrixSdkRoom | undefined,
+      toStartOfTimeline: boolean, removed: boolean, data?: MatrixTimelineData) => {
+      // Initial /sync appends history with liveEvent=true before the client is prepared.
+      if (c !== this.client || !initialSyncComplete || toStartOfTimeline || removed || data?.liveEvent === false) {
+        return;
+      }
+      const normalized = timelineEvent(event);
+      if (normalized?.type !== 'm.room.message') return;
+      const age = eventAgeMs(event);
+      if (age !== undefined && performance.now() - age < listeningSince) return;
+      if (!openRooms.has(normalized.room_id)) {
+        if (!followsRoomJoin(normalized, room, userId, data)) return;
+        openRooms.add(normalized.room_id);
+      }
+      if (this.handledEventIds.has(normalized.event_id)) return;
+      this.handledEventIds.add(normalized.event_id);
+      if (this.handledEventIds.size > HANDLED_EVENT_IDS_LIMIT) {
+        const oldest = this.handledEventIds.values().next().value;
+        if (oldest !== undefined) this.handledEventIds.delete(oldest);
+      }
+      void this.handleTimelineEvent(normalized, room);
+    });
+
+    c.on('Room.myMembership', (room: MatrixSdkRoom, membership: string) => {
+      if (membership !== 'join') openRooms.delete(room.roomId);
     });
 
     // Room invites (auto-join)
-    c.on('RoomMember.membership', (event: unknown, member: unknown) => {
-      this.handleMembershipChange(c, event as MatrixRoomEvent, member);
+    c.on('RoomMember.membership', (event: IncomingMatrixEvent, member: unknown) => {
+      this.handleMembershipChange(c, event, member);
     });
 
     // Typing notifications
-    c.on('RoomMember.typing', (event: unknown, member: unknown) => {
-      this.handleTypingEvent(event as MatrixRoomEvent, member);
+    c.on('RoomMember.typing', (event: IncomingMatrixEvent, member: unknown) => {
+      this.handleTypingEvent(event, member);
     });
 
     // Sync state changes with reconnection support
-    c.on('sync', (state: unknown, prevState: unknown) => {
-      if (state === 'PREPARED' || state === 'SYNCING') {
+    c.on('sync', (state: unknown) => {
+      if (c !== this.client) return;
+      if (isSyncReady(state)) {
+        // The SDK emits this after processing each /sync batch. A room joined
+        // in that batch has had its history replayed; later batches are newer,
+        // even after a limited batch resets the timeline without the join.
+        for (const room of c.getRooms()) {
+          if (room.getMyMembership() === 'join') openRooms.add(room.roomId);
+        }
+        initialSyncComplete = true;
+        if (this.status.authenticated) this.status.connected = true;
         this.reconnectionManager.onConnected();
       } else if (state === 'ERROR') {
         logger.debug('Matrix: sync error, scheduling reconnect');
@@ -508,9 +675,6 @@ export class MatrixChannel extends BaseChannel {
    * Handle a room timeline event
    */
   private async handleTimelineEvent(event: MatrixRoomEvent, room: unknown): Promise<void> {
-    // Only process m.room.message events
-    if (event.type !== 'm.room.message') return;
-
     // Ignore our own messages
     if (event.sender === this.matrixConfig.userId) return;
 
@@ -562,7 +726,7 @@ export class MatrixChannel extends BaseChannel {
     parsed.sessionKey = getSessionKey(parsed);
 
     // DM pairing check
-    const pairingStatus = await checkDMPairing(parsed);
+    const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
     if (!pairingStatus.approved) {
       const { getDMPairing } = await import('../dm-pairing.js');
       const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);
@@ -585,7 +749,7 @@ export class MatrixChannel extends BaseChannel {
    */
   private async handleMembershipChange(
     client: MatrixClient,
-    event: MatrixRoomEvent,
+    event: IncomingMatrixEvent,
     member: unknown
   ): Promise<void> {
     const m = member as { userId?: string; membership?: string; roomId?: string };
@@ -596,7 +760,8 @@ export class MatrixChannel extends BaseChannel {
       this.matrixConfig.autoJoin
     ) {
       try {
-        const roomId = m.roomId ?? event.room_id;
+        const roomId = m.roomId ?? eventRoomId(event);
+        if (!roomId) return;
         await client.joinRoom(roomId);
         logger.debug('Matrix: auto-joined room on invite', { roomId });
       } catch (err) {
@@ -610,11 +775,13 @@ export class MatrixChannel extends BaseChannel {
   /**
    * Handle typing notifications
    */
-  private handleTypingEvent(event: MatrixRoomEvent, member: unknown): void {
+  private handleTypingEvent(event: IncomingMatrixEvent, member: unknown): void {
     const m = member as { userId?: string; typing?: boolean; roomId?: string };
     if (m.typing && m.userId && m.userId !== this.matrixConfig.userId) {
+      const roomId = m.roomId ?? eventRoomId(event);
+      if (!roomId) return;
       this.emit('typing', {
-        id: m.roomId ?? event.room_id,
+        id: roomId,
         type: 'matrix',
       }, {
         id: m.userId,

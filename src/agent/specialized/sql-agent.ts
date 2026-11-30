@@ -2,11 +2,11 @@
  * SQL Agent
  *
  * Specialized agent for executing SQL queries on data files.
- * Uses better-sqlite3 for in-memory SQL queries or alasql as fallback.
+ * Uses better-sqlite3, then portable SQLite, then a restricted SELECT fallback.
  */
 
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
-import { basename, extname } from 'path';
+import { basename, extname, resolve } from 'path';
 import {
   SpecializedAgent,
   SpecializedAgentConfig,
@@ -16,6 +16,37 @@ import {
   SQLTableInfo,
 } from './types.js';
 import { getErrorMessage } from '../../types/index.js';
+import { workspaceFileRefusal } from '../../security/workspace-file-policy.js';
+import type { SqlJsStatic, SqlValue } from 'sql.js';
+
+function quoteIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+function isReadQuery(query: string): boolean {
+  if (typeof query !== 'string' || query.includes('\0')) return false;
+  let offset = 0;
+  while (offset < query.length) {
+    if (/[\t\n\v\f\r \uFEFF]/.test(query[offset]!)) { offset++; continue; }
+    if (query.startsWith('--', offset)) {
+      // SQLite ends a line comment at LF, never at CR.
+      const end = query.indexOf('\n', offset + 2);
+      if (end === -1) return false;
+      offset = end + 1;
+      continue;
+    }
+    if (query.startsWith('/*', offset)) {
+      const end = query.indexOf('*/', offset + 2);
+      if (end === -1) return false;
+      offset = end + 2;
+      continue;
+    }
+    break;
+  }
+  // The engine still parses the complete statement. This allowlist only admits
+  // query roots; native query_only below also blocks WITH ... DELETE RETURNING.
+  return /^(?:SELECT|WITH)\b/i.test(query.slice(offset));
+}
 
 // ============================================================================
 // Lazy-loaded library types
@@ -27,8 +58,6 @@ import { getErrorMessage } from '../../types/index.js';
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type BetterSqlite3Module = any;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AlasqlModule = any;
 
 // ============================================================================
 // Configuration
@@ -49,8 +78,9 @@ const SQL_AGENT_CONFIG: SpecializedAgentConfig = {
 // ============================================================================
 
 export class SQLAgent extends SpecializedAgent {
+  private readonly workspaceRoot = process.cwd();
   private sqlite: BetterSqlite3Module = null;
-  private alasql: AlasqlModule = null;
+  private portableSqlite: SqlJsStatic | null = null;
   private tempDir: string | null = null;
 
   constructor() {
@@ -62,25 +92,29 @@ export class SQLAgent extends SpecializedAgent {
     try {
       const sqliteModule = await import('better-sqlite3');
       this.sqlite = sqliteModule.default || sqliteModule;
+      // Loading the JS wrapper can succeed even when its native binding cannot.
+      const probe = new this.sqlite(':memory:');
+      probe.close();
       this.isInitialized = true;
       this.emit('initialized', { engine: 'better-sqlite3' });
       return;
     } catch (_error) {
-      // better-sqlite3 not available
+      this.sqlite = null;
+      // better-sqlite3 or its native binding is not available
     }
 
-    // Fallback to alasql
+    // WASM SQLite has no host file loaders or JavaScript query functions.
     try {
-      const alasqlModule = await import('alasql');
-      this.alasql = alasqlModule.default || alasqlModule;
+      const { default: initializeSqlJs } = await import('sql.js');
+      this.portableSqlite = await initializeSqlJs();
       this.isInitialized = true;
-      this.emit('initialized', { engine: 'alasql' });
+      this.emit('initialized', { engine: 'sql.js' });
       return;
     } catch (_error) {
-      // alasql not available either
+      this.portableSqlite = null;
     }
 
-    // Neither available - use basic implementation
+    // Only this restricted fallback is executed when SQLite is unavailable.
     this.isInitialized = true;
     this.emit('initialized', { engine: 'basic', warning: 'No SQL engine available. Limited functionality.' });
   }
@@ -151,6 +185,24 @@ export class SQLAgent extends SpecializedAgent {
     if (!query) {
       return { success: false, error: 'SQL query required' };
     }
+    if (!isReadQuery(query)) {
+      return { success: false, error: 'Only read-only SELECT or WITH queries are allowed', duration: Date.now() - startTime };
+    }
+    const databaseFiles = (task.inputFiles ?? []).filter(file => this.isSQLiteFile(file));
+    if (databaseFiles.length > 0) {
+      if (task.inputFiles?.length !== 1 || task.data) {
+        return { success: false, error: 'Query one SQLite file at a time; mixing database files and imported data is not supported' };
+      }
+      const file = databaseFiles[0]!;
+      const refusal = this.fileRefusal(file, 'read');
+      if (refusal) return { success: false, error: refusal };
+      if (!this.sqlite) return { success: false, error: 'SQLite files require better-sqlite3' };
+      const db = new this.sqlite(resolve(this.workspaceRoot, file), { readonly: true, fileMustExist: true });
+      try {
+        const result = this.queryDatabase(db, query);
+        return { success: true, data: result, output: this.formatQueryResult(result), duration: Date.now() - startTime };
+      } finally { db.close(); }
+    }
 
     // Load data from files if provided
     const tables = new Map<string, unknown[]>();
@@ -176,9 +228,11 @@ export class SQLAgent extends SpecializedAgent {
 
     if (this.sqlite) {
       result = await this.executeSQLite(query, tables);
-    } else if (this.alasql) {
-      result = await this.executeAlasql(query, tables);
+    } else if (this.portableSqlite) {
+      result = this.executePortableSQLite(query, tables);
     } else {
+      // The basic fallback has no filesystem/JavaScript functions. AlaSQL's
+      // file loaders would bypass the input-file guards above.
       result = this.executeBasic(query, tables);
     }
 
@@ -200,7 +254,12 @@ export class SQLAgent extends SpecializedAgent {
 
     if (task.inputFiles) {
       for (const file of task.inputFiles) {
+        if (this.isSQLiteFile(file)) {
+          tables.push(...this.sqliteTables(file));
+          continue;
+        }
         const loadResult = this.loadFile(file);
+        if (!loadResult.success) return loadResult;
         if (loadResult.success) {
           const data = loadResult.data as unknown[];
           const tableName = this.fileToTableName(file);
@@ -240,6 +299,13 @@ export class SQLAgent extends SpecializedAgent {
 
     if (!task.inputFiles || task.inputFiles.length === 0) {
       return { success: false, error: 'No input file provided' };
+    }
+
+    if (task.inputFiles.some(file => this.isSQLiteFile(file))) {
+      const schemas = task.inputFiles.filter(file => this.isSQLiteFile(file)).flatMap(file => this.sqliteTables(file));
+      const schema = tableName ? schemas.find(table => table.name === tableName) : schemas[0];
+      if (!schema) return { success: false, error: `Table not found: ${tableName ?? ''}` };
+      return { success: true, data: schema, output: this.formatSchema(schema), duration: Date.now() - startTime };
     }
 
     // Find the file for the table
@@ -282,6 +348,7 @@ export class SQLAgent extends SpecializedAgent {
 
     for (const file of task.inputFiles) {
       const loadResult = this.loadFile(file);
+      if (!loadResult.success) return loadResult;
       if (loadResult.success) {
         const data = loadResult.data as unknown[];
         results.push({
@@ -312,6 +379,8 @@ export class SQLAgent extends SpecializedAgent {
     if (!outputFile) {
       return { success: false, error: 'Output file required' };
     }
+    const refusal = this.fileRefusal(outputFile, 'write');
+    if (refusal) return { success: false, error: refusal };
 
     // Execute query first
     const queryResult = await this.executeQuery(task, startTime);
@@ -381,6 +450,38 @@ export class SQLAgent extends SpecializedAgent {
   // SQL Engines
   // ============================================================================
 
+  private executePortableSQLite(query: string, tables: Map<string, unknown[]>): SQLQueryResult {
+    const startTime = Date.now();
+    const db = new this.portableSqlite!.Database();
+    try {
+      for (const [name, data] of tables) {
+        if (data.length === 0) continue;
+        const columns = Object.keys(data[0] as object);
+        // No affinity: retain numeric values and NULL instead of coercing to text.
+        db.run(`CREATE TABLE ${quoteIdentifier(name)} (${columns.map(quoteIdentifier).join(', ')})`);
+        const insert = db.prepare(`INSERT INTO ${quoteIdentifier(name)} VALUES (${columns.map(() => '?').join(', ')})`);
+        try {
+          for (const row of data) {
+            const values: SqlValue[] = columns.map(column => {
+              const value = (row as Record<string, unknown>)[column];
+              return value == null ? null : typeof value === 'number' ? value : String(value);
+            });
+            insert.run(values);
+          }
+        } finally { insert.free(); }
+      }
+      db.run('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON');
+      const statement = db.prepare(query);
+      try {
+        const columns = statement.getColumnNames();
+        if (columns.length === 0) throw new Error('Only read-only result-producing SQL statements are allowed');
+        const rows: SqlValue[][] = [];
+        while (statement.step()) rows.push(statement.get());
+        return { columns, rows, rowCount: rows.length, duration: Date.now() - startTime };
+      } finally { statement.free(); }
+    } finally { db.close(); }
+  }
+
   private async executeSQLite(query: string, tables: Map<string, unknown[]>): Promise<SQLQueryResult> {
     const startTime = Date.now();
 
@@ -393,12 +494,12 @@ export class SQLAgent extends SpecializedAgent {
         if (data.length === 0) continue;
 
         const columns = Object.keys(data[0] as object);
-        const columnDefs = columns.map(c => `"${c}" TEXT`).join(', ');
+        const columnDefs = columns.map(c => `${quoteIdentifier(c)} TEXT`).join(', ');
 
-        db.exec(`CREATE TABLE "${tableName}" (${columnDefs})`);
+        db.exec(`CREATE TABLE ${quoteIdentifier(tableName)} (${columnDefs})`);
 
         const insert = db.prepare(
-          `INSERT INTO "${tableName}" VALUES (${columns.map(() => '?').join(', ')})`
+          `INSERT INTO ${quoteIdentifier(tableName)} VALUES (${columns.map(() => '?').join(', ')})`
         );
 
         const insertMany = db.transaction((rows: unknown[]) => {
@@ -414,11 +515,17 @@ export class SQLAgent extends SpecializedAgent {
         insertMany(data);
       }
 
-      // Execute query
-      const stmt = db.prepare(query);
-      const isSelect = query.trim().toUpperCase().startsWith('SELECT');
+      return this.queryDatabase(db, query, startTime);
+    } finally {
+      db.close();
+    }
+  }
 
-      if (isSelect) {
+  private queryDatabase(db: BetterSqlite3Module, query: string, startTime = Date.now()): SQLQueryResult {
+      db.pragma('trusted_schema = OFF');
+      db.pragma('query_only = ON');
+      const stmt = db.prepare(query);
+      if (stmt.reader === true) {
         const rows = stmt.all() as Record<string, unknown>[];
         const firstRow = rows[0];
         const columns = firstRow !== undefined ? Object.keys(firstRow) : [];
@@ -430,52 +537,27 @@ export class SQLAgent extends SpecializedAgent {
           duration: Date.now() - startTime,
         };
       } else {
-        const info = stmt.run();
-        return {
-          columns: ['changes'],
-          rows: [[info.changes]],
-          rowCount: 1,
-          duration: Date.now() - startTime,
-        };
+        throw new Error('Only read-only result-producing SQL statements are allowed');
       }
-    } finally {
-      db.close();
-    }
   }
 
-  private async executeAlasql(query: string, tables: Map<string, unknown[]>): Promise<SQLQueryResult> {
-    const startTime = Date.now();
+  private isSQLiteFile(file: string): boolean {
+    return ['.sqlite', '.db'].includes(extname(file).toLowerCase());
+  }
 
-    // Register tables
-    for (const [tableName, data] of tables) {
-      this.alasql.tables[tableName] = { data: [...data] };
-    }
-
+  private sqliteTables(file: string): SQLTableInfo[] {
+    const refusal = this.fileRefusal(file, 'read');
+    if (refusal) throw new Error(refusal);
+    if (!this.sqlite) throw new Error('SQLite files require better-sqlite3');
+    const db = new this.sqlite(resolve(this.workspaceRoot, file), { readonly: true, fileMustExist: true });
     try {
-      const result = this.alasql(query);
-
-      if (Array.isArray(result) && result.length > 0) {
-        const columns = Object.keys(result[0]);
-        return {
-          columns,
-          rows: result.map(r => columns.map(c => r[c])),
-          rowCount: result.length,
-          duration: Date.now() - startTime,
-        };
-      }
-
-      return {
-        columns: ['result'],
-        rows: [[result]],
-        rowCount: 1,
-        duration: Date.now() - startTime,
-      };
-    } finally {
-      // Clean up
-      for (const tableName of tables.keys()) {
-        delete this.alasql.tables[tableName];
-      }
-    }
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as Array<{ name: string }>;
+      return tables.map(({ name }) => {
+        const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(name)})`).all() as Array<{ name: string; type: string; notnull: number }>;
+        const count = db.prepare(`SELECT COUNT(*) AS count FROM ${quoteIdentifier(name)}`).get() as { count: number };
+        return { name, columns: columns.map(column => ({ name: column.name, type: column.type, nullable: !column.notnull })), rowCount: count.count };
+      });
+    } finally { db.close(); }
   }
 
   private executeBasic(query: string, tables: Map<string, unknown[]>): SQLQueryResult {
@@ -569,6 +651,8 @@ export class SQLAgent extends SpecializedAgent {
     if (!existsSync(filePath)) {
       return { success: false, error: `File not found: ${filePath}` };
     }
+    const refusal = this.fileRefusal(filePath, 'read');
+    if (refusal) return { success: false, error: refusal };
 
     const ext = extname(filePath).toLowerCase();
     const content = readFileSync(filePath, 'utf-8');
@@ -588,6 +672,10 @@ export class SQLAgent extends SpecializedAgent {
     } catch (error) {
       return { success: false, error: `Parse error: ${getErrorMessage(error)}` };
     }
+  }
+
+  private fileRefusal(filePath: string, access: 'read' | 'write'): string | null {
+    return workspaceFileRefusal(filePath, access, this.workspaceRoot);
   }
 
   private parseCSV(content: string): Record<string, unknown>[] {

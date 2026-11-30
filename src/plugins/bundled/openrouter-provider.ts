@@ -41,7 +41,7 @@ export function createOpenRouterProvider(): PluginProvider | null {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${apiKey}`,
-          'HTTP-Referer': 'https://codebuddy.dev',
+          'HTTP-Referer': 'https://github.com/phuetz/code-buddy',
           'X-Title': 'Code Buddy',
         },
         body: JSON.stringify({

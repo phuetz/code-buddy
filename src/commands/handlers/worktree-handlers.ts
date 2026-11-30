@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Git Worktree Handlers
  *
@@ -12,6 +13,7 @@ import { ChatEntry } from "../../agent/codebuddy-agent.js";
 import { execFileSync } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs';
+import { removeWorktreeSafely } from '../../git/safe-worktree-removal.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
@@ -133,7 +135,7 @@ Remove it first or choose a different path.`;
   if (branch) {
     // Check if branch exists
     try {
-      execFileSync('git', ['rev-parse', '--verify', branch], { stdio: 'pipe' });
+      execFileSync('git', withGitSafety(['rev-parse', '--verify', branch]), { stdio: 'pipe' });
       // Branch exists, just add worktree
       cmd = `git worktree add "${resolvedPath}" ${branch}`;
       branchName = branch;
@@ -151,13 +153,13 @@ Remove it first or choose a different path.`;
   try {
     if (branch) {
       try {
-        execFileSync('git', ['rev-parse', '--verify', branch], { stdio: 'pipe' });
-        execFileSync('git', ['worktree', 'add', resolvedPath, branch], { stdio: 'pipe' });
+        execFileSync('git', withGitSafety(['rev-parse', '--verify', branch]), { stdio: 'pipe' });
+        execFileSync('git', withGitSafety(['worktree', 'add', resolvedPath, branch]), { stdio: 'pipe' });
       } catch {
-        execFileSync('git', ['worktree', 'add', '-b', branch, resolvedPath], { stdio: 'pipe' });
+        execFileSync('git', withGitSafety(['worktree', 'add', '-b', branch, resolvedPath]), { stdio: 'pipe' });
       }
     } else {
-      execFileSync('git', ['worktree', 'add', '-b', branchName, resolvedPath], { stdio: 'pipe' });
+      execFileSync('git', withGitSafety(['worktree', 'add', '-b', branchName, resolvedPath]), { stdio: 'pipe' });
     }
 
     return `✅ Worktree created successfully!
@@ -209,6 +211,7 @@ Use /worktree list to see available worktrees.`;
 Use /worktree list to see available worktrees.`;
   }
   const force = args.includes('--force') || args.includes('-f');
+  if (force) return '❌ Forced worktree removal is disabled. Commit or stash local files, including ignored files, before removal.';
   const resolvedPath = path.resolve(worktreePath);
 
   // Check if we're trying to remove current worktree
@@ -223,12 +226,9 @@ Change to a different directory first:
   cd .. && grok -d ${process.cwd()}`;
   }
 
-  const cmd = force
-    ? ['worktree', 'remove', '--force', resolvedPath]
-    : ['worktree', 'remove', resolvedPath];
-
   try {
-    execFileSync('git', cmd, { stdio: 'pipe' });
+    const root = execFileSync('git', withGitSafety(['rev-parse', '--show-toplevel']), { encoding: 'utf8', stdio: 'pipe' }).trim();
+    removeWorktreeSafely(root, resolvedPath);
     return `✅ Worktree removed: ${resolvedPath}`;
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);
@@ -240,7 +240,7 @@ Path: ${resolvedPath}
 
 Options:
   • Commit or stash your changes first
-  • Use /worktree remove ${worktreePath} --force to force removal`;
+  • Preserve ignored files outside the worktree before removal`;
     }
 
     throw new Error(`Failed to remove worktree: ${errorMsg}`);
@@ -296,14 +296,14 @@ function listWorktrees(): string {
 function pruneWorktrees(): string {
   try {
     // First, do a dry run
-    const dryRun = execFileSync('git', ['worktree', 'prune', '--dry-run'], { encoding: 'utf-8' });
+    const dryRun = execFileSync('git', withGitSafety(['worktree', 'prune', '--dry-run']), { encoding: 'utf-8' });
 
     if (!dryRun.trim()) {
       return `✅ No stale worktrees to prune`;
     }
 
     // Actually prune
-    execFileSync('git', ['worktree', 'prune'], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['worktree', 'prune']), { stdio: 'pipe' });
 
     return `✅ Pruned stale worktrees:
 
@@ -324,7 +324,7 @@ function lockWorktree(worktreePath?: string): string {
   const resolvedPath = path.resolve(worktreePath);
 
   try {
-    execFileSync('git', ['worktree', 'lock', resolvedPath], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['worktree', 'lock', resolvedPath]), { stdio: 'pipe' });
     return `🔒 Worktree locked: ${resolvedPath}
 
 This worktree will not be pruned automatically.
@@ -345,7 +345,7 @@ function unlockWorktree(worktreePath?: string): string {
   const resolvedPath = path.resolve(worktreePath);
 
   try {
-    execFileSync('git', ['worktree', 'unlock', resolvedPath], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['worktree', 'unlock', resolvedPath]), { stdio: 'pipe' });
     return `🔓 Worktree unlocked: ${resolvedPath}`;
   } catch (error) {
     throw new Error(`Failed to unlock worktree: ${error instanceof Error ? error.message : String(error)}`);
@@ -364,7 +364,7 @@ function moveWorktree(oldPath?: string, newPath?: string): string {
   const resolvedNew = path.resolve(newPath);
 
   try {
-    execFileSync('git', ['worktree', 'move', resolvedOld, resolvedNew], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['worktree', 'move', resolvedOld, resolvedNew]), { stdio: 'pipe' });
     return `✅ Worktree moved: ${resolvedOld} → ${resolvedNew}`;
   } catch (error) {
     throw new Error(`Failed to move worktree: ${error instanceof Error ? error.message : String(error)}`);
@@ -376,7 +376,7 @@ function moveWorktree(oldPath?: string, newPath?: string): string {
  */
 function getWorktrees(): WorktreeInfo[] {
   try {
-    const output = execFileSync('git', ['worktree', 'list', '--porcelain'], { encoding: 'utf-8' });
+    const output = execFileSync('git', withGitSafety(['worktree', 'list', '--porcelain']), { encoding: 'utf-8' });
     const worktrees: WorktreeInfo[] = [];
     let current: Partial<WorktreeInfo> = {};
 

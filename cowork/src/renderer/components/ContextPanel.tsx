@@ -25,7 +25,8 @@ import {
   getDocumentWorkshopReadiness,
 } from '../utils/document-workshop-progress';
 import { useIPC } from '../hooks/useIPC';
-import { useCheckpointTimeline } from '../store/selectors';
+import { useSessionCheckpointTimeline } from '../store/selectors';
+import { describeCheckpointResult, refreshSessionCheckpoints, runCheckpointOp } from '../commands/checkpoint-actions';
 import { CheckpointPanel } from './CheckpointPanel';
 import { DiffViewer } from './DiffViewer';
 import { FileTree } from './FileTree';
@@ -59,9 +60,37 @@ import {
   Layers,
   Brain,
 } from 'lucide-react';
-import type { TraceStep, MCPServerInfo, DiffEntry, CheckpointSnapshot } from '../types';
+import type {
+  TraceStep,
+  MCPServerInfo,
+  DiffEntry,
+  CheckpointSnapshot,
+  CheckpointTimeline,
+  SessionCheckpointTimeline,
+} from '../types';
 
 const EMPTY_STEPS: TraceStep[] = [];
+
+/** The thread's turns in the shape `CheckpointPanel` draws (one entry per turn, its « before » state). */
+function toPanelTimeline(timeline: SessionCheckpointTimeline | null): CheckpointTimeline | null {
+  if (!timeline) return null;
+  let currentIndex = -1;
+  timeline.turns.forEach((turn, index) => {
+    if (turn.state !== 'undone') currentIndex = index;
+  });
+  return {
+    snapshots: timeline.turns.map((turn) => ({
+      id: turn.id,
+      commitHash: turn.beforeCommit,
+      description: turn.description,
+      timestamp: turn.startedAt,
+      turn: turn.turn,
+    })),
+    currentIndex,
+    canUndo: timeline.canUndo,
+    canRedo: timeline.canRedo,
+  };
+}
 
 interface CheckpointCompareState {
   from: CheckpointSnapshot;
@@ -77,32 +106,36 @@ type MemoryApiBridge = {
   ) => Promise<{ success: boolean; error?: string }>;
 };
 
-function CheckpointSection({ cwd }: { cwd: string | null }) {
+/**
+ * Turns of ONE thread (E8): the timeline, undo, redo and restore all name `sessionId`; the outcome
+ * shown is the one returned by the main process.
+ */
+function CheckpointSection({ cwd, sessionId }: { cwd: string | null; sessionId: string | null }) {
   const { t } = useTranslation();
-  const timeline = useCheckpointTimeline();
-  const setCheckpointTimeline = useAppStore((s) => s.setCheckpointTimeline);
+  const sessionTimeline = useSessionCheckpointTimeline(sessionId);
+  const timeline = useMemo(() => toPanelTimeline(sessionTimeline), [sessionTimeline]);
   const [compareState, setCompareState] = useState<CheckpointCompareState | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'success' | 'info' | 'error'; text: string } | null>(null);
 
-  const handleUndo = async () => {
-    const result = await window.electronAPI?.checkpoint?.undo();
-    if (result) {
-      const tl = await window.electronAPI?.checkpoint?.list();
-      if (tl) setCheckpointTimeline(tl as import('../types').CheckpointTimeline);
-    }
-  };
+  useEffect(() => {
+    setNotice(null);
+    void refreshSessionCheckpoints(sessionId);
+  }, [sessionId]);
 
-  const handleRedo = async () => {
-    const result = await window.electronAPI?.checkpoint?.redo();
-    if (result) {
-      const tl = await window.electronAPI?.checkpoint?.list();
-      if (tl) setCheckpointTimeline(tl as import('../types').CheckpointTimeline);
-    }
-  };
+  const handleUndo = async () => setNotice(describeCheckpointResult(await runCheckpointOp('undo', sessionId)));
+  const handleRedo = async () => setNotice(describeCheckpointResult(await runCheckpointOp('redo', sessionId)));
 
-  const handleRestore = async (snapshotId: string) => {
-    await window.electronAPI?.checkpoint?.restore(snapshotId);
-    const tl = await window.electronAPI?.checkpoint?.list();
-    if (tl) setCheckpointTimeline(tl as import('../types').CheckpointTimeline);
+  const handleRestore = async (turnId: string) => {
+    if (!sessionId || !window.electronAPI?.checkpoint?.restore) return;
+    const result = await window.electronAPI.checkpoint.restore(sessionId, turnId);
+    await refreshSessionCheckpoints(sessionId);
+    setNotice(
+      result?.ok
+        ? { tone: 'success', text: t('checkpoints.session.restored', { count: result.undone.length }) }
+        : result?.failure
+          ? describeCheckpointResult(result.failure)
+          : { tone: 'error', text: t(`checkpoints.session.reason.${result?.reason ?? 'error'}`, { files: '', message: result?.reason ?? 'error' }) }
+    );
   };
 
   const handleCompare = async (a: string, b: string) => {
@@ -124,8 +157,17 @@ function CheckpointSection({ cwd }: { cwd: string | null }) {
     <div className="border-b border-border-muted">
       <div className="px-4 py-2.5">
         <p className="text-xs font-medium text-text-muted uppercase tracking-wider mb-1">
-          Checkpoints
+          {t('checkpoints.title', 'Checkpoints')}
         </p>
+        {notice && (
+          <p
+            role="status"
+            className={`text-[11px] ${notice.tone === 'error' ? 'text-danger' : 'text-text-muted'}`}
+            data-testid="context-checkpoint-notice"
+          >
+            {notice.text}
+          </p>
+        )}
       </div>
       <CheckpointPanel
         timeline={timeline}
@@ -516,7 +558,7 @@ export function ContextPanel() {
   }
 
   return (
-    <div className="w-full h-full bg-background border-l border-border-muted flex flex-col overflow-hidden text-sm">
+    <div className="w-full h-full min-h-0 bg-background border-l border-border-muted flex flex-col overflow-x-hidden overflow-y-auto text-sm">
       {/* Header */}
       <div className="px-3 h-10 flex items-center gap-2 border-b border-border-muted shrink-0">
         <button
@@ -985,18 +1027,18 @@ export function ContextPanel() {
       </div>
 
       {/* Checkpoints */}
-      <CheckpointSection cwd={currentWorkingDir} />
+      <CheckpointSection cwd={currentWorkingDir} sessionId={activeSessionId} />
 
       {/* Tab navigation (Claude Cowork parity — unified tabs) */}
       <div className="flex border-b border-border-muted bg-background/40">
         {(
           [
-            { id: 'files', label: 'Files' },
-            { id: 'git', label: 'Git' },
-            { id: 'memory', label: 'Memory' },
-            { id: 'knowledge', label: 'Knowledge' },
-            { id: 'agents', label: 'Agents' },
-            { id: 'mcp', label: 'MCP' },
+            { id: 'files', label: t('contextPanel.tabs.files', 'Files') },
+            { id: 'git', label: t('contextPanel.tabs.git', 'Git') },
+            { id: 'memory', label: t('contextPanel.tabs.memory', 'Memory') },
+            { id: 'knowledge', label: t('contextPanel.tabs.knowledge', 'Knowledge') },
+            { id: 'agents', label: t('contextPanel.tabs.agents', 'Agents') },
+            { id: 'mcp', label: t('contextPanel.tabs.mcp', 'MCP') },
           ] as const
         ).map((tab) => (
           <button

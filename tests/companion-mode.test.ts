@@ -86,6 +86,8 @@ describe('companion-mode', () => {
   let tempDir: string;
   let originalEnv: Record<string, string | undefined>;
   const envKeys = [
+    'CODEBUDDY_DYNAMIC_MODELS',
+    'CODEBUDDY_MODEL_COMPANION',
     'CODEBUDDY_SENSORY',
     'CODEBUDDY_SENSORY_CAMERA',
     'CODEBUDDY_SENSORY_TOKEN',
@@ -211,6 +213,15 @@ describe('companion-mode', () => {
     }));
     expect(mocks.settings.setCurrentModel).toHaveBeenCalledWith('gpt-5.6-sol');
     expect(result.modelConfigured).toBe(true);
+  });
+
+  it('resolves the companion model at setup time and preserves an explicit override', async () => {
+    process.env.CODEBUDDY_DYNAMIC_MODELS = 'true';
+    process.env.CODEBUDDY_MODEL_COMPANION = 'future-companion';
+    await setupCompanionMode({ cwd: '/repo', configureVoice: false });
+    expect(mocks.settings.setCurrentModel).toHaveBeenLastCalledWith('future-companion');
+    await setupCompanionMode({ cwd: '/repo', configureVoice: false, model: 'my-explicit-model' });
+    expect(mocks.settings.setCurrentModel).toHaveBeenLastCalledWith('my-explicit-model');
   });
 
   it('installs Lisa identity when the companion robot name is Lisa', async () => {
@@ -370,6 +381,8 @@ describe('companion-mode', () => {
     expect(output).toContain('BUDDY_SENSE_CAMERA_INDEX=1');
     expect(output).toContain('/tmp/vision/bin/python buddy-vision/watch.py');
     expect(output).toContain('Fleet read-only tools');
+    expect(output).toContain('Open Buddy and connect peers with /fleet listen, then use /fleet send');
+    expect(output).not.toContain('buddy council --fleet');
     expect(output).not.toContain('shared-secret');
   });
 

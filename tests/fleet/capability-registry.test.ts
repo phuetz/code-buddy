@@ -8,10 +8,12 @@
  * are mocked via `global.fetch` so the test doesn't depend on what's
  * actually running on the machine.
  */
+import { MODEL_ROLES } from '../../src/config/model-defaults.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetModelToolConfigData } from '../../src/config/model-tools.js';
 
 vi.mock('../../src/utils/logger.js', () => ({
   logger: {
@@ -31,6 +33,8 @@ import {
 
 const originalEnv = { ...process.env };
 const originalFetch = global.fetch;
+const spawnPty = vi.hoisted(() => vi.fn());
+vi.mock('node-pty', () => ({ spawn: spawnPty }));
 let tempAuthDir: string | null = null;
 
 function clearProviderEnv() {
@@ -52,6 +56,8 @@ function clearProviderEnv() {
     'CODEBUDDY_FLEET_MAX_CONCURRENCY',
     'CODEBUDDY_FLEET_ROLES',
     'AGY_CLI_PATH',
+    'OLLAMA_HOST',
+    'OLLAMA_BASE_URL',
     'LEMONADE_HOST',
     'LEMONADE_API_KEY',
     'OMNIROUTE_BASE_URL',
@@ -80,6 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetModelToolConfigData();
   if (tempAuthDir) {
     fs.rmSync(tempAuthDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     tempAuthDir = null;
@@ -100,8 +107,8 @@ describe('capability-registry — env-based detection', () => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant-xxx';
     const cap = await getLocalCapabilities();
     const ids = cap.models.map((m) => m.id);
-    expect(ids).toContain('claude-opus-4');
-    expect(ids).toContain('claude-haiku-4');
+    expect(ids).toContain(MODEL_ROLES.architect.anthropic);
+    expect(ids).toContain(MODEL_ROLES.fast.anthropic);
     expect(cap.egress).toBe('cloud');
   });
 
@@ -154,6 +161,41 @@ describe('capability-registry — env-based detection', () => {
     expect(cap.egress).toBe('cloud');
   });
 
+  it('advertises the shared GPT-6.1 context while retaining existing subscription windows', async () => {
+    const authPath = path.join(tempAuthDir!, 'mock-oauth.json');
+    process.env.CODEBUDDY_CODEX_AUTH_PATH = authPath;
+    process.env.CHATGPT_MODEL = 'gpt-6.1-terra';
+    fs.writeFileSync(authPath, JSON.stringify({ tokens: { access_token: 'mock-token' } }));
+    const cap = await getLocalCapabilities();
+    const windows = Object.fromEntries(cap.models
+      .filter(model => model.provider === 'chatgpt-oauth')
+      .map(model => [model.id, model.contextWindow]));
+    expect(windows).toMatchObject({
+      'gpt-6.1-terra': 500_000,
+      'gpt-6-sol': 272_000,
+      'gpt-5.6-sol': 372_000,
+      'gpt-5.6-luna': 200_000,
+      'gpt-5.5': 272_000,
+      'gpt-5.4': 272_000,
+    });
+  });
+
+  it('reads the subscription window from the shared capability overlay', async () => {
+    const authPath = path.join(tempAuthDir!, 'mock-oauth.json');
+    process.env.CODEBUDDY_CODEX_AUTH_PATH = authPath;
+    fs.writeFileSync(authPath, JSON.stringify({ tokens: { access_token: 'mock-token' } }));
+    process.env.CODEBUDDY_HOME = tempAuthDir!;
+    const modelsPath = path.join(tempAuthDir!, '.codebuddy', 'models');
+    fs.mkdirSync(modelsPath, { recursive: true });
+    fs.writeFileSync(path.join(modelsPath, 'model-capabilities.json'), JSON.stringify([
+      { model: 'gpt-5.6-sol*', chatGptContextWindow: 123_456 },
+    ]));
+    resetModelToolConfigData();
+    const cap = await getLocalCapabilities();
+    expect(cap.models.find(model => model.provider === 'chatgpt-oauth'
+      && model.id === 'gpt-5.6-sol')?.contextWindow).toBe(123_456);
+  });
+
   it('Gemini detection uses GEMINI_API_KEY or GOOGLE_API_KEY', async () => {
     process.env.GOOGLE_API_KEY = 'gxxx';
     const cap = await getLocalCapabilities();
@@ -171,6 +213,33 @@ describe('capability-registry — env-based detection', () => {
     expect(cliModels[0].costOutputUsdPerMtok).toBe(0);
     // Egress still 'cloud' for privacy routing.
     expect(cap.egress).toBe('cloud');
+  });
+
+  it('returns known models within the router deadline when discovery stalls', async () => {
+    vi.useFakeTimers();
+    const kill = vi.fn();
+    const onExit = vi.fn();
+    spawnPty.mockReturnValue({ onData: vi.fn(), onExit, kill });
+    process.env.AGY_CLI_PATH = process.execPath;
+    process.env.GEMINI_CLI_PATH = process.execPath;
+    global.fetch = vi.fn(() => new Promise<Response>((_, reject) => {
+      setTimeout(() => reject(new Error('unreachable')), 800);
+    }));
+
+    try {
+      const received = vi.fn();
+      const snapshot = getLocalCapabilities().then(received);
+      await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(4_500);
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({
+        models: expect.arrayContaining([expect.objectContaining({ provider: 'gemini-cli' })]),
+      }));
+      expect(kill).toHaveBeenCalledOnce();
+      await snapshot;
+    } finally {
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
   });
 
   it('parses dynamic agy display names as opaque de-duplicated values', () => {
@@ -413,7 +482,7 @@ describe('capability-registry — strength derivation', () => {
     process.env.ANTHROPIC_API_KEY = 'k';
     process.env.OPENAI_API_KEY = 'k';
     const cap = await getLocalCapabilities();
-    const haiku = cap.models.find((m) => m.id === 'claude-haiku-4');
+    const haiku = cap.models.find((m) => m.id === MODEL_ROLES.fast.anthropic);
     const mini = cap.models.find((m) => m.id === 'gpt-5-mini');
     expect(haiku?.strengths).toContain('cheap');
     expect(haiku?.strengths).toContain('fast');

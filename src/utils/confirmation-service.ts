@@ -2,15 +2,27 @@ import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type { RemoteApprovalService } from '../security/remote-approval.js';
 import { checkDeclarativePermission } from '../security/declarative-rules.js';
 import { auditLogger } from '../security/audit-logger.js';
-import { getPermissionModeManager } from '../security/permission-modes.js';
+import {
+  getPermissionModeManager,
+  pathsOfToolCall,
+  type ToolPermissionContext,
+} from '../security/permission-modes.js';
 import { PolicyEngine, Capability } from '../security/policy-engine.js';
 import { commandExists } from './command-exists.js';
+import { getWorkspaceIsolation } from '../workspace/workspace-isolation.js';
 import { logger } from './logger.js';
+import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
+import type { ActionDecision } from '../security/action-decision.js';
+import { pauseLaneTimeoutWhile } from '../concurrency/task-timeout-clock.js';
+import { gitCommandHint } from './git-tool-guidance.js';
 
 export interface ConfirmationOptions {
+  /** Unique correlation ID. Callers supplying one must never reuse it. */
+  requestId?: string;
   operation: string;
   filename: string;
   /** Canonical tool identity for generic (non-file/non-shell) action gates. */
@@ -29,8 +41,16 @@ export interface ConfirmationOptions {
    * policy denials still win. Use for one-shot, externally visible effects.
    */
   forcePrompt?: boolean;
+  /** A tool policy explicitly requires approval. Convenience allows cannot
+   * replace it; an exact, unchanged session grant may still be reused.
+   */
+  policyRequiresApproval?: boolean;
   /** Risk supplied by the action-policy evaluator (avoids untyped side channels). */
   riskLevel?: 'low' | 'medium' | 'high' | 'critical';
+  /** Trusted caller classification for the shared Android/Alexa surface.
+   * Arbitrary shell/network tools without a class stay phone-only.
+   */
+  questionClass?: 'confirmation' | 'irreversible' | 'argent';
   /**
    * Exact session grant key (typically canonical argv + cwd + sandbox profile).
    * When present, "don't ask again" never widens to every Bash/file operation.
@@ -41,9 +61,11 @@ export interface ConfirmationOptions {
 }
 
 export interface ConfirmationResult {
+  requestId?: string;
   confirmed: boolean;
   dontAskAgain?: boolean;
   feedback?: string;
+  actionDecision?: ActionDecision;
 }
 
 export type ConfirmationOperationType = 'file' | 'bash' | 'tool';
@@ -92,8 +114,15 @@ function sanitizeFilename(filename: string): string {
 
 export class ConfirmationService extends EventEmitter {
   private static instance: ConfirmationService;
-  private pendingConfirmation: Promise<ConfirmationResult> | null = null;
-  private resolveConfirmation: ((result: ConfirmationResult) => void) | null = null;
+  private confirmationQueue: Array<{
+    options: ConfirmationOptions;
+    resolve: (result: ConfirmationResult) => void;
+  }> = [];
+  private displayedConfirmation: (typeof this.confirmationQueue)[number] | null = null;
+  private sessionGeneration = 0;
+  private pendingReviews = new Map<string, (result: ConfirmationResult) => void>();
+  // Retain IDs for the service lifetime: a late answer must never target a later request.
+  private usedRequestIds = new Set<string>();
 
   // Session flags for different operation types
   private sessionFlags = {
@@ -102,6 +131,8 @@ export class ConfirmationService extends EventEmitter {
     allOperations: false,
   };
   private scopedSessionApprovals = new Set<string>();
+  /** Operations already refused because no approval UI exists (headless / no TTY). */
+  private noInteractiveRefusals = new Set<string>();
   private readonly approvalContext = new AsyncLocalStorage<string>();
 
   // Dry-run mode - preview changes without applying
@@ -113,6 +144,8 @@ export class ConfirmationService extends EventEmitter {
   private interactiveBridge: ((options: ConfirmationOptions) => Promise<ConfirmationResult>) | null = null;
   private mcpApprovalBridge: ((options: ConfirmationOptions, operationType?: ConfirmationOperationType) => Promise<ConfirmationResult>) | null = null;
   private wsApprovalBridge: ((options: ConfirmationOptions) => Promise<ConfirmationResult | null>) | null = null;
+  /** Reinstalls the process-owned mobile bridge after a conversation change. */
+  private wsBridgeRestorer: (() => void) | null = null;
 
   static getInstance(): ConfirmationService {
     if (!ConfirmationService.instance) {
@@ -145,6 +178,10 @@ export class ConfirmationService extends EventEmitter {
     this.interactiveBridge = bridge;
   }
 
+  getInteractiveBridge(): ((options: ConfirmationOptions) => Promise<ConfirmationResult>) | null {
+    return this.interactiveBridge;
+  }
+
   /**
    * Register an MCP server approval bridge. When Code Buddy operates as an
    * MCP server, confirmation requests are routed to the connected MCP client
@@ -172,6 +209,11 @@ export class ConfirmationService extends EventEmitter {
 
   getWsApprovalBridge(): ((options: ConfirmationOptions) => Promise<ConfirmationResult | null>) | null {
     return this.wsApprovalBridge;
+  }
+
+  /** Owner of the real mobile bridge. A stray test bridge is not restored. */
+  setWsBridgeRestorer(restorer: (() => void) | null): void {
+    this.wsBridgeRestorer = restorer;
   }
 
   /** Isolate exact grants between concurrent desktop/voice/CLI sessions. */
@@ -274,6 +316,13 @@ export class ConfirmationService extends EventEmitter {
     options: ConfirmationOptions,
     result: ConfirmationResult,
   ): ConfirmationResult {
+    result = {
+      ...result,
+      actionDecision: result.actionDecision ?? {
+        outcome: result.confirmed ? 'allow' : 'deny', source: provenance,
+        scope: options.approvalKey ?? '', reason: result.feedback ?? (result.confirmed ? 'Approved' : 'Refused'),
+      },
+    };
     try {
       auditLogger.log({
         action: result.confirmed ? 'confirmation_granted' : 'confirmation_denied',
@@ -284,6 +333,7 @@ export class ConfirmationService extends EventEmitter {
           provenance,
           deterministic,
           operation: options.operation,
+          ...(result.actionDecision ? { actionDecision: result.actionDecision } : {}),
           ...(result.feedback ? { feedback: result.feedback } : {}),
         }),
       });
@@ -296,6 +346,98 @@ export class ConfirmationService extends EventEmitter {
   async requestConfirmation(
     options: ConfirmationOptions,
     operationType: ConfirmationOperationType = 'file'
+  ): Promise<ConfirmationResult> {
+    const requestId = options.requestId ?? randomUUID();
+    if (this.usedRequestIds.has(requestId)) {
+      return { requestId, confirmed: false, feedback: 'Duplicate confirmation request ID' };
+    }
+    this.usedRequestIds.add(requestId);
+    const generation = this.sessionGeneration;
+    const cancelled = new Promise<ConfirmationResult>(resolve => this.pendingReviews.set(requestId, resolve));
+    try {
+      const result = await pauseLaneTimeoutWhile(() => Promise.race([
+        this.reviewConfirmation(options, operationType, requestId, generation), cancelled,
+      ]));
+      return { ...result, requestId };
+    } finally {
+      this.pendingReviews.delete(requestId);
+    }
+  }
+
+  private async reviewConfirmation(
+    options: ConfirmationOptions,
+    operationType: ConfirmationOperationType,
+    requestId: string,
+    generation: number,
+  ): Promise<ConfirmationResult> {
+    const cwd = typeof options.detail?.cwd === 'string' ? options.detail.cwd : process.cwd();
+    const scopeOf = (value: ConfirmationOptions) => {
+      const { requestId: _requestId, ...action } = value;
+      return buildToolApprovalKey(value.toolName ?? value.operation, { ...action, operationType }, cwd);
+    };
+    const scope = scopeOf(options);
+    // Bridges see a separate action description. A bridge cannot change the
+    // action it is approving while retaining the original authorization.
+    const reviewed = structuredClone(options);
+    reviewed.requestId = requestId;
+    reviewed.approvalKey = `${options.approvalKey ?? 'action'}:${scope}`;
+    // Enrich content with diff preview if available
+    if (reviewed.diffPreview && !reviewed.content?.includes(reviewed.diffPreview)) {
+      const preview = reviewed.diffPreview.length > 2000
+        ? reviewed.diffPreview.slice(0, 2000) + '\n... (diff truncated)'
+        : reviewed.diffPreview;
+      const magnitude = (reviewed.linesChanged ?? 0) > this.largeChangeThreshold ? `\n⚠ LARGE CHANGE: ${reviewed.linesChanged} lines affected` : '';
+      reviewed.content = (reviewed.content ? reviewed.content + '\n\n' : '') +
+        `Diff preview:${magnitude}\n${preview}`;
+    }
+
+    const reviewedScope = scopeOf(reviewed);
+    let result: ConfirmationResult;
+    try {
+      result = await this.requestActionConfirmation(reviewed, operationType, options.approvalKey === undefined, generation);
+    } catch {
+      result = this.auditGate('review-unavailable', false, options, { confirmed: false, feedback: 'Action review unavailable', actionDecision: {
+        outcome: 'review_unavailable', source: 'approval-channel', scope, reason: 'Action review unavailable',
+      } });
+    }
+    if (generation !== this.sessionGeneration) {
+      return this.invalidatedSession(options);
+    }
+    // Display enrichment was bound before asking. Any later mutation of the
+    // action or its preview invalidates the response and the cached grant.
+    if (scopeOf(options) !== scope || scopeOf(reviewed) !== reviewedScope) {
+      this.scopedSessionApprovals.delete(this.scopedApprovalKey(`${options.approvalKey ?? 'action'}:${scope}`));
+      return this.auditGate('approval-binding', true, options, { confirmed: false, feedback: 'Action changed during approval; authorization invalidated', actionDecision: {
+        outcome: 'invalidated', source: 'approval-binding', scope, reason: 'Action changed during approval; authorization invalidated',
+      } });
+    }
+    return {
+      ...result,
+      actionDecision: result.actionDecision ? { ...result.actionDecision, scope } : {
+        outcome: result.confirmed ? 'allow' : 'deny', source: 'confirmation', scope,
+        reason: result.feedback ?? (result.confirmed ? 'Approved' : 'Refused'),
+      },
+    };
+  }
+
+  /** A review that ended early: audited as a session reset when the session changed. */
+  private inactiveReview(options: ConfirmationOptions, generation: number): ConfirmationResult {
+    return generation === this.sessionGeneration ? { confirmed: false } : this.invalidatedSession(options);
+  }
+
+  private invalidatedSession(options: ConfirmationOptions): ConfirmationResult {
+    return this.auditGate('session-reset', true, options, {
+      confirmed: false,
+      feedback: 'Approval invalidated by session reset',
+      actionDecision: { outcome: 'invalidated', source: 'session-reset', scope: options.approvalKey ?? '', reason: 'Approval invalidated by session reset' },
+    });
+  }
+
+  private async requestActionConfirmation(
+    options: ConfirmationOptions,
+    operationType: ConfirmationOperationType = 'file',
+    allowLegacyFlags = false,
+    generation = this.sessionGeneration,
   ): Promise<ConfirmationResult> {
     // In dry-run mode, log the operation but don't execute
     if (this.dryRunMode) {
@@ -358,6 +500,7 @@ export class ConfirmationService extends EventEmitter {
 
     const isSelfImprovement = capability === 'self_improvement';
     const forcePrompt = options.forcePrompt === true;
+    const requiresDecision = forcePrompt || options.policyRequiresApproval === true;
 
     // SECURITY (CC18 hardening): an explicit permission-mode denial — e.g. `plan`
     // mode blocking writes, or a declarative deny rule surfaced through the mode —
@@ -373,8 +516,20 @@ export class ConfirmationService extends EventEmitter {
           ? options.toolName ?? options.operation
           : 'edit',
     );
-    const permissionAction = operationType === 'bash' ? options.filename : options.operation;
-    const earlyModeDecision = getPermissionModeManager().checkPermission(permissionAction, modeToolName);
+    const permissionAction = operationType === 'bash' ? options.filename
+      : modeToolName === 'bash' && typeof options.toolArgs?.command === 'string'
+        ? options.toolArgs.command : options.operation;
+    const modeContext: ToolPermissionContext | undefined = operationType === 'tool' && options.toolArgs
+      ? {
+          paths: pathsOfToolCall(options.toolArgs, modeToolName),
+          workspaceRoot: typeof options.detail?.cwd === 'string' ? options.detail.cwd : process.cwd(),
+        }
+      : undefined;
+    const earlyModeDecision = getPermissionModeManager().checkPermission(
+      permissionAction,
+      modeToolName,
+      modeContext,
+    );
     if (!isSelfImprovement && !earlyModeDecision.allowed) {
       return this.auditGate('permission-mode', true, options, {
         confirmed: false,
@@ -407,34 +562,36 @@ export class ConfirmationService extends EventEmitter {
       });
     }
 
-    if (!isSelfImprovement && !forcePrompt && process.env.CODEBUDDY_AUTO_CONFIRM === 'true') {
+    if (!isSelfImprovement && !requiresDecision && process.env.CODEBUDDY_AUTO_CONFIRM === 'true') {
       return this.auditGate('auto-confirm-env', false, options, { confirmed: true });
     }
 
-    if (!isSelfImprovement && !forcePrompt && policyResult.decision === 'allow') {
+    if (!isSelfImprovement && !requiresDecision && policyResult.decision === 'allow') {
       return this.auditGate('policy-engine', false, options, { confirmed: true });
     }
 
     // CC18: Check permission mode before other negotiable checks.
     const permMgr = getPermissionModeManager();
-    const modeDecision = permMgr.checkPermission(permissionAction, normalizedToolName);
+    const modeDecision = permMgr.checkPermission(permissionAction, normalizedToolName, modeContext);
     if (!modeDecision.allowed) {
       return this.auditGate('permission-mode', true, options, {
         confirmed: false,
         feedback: modeDecision.reason,
       });
     }
-    if (!isSelfImprovement && !forcePrompt && !modeDecision.prompted) {
+    if (!isSelfImprovement && !requiresDecision && !modeDecision.prompted) {
       // Mode says auto-approve (e.g., acceptEdits for edits, dontAsk for non-destructive)
       return this.auditGate('permission-mode', false, options, { confirmed: true });
     }
 
-    if (!isSelfImprovement && !forcePrompt && declarativeDecision === 'allow') {
+    if (!isSelfImprovement && !requiresDecision && declarativeDecision === 'allow') {
       return this.auditGate('declarative-rule', false, options, { confirmed: true });
     }
 
     // Check session flags — but require re-confirmation for large changes
     const isLargeChange = (options.linesChanged ?? 0) > this.largeChangeThreshold;
+    // Headless mode does not turn a broad legacy flag into a scoped grant.
+    // Explicit permission modes and exact approvals above remain authoritative.
     if (
       !isSelfImprovement &&
       !forcePrompt &&
@@ -446,8 +603,10 @@ export class ConfirmationService extends EventEmitter {
     if (
       !isSelfImprovement &&
       !forcePrompt &&
-      !options.approvalKey &&
-      !isLargeChange && (
+      allowLegacyFlags &&
+      !requiresDecision &&
+      !isLargeChange &&
+      (operationType !== 'file' || getWorkspaceIsolation().isWorkspaceWrite(options.filename)) && (
         this.sessionFlags.allOperations ||
         (operationType === 'file' && this.sessionFlags.fileOperations) ||
         (operationType === 'bash' && this.sessionFlags.bashCommands)
@@ -470,20 +629,11 @@ export class ConfirmationService extends EventEmitter {
       }
     }
 
-    // Enrich content with diff preview if available
-    if (options.diffPreview && !options.content?.includes(options.diffPreview)) {
-      const preview = options.diffPreview.length > 2000
-        ? options.diffPreview.slice(0, 2000) + '\n... (diff truncated)'
-        : options.diffPreview;
-      const magnitude = isLargeChange ? `\n⚠ LARGE CHANGE: ${options.linesChanged} lines affected` : '';
-      options.content = (options.content ? options.content + '\n\n' : '') +
-        `Diff preview:${magnitude}\n${preview}`;
-    }
-
     // MCP Server approval bridge: when running in MCP server mode, route
     // confirmation requests through structured elicitation to the connected client.
     if (this.mcpApprovalBridge) {
       const bridged = await this.mcpApprovalBridge(options, operationType);
+      if (!this.isReviewActive(options, generation)) return this.inactiveReview(options, generation);
       if (!forcePrompt && bridged.dontAskAgain && bridged.confirmed) {
         if (options.approvalKey) {
           this.scopedSessionApprovals.add(this.scopedApprovalKey(options.approvalKey));
@@ -500,6 +650,7 @@ export class ConfirmationService extends EventEmitter {
     // the interactive surface, so it takes precedence over the TTY check.
     if (this.interactiveBridge) {
       const bridged = await this.interactiveBridge(options);
+      if (!this.isReviewActive(options, generation)) return this.inactiveReview(options, generation);
       if (!forcePrompt && bridged.dontAskAgain && bridged.confirmed) {
         if (options.approvalKey) {
           this.scopedSessionApprovals.add(this.scopedApprovalKey(options.approvalKey));
@@ -516,6 +667,7 @@ export class ConfirmationService extends EventEmitter {
     // is present. null = no such client, fall through to Telegram / TTY.
     if (this.wsApprovalBridge) {
       const bridged = await this.wsApprovalBridge(options);
+      if (!this.isReviewActive(options, generation)) return this.inactiveReview(options, generation);
       if (bridged) {
         return this.auditGate('ws-approval', false, options, bridged);
       }
@@ -527,6 +679,7 @@ export class ConfirmationService extends EventEmitter {
         toolName: options.operation,
         summary: `${options.operation}: ${options.filename}`,
       });
+      if (!this.isReviewActive(options, generation)) return this.inactiveReview(options, generation);
       return this.auditGate('remote-approval', false, options, { confirmed: approved });
     }
 
@@ -540,26 +693,44 @@ export class ConfirmationService extends EventEmitter {
       }
     }
 
-    if (!process.stdin.isTTY) {
+    if (generation !== this.sessionGeneration) return this.invalidatedSession(options);
+
+    // `buddy -p` can have a TTY without mounting the interactive confirmation
+    // UI. Forced approvals must fail closed instead of waiting forever for it.
+    if (!process.stdin.isTTY || process.env.CODEBUDDY_HEADLESS === 'true') {
+      // The model reads this feedback as the tool error. Small local models
+      // retried the identical refused command until their budget ran out, so
+      // the refusal says it is final and a repeat says it was already refused.
+      const refusalKey = `${operationType}\u0000${options.operation}\u0000${options.filename}`;
+      const alreadyRefused = this.noInteractiveRefusals.has(refusalKey);
+      this.noInteractiveRefusals.add(refusalKey);
+      const reason = process.env.CODEBUDDY_HEADLESS === 'true'
+        ? 'Approval is unavailable in headless mode. Use an interactive session or a configured approval channel; this operation was not executed.'
+        : 'Approval requires an interactive terminal or configured remote approval channel; this operation was not executed.';
+      const guidance = alreadyRefused
+        ? `This exact operation was already refused in this session and will be refused every time: ${options.operation}: ${options.filename}. ` +
+          'Stop requesting it. Change approach (edit files with the file tools, or run a command that needs no approval), or tell the user which command to run themselves.'
+        : 'Do not request this same operation again in this session: it will be refused again. ' +
+          'Continue without it (edit files with the file tools, or run a command that needs no approval), or tell the user which command to run themselves.';
+      const command = operationType === 'bash' ? options.filename
+        : options.toolName === 'bash' && typeof options.toolArgs?.command === 'string' ? options.toolArgs.command : '';
+      const gitGuidance = command ? gitCommandHint(command) : undefined;
       return this.auditGate('no-interactive-terminal', true, options, {
         confirmed: false,
-        feedback: 'Approval requires an interactive terminal or configured remote approval channel',
+        feedback: `${reason} ${guidance}${gitGuidance ? ` ${gitGuidance}` : ''}`,
+        actionDecision: { outcome: 'review_unavailable', source: 'approval-channel',
+          scope: options.approvalKey ?? '', reason: 'No interactive terminal or configured approval channel' },
       });
     }
 
-    // Create a promise that will be resolved by the UI component
-    this.pendingConfirmation = new Promise<ConfirmationResult>((resolve) => {
-      this.resolveConfirmation = resolve;
+    if (!this.isReviewActive(options, generation)) return { confirmed: false };
+    const result = await new Promise<ConfirmationResult>((resolve) => {
+      this.confirmationQueue.push({ options, resolve });
+      this.showNextConfirmation();
     });
 
-    // Emit custom event that the UI can listen to (using setImmediate to ensure the UI updates)
-    setImmediate(() => {
-      this.emit('confirmation-requested', options);
-    });
-
-    const result = await this.pendingConfirmation;
-
-    if (!forcePrompt && result.dontAskAgain) {
+    if (generation !== this.sessionGeneration) return this.invalidatedSession(options);
+    if (!forcePrompt && result.confirmed && result.dontAskAgain) {
       if (options.approvalKey) {
         this.scopedSessionApprovals.add(this.scopedApprovalKey(options.approvalKey));
       // Set the legacy broad flag only for callers that did not provide an
@@ -572,23 +743,66 @@ export class ConfirmationService extends EventEmitter {
       // Could also set allOperations for global skip
     }
 
-    return result;
+    // The human answer is a decision like any gate's: record it so
+    // `buddy approvals` can show what was really granted or denied.
+    return this.auditGate('interactive-terminal', false, options, result);
   }
 
-  confirmOperation(confirmed: boolean, dontAskAgain?: boolean): void {
-    if (this.resolveConfirmation) {
-      this.resolveConfirmation({ confirmed, dontAskAgain });
-      this.resolveConfirmation = null;
-      this.pendingConfirmation = null;
+  private isReviewActive(options: ConfirmationOptions, generation: number): boolean {
+    return generation === this.sessionGeneration && this.pendingReviews.has(options.requestId!);
+  }
+
+  private showNextConfirmation(): void {
+    if (this.displayedConfirmation) return;
+    const next = this.confirmationQueue[0];
+    if (!next) return;
+    setImmediate(() => {
+      // reset/dispose or an earlier scheduled display may have intervened.
+      if (this.displayedConfirmation || this.confirmationQueue[0] !== next) return;
+      this.displayedConfirmation = next;
+      this.emit('confirmation-requested', next.options);
+    });
+  }
+
+  private settleConfirmation(result: ConfirmationResult, requestId?: string): void {
+    const active = requestId === undefined ? this.displayedConfirmation
+      : this.confirmationQueue.find(request => request.options.requestId === requestId);
+    if (!active) {
+      // A request not yet shown is still under review (GUI bridge, gates):
+      // this channel may only cancel it. An approval here would bypass
+      // reviewConfirmation, so it is ignored and the review keeps running.
+      if (requestId !== undefined && !result.confirmed) {
+        const resolve = this.pendingReviews.get(requestId);
+        this.pendingReviews.delete(requestId);
+        resolve?.({ ...result, requestId });
+      }
+      return;
+    }
+    if (this.displayedConfirmation === active) this.displayedConfirmation = null;
+    this.confirmationQueue.splice(this.confirmationQueue.indexOf(active), 1);
+    this.pendingReviews.delete(active.options.requestId!);
+    active.resolve({ ...result, requestId: active.options.requestId });
+    this.showNextConfirmation();
+  }
+
+  private cancelPendingConfirmations(): void {
+    this.sessionGeneration++;
+    for (const [requestId, resolve] of this.pendingReviews) {
+      resolve({ requestId, confirmed: false, feedback: 'Confirmation session closed' });
+    }
+    const pending = this.confirmationQueue.splice(0);
+    this.displayedConfirmation = null;
+    for (const request of pending) {
+      request.resolve({ confirmed: false, feedback: 'Confirmation session closed' });
     }
   }
 
-  rejectOperation(feedback?: string): void {
-    if (this.resolveConfirmation) {
-      this.resolveConfirmation({ confirmed: false, feedback });
-      this.resolveConfirmation = null;
-      this.pendingConfirmation = null;
-    }
+  confirmOperation(confirmed: boolean, dontAskAgain?: boolean, requestId?: string): void {
+    this.settleConfirmation({ confirmed, dontAskAgain }, requestId);
+  }
+
+  rejectOperation(feedback?: string, requestId?: string): void {
+    this.settleConfirmation({ confirmed: false, feedback }, requestId);
   }
 
   /**
@@ -620,17 +834,40 @@ export class ConfirmationService extends EventEmitter {
   }
 
   isPending(): boolean {
-    return this.pendingConfirmation !== null;
+    return this.confirmationQueue.length > 0;
   }
 
-  resetSession(): void {
+  /** Revoke conversation authority while preserving process-owned transports. */
+  clearSessionApprovals(): void {
+    this.cancelPendingConfirmations();
     this.sessionFlags = {
       fileOperations: false,
       bashCommands: false,
       allOperations: false,
     };
     this.scopedSessionApprovals.clear();
+    this.noInteractiveRefusals.clear();
+  }
+
+  resetSession(): void {
+    this.clearSessionApprovals();
     this.mcpApprovalBridge = null;
+    this.interactiveBridge = null;
+    this.wsApprovalBridge = null;
+  }
+
+  /**
+   * A new conversation drops exact grants, session flags and a stray
+   * WebSocket bridge. GUI and MCP channels belong to the process, so they
+   * stay. The mobile bridge owner may put its own bridge back.
+   */
+  beginNewConversation(): void {
+    const interactive = this.interactiveBridge;
+    const mcp = this.mcpApprovalBridge;
+    this.resetSession();
+    this.interactiveBridge = interactive;
+    this.mcpApprovalBridge = mcp;
+    this.wsBridgeRestorer?.();
   }
 
   getSessionFlags() {
@@ -645,10 +882,10 @@ export class ConfirmationService extends EventEmitter {
    * Dispose and cleanup resources
    */
   dispose(): void {
-    this.pendingConfirmation = null;
-    this.resolveConfirmation = null;
+    this.cancelPendingConfirmations();
     this.scopedSessionApprovals.clear();
     this.mcpApprovalBridge = null;
+    this.interactiveBridge = null;
     this.wsApprovalBridge = null;
     this.removeAllListeners();
   }

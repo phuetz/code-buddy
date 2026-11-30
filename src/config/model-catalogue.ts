@@ -20,6 +20,7 @@ import { findRuntimeProvider } from '../providers/provider-catalog.js';
 import { installCataloguePriceOverlays, type ModelPricing } from './model-pricing.js';
 import { findModelToolConfig, installModelCatalogueOverlays } from './model-tools.js';
 import { ownValue } from './own-lookup.js';
+import { MODEL_ROLE_NAMES, type ModelRole } from './model-fallbacks.js';
 import { getModelRegistry } from './model-registry.js';
 import { DEFAULT_CONFIG, parseTOML, registerCatalogueWriteCheck, resolveUserConfigFile } from './toml-config.js';
 
@@ -53,9 +54,7 @@ export interface CataloguePatch {
   values: Partial<CatalogueEntry>;
 }
 
-export interface CatalogueRoles {
-  primary?: string;
-}
+export type CatalogueRoles = Partial<Record<ModelRole, string>>;
 
 /** Cible d'un alias. `provider` et `baseUrl` absents : la session garde le fournisseur détecté. */
 export interface ModelAliasTarget {
@@ -70,7 +69,7 @@ export interface CatalogueDocument {
   roles: CatalogueRoles;
   aliases: Record<string, ModelAliasTarget>;
   models: Record<string, CataloguePatch>;
-  profiles: Record<string, { activeModel?: string }>;
+  profiles: Record<string, { activeModel?: string; roles?: CatalogueRoles }>;
 }
 
 export interface PriorityInput {
@@ -193,10 +192,9 @@ export function mergeCatalogueDocuments(
   const profiles = { ...base.profiles };
   for (const [name, profile] of Object.entries(over.profiles)) {
     const previous = ownValue<CatalogueDocument['profiles'][string]>(profiles, name);
-    profiles[name] = { ...previous, ...profile };
+    profiles[name] = { ...previous, ...profile, roles: { ...previous?.roles, ...profile.roles } };
   }
-  const roles: CatalogueRoles = { ...base.roles };
-  if (over.roles.primary) roles.primary = over.roles.primary;
+  const roles: CatalogueRoles = { ...base.roles, ...over.roles };
   return {
     mode: 'merge',
     ...(over.activeModel ?? base.activeModel ? { activeModel: over.activeModel ?? base.activeModel } : {}),
@@ -393,7 +391,9 @@ export function selectConfiguredModel(options: {
     { profile: profileModel, user: userModel },
     aliases,
   );
-  assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
+  if (env.CODEBUDDY_DYNAMIC_MODELS !== 'true') {
+    assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
+  }
   const merged = mergeCatalogue(builtinCatalogueEntries(), document);
   const entry = findEntry(merged, choice.model);
   return entry ? canonicalModelId(entry) : choice.model;
@@ -421,9 +421,9 @@ export function resolveStartupModel(request: StartupModelRequest = {}): StartupM
       { cli, env: envModel, profile: profileModel, user: userModel },
       aliases,
     );
-    ensureAliasTarget(choice, document);
+    ensureAliasTarget(choice, document, env.CODEBUDDY_DYNAMIC_MODELS === 'true');
     if (document && (choice.source === 'profile' || choice.source === 'user')) {
-      if (!choice.viaAlias) {
+      if (!choice.viaAlias && env.CODEBUDDY_DYNAMIC_MODELS !== 'true') {
         assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
       }
       const merged = mergeCatalogue(builtinCatalogueEntries(), document);
@@ -449,7 +449,7 @@ export function resolveStartupModel(request: StartupModelRequest = {}): StartupM
     },
     aliases,
   );
-  ensureAliasTarget(choice, document);
+  ensureAliasTarget(choice, document, env.CODEBUDDY_DYNAMIC_MODELS === 'true');
   return startupDecision(choice.model, choice.source, choice);
 }
 
@@ -652,15 +652,15 @@ function parseRoles(value: unknown, source: string): CatalogueRoles {
   if (!record) throw new CatalogueConfigError(`la section [model_roles] doit être une table (${source}).`);
   const roles: CatalogueRoles = {};
   for (const [key, raw] of Object.entries(record)) {
-    if (key !== 'primary') {
+    if (!MODEL_ROLE_NAMES.includes(key as ModelRole)) {
       throw new CatalogueConfigError(
-        `le rôle « ${key} » n'est pas pris en charge dans cette version (${source}). Seul primary choisit le modèle de la session. Retirez cette clé.`,
+        `le rôle « ${key} » n'est pas pris en charge (${source}). Rôles : ${MODEL_ROLE_NAMES.join(', ')}.`,
       );
     }
     if (typeof raw !== 'string' || !raw.trim()) {
-      throw new CatalogueConfigError(`le rôle primary doit être un nom de modèle non vide (${source}).`);
+      throw new CatalogueConfigError(`le rôle ${key} doit être un nom de modèle non vide (${source}).`);
     }
-    roles.primary = raw.trim();
+    roles[key as ModelRole] = raw.trim();
   }
   return roles;
 }
@@ -757,9 +757,20 @@ function parseProfiles(value: unknown, source: string): CatalogueDocument['profi
     if (name.includes('.')) {
       const base = name.split('.')[0];
       if (base && !ownValue(profiles, base)) profiles[base] = {};
+      if (base && name === `${base}.model_roles`) {
+        const roles = parseRoles(table, source);
+        profiles[base] = {
+          ...profiles[base], roles,
+          ...(roles.primary ? { activeModel: roles.primary } : {}),
+        };
+      }
       continue;
     }
-    const profile: { activeModel?: string } = {};
+    const profile: CatalogueDocument['profiles'][string] = {};
+    if (table.model_roles !== undefined) {
+      profile.roles = parseRoles(table.model_roles, source);
+      if (profile.roles.primary) profile.activeModel = profile.roles.primary;
+    }
     if (table.fast_model !== undefined || table.vision_model !== undefined) {
       throw new CatalogueConfigError(
         `le profil « ${name} » utilise fast_model ou vision_model, qui ne sont pas pris en charge dans cette version (${source}). Seul active_model choisit un modèle. Retirez ces clés.`,
@@ -771,7 +782,7 @@ function parseProfiles(value: unknown, source: string): CatalogueDocument['profi
       }
       profile.activeModel = table.active_model.trim();
     }
-    profiles[name] = profile;
+    profiles[name] = { ...profiles[name], ...profile };
   }
   return profiles;
 }
@@ -1056,10 +1067,10 @@ function aliasProviderProblem(provider: string, requested: string): string | nul
   return null;
 }
 
-function ensureAliasTarget(choice: ResolvedChoice, document: CatalogueDocument | null): void {
+function ensureAliasTarget(choice: ResolvedChoice, document: CatalogueDocument | null, allowUnknown = false): void {
   if (!choice.viaAlias) return;
   const doc = document ?? emptyDocument();
-  assertKnownModel(choice.model, doc, new Map(), choice.source, choice.requested);
+  if (!allowUnknown) assertKnownModel(choice.model, doc, new Map(), choice.source, choice.requested);
   if (choice.provider) {
     const problem = aliasProviderProblem(choice.provider, choice.requested);
     if (problem) throw new CatalogueConfigError(problem);

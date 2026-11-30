@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 import { CodeBuddyAgent, ChatEntry } from "../../agent/codebuddy-agent.js";
 import { getErrorMessage } from "../../types/index.js";
 
@@ -26,7 +27,7 @@ export class GitWorkflowHandler {
     try {
       // First check if there are any changes at all
       const initialStatusResult = await agent.executeBashCommand(
-        "git status --porcelain"
+        safeGitCommand("git status --porcelain")
       );
 
       if (
@@ -46,7 +47,7 @@ export class GitWorkflowHandler {
       }
 
       // Add all changes
-      const addResult = await agent.executeBashCommand("git add .");
+      const addResult = await agent.executeBashCommand(safeGitCommand("git add ."));
 
       if (!addResult.success) {
         const addErrorEntry: ChatEntry = {
@@ -79,7 +80,7 @@ export class GitWorkflowHandler {
       setChatHistory((prev) => [...prev, addEntry]);
 
       // Get staged changes for commit message generation
-      const diffResult = await agent.executeBashCommand("git diff --cached");
+      const diffResult = await agent.executeBashCommand(safeGitCommand("git diff --cached"));
 
       // Generate commit message using AI
       const commitPrompt = `Generate a concise, professional git commit message for these changes:
@@ -146,7 +147,7 @@ Respond with ONLY the commit message, no additional text.`;
         .trim()
         .replace(/^["']|["']$/g, "");
       const commitCommand = `git commit -m "${cleanCommitMessage}"`;
-      const commitResult = await agent.executeBashCommand(commitCommand);
+      const commitResult = await agent.executeBashCommand(safeGitCommand(commitCommand));
 
       const commitEntry: ChatEntry = {
         type: "tool_result",
@@ -169,7 +170,7 @@ Respond with ONLY the commit message, no additional text.`;
       // If commit was successful, push to remote
       if (commitResult.success) {
         // First try regular push, if it fails try with upstream setup
-        let pushResult = await agent.executeBashCommand("git push");
+        let pushResult = await agent.executeBashCommand(safeGitCommand("git push"));
         let pushCommand = "git push";
 
         if (
@@ -177,7 +178,7 @@ Respond with ONLY the commit message, no additional text.`;
           pushResult.error?.includes("no upstream branch")
         ) {
           pushCommand = "git push -u origin HEAD";
-          pushResult = await agent.executeBashCommand(pushCommand);
+          pushResult = await agent.executeBashCommand(safeGitCommand(pushCommand));
         }
 
         const pushEntry: ChatEntry = {

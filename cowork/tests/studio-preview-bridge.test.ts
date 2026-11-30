@@ -71,22 +71,22 @@ describe('script de sélection injecté dans l’aperçu', () => {
 });
 
 describe('PreviewBridge', () => {
-  function makeSender(frames: { url: string; executeJavaScript: ReturnType<typeof vi.fn> }[] = []) {
-    let listener: ((d: unknown) => void) | null = null;
+  function makeSender(frames: { url: string; executeJavaScript: ReturnType<typeof vi.fn<(code: string, userGesture?: boolean) => Promise<unknown>>> }[] = []) {
+    let listener: ((d: { message?: string; level?: unknown; lineNumber?: number; sourceId?: string; frame?: { url?: string } | null }) => void) | null = null;
     return {
       id: 7,
       send: vi.fn(),
-      on: vi.fn((_e: string, l: (d: unknown) => void) => {
+      on: vi.fn((_e: string, l: NonNullable<typeof listener>) => {
         listener = l;
       }),
-      off: vi.fn((_e: string, l: (d: unknown) => void) => {
+      off: vi.fn((_e: string, l: NonNullable<typeof listener>) => {
         if (listener === l) listener = null;
       }),
       subscribed: () => listener !== null,
-      once: vi.fn(),
+      once: vi.fn<(_event: 'destroyed', listener: () => void) => void>(),
       isDestroyed: () => false,
       mainFrame: { framesInSubtree: frames },
-      emit: (d: unknown) => listener?.(d),
+      emit: (d: Parameters<NonNullable<typeof listener>>[0]) => listener?.(d),
     };
   }
 
@@ -152,8 +152,8 @@ describe('PreviewBridge', () => {
   });
 
   it("n'injecte le script que dans une frame loopback de même origine que l'aperçu", async () => {
-    const other = { url: 'https://ailleurs.test/', executeJavaScript: vi.fn(async () => true) };
-    const preview = { url: 'http://127.0.0.1:5173/', executeJavaScript: vi.fn(async () => true) };
+    const other = { url: 'https://ailleurs.test/', executeJavaScript: vi.fn(async (_code: string, _userGesture?: boolean) => true) };
+    const preview = { url: 'http://127.0.0.1:5173/', executeJavaScript: vi.fn(async (_code: string, _userGesture?: boolean) => true) };
     const bridge = new PreviewBridge();
     const sender = makeSender([other, preview]);
     expect(await bridge.inspect(sender, { url: 'http://127.0.0.1:5173/', enable: true })).toEqual({ ok: true });

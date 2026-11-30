@@ -6,8 +6,10 @@ function makeEvent(type: ClientEvent['type']): ClientEvent {
   switch (type) {
     case 'session.start':
       return { type, payload: { title: 'Hello', prompt: 'World' } };
+    case 'session.steer':
     case 'session.continue':
       return { type, payload: { sessionId: 'session-1', prompt: 'Next' } };
+    case 'session.duplicate':
     case 'session.stop':
     case 'session.delete':
     case 'session.getMessages':
@@ -18,6 +20,12 @@ function makeEvent(type: ClientEvent['type']): ClientEvent {
     case 'folder.select':
     case 'workdir.get':
       return { type, payload: {} };
+    case 'session.batchDelete':
+      return { type, payload: { sessionIds: ['session-1'] } };
+    case 'session.updateSettings':
+      return { type, payload: { sessionId: 'session-1', updates: {} } };
+    case 'sudo.password.response':
+      return { type, payload: { toolUseId: 'tool-1', password: null } };
     case 'permission.response':
       return { type, payload: { toolUseId: 'tool-1', result: 'allow' } };
     case 'workdir.set':

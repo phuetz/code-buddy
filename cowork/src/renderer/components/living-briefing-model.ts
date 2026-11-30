@@ -1,3 +1,4 @@
+import { frenchMaisonText, type MaisonTranslate, presentMaisonMeal } from './home/maison-model.js';
 import type { Session } from '../types';
 import type { ActivityEntry } from './activity-feed-helpers';
 import type { AutonomySnapshot } from './os-panels/autonomy-queue-model.js';
@@ -15,7 +16,7 @@ export interface BriefingMoment {
   title: string;
   detail?: string;
   at: number;
-  source: 'daemon' | 'activité' | 'session';
+  source: string;
   tone: BriefingMomentTone;
 }
 
@@ -58,17 +59,18 @@ export interface LivingBriefingInput {
   maison?: MaisonSnapshotPayload | null;
 }
 
-function dayLabel(payload: MaisonSnapshotPayload): string {
+function dayLabel(payload: MaisonSnapshotPayload, tr: MaisonTranslate): string {
   const day = payload.snapshot.day;
-  if (day?.kind === 'holiday') return day.holidayName ? `Jour férié : ${day.holidayName}` : 'Jour férié';
-  if (day?.kind === 'weekend') return 'Week-end';
-  if (day?.kind === 'workday') return 'Journée de travail';
-  return 'Journée à confirmer';
+  if (day?.kind === 'holiday') return day.holidayName ? tr('livingBriefing.namedHoliday', "Jour férié : {{name}}", { name: day.holidayName }) : tr('livingBriefing.holiday', "Jour férié");
+  if (day?.kind === 'weekend') return tr('livingBriefing.weekend', "Week-end");
+  if (day?.kind === 'workday') return tr('livingBriefing.workday', "Journée de travail");
+  return tr('livingBriefing.unknownDay', "Journée à confirmer");
 }
 
 /** Assemble factual household context without calling a model or inferring availability. */
 export function buildMaisonBriefingCue(
   payload: MaisonSnapshotPayload | null | undefined,
+  tr: MaisonTranslate = frenchMaisonText,
 ): MaisonBriefingCue | null {
   if (!payload || payload.status !== 'ready') return null;
   const mode = payload.snapshot.mode;
@@ -78,26 +80,26 @@ export function buildMaisonBriefingCue(
   // process must not make private food-profile metadata visible in guest mode.
   const unknownFoodRules = mode === 'guests' ? 0 : payload.foodProfile.unknownCount;
   const foodNote = unknownFoodRules > 0
-    ? ` ${unknownFoodRules} contrainte${unknownFoodRules > 1 ? 's' : ''} alimentaire${unknownFoodRules > 1 ? 's' : ''} ${unknownFoodRules > 1 ? 'restent' : 'reste'} à confirmer.`
+    ? tr('livingBriefing.foodUnknown', " {{count}} contrainte alimentaire reste à confirmer.", { count: unknownFoodRules })
     : '';
 
   if (dueCount > 0) {
     return {
-      label: dueCount === 1 ? 'Un minuteur est terminé' : `${dueCount} minuteurs sont terminés`,
-      detail: `Une confirmation explicite arrêtera la répétition.${foodNote}`,
+      label: dueCount === 1 ? tr('livingBriefing.timerDue', "Un minuteur est terminé") : tr('livingBriefing.timersDue', "{{count}} minuteurs sont terminés", { count: dueCount }),
+      detail: tr('livingBriefing.confirmTimerNote', "Une confirmation explicite arrêtera la répétition.{{note}}", { note: foodNote }),
       tone: 'warning',
       spokenText: dueCount === 1
-        ? 'Un minuteur de cuisine est terminé et attend ta confirmation.'
-        : `${dueCount} minuteurs de cuisine sont terminés et attendent ta confirmation.`,
+        ? tr('livingBriefing.timerSpoken', "Un minuteur de cuisine est terminé et attend ta confirmation.")
+        : tr('livingBriefing.timersSpoken', "{{count}} minuteurs de cuisine sont terminés et attendent ta confirmation.", { count: dueCount }),
     };
   }
 
   if (mode === 'silent' || mode === 'rest' || mode === 'focus') {
     const presentation = mode === 'silent'
-      ? ['Maison silencieuse', 'Aucune initiative sonore tant que tu ne réactives pas la voix.']
+      ? [tr('livingBriefing.silent', "Maison silencieuse"), tr('livingBriefing.silentDetail', "Aucune initiative sonore tant que tu ne réactives pas la voix.")]
       : mode === 'rest'
-        ? ['Repos protégé', 'Les suggestions spontanées restent en attente.']
-        : ['Concentration protégée', 'Seules les demandes directes passent au premier plan.'];
+        ? [tr('livingBriefing.rest', "Repos protégé"), tr('livingBriefing.restDetail', "Les suggestions spontanées restent en attente.")]
+        : [tr('livingBriefing.focus', "Concentration protégée"), tr('livingBriefing.focusDetail', "Seules les demandes directes passent au premier plan.")];
     return {
       label: presentation[0]!,
       detail: `${presentation[1]}${foodNote}`,
@@ -108,59 +110,59 @@ export function buildMaisonBriefingCue(
 
   if (mode === 'guests') {
     const timerNote = runningCount > 0
-      ? ` ${runningCount} minuteur${runningCount > 1 ? 's' : ''} ${runningCount > 1 ? 'restent' : 'reste'} actif${runningCount > 1 ? 's' : ''}.`
+      ? tr('livingBriefing.timersActive', " {{count}} minuteur reste actif.", { count: runningCount })
       : '';
     return {
-      label: 'Mode invités actif',
-      detail: `Les détails personnels restent masqués.${timerNote}`,
+      label: tr('livingBriefing.guests', "Mode invités actif"),
+      detail: tr('livingBriefing.guestsNote', "Les détails personnels restent masqués.{{note}}", { note: timerNote }),
       tone: 'calm',
-      spokenText: 'Le mode invités est actif et les détails personnels restent masqués.',
+      spokenText: tr('livingBriefing.guestsSpoken', "Le mode invités est actif et les détails personnels restent masqués."),
     };
   }
 
   if (mode === 'away') {
     return {
-      label: 'Maison en veille discrète',
-      detail: `La présence locale n’est pas supposée.${foodNote}`,
+      label: tr('livingBriefing.away', "Maison en veille discrète"),
+      detail: tr('livingBriefing.awayNote', "La présence locale n’est pas supposée.{{note}}", { note: foodNote }),
       tone: 'calm',
-      spokenText: 'La maison reste en veille discrète sans supposer ta présence.',
+      spokenText: tr('livingBriefing.awaySpoken', "La maison reste en veille discrète sans supposer ta présence."),
     };
   }
 
-  const meal = payload.snapshot.nextMeal;
+  const meal = presentMaisonMeal(payload.snapshot.nextMeal, tr);
   const schedule = meal
     ? `${meal.title}${meal.whenLabel ? ` · ${meal.whenLabel}` : ''}`
-    : 'Aucun repas n’est encore planifié.';
+    : tr('livingBriefing.noMeal', "Aucun repas n’est encore planifié.");
   const lightDay = mode === 'free-day'
     || payload.snapshot.day?.kind === 'weekend'
     || payload.snapshot.day?.kind === 'holiday';
-  const label = lightDay ? 'Journée légère' : 'Maison au rythme normal';
+  const label = lightDay ? tr('livingBriefing.lightDay', "Journée légère") : tr('livingBriefing.normalHome', "Maison au rythme normal");
   const timerNote = runningCount > 0
-    ? ` ${runningCount} minuteur${runningCount > 1 ? 's' : ''} de cuisine actif${runningCount > 1 ? 's' : ''}.`
+    ? tr('livingBriefing.kitchenTimers', " {{count}} minuteur de cuisine actif.", { count: runningCount })
     : '';
   return {
     label,
-    detail: `${dayLabel(payload)} · ${schedule}${timerNote}${foodNote}`,
+    detail: `${dayLabel(payload, tr)} · ${schedule}${timerNote}${foodNote}`,
     tone: runningCount > 0 ? 'active' : 'calm',
     spokenText: meal
-      ? `${label}. Le prochain repas prévu est ${meal.title}.`
-      : `${label}. Rien d’urgent n’est prévu côté maison.`,
+      ? tr('livingBriefing.mealSpoken', "{{label}}. Le prochain repas prévu est {{meal}}.", { label, meal: meal.title })
+      : tr('livingBriefing.homeSpoken', "{{label}}. Rien d’urgent n’est prévu côté maison.", { label }),
   };
 }
 
-function greetingFor(now: number): string {
+function greetingFor(now: number, tr: MaisonTranslate): string {
   const hour = new Date(now).getHours();
-  if (hour < 5) return 'Bonsoir';
-  if (hour < 12) return 'Bonjour';
-  if (hour < 18) return 'Bon après-midi';
-  return 'Bonsoir';
+  if (hour < 5) return tr('livingBriefing.evening', "Bonsoir");
+  if (hour < 12) return tr('livingBriefing.morning', "Bonjour");
+  if (hour < 18) return tr('livingBriefing.afternoon', "Bon après-midi");
+  return tr('livingBriefing.evening', "Bonsoir");
 }
 
-function fallbackSourceLabel(now: number): string {
+function fallbackSourceLabel(now: number, tr: MaisonTranslate): string {
   const hour = new Date(now).getHours();
-  if (hour >= 5 && hour < 12) return 'Depuis hier soir';
-  if (hour >= 12 && hour < 18) return 'Depuis ce matin';
-  return 'Ces 18 dernières heures';
+  if (hour >= 5 && hour < 12) return tr('livingBriefing.sinceEvening', "Depuis hier soir");
+  if (hour >= 12 && hour < 18) return tr('livingBriefing.sinceMorning', "Depuis ce matin");
+  return tr('livingBriefing.lastHours', "Ces 18 dernières heures");
 }
 
 function isFiniteTimestamp(value: string | number | undefined): value is string | number {
@@ -203,18 +205,18 @@ function outcomeTone(outcome: string): BriefingMomentTone {
   return 'neutral';
 }
 
-function outcomeLabel(outcome: string): string {
+function outcomeLabel(outcome: string, tr: MaisonTranslate): string {
   const labels: Record<string, string> = {
-    blocked: 'Point laissé en revue',
-    completed: 'Mission terminée',
-    error: 'Passage interrompu',
-    failed: 'Passage à vérifier',
-    goal_complete: 'Objectif atteint',
-    goal_continued: 'Objectif poursuivi',
-    idle: 'Veille active',
-    self_improved: 'Amélioration retenue',
+    blocked: tr('livingBriefing.outcomeBlocked', "Point laissé en revue"),
+    completed: tr('livingBriefing.outcomeCompleted', "Mission terminée"),
+    error: tr('livingBriefing.outcomeError', "Passage interrompu"),
+    failed: tr('livingBriefing.outcomeFailed', "Passage à vérifier"),
+    goal_complete: tr('livingBriefing.outcomeGoalComplete', "Objectif atteint"),
+    goal_continued: tr('livingBriefing.outcomeGoalContinued', "Objectif poursuivi"),
+    idle: tr('livingBriefing.outcomeIdle', "Veille active"),
+    self_improved: tr('livingBriefing.outcomeImproved', "Amélioration retenue"),
   };
-  return labels[outcome] ?? 'Passage autonome';
+  return labels[outcome] ?? tr('livingBriefing.outcomeOther', "Passage autonome");
 }
 
 function dedupeMoments(moments: BriefingMoment[]): BriefingMoment[] {
@@ -238,7 +240,7 @@ function activePresenceCount(snapshot: AutonomySnapshot | null, now: number): nu
   }).length;
 }
 
-function nextQueueFocus(snapshot: AutonomySnapshot | null): { title: string; reason: string } | null {
+function nextQueueFocus(snapshot: AutonomySnapshot | null, tr: MaisonTranslate): { title: string; reason: string } | null {
   if (!snapshot) return null;
   const statusRank = (status: string) => {
     if (['in_progress', 'claimed', 'running'].includes(status)) return 0;
@@ -256,11 +258,15 @@ function nextQueueFocus(snapshot: AutonomySnapshot | null): { title: string; rea
   const active = statusRank(task.status) === 0;
   return {
     title: clean(task.title) ?? task.id,
-    reason: active ? 'Déjà en cours dans la boucle autonome.' : `Prochaine mission ${task.priority || 'planifiée'}.`,
+    reason: active ? tr('livingBriefing.queueActive', "Déjà en cours dans la boucle autonome.") : tr('livingBriefing.nextTask', "Prochaine mission {{priority}}.", { priority: task.priority || tr('livingBriefing.planned', 'planifiée') }),
   };
 }
 
-function fallbackModel(input: LivingBriefingInput): LivingBriefingModel {
+function counted(tr: MaisonTranslate, key: string, count: number, singular: string, plural: string): string {
+  return tr(`livingBriefing.${key}`, count === 1 ? singular : plural, { count });
+}
+
+function fallbackModel(input: LivingBriefingInput, tr: MaisonTranslate): LivingBriefingModel {
   const cutoff = input.now - FALLBACK_WINDOW_MS;
   const activities = input.activities.filter(
     (entry) => entry.timestamp >= cutoff && entry.timestamp <= input.now && activityIsRelevant(entry),
@@ -279,24 +285,24 @@ function fallbackModel(input: LivingBriefingInput): LivingBriefingModel {
   const moments = dedupeMoments([
     ...recentWorklog.map((entry, index): BriefingMoment => ({
       id: `worklog:${entry.id ?? index}`,
-      title: clean(entry.summary) ?? 'Passage autonome documenté',
-      ...(entry.agent ? { detail: `Par ${entry.agent}` } : {}),
+      title: clean(entry.summary) ?? tr('livingBriefing.worklogFallback', "Passage autonome documenté"),
+      ...(entry.agent ? { detail: tr('livingBriefing.byAgent', "Par {{agent}}", { agent: entry.agent }) } : {}),
       at: isFiniteTimestamp(entry.date) ? timestamp(entry.date) : input.now,
       source: 'daemon',
       tone: 'success',
     })),
     ...activities.map((entry): BriefingMoment => ({
       id: `activity:${entry.id}`,
-      title: clean(entry.title) ?? 'Activité Cowork',
+      title: clean(entry.title) ?? tr('livingBriefing.activityFallback', "Activité Cowork"),
       ...(clean(entry.description) ? { detail: clean(entry.description) } : {}),
       at: entry.timestamp,
-      source: 'activité',
+      source: tr('livingBriefing.activitySource', "activité"),
       tone: activityTone(entry.type),
     })),
     ...recentSessions.map((session): BriefingMoment => ({
       id: `session:${session.id}`,
-      title: clean(session.title) ?? 'Session mise à jour',
-      detail: session.status === 'error' ? 'Session à reprendre' : 'Session Cowork mise à jour',
+      title: clean(session.title) ?? tr('livingBriefing.sessionFallback', "Session mise à jour"),
+      detail: session.status === 'error' ? tr('livingBriefing.sessionError', "Session à reprendre") : tr('livingBriefing.sessionUpdated', "Session Cowork mise à jour"),
       at: session.updatedAt,
       source: 'session',
       tone: session.status === 'error' ? 'warning' : 'neutral',
@@ -305,34 +311,37 @@ function fallbackModel(input: LivingBriefingInput): LivingBriefingModel {
 
   const hasNewWork = progressCount + recentSessions.length + warningCount > 0;
   const headline = warningCount > 0
-    ? 'J’ai avancé, avec un point à regarder'
+    ? tr('livingBriefing.progressAttention', "J’ai avancé, avec un point à regarder")
     : hasNewWork
-      ? 'J’ai avancé pendant ton absence'
+      ? tr('livingBriefing.progress', "J’ai avancé pendant ton absence")
       : input.daemonRunning
-        ? 'Tout est calme, je veille'
+        ? tr('livingBriefing.calm', "Tout est calme, je veille")
         : input.daemonRunning === false
-          ? 'Je suis prêt à reprendre avec toi'
-          : 'Je rassemble le fil de notre travail';
+          ? tr('livingBriefing.ready', "Je suis prêt à reprendre avec toi")
+          : tr('livingBriefing.gathering', "Je rassemble le fil de notre travail");
   const summary = hasNewWork
-    ? `${progressCount} avancée${progressCount === 1 ? '' : 's'} concrète${progressCount === 1 ? '' : 's'}, ${recentSessions.length} session${recentSessions.length === 1 ? '' : 's'} mise${recentSessions.length === 1 ? '' : 's'} à jour et ${agents} agent${agents === 1 ? '' : 's'} en veille.`
+    ? tr('livingBriefing.progressSummary', "{{progress}}, {{sessions}} et {{agents}} en veille.", { progress: counted(tr, 'resultCount', progressCount, '{{count}} avancée concrète', '{{count}} avancées concrètes'),
+      sessions: counted(tr, 'sessionCount', recentSessions.length, '{{count}} session mise à jour', '{{count}} sessions mises à jour'),
+      agents: counted(tr, 'agentCount', agents, '{{count}} agent', '{{count}} agents'),
+    })
     : input.daemonRunning
-      ? `La boucle autonome est active avec ${agents} agent${agents === 1 ? '' : 's'} présent${agents === 1 ? '' : 's'}. Aucun événement récent n’exige ton attention.`
-      : 'Aucun événement récent n’exige ton attention. Le contexte reste prêt pour la prochaine mission.';
-  const nextFocus = nextQueueFocus(input.snapshot);
-  const spokenText = `${greetingFor(input.now)}. ${headline}. ${summary}${nextFocus ? ` Prochaine intention : ${nextFocus.title}.` : ''}`;
+      ? tr('livingBriefing.activeSummary', "La boucle autonome est active avec {{agents}}. Aucun événement récent n’exige ton attention.", { agents: counted(tr, 'presentCount', agents, '{{count}} agent présent', '{{count}} agents présents') })
+      : tr('livingBriefing.noEvents', "Aucun événement récent n’exige ton attention. Le contexte reste prêt pour la prochaine mission.");
+  const nextFocus = nextQueueFocus(input.snapshot, tr);
+  const spokenText = `${greetingFor(input.now, tr)}. ${headline}. ${summary}${nextFocus ? tr('livingBriefing.nextSpoken', " Prochaine intention : {{title}}.", { title: nextFocus.title }) : ''}`;
 
   return {
-    greeting: greetingFor(input.now),
+    greeting: greetingFor(input.now, tr),
     headline,
     summary,
-    sourceLabel: fallbackSourceLabel(input.now),
-    daemonLabel: input.daemonRunning === null ? 'État en cours' : input.daemonRunning ? 'Boucle active' : 'Boucle en pause',
+    sourceLabel: fallbackSourceLabel(input.now, tr),
+    daemonLabel: input.daemonRunning === null ? tr('livingBriefing.stateLoading', "État en cours") : input.daemonRunning ? tr('livingBriefing.loopActive', "Boucle active") : tr('livingBriefing.loopPaused', "Boucle en pause"),
     daemonTone: input.daemonRunning === null ? 'unknown' : input.daemonRunning ? 'live' : 'paused',
     stats: [
-      { label: 'Avancées', value: progressCount, tone: progressCount > 0 ? 'success' : 'default' },
-      { label: 'Sessions', value: recentSessions.length, tone: 'default' },
-      { label: 'Agents', value: agents, tone: agents > 0 ? 'success' : 'default' },
-      { label: 'À voir', value: warningCount, tone: warningCount > 0 ? 'warning' : 'default' },
+      { label: tr('livingBriefing.statProgress', "Avancées"), value: progressCount, tone: progressCount > 0 ? 'success' : 'default' },
+      { label: tr('livingBriefing.statSessions', "Sessions"), value: recentSessions.length, tone: 'default' },
+      { label: tr('livingBriefing.statAgents', "Agents"), value: agents, tone: agents > 0 ? 'success' : 'default' },
+      { label: tr('livingBriefing.statAttention', "À voir"), value: warningCount, tone: warningCount > 0 ? 'warning' : 'default' },
     ],
     moments,
     nextFocus,
@@ -343,7 +352,7 @@ function fallbackModel(input: LivingBriefingInput): LivingBriefingModel {
   };
 }
 
-function artifactModel(input: LivingBriefingInput, artifact: OsAutonomyBriefingPayload): LivingBriefingModel {
+function artifactModel(input: LivingBriefingInput, artifact: OsAutonomyBriefingPayload, tr: MaisonTranslate): LivingBriefingModel {
   const { brief } = artifact;
   const results = brief.summary.completed + brief.summary.selfImproved;
   const attention = brief.summary.failed + brief.queue.criticalAwaitingOperator;
@@ -351,7 +360,7 @@ function artifactModel(input: LivingBriefingInput, artifact: OsAutonomyBriefingP
   const moments = dedupeMoments([
     ...brief.notableEvents.map((event, index): BriefingMoment => ({
       id: `brief-event:${event.tickNumber}:${index}`,
-      title: clean(event.taskTitle) ?? outcomeLabel(event.outcome),
+      title: clean(event.taskTitle) ?? outcomeLabel(event.outcome, tr),
       ...(clean(event.detail) ? { detail: clean(event.detail) } : {}),
       at: isFiniteTimestamp(event.at) ? timestamp(event.at) : input.now,
       source: 'daemon',
@@ -359,8 +368,8 @@ function artifactModel(input: LivingBriefingInput, artifact: OsAutonomyBriefingP
     })),
     ...brief.worklog.map((entry): BriefingMoment => ({
       id: `brief-worklog:${entry.id}`,
-      title: clean(entry.summary) ?? 'Résultat consigné dans le worklog',
-      ...(entry.agent ? { detail: `Par ${entry.agent}` } : {}),
+      title: clean(entry.summary) ?? tr('livingBriefing.worklogResult', "Résultat consigné dans le worklog"),
+      ...(entry.agent ? { detail: tr('livingBriefing.byAgent', "Par {{agent}}", { agent: entry.agent }) } : {}),
       at: isFiniteTimestamp(entry.date) ? timestamp(entry.date) : input.now,
       source: 'daemon',
       tone: entry.issues.length > 0 ? 'warning' : 'success',
@@ -368,31 +377,33 @@ function artifactModel(input: LivingBriefingInput, artifact: OsAutonomyBriefingP
   ]);
   const next = brief.opportunities[0];
   const nextFocus = next
-    ? { title: clean(next.title) ?? 'Opportunité à examiner', reason: clean(next.safeNextStep) ?? next.reason }
-    : nextQueueFocus(input.snapshot);
+    ? { title: clean(next.title) ?? tr('livingBriefing.opportunity', "Opportunité à examiner"), reason: clean(next.safeNextStep) ?? next.reason }
+    : nextQueueFocus(input.snapshot, tr);
   const hasNewWork = results + brief.summary.goalContinuations + attention > 0;
   const headline = attention > 0
-    ? 'La relève est prête, avec un point à regarder'
+    ? tr('livingBriefing.handoverAttention', "La relève est prête, avec un point à regarder")
     : results > 0
-      ? 'J’ai avancé pendant ton absence'
+      ? tr('livingBriefing.progress', "J’ai avancé pendant ton absence")
       : brief.summary.observedTicks > 0
-        ? 'J’ai veillé, tout est resté calme'
-        : 'La relève est prête';
-  const summary = `${brief.summary.observedTicks} passage${brief.summary.observedTicks === 1 ? '' : 's'} de la boucle, ${brief.summary.completed} tâche${brief.summary.completed === 1 ? '' : 's'} terminée${brief.summary.completed === 1 ? '' : 's'} et ${brief.summary.selfImproved} amélioration${brief.summary.selfImproved === 1 ? '' : 's'} retenue${brief.summary.selfImproved === 1 ? '' : 's'}.`;
-  const spokenText = `${greetingFor(input.now)}. ${headline}. ${summary}${nextFocus ? ` Prochaine intention sûre : ${nextFocus.title}.` : ''}`;
+        ? tr('livingBriefing.watchCalm', "J’ai veillé, tout est resté calme")
+        : tr('livingBriefing.handoverReady', "La relève est prête");
+  const summary = tr('livingBriefing.artifactSummary', "{{ticks}}, {{completed}} et {{improved}}.", { ticks: counted(tr, 'loopCount', brief.summary.observedTicks, '{{count}} passage de la boucle', '{{count}} passages de la boucle'),
+    completed: counted(tr, 'completedCount', brief.summary.completed, '{{count}} tâche terminée', '{{count}} tâches terminées'),
+    improved: counted(tr, 'improvedCount', brief.summary.selfImproved, '{{count}} amélioration retenue', '{{count}} améliorations retenues') });
+  const spokenText = `${greetingFor(input.now, tr)}. ${headline}. ${summary}${nextFocus ? tr('livingBriefing.nextSafeSpoken', " Prochaine intention sûre : {{title}}.", { title: nextFocus.title }) : ''}`;
 
   return {
-    greeting: greetingFor(input.now),
+    greeting: greetingFor(input.now, tr),
     headline,
     summary,
-    sourceLabel: `Relève probante · ${brief.briefingDate}`,
-    daemonLabel: input.daemonRunning === null ? 'Relève chargée' : input.daemonRunning ? `Boucle active · ${agents} agent${agents === 1 ? '' : 's'}` : 'Boucle en pause',
+    sourceLabel: tr('livingBriefing.sourceArtifact', "Relève probante · {{date}}", { date: brief.briefingDate }),
+    daemonLabel: input.daemonRunning === null ? tr('livingBriefing.handoverLoaded', "Relève chargée") : input.daemonRunning ? tr('livingBriefing.activeAgents', agents === 1 ? 'Boucle active · {{count}} agent' : 'Boucle active · {{count}} agents', { count: agents }) : tr('livingBriefing.loopPaused', "Boucle en pause"),
     daemonTone: input.daemonRunning === false ? 'paused' : input.daemonRunning ? 'live' : 'unknown',
     stats: [
-      { label: 'Terminées', value: brief.summary.completed, tone: brief.summary.completed > 0 ? 'success' : 'default' },
-      { label: 'Évolutions', value: brief.summary.selfImproved, tone: brief.summary.selfImproved > 0 ? 'success' : 'default' },
-      { label: 'En cours', value: brief.queue.inProgress, tone: 'default' },
-      { label: 'Payant', value: brief.summary.paidModelRuns, tone: brief.summary.paidModelRuns > 0 ? 'warning' : 'default' },
+      { label: tr('livingBriefing.statCompleted', "Terminées"), value: brief.summary.completed, tone: brief.summary.completed > 0 ? 'success' : 'default' },
+      { label: tr('livingBriefing.statImproved', "Évolutions"), value: brief.summary.selfImproved, tone: brief.summary.selfImproved > 0 ? 'success' : 'default' },
+      { label: tr('livingBriefing.statRunning', "En cours"), value: brief.queue.inProgress, tone: 'default' },
+      { label: tr('livingBriefing.statPaid', "Payant"), value: brief.summary.paidModelRuns, tone: brief.summary.paidModelRuns > 0 ? 'warning' : 'default' },
     ],
     moments,
     nextFocus,
@@ -404,9 +415,9 @@ function artifactModel(input: LivingBriefingInput, artifact: OsAutonomyBriefingP
 }
 
 /** Build the visible briefing without inventing data. The daemon artifact wins when available. */
-export function buildLivingBriefing(input: LivingBriefingInput): LivingBriefingModel {
-  const base = input.artifact ? artifactModel(input, input.artifact) : fallbackModel(input);
-  const maisonCue = buildMaisonBriefingCue(input.maison);
+export function buildLivingBriefing(input: LivingBriefingInput, tr: MaisonTranslate = frenchMaisonText): LivingBriefingModel {
+  const base = input.artifact ? artifactModel(input, input.artifact, tr) : fallbackModel(input, tr);
+  const maisonCue = buildMaisonBriefingCue(input.maison, tr);
   return maisonCue
     ? { ...base, maisonCue, spokenText: `${base.spokenText} ${maisonCue.spokenText}` }
     : base;

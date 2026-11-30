@@ -14,15 +14,23 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const gettingStartedPath = path.join(repoRoot, 'docs', 'getting-started.md');
 const tsxBin = createRequire(import.meta.url).resolve('tsx/cli');
 
+const homes: string[] = [];
+
+afterAll(() => {
+  for (const home of homes.splice(0)) removeTestDir(home);
+});
+
 function isolatedEnv(): NodeJS.ProcessEnv {
-  const home = path.join(repoRoot, '_qa', 'ci-portable', 'home', 'getting-started');
-  fs.mkdirSync(home, { recursive: true });
+  // Un dossier unique par appel, supprimé en fin de fichier (plus de parent fixe dans _qa/).
+  const home = makeTmpDir('getting-started-home-');
+  homes.push(home);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: home,
@@ -67,9 +75,9 @@ describe('getting-started.md documents the headless output flags and server --no
     expect(gettingStarted).toMatch(/buddy server[^\n]*--no-auth/);
   });
 
-  it('the documented headless flags are real options of `buddy --help`', () => {
+  it('the documented headless flags are real options of `buddy --help-all`', () => {
     expect(fs.existsSync(tsxBin), 'tsx is required to spawn the CLI from source').toBe(true);
-    const help = runBuddyHelp(['--help']);
+    const help = runBuddyHelp(['--help-all']);
     expect(help).toContain('--output-last-message');
     expect(help).toContain('--output-schema');
   }, 30_000);

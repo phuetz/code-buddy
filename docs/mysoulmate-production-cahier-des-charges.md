@@ -88,9 +88,9 @@ Flow), voix premium + musique cinématique, **pas de gros plans de visage risqu�
 | J6 (avant 28) | Brûler le reste : plans hero + variantes trailers | Assemblage final |
 
 **Garde-fous** : coût affiché avant chaque génération ; 1x/Omni Flash pour prototyper,
-Veo Quality pour les plans hero validés ; jamais de publication auto ; revue Patrice.
+Veo Quality pour les plans hero validés ; jamais de publication auto ; revue éditoriale.
 
-## 7. Décisions à valider (Patrice)
+## 7. Décisions à valider
 
 1. **3ᵉ influenceuse blonde** : quel **thème/créneau** ? (fitness / beauté / cosy-lifestyle) et **prénom** ?
 2. **Priorité trailers** : confirmer l'ordre (Babel → Kepler → …) ; quels romans on traite ces 6 jours ?

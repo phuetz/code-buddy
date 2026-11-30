@@ -48,6 +48,8 @@ const mockGetPairingMessage = jest.fn().mockReturnValue(null);
 jest.mock('../../src/channels/dm-pairing.js', () => ({
   getDMPairing: () => ({
     checkSender: mockCheckSender,
+    isApproved: () => true, // This fixture represents an already paired sender.
+    isBlocked: () => false,
     requiresPairing: mockRequiresPairing,
     getPairingMessage: mockGetPairingMessage,
   }),
@@ -59,6 +61,14 @@ jest.mock('../../src/channels/dm-pairing.js', () => ({
 
 /** Store event handlers registered via client.on() */
 let clientEventHandlers: Map<string, Array<(...args: unknown[]) => void>>;
+let syncState: string | null;
+
+const initiallyJoinedRoomIds = [
+  '!room', '!reply_room', '!thread_room', '!img_room', '!audio_room', '!sk_room', '!act_room',
+  '!dm', '!cached', '!new_room', '!name1_room', '!name2_room', '!name3_room', '!nullroom',
+  '!ct_m.image', '!ct_m.video', '!ct_m.audio', '!ct_m.file', '!ct_m.location', '!ct_m.text',
+  '!ct_m.notice', '!ct_m.emote',
+].map(id => `${id}:matrix.org`);
 
 const mockStartClient = jest.fn().mockResolvedValue(undefined);
 const mockStopClient = jest.fn();
@@ -76,10 +86,12 @@ const mockGetUserId = jest.fn().mockReturnValue('@bot:matrix.org');
 
 function createMockClient() {
   clientEventHandlers = new Map();
+  syncState = null;
 
   const client = {
     startClient: mockStartClient,
     stopClient: mockStopClient,
+    getSyncState: () => syncState,
     on: jest.fn((event: string, handler: (...args: unknown[]) => void) => {
       if (!clientEventHandlers.has(event)) {
         clientEventHandlers.set(event, []);
@@ -99,6 +111,7 @@ function createMockClient() {
     sendEvent: mockSendEvent,
     uploadContent: mockUploadContent,
     getProfileInfo: mockGetProfileInfo,
+    getRooms: () => initiallyJoinedRoomIds.map(roomId => ({ roomId, getMyMembership: () => 'join' })),
     getJoinedRooms: mockGetJoinedRooms,
     sendTyping: mockSendTyping,
     sendReadReceipt: mockSendReadReceipt,
@@ -111,9 +124,17 @@ function createMockClient() {
 
 const mockCreateClient = jest.fn((_opts?: unknown) => createMockClient());
 
+class MockFilter {
+  private definition: Record<string, unknown> = {};
+  constructor(public readonly userId: string) {}
+  setDefinition(definition: Record<string, unknown>) { this.definition = definition; }
+  getDefinition() { return this.definition; }
+}
+
 jest.mock('matrix-js-sdk', () => ({
   createClient: (opts: unknown) => mockCreateClient(opts),
   MemoryStore: jest.fn().mockImplementation(function() { return { type: 'memory' }; }),
+  Filter: MockFilter,
 }), { virtual: true });
 
 // ============================================================================
@@ -132,6 +153,7 @@ const baseConfig: MatrixConfig = {
  * Emit an event on the mock client, calling all registered handlers.
  */
 function emitClientEvent(event: string, ...args: unknown[]) {
+  if (event === 'sync') syncState = args[0] as string;
   const handlers = clientEventHandlers?.get(event);
   if (handlers) {
     for (const handler of handlers) {
@@ -183,6 +205,13 @@ describe('MatrixChannel', () => {
   // ==========================================================================
 
   describe('constructor', () => {
+    it('rejects requested encryption before SDK creation or network connection', async () => {
+      const channel = new MatrixChannel({ ...baseConfig, enableEncryption: true });
+      await expect(channel.connect()).rejects.toThrow(/encryption is not supported/);
+      expect(mockCreateClient).not.toHaveBeenCalled();
+      expect(channel.getStatus().connected).toBe(false);
+    });
+
     it('should create channel with valid config', () => {
       const channel = new MatrixChannel(baseConfig);
       expect(channel.type).toBe('matrix');
@@ -230,6 +259,57 @@ describe('MatrixChannel', () => {
   // ==========================================================================
 
   describe('connect', () => {
+    it('only replies to live messages after initial sync on every connection', async () => {
+      const channel = new MatrixChannel(baseConfig);
+      const received: string[] = [];
+      function deliver(id: string, liveEvent = true) {
+        emitClientEvent('Room.timeline', {
+          event_id: id, room_id: '!room:matrix.org', sender: '@alice:matrix.org',
+          type: 'm.room.message', content: { msgtype: 'm.text', body: id }, origin_server_ts: 1,
+        }, null, false, false, { liveEvent });
+      }
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+      mockStartClient.mockImplementation(async () => {
+        process.nextTick(() => {
+          // Initial /sync appends history to the live timeline, just like a new message.
+          deliver('history-1');
+          deliver('history-2');
+          emitClientEvent('sync', 'PREPARED', null);
+        });
+      });
+
+      for (const id of ['first-live', 'second-live']) {
+        try {
+          await channel.connect();
+          deliver('paginated', false);
+          // A retry on the same SDK client keeps its incremental sync token.
+          emitClientEvent('sync', 'RECONNECTING', 'SYNCING');
+          deliver(id);
+          emitClientEvent('sync', 'SYNCING', 'RECONNECTING');
+          await new Promise<void>(resolve => setImmediate(resolve));
+        } finally {
+          await channel.disconnect();
+        }
+      }
+      expect(received).toEqual(['first-live', 'second-live']);
+      expect(mockSendMessage.mock.calls.map(([, content]) => content.body))
+        .toEqual(['first-live', 'second-live']);
+    });
+
+    it('connects when the SDK prepares before startClient resolves', async () => {
+      mockStartClient.mockImplementation(async () => emitClientEvent('sync', 'PREPARED', null));
+      const channel = new MatrixChannel(baseConfig);
+      try {
+        await channel.connect();
+        expect(channel.getStatus().connected).toBe(true);
+      } finally {
+        await channel.disconnect();
+      }
+    });
+
     it('should connect and set status to connected', async () => {
       const channel = new MatrixChannel(baseConfig);
       await connectChannel(channel);
@@ -278,8 +358,29 @@ describe('MatrixChannel', () => {
       const channel = new MatrixChannel(baseConfig);
       await connectChannel(channel);
 
-      expect(mockStartClient).toHaveBeenCalledWith({ initialSyncLimit: 10 });
+      expect(mockStartClient).toHaveBeenCalledWith(expect.objectContaining({ initialSyncLimit: 10 }));
       await channel.disconnect();
+    });
+
+    it('gives each client its own sync filter so the homeserver cannot serve a cached initial sync', async () => {
+      const channel = new MatrixChannel(baseConfig);
+      const definitions: unknown[] = [];
+      for (let i = 0; i < 2; i++) {
+        await connectChannel(channel);
+        const opts = mockStartClient.mock.calls.at(-1)![0] as { initialSyncLimit: number; filter: MockFilter };
+        expect(opts.initialSyncLimit).toBe(10);
+        expect(opts.filter).toBeInstanceOf(MockFilter);
+        expect(opts.filter.userId).toBe(baseConfig.userId);
+        definitions.push(opts.filter.getDefinition());
+        await channel.disconnect();
+      }
+      // Only an account data type that nobody sends is excluded.
+      for (const definition of definitions) {
+        expect(definition).toEqual({
+          account_data: { not_types: [expect.stringMatching(/^org\.codebuddy\.sync_start\.[0-9a-f-]{36}$/)] },
+        });
+      }
+      expect(definitions[1]).not.toEqual(definitions[0]);
     });
 
     it('should join initial rooms if configured', async () => {
@@ -805,6 +906,24 @@ describe('MatrixChannel', () => {
       expect(msg.contentType).toBe('text');
     });
 
+    it('emits an event delivered as a Matrix SDK object', async () => {
+      const { MatrixEvent } = await vi.importActual<typeof import('matrix-js-sdk')>('matrix-js-sdk');
+      const event = new MatrixEvent({
+        event_id: '$sdk-event',
+        type: 'm.room.message',
+        room_id: '!room:matrix.org',
+        sender: '@alice:matrix.org',
+        origin_server_ts: 1700000000000,
+        content: { msgtype: 'm.text', body: 'Hello from Matrix' },
+      });
+      const receive = vi.fn();
+      channel.on('message', receive);
+      fireTimeline(event, defaultRoom, false);
+      await vi.waitFor(() => expect(receive).toHaveBeenCalledWith(expect.objectContaining({
+        id: '$sdk-event', content: 'Hello from Matrix', timestamp: new Date(1700000000000),
+      })));
+    });
+
     it('should ignore events at start of timeline (backfill)', async () => {
       const messageSpy = jest.fn();
       channel.on('message', messageSpy);
@@ -1145,6 +1264,249 @@ describe('MatrixChannel', () => {
       await new Promise(resolve => setTimeout(resolve, 50));
 
       expect(messageSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('history in a room joined after PREPARED', () => {
+    const roomId = '!newly-joined:matrix.org';
+    const preparedAt = 1_700_000_000_000;
+
+    it.each([
+      { scenario: 'an initialRooms join', configured: true, joinDelay: 2_000, federated: false },
+      { scenario: 'an autoJoin invitation', configured: false, joinDelay: 5_000, federated: false },
+      { scenario: 'an autoJoin invitation hours after startup', configured: false, joinDelay: 4 * 60 * 60 * 1_000, federated: true },
+    ])('only replies to the new message after $scenario', async ({ configured, joinDelay, federated }) => {
+      const channel = new MatrixChannel({
+        ...baseConfig,
+        initialRooms: configured ? [roomId] : undefined,
+      });
+      const received: string[] = [];
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+
+      const joinedAt = preparedAt + joinDelay;
+      let ownMembership: {
+        getId(): string; getTs(): number; getContent(): { membership: string };
+      } | undefined;
+      const room = {
+        roomId,
+        currentState: {
+          getStateEvents: (type: string, key?: string) => key === undefined
+            ? []
+            : type === 'm.room.member' && key === baseConfig.userId ? ownMembership : null,
+        },
+      };
+      const foreignSender = '@alice:federated.example';
+      function deliver(id: string, ts: number, sender = '@alice:matrix.org', orderedIds: string[] = []) {
+        const timeline = { getEvents: () => orderedIds.map(eventId => ({ getId: () => eventId })) };
+        emitClientEvent('Room.timeline', {
+          event_id: id, room_id: roomId, sender,
+          type: 'm.room.message', content: { msgtype: 'm.text', body: id }, origin_server_ts: ts,
+        }, room, false, false, { liveEvent: true, timeline });
+      }
+
+      mockJoinRoom.mockResolvedValueOnce({ roomId });
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(preparedAt);
+        await connectChannel(channel);
+        vi.setSystemTime(joinedAt);
+        if (!configured) {
+          emitClientEvent('RoomMember.membership', { room_id: roomId }, {
+            userId: baseConfig.userId, membership: 'invite', roomId,
+          });
+        }
+        expect(mockJoinRoom).toHaveBeenCalledExactlyOnceWith(roomId);
+
+        deliver('history-without-join', preparedAt - 86_400_000);
+        // The SDK can apply state_after before emitting the timeline, including history.
+        ownMembership = {
+          getId: () => '$robot-join', getTs: () => joinedAt, getContent: () => ({ membership: 'join' }),
+        };
+        deliver('history-before-join', joinedAt - 1_000);
+        deliver('ambiguous-same-timestamp', joinedAt);
+        if (federated) {
+          deliver('old-with-fast-clock', joinedAt + 1_000, foreignSender, ['old-with-fast-clock']);
+          deliver('live-after-join', joinedAt - 2_000, foreignSender, ['$robot-join', 'live-after-join']);
+        } else {
+          deliver('live-after-join', joinedAt + 1_000);
+        }
+
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(received).toEqual(['live-after-join']);
+        expect(mockSendMessage.mock.calls.map(([, content]) => content.body)).toEqual(['live-after-join']);
+      } finally {
+        vi.useRealTimers();
+        await channel.disconnect();
+      }
+    });
+
+    it.each([
+      { scenario: 'a limited batch resets the timeline without the join', joinInTimeline: true },
+      { scenario: 'the join only arrives in the state block', joinInTimeline: false },
+    ])('keeps replying to another homeserver after $scenario', async ({ joinInTimeline }) => {
+      const channel = new MatrixChannel(baseConfig);
+      const received: string[] = [];
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+      let membership = 'invite';
+      const room = {
+        roomId,
+        getMyMembership: () => membership,
+        currentState: {
+          getStateEvents: (type: string, key?: string) =>
+            type === 'm.room.member' && key === baseConfig.userId && membership === 'join'
+              ? { getId: () => '$robot-join', getTs: () => preparedAt, getContent: () => ({ membership: 'join' }) }
+              : null,
+        },
+      };
+      function deliver(id: string, orderedIds: string[]) {
+        const timeline = { getEvents: () => orderedIds.map(eventId => ({ getId: () => eventId })) };
+        emitClientEvent('Room.timeline', {
+          event_id: id, room_id: roomId, sender: '@alice:federated.example',
+          type: 'm.room.message', content: { msgtype: 'm.text', body: id }, origin_server_ts: preparedAt - 60_000,
+        }, room, false, false, { liveEvent: true, timeline });
+      }
+
+      mockJoinRoom.mockResolvedValueOnce({ roomId });
+      try {
+        await connectChannel(channel);
+        const client = mockCreateClient.mock.results.at(-1)!.value as ReturnType<typeof createMockClient>;
+        const alreadyJoined = client.getRooms;
+        client.getRooms = () => [...alreadyJoined(), room];
+        emitClientEvent('RoomMember.membership', { room_id: roomId }, {
+          userId: baseConfig.userId, membership: 'invite', roomId,
+        });
+        expect(mockJoinRoom).toHaveBeenCalledExactlyOnceWith(roomId);
+        // A batch processed while the room is still an invitation does not open it.
+        emitClientEvent('sync', 'SYNCING', 'SYNCING');
+
+        // Batch that delivers the join: the SDK applies state_after, then replays the timeline.
+        membership = 'join';
+        const joinBatch = joinInTimeline
+          ? ['history-in-join-batch', '$robot-join', 'neuf-un']
+          : ['history-in-join-batch', 'neuf-un'];
+        deliver('history-in-join-batch', joinBatch);
+        deliver('neuf-un', joinBatch);
+        emitClientEvent('sync', 'SYNCING', 'SYNCING');
+
+        // A limited batch resets the live timeline: the join is no longer in it.
+        deliver('neuf-deux', ['burst-1', 'burst-2', 'neuf-deux']);
+        emitClientEvent('sync', 'SYNCING', 'SYNCING');
+        deliver('neuf-trois', ['burst-1', 'burst-2', 'neuf-deux', 'neuf-trois']);
+
+        await new Promise<void>(resolve => setImmediate(resolve));
+        // Without the join in the timeline, the join batch cannot be told apart
+        // from history: it is skipped, and the room opens once that batch ends.
+        const expected = joinInTimeline ? ['neuf-un', 'neuf-deux', 'neuf-trois'] : ['neuf-deux', 'neuf-trois'];
+        expect(received).toEqual(expected);
+        expect(mockSendMessage.mock.calls.map(([, content]) => content.body)).toEqual(expected);
+      } finally {
+        await channel.disconnect();
+      }
+    });
+  });
+
+  describe('replays after a restart or a reconnection', () => {
+    const roomId = '!room:matrix.org';
+
+    async function flushUntil(condition: () => boolean) {
+      for (let i = 0; i < 50 && !condition(); i++) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(condition()).toBe(true);
+    }
+
+    it('ignores a stale initial snapshot and the incremental batch that follows it', async () => {
+      const { MatrixEvent } = await vi.importActual<typeof import('matrix-js-sdk')>('matrix-js-sdk');
+      const channel = new MatrixChannel(baseConfig);
+      const received: string[] = [];
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+      const room = { roomId, getMyMembership: () => 'join' };
+      function deliver(id: string, age: number) {
+        emitClientEvent('Room.timeline', new MatrixEvent({
+          event_id: id, type: 'm.room.message', room_id: roomId, sender: '@alice:matrix.org',
+          // The homeserver clock runs an hour ahead: only unsigned.age may be trusted.
+          origin_server_ts: Date.now() + 3_600_000,
+          content: { msgtype: 'm.text', body: id },
+          unsigned: { age },
+        }), room, false, false, { liveEvent: true });
+      }
+      mockStartClient.mockImplementation(async () => {
+        process.nextTick(() => {
+          // After a quick restart, Synapse serves the previous process's cached initial /sync.
+          deliver('old-history', 600_000);
+          emitClientEvent('sync', 'PREPARED', null);
+        });
+      });
+
+      try {
+        await channel.connect();
+        // The incremental batch from that stale token replays a message the previous
+        // process already answered and one sent while the bot was stopped.
+        deliver('neuf-un-already-answered', 40_000);
+        deliver('hors-ligne-un', 3_000);
+        deliver('neuf-deux', 0);
+        emitClientEvent('sync', 'SYNCING', 'PREPARED');
+
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(received).toEqual(['neuf-deux']);
+        expect(mockSendMessage.mock.calls.map(([, content]) => content.body)).toEqual(['neuf-deux']);
+      } finally {
+        await channel.disconnect();
+      }
+    });
+
+    it('ignores what the new client replays after reconnecting from a sync error', async () => {
+      const channel = new MatrixChannel(baseConfig);
+      const received: string[] = [];
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+      channel.on('error', () => undefined);
+      function deliver(id: string, unsigned?: { age: number }) {
+        emitClientEvent('Room.timeline', {
+          event_id: id, room_id: roomId, sender: '@alice:matrix.org',
+          type: 'm.room.message', content: { msgtype: 'm.text', body: id }, origin_server_ts: 1,
+          ...(unsigned ? { unsigned } : {}),
+        }, null, false, false, { liveEvent: true });
+      }
+      mockStartClient.mockImplementation(async () => {
+        process.nextTick(() => emitClientEvent('sync', 'PREPARED', null));
+      });
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await channel.connect();
+        deliver('neuf-trois', { age: 0 });
+        await flushUntil(() => mockSendMessage.mock.calls.length === 1);
+        emitClientEvent('sync', 'ERROR', 'SYNCING');
+        await vi.advanceTimersByTimeAsync(3_000);
+        await flushUntil(() => mockCreateClient.mock.calls.length === 2 && channel.getStatus().connected);
+
+        // The new client replays the answered message (here without unsigned.age,
+        // so only its event ID gives it away) and a message sent during the outage.
+        deliver('neuf-trois');
+        deliver('pendant-panne', { age: 2_000 });
+        deliver('apres-reprise', { age: 0 });
+        emitClientEvent('sync', 'SYNCING', 'PREPARED');
+
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(received).toEqual(['neuf-trois', 'apres-reprise']);
+        expect(mockSendMessage.mock.calls.map(([, content]) => content.body))
+          .toEqual(['neuf-trois', 'apres-reprise']);
+      } finally {
+        vi.useRealTimers();
+        await channel.disconnect();
+      }
     });
   });
 

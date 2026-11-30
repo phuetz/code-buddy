@@ -11,6 +11,7 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs-extra';
+import * as nodeFs from 'fs';
 import { createRequire } from 'module';
 import {
   LessonsAddTool,
@@ -22,6 +23,13 @@ import {
   createLessonsTools,
 } from '../../src/tools/registry/lessons-tools.js';
 import { getLessonCandidateQueue, resetLessonCandidateQueues } from '../../src/agent/lesson-candidate-queue.js';
+
+// Keep real filesystem behavior while allowing one test to make compiler
+// absence explicit even when TEMP is nested below an installed workspace.
+vi.mock('fs', async () => {
+  const actual = await vi.importActual<typeof import('fs')>('fs');
+  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+});
 
 // Mock os.homedir so global ~/.codebuddy/lessons.md never contaminates tests.
 let _fakeHome = '/tmp/lessons-tools-test-home-placeholder';
@@ -365,13 +373,26 @@ describe('Lessons Tool Adapters', () => {
     }, 15_000);
 
     it('fails fast without downloading when the project has no local TypeScript compiler', async () => {
-      const started = Date.now();
-      const result = await tool.execute({ checks: ['typescript'], workDir: tmpDir });
-      expect(result.success).toBe(false);
-      expect(result.output).toContain('❌ **typescript**: FAIL');
-      expect(result.output).toContain('tsc not found in node_modules/.bin');
-      expect(result.output).toContain('nothing was downloaded');
-      expect(Date.now() - started).toBeLessThan(5_000);
+      // TEMP may be inside this checkout: the resolver intentionally walks
+      // parents for workspace compilers. Make absence explicit instead of
+      // accidentally finding the host repository's TypeScript installation.
+      const existsSync = nodeFs.existsSync;
+      const compilerLookup = vi.spyOn(nodeFs, 'existsSync').mockImplementation((candidate) => {
+        const file = String(candidate);
+        if (path.basename(path.dirname(file)) === '.bin' && /^tsc(?:\.cmd)?$/.test(path.basename(file))) return false;
+        return existsSync(candidate);
+      });
+      try {
+        const started = Date.now();
+        const result = await tool.execute({ checks: ['typescript'], workDir: tmpDir });
+        expect(result.success).toBe(false);
+        expect(result.output).toContain('❌ **typescript**: FAIL');
+        expect(result.output).toContain('tsc not found in node_modules/.bin');
+        expect(result.output).toContain('nothing was downloaded');
+        expect(Date.now() - started).toBeLessThan(5_000);
+      } finally {
+        compilerLookup.mockRestore();
+      }
     });
 
     describe('with the repository TypeScript compiler installed locally in the project', () => {

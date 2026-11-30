@@ -9,15 +9,13 @@
  * nominative declaration.
  *
  * Network I/O stays out of `getModelToolConfig()` itself: startup awaits this
- * probe once, then primes the synchronous model-config cache. Every error is a
- * cacheable `null`, so an offline workstation only pays the bounded timeout and
- * keeps the historical fallback.
+ * probe once, then primes the synchronous model-config cache. Failed probes return
+ * `null` and leave the next call free to retry.
  */
 
 import { logger } from '../utils/logger.js';
 import { bareModelName, cacheRuntimeModelContextWindow } from './model-tools.js';
-
-const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
+import { CLIENT_RUNTIME } from './client-runtime.js';
 
 export type LocalRuntimeKind = 'ollama' | 'lmstudio' | 'vllm' | 'catalog';
 
@@ -434,7 +432,7 @@ export async function probeLocalRuntimeContext(
   if (!url || !options.model.trim() || !['http:', 'https:'].includes(url.protocol)) return null;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') return null;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? CLIENT_RUNTIME.defaults.runtimeContextTimeoutMs;
   const root = runtimeRoot(url);
 
   // A hosted gateway only gets the read-only catalogue GET — never the
@@ -487,6 +485,8 @@ export async function primeLocalRuntimeModelConfig(
       served: info.servedContextWindow,
       effective: info.contextWindow,
     });
+  } else if (probeCache.get(cacheKey) === pending) {
+    probeCache.delete(cacheKey);
   }
   return info;
 }

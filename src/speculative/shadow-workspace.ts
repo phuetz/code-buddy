@@ -6,11 +6,12 @@
  */
 
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 import { logger } from '../utils/logger.js';
+import { archiveWorktreeSafely, removeWorktreeSafely } from '../git/safe-worktree-removal.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const OUTPUT_TAIL_LENGTH = 4_000;
@@ -56,6 +57,7 @@ export interface ShadowCleanResult {
   removed: boolean;
   shadowPath: string | null;
   detail?: string;
+  archivedPath?: string;
 }
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -185,7 +187,13 @@ export class ShadowWorkspace {
     return entries.sort((left, right) => left.hash.localeCompare(right.hash));
   }
 
-  async clean(): Promise<ShadowCleanResult> {
+  async clean(options: { archive?: boolean } = {}): Promise<ShadowCleanResult> {
+    const cleanup = this.queue.then(() => this.cleanSerialized(options));
+    this.queue = cleanup.then(() => undefined, () => undefined);
+    return cleanup;
+  }
+
+  private async cleanSerialized(options: { archive?: boolean }): Promise<ShadowCleanResult> {
     const timeoutMs = parseTimeout(process.env);
     const repo = await this.resolveRepoRoot(timeoutMs);
     if (!repo.ok) {
@@ -198,24 +206,26 @@ export class ShadowWorkspace {
       return { removed: false, shadowPath, detail: 'no shadow worktree' };
     }
 
-    const remove = await this.runProcess(
-      'git',
-      ['-C', repo.root, 'worktree', 'remove', '--force', shadowPath],
-      { cwd: repo.root },
-      timeoutMs,
-    );
-    if (await this.isWorktree(shadowPath) || await this.pathExists(shadowPath)) {
-      try {
-        await fs.rm(shadowPath, { recursive: true, force: true });
-      } catch (error) {
-        return {
-          removed: false,
-          shadowPath,
-          detail: `unable to remove shadow worktree: ${outputTail(remove.stdout, remove.stderr) || String(error)}`,
-        };
+    try {
+      removeWorktreeSafely(repo.root, shadowPath);
+    } catch (error) {
+      if (options.archive) {
+        const archiveBase = path.join(path.dirname(this.shadowBaseDirectory), 'shadow-archives');
+        try {
+          await fs.mkdir(archiveBase, { recursive: true });
+          const archivedPath = archiveWorktreeSafely(repo.root, shadowPath,
+            path.join(archiveBase, `${hashPath(repo.root).slice(0, 12)}-${randomUUID()}`));
+          await this.removeOrigin(shadowPath);
+          this.cache.clear();
+          return { removed: true, shadowPath, archivedPath };
+        } catch (archiveError) {
+          return { removed: false, shadowPath, detail: `shadow retained: ${String(archiveError)}` };
+        }
       }
+      return { removed: false, shadowPath, detail: `shadow retained: ${String(error)}` };
     }
     await this.removeOrigin(shadowPath);
+    this.cache.clear();
     return { removed: true, shadowPath };
   }
 
@@ -415,16 +425,49 @@ export class ShadowWorkspace {
       } catch (error) {
         return { ok: false, detail: `unable to prepare shadow directory: ${String(error)}` };
       }
-      const prune = await this.runProcess('git', ['-C', repoRoot, 'worktree', 'prune'], { cwd: repoRoot }, timeoutMs);
-      if (prune.exitCode !== 0 || prune.timedOut || prune.error) {
-        return { ok: false, detail: `unable to prune stale shadow metadata: ${outputTail(prune.stdout, prune.stderr) || prune.error || 'git failed'}` };
-      }
-      const add = await this.runProcess(
-        'git',
-        ['-C', repoRoot, 'worktree', 'add', '--detach', shadowPath, headSha],
-        { cwd: repoRoot },
-        timeoutMs,
+      const pruneStaleMetadata = async () => {
+        const prune = await this.runProcess('git', ['-C', repoRoot, 'worktree', 'prune'], { cwd: repoRoot }, timeoutMs);
+        if (prune.exitCode !== 0 || prune.timedOut || prune.error) {
+          return { ok: false as const, detail: `unable to prune stale shadow metadata: ${outputTail(prune.stdout, prune.stderr) || prune.error || 'git failed'}` };
+        }
+        return null;
+      };
+      const pruneFailure = await pruneStaleMetadata();
+      if (pruneFailure) return pruneFailure;
+      const addAt = (directory: string) => this.runProcess(
+        'git', ['-C', repoRoot, 'worktree', 'add', '--detach', directory, headSha],
+        { cwd: repoRoot }, timeoutMs,
       );
+      let add = await addAt(shadowPath);
+      // Git for Windows derives the administrative directory name from the
+      // worktree basename. Keep the full digest at its published location.
+      if (process.platform === 'win32' && !add.error && !add.timedOut &&
+          add.exitCode !== 0 && (add.stderr.includes("'$GIT_DIR' too big") || /filename too long/i.test(add.stderr))) {
+        try {
+          // A failed add can leave an incomplete entry under .git/worktrees.
+          const retryPruneFailure = await pruneStaleMetadata();
+          if (retryPruneFailure) return retryPruneFailure;
+          const temporary = await fs.mkdtemp(path.join(this.shadowBaseDirectory, 'w-'));
+          add = await addAt(temporary);
+          if (add.exitCode === 0 && !add.timedOut && !add.error) {
+            add = await this.runProcess(
+              'git', ['-C', repoRoot, 'worktree', 'move', '--', temporary, shadowPath],
+              { cwd: repoRoot }, timeoutMs,
+            );
+            if (add.exitCode !== 0 || add.timedOut || add.error) {
+              try { removeWorktreeSafely(repoRoot, temporary); }
+              catch { logger.warn('Temporary shadow worktree retained', { path: temporary }); }
+            }
+          } else {
+            // Git may already have removed it. Preserve any nonempty directory.
+            await fs.rmdir(temporary).catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== 'ENOENT') logger.warn('Temporary shadow directory retained', { path: temporary });
+            });
+          }
+        } catch (error) {
+          return { ok: false, detail: 'unable to prepare temporary shadow worktree: ' + String(error) };
+        }
+      }
       if (add.exitCode !== 0 || add.timedOut || add.error) {
         return { ok: false, detail: `unable to create shadow worktree: ${outputTail(add.stdout, add.stderr) || add.error || 'git failed'}` };
       }

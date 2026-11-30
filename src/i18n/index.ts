@@ -17,6 +17,19 @@ export interface I18nStrings {
   'common.error': string;
   'common.success': string;
   'common.loading': string;
+  'cli.unknown_command': string;
+  'cli.command_suggestion': string;
+  'confirmation.session': string;
+  'confirmation.feedback_option': string;
+  'confirmation.feedback_prompt': string;
+  'confirmation.cancelled': string;
+  'confirmation.cancelled_escape': string;
+  'confirmation.request': string;
+  'confirmation.proceed': string;
+  'progress.input_tokens': string;
+  'progress.local_prompt': string;
+  'progress.prompt': string;
+  'progress.response': string;
   // CLI
   'cli.welcome': string;
   'cli.goodbye': string;
@@ -45,6 +58,19 @@ let autoDetected = false;
  * English strings (reference locale — always complete).
  */
 const en: I18nStrings = {
+  'cli.unknown_command': "Unknown command \"{command}\". See buddy --help.",
+  'cli.command_suggestion': "Did you mean buddy {command}?",
+  'confirmation.session': "Yes, and don't ask again this session",
+  'confirmation.feedback_option': "No, with feedback (/deny <reason>)",
+  'confirmation.feedback_prompt': "Enter a reason or /deny <reason>, then Enter. Esc to go back.",
+  'confirmation.cancelled': "Operation cancelled by user",
+  'confirmation.cancelled_escape': "Operation cancelled by user (pressed Escape)",
+  'confirmation.request': "Requesting user confirmation",
+  'confirmation.proceed': "Do you want to proceed with this operation?",
+  'progress.input_tokens': " · ~{count} input tokens",
+  'progress.local_prompt': "Evaluating local prompt",
+  'progress.prompt': "Evaluating prompt",
+  'progress.response': "Generating response",
   'common.yes': 'Yes',
   'common.no': 'No',
   'common.cancel': 'Cancel',
@@ -68,6 +94,19 @@ const en: I18nStrings = {
  * French strings (complete since user speaks French).
  */
 const fr: I18nStrings = {
+  'cli.unknown_command': "Commande inconnue « {command} ». Voir buddy --help.",
+  'cli.command_suggestion': "Vouliez-vous dire buddy {command} ?",
+  'confirmation.session': "Oui, et ne plus demander pendant cette session",
+  'confirmation.feedback_option': "Non, avec un motif (/deny <motif>)",
+  'confirmation.feedback_prompt': "Saisissez un motif ou /deny <motif>, puis Entrée. Échap pour revenir.",
+  'confirmation.cancelled': "Opération annulée par l’utilisateur",
+  'confirmation.cancelled_escape': "Opération annulée par l’utilisateur (Échap)",
+  'confirmation.request': "Confirmation requise",
+  'confirmation.proceed': "Voulez-vous poursuivre cette opération ?",
+  'progress.input_tokens': " · ~{count} jetons en entrée",
+  'progress.local_prompt': "Évaluation du prompt local",
+  'progress.prompt': "Évaluation du prompt",
+  'progress.response': "Génération de la réponse",
   'common.yes': 'Oui',
   'common.no': 'Non',
   'common.cancel': 'Annuler',
@@ -183,4 +222,10 @@ export function getSupportedLocales(): Locale[] {
 export function resetI18n(): void {
   currentLocale = 'en';
   autoDetected = false;
+}
+
+/** The CLI is English by default; explicit locale selection uses the same tables. */
+export function initializeCliLocale(env: NodeJS.ProcessEnv = process.env): void {
+  const locale = env.CODEBUDDY_LOCALE?.toLowerCase().split(/[._-]/)[0] ?? 'en';
+  setLocale(isLocaleSupported(locale) ? locale : 'en');
 }

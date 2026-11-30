@@ -1,5 +1,7 @@
+import { inkControlsEnabled } from '../ink-audit.js';
 import React, { useMemo, useState, useEffect } from "react";
-import { Box, Text, Static } from "ink";
+import { Box, Text, Static, useStdout } from "ink";
+import stringWidth from "string-width";
 import { ChatEntry } from "../../agent/codebuddy-agent.js";
 import { DiffRenderer } from "./DiffRenderer.js";
 import { MarkdownRenderer } from "../utils/markdown-renderer.js";
@@ -10,6 +12,7 @@ import { ErrorBoundary } from "./ErrorBoundary.js";
 import { Divider } from "./EnhancedSpinners.js";
 import { ReasoningBlock } from "./ReasoningBlock.js";
 import { ToolStreamOutput } from "./ToolStreamOutput.js";
+import { MaxSizedBox } from "../shared/max-sized-box.js";
 import { logger } from "../../utils/logger.js";
 import {
   extractContextOptimizationMetadata,
@@ -18,6 +21,7 @@ import {
 
 interface ChatHistoryProps {
   entries: ChatEntry[];
+  expandedTools?: boolean;
   isConfirmationActive?: boolean;
   /** Maximum number of messages to display (default: 50) */
   maxMessages?: number;
@@ -28,6 +32,9 @@ interface MemoizedChatEntryProps {
   index: number;
   colors: ThemeColors;
   avatars: AvatarConfig;
+  expandedTools?: boolean;
+  streamingMaxHeight?: number;
+  streamingMaxWidth?: number;
 }
 
 // ============================================================================
@@ -93,9 +100,71 @@ function StructuredContent({ content, color }: { content: string; color?: string
   }
 }
 
+// Format JSON content for better readability
+const formatToolContent = (content: string, toolName: string): { text: string; isStructured: boolean } => {
+  try {
+    // First, try to render as structured data
+    const structuredOutput = tryRenderStructuredData(content);
+    if (structuredOutput) {
+      return { text: structuredOutput, isStructured: true };
+    }
+
+    if (toolName.startsWith("mcp__")) {
+      try {
+        // Try to parse as JSON and format it
+        const parsed = JSON.parse(content);
+        if (Array.isArray(parsed)) {
+          // For arrays, show a summary instead of full JSON
+          return { text: `Found ${parsed.length} items`, isStructured: false };
+        } else if (typeof parsed === 'object') {
+          // For objects, show a formatted version
+          return { text: JSON.stringify(parsed, null, 2), isStructured: false };
+        }
+      } catch (_err) {
+        // Intentionally ignored: content is not valid JSON, return as plain text
+        return { text: content, isStructured: false };
+      }
+    }
+    return { text: content, isStructured: false };
+  } catch (error) {
+    // Fallback for any unexpected errors
+    logger.error('Error formatting tool content', error as Error);
+    return { text: '⚠ Error formatting tool output', isStructured: false };
+  }
+};
+function toolOutput(entry: ChatEntry) {
+  const shouldShowDiff =
+    entry.toolCall?.function?.name === "str_replace_editor" &&
+    entry.toolResult?.success &&
+    entry.content.includes("Updated") &&
+    entry.content.includes("---") &&
+    entry.content.includes("+++");
+
+  const shouldShowFileContent =
+    (entry.toolCall?.function?.name === "view_file" ||
+      entry.toolCall?.function?.name === "create_file") &&
+    entry.toolResult?.success &&
+    !shouldShowDiff;
+
+  const finished = entry.type === 'tool_result' && !!entry.toolResult;
+  const formatted = finished && !shouldShowFileContent && !shouldShowDiff
+    ? formatToolContent(entry.content, entry.toolCall?.function?.name ?? 'unknown') : undefined;
+  const lines = inkControlsEnabled() && finished && !shouldShowDiff
+    ? (formatted?.text ?? entry.content).split('\n') : undefined;
+  return { shouldShowFileContent, shouldShowDiff, formatted, lines };
+}
+
 // Memoized ChatEntry component to prevent unnecessary re-renders
 const MemoizedChatEntry = React.memo(
-  ({ entry, index, colors, avatars }: MemoizedChatEntryProps) => {
+  ({
+    entry,
+    index,
+    colors,
+    avatars,
+    expandedTools,
+    streamingMaxHeight,
+    streamingMaxWidth,
+  }: MemoizedChatEntryProps) => {
     const renderDiff = (diffContent: string, filename?: string) => {
       return (
         <ErrorBoundary
@@ -107,7 +176,7 @@ const MemoizedChatEntry = React.memo(
           <DiffRenderer
             diffContent={diffContent}
             filename={filename}
-            terminalWidth={80}
+            horizontalInset={8}
           />
         </ErrorBoundary>
       );
@@ -160,31 +229,71 @@ const MemoizedChatEntry = React.memo(
           </Box>
         );
 
-      case "assistant":
+      case "assistant": {
+        const hasStreamingHeightCap =
+          entry.isStreaming &&
+          typeof streamingMaxHeight === "number" &&
+          streamingMaxHeight > 0;
+        const showAssistantDivider = !hasStreamingHeightCap || streamingMaxHeight! >= 2;
+        const showAssistantCursor =
+          entry.isStreaming && (!hasStreamingHeightCap || streamingMaxHeight! >= 3);
+        const assistantChromeLines =
+          (showAssistantDivider ? 1 : 0) + (showAssistantCursor ? 1 : 0);
+        const assistantBodyMaxHeight = hasStreamingHeightCap
+          ? Math.max(1, streamingMaxHeight! - assistantChromeLines)
+          : undefined;
+        const assistantPrefixCols = Math.max(
+          4,
+          Math.max(stringWidth(avatars.assistant), avatars.assistant.length) + 2
+        );
+        const assistantBodyMaxWidth =
+          entry.isStreaming &&
+          typeof streamingMaxWidth === "number" &&
+          streamingMaxWidth > 0
+            ? Math.max(1, streamingMaxWidth - assistantPrefixCols)
+            : undefined;
         return (
           <Box key={index} flexDirection="column" marginTop={1}>
-            <Divider color={colors.border} title="Code Buddy" />
+            {showAssistantDivider && <Divider color={colors.border} title="Code Buddy" />}
             <Box flexDirection="row" alignItems="flex-start" paddingLeft={1}>
-              <Text color={colors.assistantMessage}>{avatars.assistant} </Text>
+              <Box flexShrink={0}>
+                <Text color={colors.assistantMessage}>{avatars.assistant} </Text>
+              </Box>
               <Box flexDirection="column" flexGrow={1}>
                 {entry.toolCalls ? (
                   // If there are tool calls, just show plain text
-                  <Text color={colors.assistantMessage}>{entry.content.trim()}</Text>
+                  <MaxSizedBox
+                    maxHeight={assistantBodyMaxHeight}
+                    maxWidth={assistantBodyMaxWidth}
+                  >
+                    <Text color={colors.assistantMessage}>{entry.content.trim()}</Text>
+                  </MaxSizedBox>
                 ) : (
                   // If no tool calls, render as markdown
                   // Pass isStreaming to handle incomplete tables properly
-                  <MarkdownRenderer content={entry.content.trim()} isStreaming={entry.isStreaming} />
+                  <MarkdownRenderer
+                    content={entry.content.trim()}
+                    isStreaming={entry.isStreaming}
+                    maxHeight={assistantBodyMaxHeight}
+                    maxWidth={assistantBodyMaxWidth}
+                  />
                 )}
-                {entry.isStreaming && <Text color={colors.info}>█</Text>}
+                {showAssistantCursor && <Text color={colors.info}>█</Text>}
               </Box>
             </Box>
           </Box>
         );
+      }
 
       case "reasoning":
         return (
           <Box key={index} flexDirection="column">
-            <ReasoningBlock content={entry.content} isStreaming={entry.isStreaming} />
+            <ReasoningBlock
+              content={entry.content}
+              isStreaming={entry.isStreaming}
+              maxHeight={entry.isStreaming ? streamingMaxHeight : undefined}
+              maxWidth={entry.isStreaming ? streamingMaxWidth : undefined}
+            />
           </Box>
         );
 
@@ -259,50 +368,9 @@ const MemoizedChatEntry = React.memo(
           extractContextOptimizationMetadata(entry.toolResult?.metadata),
         );
         
-        // Format JSON content for better readability
-        const formatToolContent = (content: string, toolName: string): { text: string; isStructured: boolean } => {
-          try {
-            // First, try to render as structured data
-            const structuredOutput = tryRenderStructuredData(content);
-            if (structuredOutput) {
-              return { text: structuredOutput, isStructured: true };
-            }
+        const { shouldShowFileContent, shouldShowDiff, formatted, lines } = toolOutput(entry);
 
-            if (toolName.startsWith("mcp__")) {
-              try {
-                // Try to parse as JSON and format it
-                const parsed = JSON.parse(content);
-                if (Array.isArray(parsed)) {
-                  // For arrays, show a summary instead of full JSON
-                  return { text: `Found ${parsed.length} items`, isStructured: false };
-                } else if (typeof parsed === 'object') {
-                  // For objects, show a formatted version
-                  return { text: JSON.stringify(parsed, null, 2), isStructured: false };
-                }
-              } catch (_err) {
-                // Intentionally ignored: content is not valid JSON, return as plain text
-                return { text: content, isStructured: false };
-              }
-            }
-            return { text: content, isStructured: false };
-          } catch (error) {
-            // Fallback for any unexpected errors
-            logger.error('Error formatting tool content', error as Error);
-            return { text: '⚠ Error formatting tool output', isStructured: false };
-          }
-        };
-        const shouldShowDiff =
-          entry.toolCall?.function?.name === "str_replace_editor" &&
-          entry.toolResult?.success &&
-          entry.content.includes("Updated") &&
-          entry.content.includes("---") &&
-          entry.content.includes("+++");
-
-        const shouldShowFileContent =
-          (entry.toolCall?.function?.name === "view_file" ||
-            entry.toolCall?.function?.name === "create_file") &&
-          entry.toolResult?.success &&
-          !shouldShowDiff;
+        const compact = lines && lines.length > 8 && !expandedTools;
 
         return (
           <Box key={index} flexDirection="column" marginTop={1}>
@@ -322,6 +390,11 @@ const MemoizedChatEntry = React.memo(
                 />
               ) : isExecuting ? (
                 <Text color={colors.info}>⎿ Executing...</Text>
+              ) : compact ? (
+                <Box flexDirection="column">
+                  <Text color={colors.toolResult}>⎿ {lines.slice(0, 8).join('\n')}</Text>
+                  <Text dimColor>… +{lines.length - 8} lignes (ctrl+o)</Text>
+                </Box>
               ) : shouldShowFileContent ? (
                 <Box flexDirection="column">
                   <Text color={colors.toolResult}>⎿ File contents:</Text>
@@ -333,7 +406,7 @@ const MemoizedChatEntry = React.memo(
                 // For diff results, show only the summary line, not the raw content
                 <Text color={colors.toolResult}>⎿ {entry.content.split("\n")[0]}</Text>
               ) : (() => {
-                const formatted = formatToolContent(entry.content, toolName);
+                if (!formatted) return null;
                 if (formatted.isStructured) {
                   return (
                     <ErrorBoundary
@@ -378,12 +451,31 @@ const MemoizedChatEntry = React.memo(
 
 MemoizedChatEntry.displayName = "MemoizedChatEntry";
 
-export const ChatHistory = React.memo(function ChatHistory({
+export const ChatHistory = React.memo(function ChatHistory(props: ChatHistoryProps) {
+  const firstTimestamp = props.entries[0]?.timestamp;
+  const [boundary, setBoundary] = useState({ firstTimestamp, generation: 0 });
+  if (boundary.firstTimestamp !== firstTimestamp) {
+    setBoundary({ firstTimestamp, generation: boundary.generation + 1 });
+  }
+  // Ink Static retains its own append cursor. Reset it together with our
+  // committed count when /clear (or a session replacement) starts a new history.
+  return <ChatHistoryContent key={boundary.generation} {...props} />;
+});
+
+const ChatHistoryContent = React.memo(function ChatHistoryContent({
   entries,
+  expandedTools = false,
   isConfirmationActive = false,
   maxMessages = 50,
 }: ChatHistoryProps) {
   const { colors, avatars } = useTheme();
+  const stdoutHook = typeof useStdout === "function" ? useStdout() : undefined;
+  const terminalRows =
+    stdoutHook?.stdout?.rows ?? process.stdout?.rows ?? 24;
+  const terminalColumns =
+    stdoutHook?.stdout?.columns ?? process.stdout?.columns ?? 80;
+  const streamingMaxHeight = Math.max(1, terminalRows - 1);
+  const streamingMaxWidth = Math.max(1, terminalColumns);
 
   // Number of entries permanently committed to <Static> (monotonically increasing)
   // Entries start in the dynamic section and move to static AFTER being finalized
@@ -439,6 +531,7 @@ export const ChatHistory = React.memo(function ChatHistory({
       }
       const isStable = !entry.isStreaming &&
         !(entry.type === "tool_call" && entry.content === "Executing...");
+      if (inkControlsEnabled() && entry.type === "tool_result" && newCommitted >= allEntries.length - 2) break;
       if (isStable) {
         newCommitted++;
       } else {
@@ -449,6 +542,10 @@ export const ChatHistory = React.memo(function ChatHistory({
       setCommittedCount(newCommitted);
     }
   }, [allEntries, safeCommitted]);
+
+  const archivedDetails = useMemo(() => expandedTools && inkControlsEnabled()
+    ? staticItems.filter(entry => entry.type === 'tool_result' && (toolOutput(entry).lines?.length ?? 0) > 8)
+    : [], [expandedTools, staticItems]);
 
   // Calculate truncation for display
   const truncatedDynamic = allEntries.length - safeCommitted - dynamicItems.length;
@@ -477,14 +574,22 @@ export const ChatHistory = React.memo(function ChatHistory({
         )}
       </Static>
 
+      {archivedDetails.length > 0 && <Text dimColor>Détail des sorties repliées</Text>}
+      {archivedDetails.map(entry => (
+        <MemoizedChatEntry key={entry.uniqueKey} entry={entry} index={0} colors={colors} avatars={avatars} expandedTools />
+      ))}
+
       {/* Dynamic: live entries managed by Ink (streaming, pending, or not yet committed) */}
       {dynamicItems.map((entry, index) => (
         <MemoizedChatEntry
           key={entry.uniqueKey}
           entry={entry}
           index={index}
+          expandedTools={expandedTools}
           colors={colors}
           avatars={avatars}
+          streamingMaxHeight={entry.isStreaming ? streamingMaxHeight : undefined}
+          streamingMaxWidth={entry.isStreaming ? streamingMaxWidth : undefined}
         />
       ))}
     </Box>

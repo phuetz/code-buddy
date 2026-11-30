@@ -19,7 +19,8 @@ import { DEFAULT_MOLTBOT_CONFIG } from "./config.js";
 import { IntroHookManager } from "./intro-hook-manager.js";
 import { SessionPersistenceManager } from "./session-persistence-manager.js";
 import { CommandLogger } from "./command-logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { projectInstructionFileAllowed } from '../../context/instruction-file-guard.js';
 
 /**
  * Unified manager for all Moltbot-inspired hooks
@@ -164,15 +165,22 @@ export class MoltbotHooksManager extends EventEmitter {
     if (!fs.existsSync(loadPath)) {
       return;
     }
+    if (!projectInstructionFileAllowed(loadPath, this.workingDirectory)) return;
 
     try {
-      const fileConfig = readJsonAtomicSync<Partial<MoltbotHooksConfig> | null>(loadPath, null, {
-        mode: 0o600,
-        isValid: (value): value is Partial<MoltbotHooksConfig> => Boolean(
+      // Do not recover from unchecked .bak/.tmp files or rewrite a repository
+      // configuration while loading instructions.
+      const result = readJsonAtomicSyncReadOnly<Partial<MoltbotHooksConfig>>(
+        loadPath,
+        (value): value is Partial<MoltbotHooksConfig> => Boolean(
           value && typeof value === 'object' && !Array.isArray(value),
         ),
-      });
-      if (!fileConfig) return;
+      );
+      if (result.status !== 'ok') {
+        logger.warn(`Ignoring unreadable moltbot config: ${loadPath}`);
+        return;
+      }
+      const fileConfig = result.value;
 
       if (fileConfig.intro) {
         this.introManager.updateConfig(fileConfig.intro);

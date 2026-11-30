@@ -58,10 +58,11 @@ import { CodeBuddyEngineRunner } from '../src/main/engine/codebuddy-engine-runne
 describe('CodeBuddyEngineRunner local provider projection', () => {
   it('passes the Ollama placeholder key to the embedded engine', async () => {
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         onEvent({ type: 'done' });
         return { content: '' };
@@ -75,6 +76,7 @@ describe('CodeBuddyEngineRunner local provider projection', () => {
       {
         prepare: vi.fn(async () => ({
           active: false,
+          recordAssistant: vi.fn(),
           messages: [],
           systemPrompt: undefined,
           turnContext: undefined,
@@ -112,3 +114,6 @@ describe('CodeBuddyEngineRunner local provider projection', () => {
     });
   });
 });
+
+// Adapter mocks retain the complete public engine signature, including runtime options.
+type RunSession = ConstructorParameters<typeof CodeBuddyEngineRunner>[0]['runSession'];

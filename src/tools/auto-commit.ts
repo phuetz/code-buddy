@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Auto-Commit Tool
  *
@@ -53,7 +54,7 @@ const DEFAULT_CONFIG: AutoCommitConfig = {
  */
 async function git(args: string[], cwd?: string): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', args, {
+    const { stdout } = await execFileAsync('git', withGitSafety(args, cwd || process.cwd()), {
       cwd: cwd || process.cwd(),
       timeout: 15000,
     });

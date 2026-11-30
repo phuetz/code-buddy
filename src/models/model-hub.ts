@@ -12,6 +12,7 @@
  * - Model versioning
  */
 
+import { loadLocalModelCatalogue } from '../config/local-model-policy.js';
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as path from "path";
@@ -72,109 +73,9 @@ export interface ModelInfo {
 /**
  * Recommended models for different use cases
  */
-export const RECOMMENDED_MODELS: Record<string, ModelInfo> = {
-  // Agentic Coding
-  "devstral-7b": {
-    id: "devstral-7b",
-    name: "Devstral 7B",
-    size: "7b",
-    parameterCount: 7,
-    description: "Optimized for agentic coding workflows",
-    huggingFaceRepo: "mistralai/Devstral-Small-2505",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
-    contextLength: 32768,
-    license: "Apache-2.0",
-    tags: ["code", "agentic", "tool-use"],
-  },
-
-  // Code-specialized
-  "codellama-7b": {
-    id: "codellama-7b",
-    name: "Code Llama 7B",
-    size: "7b",
-    parameterCount: 7,
-    description: "Meta's code-specialized Llama",
-    huggingFaceRepo: "TheBloke/CodeLlama-7B-GGUF",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
-    contextLength: 16384,
-    license: "Llama 2",
-    tags: ["code", "completion"],
-  },
-
-  "deepseek-coder-7b": {
-    id: "deepseek-coder-7b",
-    name: "DeepSeek Coder 7B",
-    size: "7b",
-    parameterCount: 7,
-    description: "Strong code generation model",
-    huggingFaceRepo: "TheBloke/deepseek-coder-6.7B-instruct-GGUF",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
-    contextLength: 16384,
-    license: "DeepSeek",
-    tags: ["code", "instruct"],
-  },
-
-  "qwen-coder-7b": {
-    id: "qwen-coder-7b",
-    name: "Qwen 2.5 Coder 7B",
-    size: "7b",
-    parameterCount: 7,
-    description: "Alibaba's code model with long context",
-    huggingFaceRepo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
-    contextLength: 131072,
-    license: "Apache-2.0",
-    tags: ["code", "long-context", "tool-use"],
-  },
-
-  // General purpose
-  "llama-3.2-3b": {
-    id: "llama-3.2-3b",
-    name: "Llama 3.2 3B",
-    size: "3b",
-    parameterCount: 3,
-    description: "Lightweight, fast inference",
-    huggingFaceRepo: "bartowski/Llama-3.2-3B-Instruct-GGUF",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
-    contextLength: 131072,
-    license: "Llama 3.2",
-    tags: ["general", "fast", "tool-use"],
-  },
-
-  "mistral-7b": {
-    id: "mistral-7b",
-    name: "Mistral 7B Instruct",
-    size: "7b",
-    parameterCount: 7,
-    description: "Strong general-purpose model",
-    huggingFaceRepo: "TheBloke/Mistral-7B-Instruct-v0.2-GGUF",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"],
-    contextLength: 32768,
-    license: "Apache-2.0",
-    tags: ["general", "instruct"],
-  },
-
-  // Structured output
-  "granite-3b": {
-    id: "granite-3b",
-    name: "IBM Granite 3B",
-    size: "3b",
-    parameterCount: 3,
-    description: "Excellent JSON/structured output",
-    huggingFaceRepo: "ibm-granite/granite-3.1-3b-a800m-instruct-GGUF",
-    defaultQuantization: "Q4_K_M",
-    supportedQuantizations: ["Q4_K_M", "Q5_K_M", "Q8_0"],
-    contextLength: 8192,
-    license: "Apache-2.0",
-    tags: ["json", "structured", "rag"],
-  },
-};
+export const RECOMMENDED_MODELS: Record<string, ModelInfo> = Object.fromEntries(
+  loadLocalModelCatalogue().recommendedModels.map(model => [model.id, model]),
+);
 
 /**
  * Download progress information

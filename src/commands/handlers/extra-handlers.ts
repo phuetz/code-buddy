@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Extra Slash Command Handlers
  *
@@ -16,6 +17,7 @@ import fs from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import path from 'path';
 import { failureFlag } from '../slash-failure.js';
+import { resolveNpmLaunch } from '../../tools/local-binary-launch.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
@@ -31,6 +33,31 @@ export interface CommandHandlerResult {
 
 export async function handleUndo(_args: string[]): Promise<CommandHandlerResult> {
   try {
+    // File-editing tools checkpoint into the in-process manager
+    // (tool-handler -> service container -> getCheckpointManager()); the
+    // persistent manager below is only a fallback for older checkpoints.
+    const { getCheckpointManager } = await import('../../checkpoints/checkpoint-manager.js');
+    const toolCheckpoints = getCheckpointManager();
+    const lastToolCheckpoint = toolCheckpoints.getCheckpoints().at(-1);
+    if (lastToolCheckpoint) {
+      const result = toolCheckpoints.undoLast();
+      const files = (list: string[]) => list.map((f) => `  - ${path.relative(process.cwd(), f)}`).join('\n');
+      const header = [
+        'Reverting to checkpoint:',
+        `  ID: ${lastToolCheckpoint.id}`,
+        `  Description: ${lastToolCheckpoint.description}`,
+        `  Time: ${new Date(lastToolCheckpoint.timestamp).toLocaleString()}`,
+        '',
+      ].join('\n');
+      if (result.success) {
+        // undoLast consumes this checkpoint and preserves its redo snapshot.
+        const content = `${header}\nUndo successful. Files restored:\n${files(result.restored)}`;
+        return { handled: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+      }
+      const content = `${header}\nUndo failed: ${result.errors.join(', ')}`;
+      return { handled: true, failed: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+    }
+
     const { getPersistentCheckpointManager } = await import('../../checkpoints/persistent-checkpoint-manager.js');
     const checkpointManager = getPersistentCheckpointManager();
     const checkpoints = checkpointManager.getCheckpoints();
@@ -97,6 +124,7 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
     } else {
       return {
         handled: true,
+        failed: true,
         entry: {
           type: 'assistant',
           content: previewLines.join('\n') +
@@ -128,7 +156,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
 
     // Check if we're in a git repository
     try {
-      execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, stdio: 'pipe' });
+      execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree'], cwd), { cwd, stdio: 'pipe' });
     } catch {
       return {
         handled: true,
@@ -144,7 +172,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get unstaged changes
     let unstagedDiff = '';
     try {
-      unstagedDiff = execFileSync('git', ['diff'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      unstagedDiff = execFileSync('git', withGitSafety(['diff'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
     } catch {
       // Ignore errors
     }
@@ -152,7 +180,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get staged changes
     let stagedDiff = '';
     try {
-      stagedDiff = execFileSync('git', ['diff', '--cached'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      stagedDiff = execFileSync('git', withGitSafety(['diff', '--cached'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
     } catch {
       // Ignore errors
     }
@@ -182,8 +210,8 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get summary stats
     let statsSummary = '';
     try {
-      const shortStat = execFileSync('git', ['diff', '--stat'], { cwd, encoding: 'utf-8' });
-      const cachedStat = execFileSync('git', ['diff', '--cached', '--stat'], { cwd, encoding: 'utf-8' });
+      const shortStat = execFileSync('git', withGitSafety(['diff', '--stat'], cwd), { cwd, encoding: 'utf-8' });
+      const cachedStat = execFileSync('git', withGitSafety(['diff', '--cached', '--stat'], cwd), { cwd, encoding: 'utf-8' });
       if (shortStat.trim() || cachedStat.trim()) {
         const statsLines: string[] = [];
         if (cachedStat.trim()) statsLines.push('Staged:\n' + cachedStat.trim());
@@ -447,7 +475,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
     } else {
       const gitGrepResult = runCommand(
         'git',
-        ['grep', '-n', '-I', '-m', '20', '-e', query, '--', '.'],
+        withGitSafety(['grep', '-n', '-I', '-m', '20', '-e', query, '--', '.'], cwd),
         { cwd, timeoutMs: 10000 }
       );
 
@@ -525,8 +553,14 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
 
     // Detect test framework
     let output = '';
-    const testArgs = file ? ['test', '--', file] : ['test'];
-    const result = spawnSync('npm', testArgs, {
+    const launch = resolveNpmLaunch(['test']);
+    // A filename must remain a single argv element, including on Windows.
+    if (file && launch.windowsVerbatimArguments) {
+      throw new Error('Cannot find npm-cli.js to pass the test filename without a shell.');
+    }
+    const testArgs = file ? [...launch.args, '--', file] : launch.args;
+    const result = spawnSync(launch.file, testArgs, {
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
       cwd,
       encoding: 'utf-8',
       maxBuffer: 5 * 1024 * 1024,
@@ -541,7 +575,7 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
       output += `${output ? '\n' : ''}${result.stderr}`;
     }
     if (!output && result.error) {
-      output = result.error.message;
+      throw result.error;
     }
 
     const truncated = truncateOutput(output.trim(), 5000);
@@ -659,7 +693,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
     let diffSource = '';
 
     try {
-      diff = execFileSync('git', ['diff', '--cached'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      diff = execFileSync('git', withGitSafety(['diff', '--cached'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
       if (diff.trim()) {
         diffSource = 'staged changes';
       }
@@ -669,7 +703,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
 
     if (!diff.trim()) {
       try {
-        diff = execFileSync('git', ['diff'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+        diff = execFileSync('git', withGitSafety(['diff'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
         if (diff.trim()) {
           diffSource = 'unstaged changes';
         }

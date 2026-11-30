@@ -256,7 +256,7 @@ export function frenchDate(now: number): string {
 async function defaultFetchWeather(city: string): Promise<string | null> {
   try {
     const { WeatherTool } = await import('../tools/weather.js');
-    const res = await new WeatherTool().getWeather(city || 'Paris', 1);
+    const res = await new WeatherTool().getWeather(city || 'Paris', 1, 'metric', { surface: 'voice' });
     return res.success && res.output ? res.output.trim() : null;
   } catch {
     return null;

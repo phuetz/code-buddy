@@ -24,7 +24,6 @@ consultation du statut des politiques de sécurité et du coupe-circuit.
 
 Attendu : Affichage du statut des politiques de securite et du coupe-circuit
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/policy/terminal.txt)
 
 ## Invocation prévue
 

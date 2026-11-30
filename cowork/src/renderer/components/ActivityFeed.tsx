@@ -28,6 +28,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { runGuardedNavigation } from '../store/navigation-guards';
 import { ScreenHelpButton } from './ScreenHelpButton';
 import { formatAppDate, formatAppTime } from '../utils/i18n-format';
 import {
@@ -91,6 +92,7 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({ open, onClose }) => 
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<ActivityFilter>('all');
   const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openSession = useAppStore((s) => s.openSession);
   const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
   const setShowFleetCommandCenter = useAppStore((s) => s.setShowFleetCommandCenter);
   const setShowSettings = useAppStore((s) => s.setShowSettings);
@@ -137,13 +139,25 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({ open, onClose }) => 
   );
 
   const handleClick = (entry: ActivityEntry) => {
-    if (entry.projectId) setActiveProjectId(entry.projectId);
-    if (entry.sessionId) setActiveSession(entry.sessionId);
-    if (shouldOpenScheduleSettings(entry)) {
-      setSettingsTab('schedule');
-      setShowSettings(true);
-    } else if (shouldOpenFleetCommandCenter(entry)) {
-      setShowFleetCommandCenter(true);
+    const opensPanel = shouldOpenScheduleSettings(entry) || shouldOpenFleetCommandCenter(entry);
+    const apply = () => {
+      if (entry.projectId) setActiveProjectId(entry.projectId);
+      // Sans panneau dédié, l'entrée ouvre la conversation (Fils), même depuis Accueil (E7 reprise 2).
+      if (entry.sessionId) (opensPanel ? setActiveSession : openSession)(entry.sessionId);
+      if (shouldOpenScheduleSettings(entry)) {
+        setSettingsTab('schedule');
+        setShowSettings(true);
+      } else if (shouldOpenFleetCommandCenter(entry)) {
+        setShowFleetCommandCenter(true);
+      }
+    };
+    // Une entrée qui navigue (conversation ou Réglages) est confirmée une fois, avant toute mutation :
+    // refusée, ni le projet ni la session ne changent et le fil reste ouvert. Le centre de flotte ne
+    // navigue pas.
+    if ((entry.sessionId && !opensPanel) || shouldOpenScheduleSettings(entry)) {
+      if (!runGuardedNavigation(apply)) return;
+    } else {
+      apply();
     }
     onClose();
   };

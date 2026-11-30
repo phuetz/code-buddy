@@ -58,6 +58,10 @@ const FILE_TOOL_OPS: Record<string, FileActivityOp> = {
   file_write: 'write',
   // edits (in-place mutation)
   edit: 'edit',
+  multi_edit: 'edit',
+  patch: 'edit',
+  edit_file: 'edit',
+  morph_edit: 'edit',
   str_replace: 'edit',
   str_replace_editor: 'edit',
   apply_patch: 'edit',
@@ -115,18 +119,28 @@ function extractPath(toolName: string, input: Record<string, unknown> | undefine
  * count accumulates across all recognised ops for that path. The returned
  * list is sorted by recency (newest `at` first).
  */
+/**
+ * The file operation a single trace step performs, or null (not a recognised file tool call, or no
+ * usable path). One source of truth for the activity list and for the Result panel's « something
+ * was produced » signal (E8).
+ */
+export function fileOpOf(step: TraceStep): { op: FileActivityOp; path: string; tool: string } | null {
+  if (step.type !== 'tool_call') return null;
+  const toolName = step.toolName;
+  if (!toolName) return null;
+  const op = FILE_TOOL_OPS[toolName.toLowerCase()];
+  if (!op) return null;
+  const path = extractPath(toolName, step.toolInput);
+  return path ? { op, path, tool: toolName } : null;
+}
+
 export function deriveFileActivity(steps: TraceStep[]): FileActivityEntry[] {
   const byPath = new Map<string, FileActivityEntry>();
 
   for (const step of steps) {
-    if (step.type !== 'tool_call') continue;
-    const toolName = step.toolName;
-    if (!toolName) continue;
-    const op = FILE_TOOL_OPS[toolName.toLowerCase()];
-    if (!op) continue;
-
-    const path = extractPath(toolName, step.toolInput);
-    if (!path) continue;
+    const fileOp = fileOpOf(step);
+    if (!fileOp) continue;
+    const { op, path, tool: toolName } = fileOp;
 
     const existing = byPath.get(path);
     if (existing) {

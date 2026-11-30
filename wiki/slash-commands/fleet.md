@@ -24,7 +24,6 @@ Découvrir, interroger et piloter les pairs Code Buddy.
 
 Attendu : Statut du recepteur de streaming inter-buddy fleet
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/fleet/terminal.txt)
 
 ## Invocation prévue
 

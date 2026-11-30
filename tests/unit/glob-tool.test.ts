@@ -44,6 +44,12 @@ vi.mock('child_process', () => ({
 // Mock fs-extra
 vi.mock('fs-extra', () => ({ ...mockFsExtra, default: mockFsExtra }));
 
+// The virtual search root is a directory for both filesystem APIs.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(() => actual.statSync(process.cwd())) };
+});
+
 // Mock ConfirmationService
 vi.mock('../../src/utils/confirmation-service', () => ({
   ConfirmationService: {

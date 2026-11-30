@@ -114,11 +114,13 @@ export class AutoRepairMiddleware implements ConversationMiddleware {
   private detectFailure(
     context: MiddlewareContext,
   ): { toolName: string; errorOutput: string } | null {
-    // Scan last few history entries for tool results with errors
+    // Inspect only the latest tool round. An older failure must not consume
+    // another repair attempt after the next assistant/tool exchange succeeds.
     const recent = context.history.slice(-6);
 
     for (let i = recent.length - 1; i >= 0; i--) {
       const entry = recent[i];
+      if (entry?.type === 'assistant' || entry?.type === 'user') break;
       if (!entry || entry.type !== 'tool_result') continue;
 
       // Check if this is from a trigger tool

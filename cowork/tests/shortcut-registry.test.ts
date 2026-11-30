@@ -29,4 +29,14 @@ describe('shortcut registry', () => {
     expect(getShortcutBinding('settings')).toBe('Mod+Alt+,');
     expect(localStorage.getItem('cowork.shortcuts.v1')).not.toContain('malicious');
   });
+
+  it.each(['ctrlKey', 'metaKey'] as const)('matches the advertised new-session shortcut with %s without consuming plain typing', (modifier) => {
+    resetShortcuts();
+    expect(matchesShortcut('newSession', new KeyboardEvent('keydown', { key: 'n', [modifier]: true }))).toBe(true);
+    expect(matchesShortcut('newSession', new KeyboardEvent('keydown', { key: 'n' }))).toBe(false);
+    saveShortcutBinding('newSession', 'Mod+Alt+N');
+    expect(matchesShortcut('newSession', new KeyboardEvent('keydown', { key: 'n', [modifier]: true }))).toBe(false);
+    expect(matchesShortcut('newSession', new KeyboardEvent('keydown', { key: 'n', [modifier]: true, altKey: true }))).toBe(true);
+    resetShortcuts();
+  });
 });

@@ -1,3 +1,5 @@
+import { resolveModelRole } from '../config/model-role-resolver.js';
+import { ROLE_COMPATIBILITY_FALLBACKS } from '../config/model-fallbacks.js';
 import { execFile as nodeExecFile } from 'child_process';
 import { existsSync, readdirSync, statSync } from 'fs';
 import * as os from 'os';
@@ -41,7 +43,7 @@ import {
   type CompanionPerceptStats,
 } from './percepts.js';
 
-export const COMPANION_DEFAULT_MODEL = 'gpt-5.6-sol';
+export const COMPANION_DEFAULT_MODEL = ROLE_COMPATIBILITY_FALLBACKS.companion.model;
 export const COMPANION_DEFAULT_LANGUAGE = 'fr';
 export const COMPANION_DEFAULT_TTS_VOICE = 'fr-FR-HenriNeural';
 
@@ -315,7 +317,6 @@ function resolveSpeechPython(runtime: CompanionLiveRuntime): string {
 
   const candidates = [
     '~/.codebuddy/voice/.venv/bin/python',
-    '~/DEV/ai-stack/voice/.venv/bin/python',
     '~/ai-stack/voice/.venv/bin/python',
     '~/vision_tests/venv/bin/python',
   ].map(expandHome);
@@ -589,7 +590,6 @@ function resolvePiperVoicePath(status: CompanionStatus): string {
 
 function resolveDetectedPiperVoice(): string {
   const roots = [
-    path.join(os.homedir(), 'DEV', 'ai-stack', 'voice'),
     path.join(os.homedir(), 'ai-stack', 'voice'),
     getCodeBuddyPath('voice'),
   ];
@@ -848,7 +848,7 @@ export async function setupCompanionMode(
   const cwd = resolveCwd(options.cwd);
   const configureVoice = options.configureVoice !== false;
   const configureModel = options.configureModel !== false;
-  const model = options.model || COMPANION_DEFAULT_MODEL;
+  const model = resolveModelRole('companion', { provider: 'chatgpt', explicit: options.model }).model;
 
   const identity = getIdentityManager();
   await identity.load(cwd);
@@ -1115,8 +1115,8 @@ function buildLiveCommands(
       command: 'buddy companion percepts recent --limit 10',
     },
     {
-      label: 'Ask the fleet once the server is up',
-      command: 'buddy council --fleet "resume l etat du compagnon et les risques du lancement live"',
+      label: 'Open Buddy and connect peers with /fleet listen, then use /fleet send',
+      command: 'buddy',
     },
   ];
 }

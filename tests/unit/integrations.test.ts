@@ -479,6 +479,7 @@ describe('GitHubIntegration', () => {
 
       mockBashExecute
         .mockResolvedValueOnce({ success: true, output: 'https://github.com/owner/repo.git' })
+        .mockResolvedValueOnce({ success: true, output: 'a'.repeat(40) })
         .mockResolvedValueOnce({
           success: true,
           output: JSON.stringify(runsData),
@@ -501,6 +502,7 @@ describe('GitHubIntegration', () => {
 
       mockBashExecute
         .mockResolvedValueOnce({ success: true, output: 'https://github.com/owner/repo.git' })
+        .mockResolvedValueOnce({ success: true, output: 'a'.repeat(40) })
         .mockResolvedValueOnce({
           success: true,
           output: JSON.stringify(runsData),
@@ -521,6 +523,7 @@ describe('GitHubIntegration', () => {
 
       mockBashExecute
         .mockResolvedValueOnce({ success: true, output: 'https://github.com/owner/repo.git' })
+        .mockResolvedValueOnce({ success: true, output: 'a'.repeat(40) })
         .mockResolvedValueOnce({
           success: true,
           output: JSON.stringify(runsData),

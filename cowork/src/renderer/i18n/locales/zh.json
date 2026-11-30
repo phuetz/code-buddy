@@ -317,7 +317,36 @@
     "recommendedForBeginners": "推荐新手使用",
     "startHere": "从这里开始",
     "general": "通用",
-    "generalDesc": "外观、语言等通用偏好"
+    "generalDesc": "外观、语言等通用偏好",
+    "tabGroup": {
+      "essentials": "基本",
+      "models": "模型与费用",
+      "tools": "工具与 MCP",
+      "extend": "技能与插件",
+      "automation": "自动化",
+      "security": "安全与工作区",
+      "ops": "服务器与诊断"
+    },
+    "tunnel": "网络 / 隧道",
+    "tunnelDesc": "通过 Ngrok 配置公共隧道访问",
+    "audioTab": "音频与语音合成",
+    "audioTabDesc": "配置本地语音、Piper TTS 模型和语速",
+    "audio": {
+      "ttsTitle": "语音合成（Piper）",
+      "ttsDesc": "Piper 语音合成完全离线运行。",
+      "enableVoice": "启用助手语音",
+      "voiceOn": "语音已启用",
+      "voiceOff": "语音已停用",
+      "voiceModel": "语音模型",
+      "voiceModelDesc": "选择 Piper 声学模型。",
+      "selectModel": "模型名称",
+      "playbackSpeed": "播放速度",
+      "playbackSpeedDesc": "调整助手的语速。"
+    },
+    "assistantTab": "语音助手",
+    "assistantTabDesc": "实时语音模式、Pocket TTS、音量和打断",
+    "capabilitiesTab": "能力",
+    "capabilitiesTabDesc": "智能体可用的技能、工具和 MCP 服务器"
   },
   "general": {
     "appearance": "外观",
@@ -325,7 +354,25 @@
     "themeLight": "浅色",
     "themeDark": "深色",
     "themeSystem": "跟随系统",
-    "language": "语言"
+    "language": "语言",
+    "activityDisplay": "活动显示",
+    "compactWorklog": "紧凑工作日志",
+    "transparentStream": "透明流",
+    "memoryStrategy": "记忆策略",
+    "memoryStrategyDesc": "控制何时将会话回忆注入新的提示。",
+    "memoryAuto": "自动回忆",
+    "memoryManual": "仅手动",
+    "memoryRolling": "滚动窗口",
+    "memoryProvider": "记忆提供方",
+    "memoryProviderDesc": "选择当前使用的记忆层。默认使用本地 SQLite；网络提供方必须明确启用。",
+    "themeEmber": "Ember",
+    "themeGenspark": "Genspark",
+    "themeCodex": "Codex",
+    "themeAnthropic": "Anthropic",
+    "contextOptimization": "上下文优化",
+    "contextOptimizationDesc": "自动模式使用本地 lm-resizer，在工具输出送达模型前精简冗余内容。原始结果可通过工具调用 ID 完整找回。",
+    "contextOptimizationAuto": "自动（推荐）",
+    "contextOptimizationOff": "关闭"
   },
   "projects": {
     "title": "项目",
@@ -1057,6 +1104,7 @@
     "queued": "排队中",
     "cancelled": "已取消",
     "emptyMessage": "空消息",
+    "emptyResponse": "模型返回了空响应。请重试或检查提供商设置。",
     "emptyText": "（空文本）",
     "copyMessage": "复制消息",
     "revealInFolder": "在文件夹中定位",
@@ -1766,7 +1814,34 @@
     "to": "终点",
     "clearCompare": "清除",
     "compareEmpty": "所选检查点之间没有文件变化。",
-    "filesChanged": "已更改 {{count}} 个文件"
+    "filesChanged": "已更改 {{count}} 个文件",
+    "session": {
+      "undoTurn": "撤销本轮",
+      "redoTurn": "重做",
+      "undoTurnTitle": "撤销此对话的第 {{turn}} 轮（{{count}} 个文件）：{{description}}",
+      "redoTurnTitle": "重做此对话的第 {{turn}} 轮（{{count}} 个文件）",
+      "undone": "已撤销第 {{turn}} 轮：恢复了 {{count}} 个文件。",
+      "redone": "已重做第 {{turn}} 轮：重新应用了 {{count}} 个文件。",
+      "working": "处理中…",
+      "reason": {
+        "invalid-session": "请先打开一个对话：撤销只作用于单个对话。",
+        "unknown-session": "Cowork 不认识此对话；未做任何更改。",
+        "no-workspace": "此对话没有工作文件夹；无可撤销内容。",
+        "engine-unavailable": "轮次历史不可用（引擎未加载）；未做任何更改。",
+        "not-git": "撤销需要由 git 跟踪的文件夹；未做任何更改。",
+        "nothing-to-undo": "此对话没有可撤销的轮次。",
+        "nothing-to-redo": "此对话没有可重做的内容。",
+        "turn-running": "本轮仍在运行；请等待其完成。",
+        "turn-incomplete": "未捕获本轮结束时的状态；无法安全撤销。",
+        "workspace-busy": "另一个对话正在此文件夹或同一项目中工作；请在其完成后重试。",
+        "concurrent-turn": "另一个对话同时在此文件夹或同一项目中工作；无法安全分离本轮。",
+        "conflict": "未做任何更改：{{files}} 在本轮之后被修改过。",
+        "invalid-turn": "未知轮次；未做任何更改。",
+        "error": "操作失败：{{message}}"
+      },
+      "restored": "已回到该轮之前：撤销了 {{count}} 轮。"
+    },
+    "title": "检查点"
   },
   "reasoning": {
     "title": "推理轨迹",
@@ -2142,7 +2217,8 @@
       "json": "JSON",
       "report": "报告",
       "table": "表格"
-    }
+    },
+    "noneForSession": "此对话没有工件。"
   },
   "voice": {
     "start": "开始语音输入",
@@ -2217,7 +2293,162 @@
     "switchToLightTheme": "切换到浅色主题",
     "switchToDarkTheme": "切换到深色主题",
     "shortcutsDesc": "查看所有快捷键",
-    "exportDesc": "导出为 Markdown 或 JSON"
+    "exportDesc": "导出为 Markdown 或 JSON",
+    "goTo": "前往{{place}}",
+    "capability": {
+      "fleet": {
+        "label": "舰队 — 指挥中心",
+        "description": "多智能体网格、节点、路由"
+      },
+      "fleetEvents": {
+        "label": "舰队 — 节点事件",
+        "description": "节点事件实时流"
+      },
+      "team": {
+        "label": "智能体团队",
+        "description": "协调智能体团队"
+      },
+      "orchestrator": {
+        "label": "编排器",
+        "description": "启动多智能体工作流"
+      },
+      "missions": {
+        "label": "任务看板",
+        "description": "多智能体任务看板"
+      },
+      "autonomy": {
+        "label": "自主模式",
+        "description": "自主循环、YOLO、目标"
+      },
+      "creations": {
+        "label": "作品",
+        "description": "交付物工作室：演示、表格、文档、播客、图像、视频、云盘"
+      },
+      "library": {
+        "label": "媒体库",
+        "description": "所有生成的图像和视频缩略图及其对话"
+      },
+      "capabilities": {
+        "label": "能力",
+        "description": "智能体的工具、技能和 MCP 服务器"
+      },
+      "workflows": {
+        "label": "工作流",
+        "description": "可视化工作流编辑器"
+      },
+      "evolution": {
+        "label": "演进",
+        "description": "来自自我改进的版本"
+      },
+      "knowledge": {
+        "label": "知识（CKG）",
+        "description": "集体记忆与研究主题"
+      },
+      "memory": {
+        "label": "记忆",
+        "description": "Code Buddy 记住的内容"
+      },
+      "lessonsCandidates": {
+        "label": "候选经验",
+        "description": "审阅待确认的经验"
+      },
+      "userModel": {
+        "label": "用户模型",
+        "description": "Code Buddy 对你的了解"
+      },
+      "research": {
+        "label": "研究 / 流程启动器",
+        "description": "广泛研究与规划流程"
+      },
+      "deepResearch": {
+        "label": "深度研究",
+        "description": "多来源、带引用的报告（确定性流程）"
+      },
+      "reasoningTrace": {
+        "label": "推理轨迹",
+        "description": "查看推理树"
+      },
+      "insights": {
+        "label": "会话洞察",
+        "description": "本次会话的分析"
+      },
+      "activity": {
+        "label": "活动动态",
+        "description": "跨项目活动"
+      },
+      "tests": {
+        "label": "测试运行器",
+        "description": "运行测试套件"
+      },
+      "deploy": {
+        "label": "部署",
+        "description": "发布站点（Cloudflare Pages / Netlify）— 默认模拟"
+      },
+      "companion": {
+        "label": "伙伴",
+        "description": "语音、在场、人设"
+      },
+      "channels": {
+        "label": "投递渠道",
+        "description": "Telegram、Discord、Slack…"
+      },
+      "mobile": {
+        "label": "移动监督",
+        "description": "用手机进行监督"
+      },
+      "devices": {
+        "label": "已配对设备",
+        "description": "管理设备节点"
+      },
+      "personas": {
+        "label": "人设",
+        "description": "切换当前人设"
+      },
+      "identity": {
+        "label": "智能体身份",
+        "description": "SOUL.md / USER.md"
+      },
+      "folderInstructions": {
+        "label": "文件夹指令",
+        "description": "应用于当前文件夹的 AGENTS.md"
+      },
+      "spec": {
+        "label": "规格待办",
+        "description": "以规格驱动的审阅流程"
+      },
+      "snippets": {
+        "label": "片段库",
+        "description": "已保存的提示片段"
+      },
+      "bookmarks": {
+        "label": "书签",
+        "description": "已加书签的消息"
+      },
+      "focus": {
+        "label": "专注视图",
+        "description": "无干扰专注"
+      },
+      "desktopSnapshot": {
+        "label": "桌面快照",
+        "description": "截取屏幕"
+      },
+      "globalSearch": {
+        "label": "全局搜索",
+        "description": "会话、消息、记忆、文件"
+      },
+      "sessionPrune": {
+        "label": "清理会话",
+        "description": "批量归档旧会话（预览 + 筛选）"
+      },
+      "history": {
+        "label": "对话历史",
+        "description": "按日期分组的所有对话（搜索、置顶、重命名）"
+      },
+      "tour": {
+        "label": "导览",
+        "description": "Code Buddy Studio 视图导览"
+      }
+    }
   },
   "fileTree": {
     "filterPlaceholder": "筛选文件…",
@@ -2252,7 +2483,7 @@
     "pressKeys": "请按键…",
     "globalSearch": "全局搜索",
     "configureShortcuts": "配置快捷键",
-    "toggleSplitPane": "切换分屏视图",
+    "toggleSplitPane": "显示或隐藏结果面板（经典界面中为分屏视图）",
     "snippets": "代码片段库",
     "persona": "切换角色",
     "tests": "测试和运行",
@@ -2265,7 +2496,7 @@
     "resume": "恢复会话",
     "focus": "专注模式",
     "skills": "技能管理器",
-    "fileActivity": "文件活动"
+    "fileActivity": "文件活动（结果 › 文件）"
   },
   "sessionSearch": {
     "placeholder": "在消息中搜索…",
@@ -3276,5 +3507,1742 @@
         "prerequisites": ""
       }
     }
+  },
+  "shell": {
+    "navLabel": "主导航",
+    "railKicker": "Cowork 工作区",
+    "navKicker": "导航",
+    "history": {
+      "label": "历史",
+      "title": "会话历史",
+      "help": "无需离开工作区，即可找到以前的会话、消息和证据。"
+    },
+    "theme": {
+      "button": "选择主题",
+      "buttonTitle": "选择应用主题",
+      "heading": "外观",
+      "light": "浅色",
+      "dark": "深色",
+      "system": "跟随系统"
+    },
+    "commandPalette": {
+      "label": "命令面板",
+      "title": "命令面板 (⌘K) — 快速访问任何功能"
+    },
+    "shortcuts": {
+      "label": "键盘快捷键",
+      "title": "键盘快捷键 (⌘/)"
+    },
+    "loading": "加载中…",
+    "rail": {
+      "home": {
+        "label": "首页",
+        "help": "开始新的工作、继续最近的会话，并查看需要你关注的事项。"
+      },
+      "threads": {
+        "label": "会话",
+        "help": "与 Code Buddy 对话、附加文件，并跟踪会话的计划与活动。"
+      },
+      "studio": {
+        "label": "应用工作室",
+        "help": "以“生成、测试、改进”的循环构建应用。"
+      },
+      "atelier": {
+        "label": "工坊",
+        "help": "查找你的交付物和媒体：文档、表格、演示文稿、视频和导出文件。"
+      },
+      "fleet": {
+        "label": "舰队",
+        "help": "驱动你的智能体和机器：任务、负载、宪章和证据。"
+      }
+    },
+    "topbar": {
+      "breadcrumb": "导航路径",
+      "permission": "权限",
+      "permissionFailed": "权限更改失败。",
+      "modes": {
+        "default": "询问",
+        "plan": "只读",
+        "acceptEdits": "允许编辑",
+        "dontAsk": "不询问",
+        "bypassPermissions": "完全自主"
+      },
+      "modeHelp": {
+        "default": "编辑和命令前先询问",
+        "acceptEdits": "自动批准文件编辑",
+        "plan": "只读研究",
+        "dontAsk": "全部自动批准",
+        "bypassPermissions": "无限制"
+      },
+      "permissionTitle": "权限：{{mode}}"
+    },
+    "status": {
+      "label": "会话状态",
+      "tasks_other": "{{count}} 个任务运行中",
+      "noFolder": "未选择文件夹",
+      "budget": "会话预算",
+      "peers_other": "{{count}} 个节点",
+      "unavailable": "不可用",
+      "tasks_one": "{{count}} 个任务运行中",
+      "peers_one": "{{count}} 个节点"
+    },
+    "settings": {
+      "presence": "人脸与在场状态",
+      "presenceHelp": "注册人脸以识别在场人员。",
+      "utilities": "高级工具",
+      "engine": "当前引擎",
+      "label": "设置",
+      "title": "设置"
+    },
+    "section": {
+      "chat": "对话",
+      "plan": "计划",
+      "activity": "活动",
+      "workspace": "文件",
+      "creations": "作品",
+      "library": "媒体库",
+      "videostudio": "视频工作室",
+      "meeting": "会议",
+      "mission": "任务控制",
+      "labs": "实验室",
+      "advanced": "高级"
+    }
+  },
+  "homeView": {
+    "title": "你想做什么？",
+    "subtitle": "告诉 Code Buddy —— 它会在你的文件夹中编码、搜索和创作。",
+    "placeholder": "例如：修复登录错误，或创建一个仪表盘…",
+    "inputLabel": "你的请求",
+    "send": "发送",
+    "sending": "发送中…",
+    "keyHint": "Enter 发送 · Shift+Enter 换行",
+    "topicTravels": "你的主题会带到所选的工作室。",
+    "recentSessions": "最近的会话",
+    "untitled": "未命名",
+    "readyMissions": "现成任务",
+    "tiles": {
+      "app": "应用",
+      "deck": "演示",
+      "sheet": "表格",
+      "document": "文档",
+      "pod": "播客",
+      "image": "图像",
+      "video": "视频",
+      "drive": "云盘",
+      "search": "搜索",
+      "research": "深度研究"
+    },
+    "quick": {
+      "code": {
+        "label": "编码 / 修复",
+        "hint": "描述错误或功能"
+      },
+      "search": {
+        "label": "搜索",
+        "hint": "广泛研究 + 规划流程"
+      },
+      "document": {
+        "label": "创建文档",
+        "hint": "Excel、Word、PDF、图表"
+      }
+    },
+    "tileHints": {
+      "research": "广泛研究与规划流程"
+    }
+  },
+  "recipes": {
+    "items": {
+      "build-app": {
+        "title": "构建 Web 应用",
+        "description": "端到端地搭建、运行并在浏览器中测试一个小型 Web 应用。",
+        "prompt": "构建一个小型 Web 应用：<描述它应该做什么>。搭建项目，启动开发服务器，然后用浏览器验证页面能渲染、核心流程可用——有问题就修复，直到可用为止。"
+      },
+      "fix-bug": {
+        "title": "查找并修复错误",
+        "description": "定位根本原因，应用修复，并用测试验证。",
+        "prompt": "调查这个错误：<描述症状>。找到根本原因，提出最小且正确的修复并应用，再用一个修复前失败、修复后通过的测试来验证。"
+      },
+      "review-diff": {
+        "title": "审查我的更改",
+        "description": "审查当前的 git diff，找出错误和可清理之处。",
+        "prompt": "审查当前的 git diff，找出正确性错误以及可复用/可简化之处。按严重程度分组，并指出具体行号。"
+      },
+      "open-pr": {
+        "title": "创建拉取请求",
+        "description": "把当前更改整理成描述清晰的草稿 PR。",
+        "prompt": "把我当前的更改整理成拉取请求：写一个清晰的 Conventional Commits 标题，以及涵盖“做了什么/为什么/如何测试”的描述，然后以草稿形式创建。"
+      },
+      "deep-research": {
+        "title": "深度研究报告",
+        "description": "关于某个主题、带引用的多来源报告。",
+        "prompt": "对以下主题进行深度研究：<主题>。广泛检索多个来源，核实关键论断，并生成分节报告，正文中带 [n] 引用，并附参考文献列表。"
+      },
+      "sparkpage": {
+        "title": "动态研究页面",
+        "description": "把网络信息整合成可对话的分节页面。",
+        "prompt": "在网络上研究 <主题>，构建一个结构化页面——包含分节、对比表格和引用——保存为可继续追问的成果。"
+      }
+    }
+  },
+  "studio": {
+    "suggestions": {
+      "theme": "更换主题",
+      "darkMode": "添加深色模式",
+      "responsive": "适配不同屏幕"
+    },
+    "sendCancelledSecrets": "发送已取消：无法屏蔽项目密钥。",
+    "generationCancelledSecrets": "生成已取消：无法屏蔽项目密钥。",
+    "startFailed": "启动失败",
+    "tabs": {
+      "editor": "编辑器",
+      "preview": "预览",
+      "versions": "版本",
+      "secrets": "密钥",
+      "code": "代码",
+      "label": "工作区视图"
+    },
+    "run": "运行",
+    "siteUnavailable": "网站导出不可用。",
+    "siteExportedBuild": "已导出构建后的网站（{{files}} 个文件）：",
+    "siteExportedStatic": "已导出静态网站（{{files}} 个文件）：",
+    "pushFailed": "推送失败",
+    "pushed": "已推送到 GitHub。",
+    "repoCreated": "仓库已创建。",
+    "finishManually": "请手动完成推送：",
+    "dismiss": "关闭",
+    "close": "关闭",
+    "noFile": "未选择文件。",
+    "bottomPanel": "底部面板",
+    "drawer": {
+      "show": "显示底部面板",
+      "hide": "隐藏底部面板"
+    },
+    "terminal": "终端",
+    "console": "控制台",
+    "consoleErrors": "错误",
+    "newApp": "新应用",
+    "newAppTitle": "开始一个新应用",
+    "filesPlaceholder": "生成过程中，应用的文件、代码和预览会显示在这里。",
+    "emptyTitle": "你想创建什么？",
+    "emptyHint": "在下方选择一种类型（预览将要创建的内容），或在上方描述你的应用——文件、代码和预览会显示在这里。",
+    "composerPlaceholder": "描述要构建的应用——例如“一个带筛选、深色主题和本地持久化的 React 待办应用”。",
+    "publish": "发布…",
+    "publishTitle": "发布此项目：压缩包、站点文件夹、托管服务或 GitHub",
+    "publishMenu": {
+      "label": "发布",
+      "zip": "Zip 压缩包",
+      "zipHint": "将整个项目打包为一个 .zip 文件",
+      "zipBusy": "正在创建压缩包…",
+      "site": "站点文件夹",
+      "siteHint": "已构建的站点，可直接用于静态托管",
+      "siteBusy": "正在构建站点…",
+      "host": "托管服务（先试运行，再上传）",
+      "hostHint": "先进行模拟：未经您同意不会发送任何内容",
+      "github": "GitHub",
+      "githubHint": "创建仓库并推送项目",
+      "githubBusy": "正在推送到 GitHub…"
+    },
+    "runTitle": "启动预览服务器",
+    "zipExported": "压缩包已保存：",
+    "zipFailed": "无法创建压缩包：{{error}}",
+    "zipUnavailable": "压缩包导出不可用。",
+    "siteFailed": "站点导出失败：{{error}}",
+    "showInFolder": "在文件管理器中显示",
+    "build": {
+      "region": "构建状态",
+      "phase": {
+        "idle": "就绪",
+        "scaffolding": "创建",
+        "installing": "安装",
+        "starting": "启动中",
+        "running": "在线",
+        "error": "错误"
+      },
+      "message": {
+        "idle": "当前没有构建任务。",
+        "scaffolding": "正在创建项目文件。",
+        "installing": "正在安装依赖。",
+        "starting": "正在启动本地服务器。",
+        "running": "本地预览可用。",
+        "error": "发生错误。"
+      },
+      "durationSeconds": "{{seconds}} 秒",
+      "durationMinutes": "{{minutes}} 分 {{seconds}} 秒",
+      "onlineSince": "服务器已在线 {{duration}}",
+      "inProgressSince": "已进行 {{duration}}",
+      "problem": "预览异常：{{problem}}",
+      "fix": "修复",
+      "fixTitle": "将检测到的错误发送给智能体，再尝试修复一次",
+      "stopServer": "停止服务器",
+      "stopServerTitle": "停止本地预览服务器，不会停止智能体。",
+      "failure": {
+        "installFailed": "依赖安装失败。",
+        "scaffoldFailed": "无法创建项目。",
+        "startFailed": "预览服务器无法启动。",
+        "listFailed": "无法读取项目文件。",
+        "stopFailed": "无法停止预览服务器。",
+        "commandFailed": "无法运行该命令。"
+      },
+      "problemKind": {
+        "build": "构建错误",
+        "runtime": "运行时错误",
+        "overlay": "错误覆盖层",
+        "blank": "空白页面",
+        "placeholder": "应用尚未编写",
+        "navigation": "页面无法访问",
+        "start": "服务器未启动"
+      },
+      "problemKindSeparator": "、"
+    },
+    "deployDialog": {
+      "title": "发布到托管服务",
+      "close": "关闭",
+      "simulation": "默认为模拟：不会发送任何内容。目标读取自 {{file}}（cloudflare-pages 或 netlify）。",
+      "step1": "第 1 步，共 2 步 · 试运行",
+      "step2": "第 2 步，共 2 步 · 正式上传",
+      "preparing": "正在准备计划…",
+      "mode": "模式：",
+      "modeSimulation": "模拟",
+      "modeSend": "上传",
+      "url": "网址：",
+      "deployId": "标识：",
+      "rollback": "回滚",
+      "apply": "正式上传",
+      "noProject": "没有打开的项目。请在站点文件夹中配置 .codebuddy/deploy.json。",
+      "bridgeUnavailable": "部署桥接不可用。",
+      "failed": "失败",
+      "stepNames": {
+        "config": "配置",
+        "tool": "发布工具",
+        "token": "访问令牌",
+        "build": "构建",
+        "output": "输出目录",
+        "upload": "上传"
+      },
+      "stepStatus": {
+        "ok": "完成",
+        "planned": "已计划",
+        "skipped": "已跳过",
+        "error": "失败"
+      },
+      "errors": {
+        "toolMissing": "项目中未安装发布工具（{{tool}}）。请在项目中安装后重试——Code Buddy 绝不会替你下载或安装。",
+        "tokenMissing": "未找到 {{target}} 的访问令牌。请在环境中设置后重试。",
+        "uploadFailedCode": "上传失败（退出码 {{code}}）。请查看技术细节。",
+        "uploadFailed": "上传失败。请查看技术细节。",
+        "configInvalid": "发布目标缺失或无效。请在站点文件夹中创建或修正 .codebuddy/deploy.json 后重试。未发送任何内容。",
+        "buildFailed": "站点构建失败。请查看技术细节。",
+        "outputInvalid": "输出目录缺失或超出项目范围。请查看技术细节。",
+        "generic": "发布未完成。请查看技术细节。",
+        "unexpected": "无法运行发布。请查看技术细节。"
+      },
+      "rollbackAvailable": "你可以使用下面的命令回到站点的先前版本。",
+      "rollbackUnavailable": "在配置发布目标之前，无法回滚。",
+      "technicalDetails": "技术细节",
+      "technicalHint": "发布引擎的原始文本，刻意不翻译。"
+    },
+    "fileTree": {
+      "navLabel": "项目文件",
+      "title": "文件",
+      "empty": "没有文件。",
+      "create": "新建",
+      "createFile": "创建文件",
+      "createIn": "在 {{name}} 中创建",
+      "rename": "重命名",
+      "renameItem": "重命名 {{name}}",
+      "delete": "删除",
+      "deleteItem": "删除 {{name}}",
+      "locked": "已锁定",
+      "lock": "锁定",
+      "lockTitle": "锁定（AI 将无法再修改）",
+      "lockItem": "锁定 {{name}}",
+      "unlock": "解锁",
+      "unlockItem": "解锁 {{name}}",
+      "technical": "技术文件",
+      "technicalTitle": ".codebuddy 文件夹和依赖锁定文件，在此折叠（仍保留在磁盘上）"
+    },
+    "preview": {
+      "urlPlaceholder": "本地预览",
+      "urlLabel": "预览地址",
+      "sizeGroup": "预览尺寸",
+      "desktop": "桌面",
+      "tablet": "平板",
+      "mobile": "手机",
+      "reload": "重新加载",
+      "reloadLabel": "重新加载预览",
+      "selectTitle": "点击预览中的元素：下一次请求将针对它（按 Esc 取消）",
+      "selectLabel": "选择预览中的元素",
+      "select": "选择",
+      "selecting": "点击一个元素…",
+      "openExternal": "在浏览器中打开",
+      "verifyTitle": "让 Code Buddy 验证应用（web_test）",
+      "verifyLabel": "用 web_test 验证应用",
+      "verify": "验证",
+      "frameTitle": "App Studio 预览",
+      "blockedTitle": "预览已被阻止",
+      "blockedDetail": "Cowork 只显示由开发服务器提供的本地预览。",
+      "startingTitle": "服务器正在启动",
+      "startingDetail": "服务器在本地响应后，预览将立即显示。",
+      "deadTitle": "服务器已停止",
+      "deadDetail": "重新启动服务器以恢复预览。",
+      "noneTitle": "没有预览",
+      "noneDetail": "生成或启动应用以显示结果。",
+      "start": "启动预览",
+      "restart": "重新启动"
+    },
+    "plan": {
+      "label": "开发计划",
+      "heading": "计划 · {{title}}",
+      "defaultTitle": "新应用",
+      "steps": {
+        "scaffold-react": {
+          "title": "初始化项目（Vite + React）",
+          "detail": "结构、依赖和入口文件。"
+        },
+        "scaffold-next": {
+          "title": "初始化 Next.js 项目",
+          "detail": "结构、依赖和入口文件。"
+        },
+        "scaffold-vue": {
+          "title": "初始化 Vue 项目（Vite）",
+          "detail": "结构、依赖和入口文件。"
+        },
+        "scaffold-svelte": {
+          "title": "初始化 Svelte 项目",
+          "detail": "结构、依赖和入口文件。"
+        },
+        "feat-task-list": {
+          "title": "构建：任务列表",
+          "detail": "添加、完成和删除条目。"
+        },
+        "feat-authentication": {
+          "title": "构建：身份验证",
+          "detail": "登录界面和用户状态。"
+        },
+        "feat-dashboard": {
+          "title": "构建：仪表盘",
+          "detail": "带摘要卡片的概览。"
+        },
+        "feat-charts": {
+          "title": "构建：图表",
+          "detail": "关键数据的图表。"
+        },
+        "feat-data-table": {
+          "title": "构建：数据表格",
+          "detail": "可排序、可筛选的列。"
+        },
+        "feat-form": {
+          "title": "构建：表单",
+          "detail": "带校验的字段和提交。"
+        },
+        "feat-calendar": {
+          "title": "构建：日历",
+          "detail": "月视图和事件。"
+        },
+        "feat-messaging": {
+          "title": "构建：消息",
+          "detail": "消息线程和输入框。"
+        },
+        "feat-map": {
+          "title": "构建：地图",
+          "detail": "地图渲染和标记。"
+        },
+        "feat-cart-products": {
+          "title": "构建：购物车与商品",
+          "detail": "目录和购物车。"
+        },
+        "feat-gallery": {
+          "title": "构建：图库",
+          "detail": "自适应媒体网格。"
+        },
+        "feat-timer": {
+          "title": "构建：计时器",
+          "detail": "倒计时和控制。"
+        },
+        "feat-articles": {
+          "title": "构建：文章",
+          "detail": "列表和文章页。"
+        },
+        "feat-landing-sections": {
+          "title": "构建：落地页板块",
+          "detail": "主视觉、功能介绍和页脚。"
+        },
+        "feat-core": {
+          "title": "构建主界面",
+          "detail": "根据描述生成组件和布局。"
+        },
+        "theme-dark": {
+          "title": "添加深色主题",
+          "detail": "配色以及浅色/深色切换。"
+        },
+        "theme": {
+          "title": "应用主题与品牌",
+          "detail": "颜色、字体和间距。"
+        },
+        "wire": {
+          "title": "连接状态与导航",
+          "detail": "连接组件和数据。"
+        },
+        "run": {
+          "title": "启动预览",
+          "detail": "启动开发服务器并显示结果。"
+        },
+        "verify": {
+          "title": "用 web_test 验证",
+          "detail": "由 Code Buddy 在浏览器中验证：控制台/页面错误和断言。"
+        }
+      }
+    },
+    "checkpointDiff": {
+      "title": "检查点差异",
+      "added": "已添加",
+      "modified": "已修改",
+      "deleted": "已删除",
+      "emptyTitle": "没有更改",
+      "emptyHint": "此检查点没有可比较的文件。"
+    },
+    "checkpointTimeline": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "fileOne": "{{n}} 个文件",
+      "fileOther": "{{n}} 个文件",
+      "emptyTitle": "没有检查点",
+      "emptyHint": "项目快照一旦创建就会显示在这里。",
+      "diff": "差异",
+      "restore": "恢复"
+    },
+    "codeEditor": {
+      "noFile": "没有文件",
+      "modified": "已修改",
+      "saved": "已保存",
+      "save": "保存"
+    },
+    "editorTabs": {
+      "openFiles": "打开的文件",
+      "modified": "已修改",
+      "closeFile": "关闭 {{name}}"
+    },
+    "terminalInput": {
+      "running": "命令运行中…",
+      "placeholder": "输入命令",
+      "label": "终端命令"
+    },
+    "terminalPane": {
+      "clear": "清除",
+      "clearLabel": "清除终端"
+    },
+    "verifyReport": {
+      "label": "验证报告",
+      "passed": "web_test 通过 · {{passed}}/{{total}}",
+      "failed": "web_test 失败 · {{passed}}/{{total}}",
+      "rerun": "重新运行",
+      "rerunTitle": "重新运行验证",
+      "consoleErrors": "{{n}} 个控制台错误",
+      "networkFailures": "{{n}} 个网络失败",
+      "screenshotAlt": "验证截图"
+    },
+    "projectHistory": {
+      "recent": "最近的项目",
+      "untitled": "无标题"
+    },
+    "staticPreview": {
+      "static": "静态站点 — 预览直接提供 {{entry}}（无需构建）。",
+      "build": "构建项目 — 预览会启动开发服务器（npm run dev）。"
+    },
+    "composer": {
+      "template": "模板",
+      "templateTitle": "基于模板生成（快速，无需 AI）",
+      "destinationFolder": "目标文件夹",
+      "generateWithAI": "用 AI 生成",
+      "generateWithAITitle": "智能体会读取所选设计系统，生成定制的品牌化应用",
+      "stackLabel": "应用类型（技术栈）",
+      "assetsTitle": "已验证的视觉素材",
+      "assetsCount": "安全且已验证 · 已选 {{n}} 个",
+      "designStyle": "设计风格",
+      "styleNone": "风格：无（中性）",
+      "browseTitle": "浏览 150 种风格并预览",
+      "browseLabel": "浏览风格",
+      "pickBrand": "选择品牌风格：生成的应用将沿用其配色、字体和几何形状。",
+      "projectNameLabel": "项目名称",
+      "binNameLabel": "可执行文件名称",
+      "descriptionLabel": "描述",
+      "var": {
+        "projectName": "项目名称",
+        "binName": "可执行文件名称",
+        "description": "描述"
+      },
+      "missingVars": "缺少必填变量：{{vars}}",
+      "plannedRoot": "计划根目录：{{dir}}",
+      "suggestion": {
+        "todo": "一个 React 待办应用",
+        "api": "一个 Express CRUD API",
+        "landing": "一个落地页",
+        "mobile": "一个 Expo 移动应用"
+      },
+      "templates": {
+        "react-tailwind": "React + Tailwind 工作室",
+        "react-ts": "React + TypeScript（精简版）",
+        "express-api": "Express API",
+        "node-cli": "Node 命令行工具",
+        "expo-rn": "Expo / React Native"
+      }
+    },
+    "designGallery": {
+      "title": "设计风格图库",
+      "searchPlaceholder": "搜索风格——Spotify、粗野主义、极简、金融科技…",
+      "search": "搜索风格",
+      "none": "无（中性）",
+      "noneHint": "生成时不强加任何品牌形象。",
+      "categories": {
+        "ai-llm": "AI 与 LLM",
+        "automotive": "汽车",
+        "backend-data": "后端与数据",
+        "bold-expressive": "大胆与表现力",
+        "creative-artistic": "创意与艺术",
+        "design-creative": "设计与创意",
+        "developer-tools": "开发者工具",
+        "e-commerce-retail": "电商与零售",
+        "editorial-print": "编辑与印刷",
+        "editorial-personal-publication": "编辑 / 个人 / 出版",
+        "editorial-studio": "编辑 · 工作室",
+        "fintech-crypto": "金融科技与加密货币",
+        "layout-structure": "布局与结构",
+        "media-consumer": "媒体与消费",
+        "modern-minimal": "现代与极简",
+        "morphism-effects": "拟态与特效",
+        "productivity-saas": "效率与 SaaS",
+        "professional-corporate": "专业与企业",
+        "retro-nostalgic": "复古与怀旧",
+        "social-messaging": "社交与即时通讯",
+        "starter": "入门",
+        "themed-unique": "主题与独特"
+      },
+      "taglines": {
+        "agentic": "对话式 AI 优先界面，控制项精简，结果清晰，面向智能体工作流的任务委派流程。",
+        "airbnb": "旅行市场。温暖的珊瑚色强调色，以摄影为主，圆角 UI。",
+        "airtable": "电子表格与数据库的混合体。色彩丰富、友好、结构化的数据美学。",
+        "ant": "结构化、面向企业的设计系统，强调清晰、一致与高效，适用于数据密集型 Web 应用。",
+        "apple": "消费电子。高级留白，SF Pro 字体，电影感影像。",
+        "application": "紫色主题的应用仪表盘，顶部栏导航，卡片式布局，开发者优先的工作流。",
+        "arc": "“替你浏览的浏览器。”半透明表面，温暖渐变，侧边栏优先的布局。",
+        "artistic": "高对比度、富有表现力的风格，搭配创意排版与大胆配色，打造视觉冲击力强的界面。",
+        "atelier-zero": "杂志级的拼贴式视觉系统：温暖的纸张画布，超现实",
+        "bento": "模块化网格布局，卡片式区块，层次清晰，间距柔和，对比细腻，界面有序易浏览。",
+        "binance": "加密货币交易所。单色基底上的醒目黄色强调色，交易大厅般的紧迫感。",
+        "bmw": "豪华汽车。深色高级表面，精准的德式工程美学。",
+        "bmw-m": "赛道性能子品牌。近黑色的座舱表面，BMW M 三色强调，锐利的工程几何。",
+        "bold": "视觉存在感强，字重粗壮，高对比度配色，布局极具气势。",
+        "brutalism": "原始的反设计美学，灵感来自混凝土建筑，元素不加修饰，布局突兀，功能性极简。",
+        "bugatti": "超级跑车品牌。影院黑画布，单色的克制，宏大的展示字体。",
+        "cafe": "温馨的咖啡馆风格界面，暖色调，柔和字体，简洁布局，带来轻松的浏览体验。",
+        "cal": "开源日程安排。简洁的中性 UI，面向开发者的简约风格。",
+        "canva": "视觉创作平台。鲜艳的紫蓝渐变，宽松的间距，友好的几何造型。",
+        "cisco": "企业基础设施品牌。深色可信表面，Cisco Blue 信号色，技术感清晰。",
+        "claude": "Anthropic 的 AI 助手。温暖的赤陶色强调色，简洁的编辑式布局。",
+        "clay": "创意机构。有机形状，柔和渐变，艺术指导式布局。",
+        "claymorphism": "柔软圆润的类 3D 形状，仿佛可塑的黏土，带有俏皮的膨胀元素和多彩表面。",
+        "clean": "注重简约的设计，充足留白，易读字体，有限的调色板，减少视觉杂乱。",
+        "clickhouse": "高速分析型数据库。黄色强调色，技术文档风格。",
+        "cohere": "企业 AI 平台。鲜艳渐变，数据丰富的仪表盘美学。",
+        "coinbase": "加密货币交易所。简洁的蓝色标识，注重信任，机构气质。",
+        "colorful": "鲜艳、高对比度的配色与渐变，带来引人入胜、令人难忘的现代用户体验。",
+        "composio": "工具集成平台。现代深色风格，搭配多彩的集成图标。",
+        "contemporary": "当代极简设计，采用 bento 网格，支持深色模式，布局高性能且无障碍。",
+        "corporate": "专业、与品牌一致的设计，结构化网格，极简布局，统一的企业级模式。",
+        "cosmic": "未来感科幻美学，深色主题，鲜艳的霓虹强调色，沉浸式空间元素。",
+        "creative": "俏皮、以角色为主的设计，表现力强的字体和大胆的图形，适用于落地页和创意项目。",
+        "cursor": "AI 优先的代码编辑器。时尚的深色界面，渐变强调色。",
+        "dashboard": "深色主题的云平台美学，模块化网格，玻璃质感面板，数据层次分明，适用于效率类仪表盘。",
+        "default": "简洁、面向产品的默认风格。适用于需求并不要求",
+        "discord": "语音 / 聊天平台。深蓝紫色，深色优先的表面，俏皮的强调时刻。",
+        "dithered": "点阵渲染技术，用有限的调色板模拟明暗层次，呈现怀旧、复古、高对比度的视觉效果。",
+        "doodle": "手绘、草图式风格，带有涂鸦、手写字体和不完美的线条，营造俏皮随性的感觉。",
+        "dramatic": "高对比度、戏剧化的设计，布局大胆，视觉沉浸，构图不拘一格，引人注目。",
+        "duolingo": "语言学习平台。明亮的猫头鹰绿，厚重的阴影，游戏化的快乐。",
+        "editorial": "杂志风格的编辑式布局，精致的衬线字体，结构化网格，优雅的阅读体验。",
+        "elegant": "优雅精致的美学，纤细的字体，极简的调色板，打磨细致的布局，散发高雅气质。",
+        "elevenlabs": "AI 语音平台。深色电影感 UI，音频波形美学。",
+        "energetic": "动感、鲜艳的风格，粗边框，几何形状，高对比度配色，表现力强的字体，传达运动感与活力。",
+        "enterprise": "简洁、高对比度的企业级设计，适用于数据驱动的工作流，具备直观的拖放模式和结构化布局。",
+        "expo": "React Native 平台。深色主题，紧凑的字距，以代码为中心。",
+        "expressive": "鲜艳、个性鲜明的设计，大胆的色彩，俏皮的图形，动态布局，在创意与结构之间取得平衡。",
+        "fantasy": "受游戏启发的奇幻美学，大胆的高级视觉，丰富的调色板，沉浸式主题元素。",
+        "ferrari": "豪华汽车。明暗对照的编辑风格，Ferrari Red 强调色，电影感黑色。",
+        "figma": "协作设计工具。鲜艳的多彩配色，俏皮而不失专业。",
+        "flat": "二维极简风格，鲜艳的色彩，简洁的字体，无 3D 效果，界面快速且用户友好。",
+        "framer": "网站构建器。大胆的黑蓝配色，动效优先，设计导向。",
+        "friendly": "亲切、直观的设计，圆润的元素，充足留白，柔和的粉彩调色板。",
+        "futuristic": "前瞻性设计，科技感字体，现代布局，时尚的创新驱动美学。",
+        "github": "以代码为先的平台。功能密集，蓝白相间的精准，基于 Primer 基础。",
+        "glassmorphism": "磨砂玻璃效果，半透明图层，细微模糊，发光边框，营造层次感与现代优雅。",
+        "gradient": "平滑的色彩过渡与丰富的渐变表面，打造现代、俏皮且富有视觉层次的界面。",
+        "hashicorp": "基础设施自动化。企业级简洁，黑白配色。",
+        "hud": "战斗机 / 直升机平视显示器。近黑色背景上的荧光绿，全大写的数据叠加层，棱角分明的几何。在高速与高空下也毫不含糊。",
+        "huggingface": "ML 社区中心。明朗的黄色强调色，等宽字体标识，轻快而密集。",
+        "ibm": "企业技术。Carbon 设计系统，结构化的蓝色调色板。",
+        "intercom": "客户消息。友好的蓝色调色板，对话式 UI 模式。",
+        "kami": "编辑式纸张系统：温暖的羊皮纸画布，墨蓝色强调色，以衬线字体为主导的层次。专为简历、单页文档、白皮书、作品集、幻灯片而生——任何应当呈现高品质印刷质感而非 UI 感的内容。原生多语言设计（EN · zh-CN · ja）。",
+        "kraken": "加密货币交易。紫色强调的深色 UI，数据密集的仪表盘。",
+        "lamborghini": "超级跑车品牌。纯黑表面，金色强调色，戏剧化的大写字体。",
+        "levels": "以转化为导向的设计，消除阻力，通过清晰、信任与速度引导用户采取行动。",
+        "linear-app": "项目管理。极致简约，精准，紫色强调色。",
+        "lingo": "俏皮、极简的设计，明亮的色彩，圆润的形状，有触感的 3D 边框，友好的插画，打造平易近人的界面。",
+        "loom": "Loom 异步视频。紫色主色，友好的表面，视频优先的布局。简洁专业，却不显得官腔。",
+        "lovable": "AI 全栈构建器。俏皮的渐变，友好的开发者美学。",
+        "luxury": "高端深色美学，粗体标题，单色调色板，高级质感，适用于奢侈品牌体验。",
+        "mastercard": "全球支付网络。温暖的奶油色画布，轨道胶囊形状，编辑式的温暖感。",
+        "material": "Google 的 Material Design，分层表面，动态主题，内置动效，响应式跨平台模式。",
+        "meta": "科技零售店。摄影优先，明暗二元表面，Meta Blue 的 CTA。",
+        "minimal": "精简的设计，强调留白、简洁的字体和克制的色彩，以实现最大程度的清晰与专注。",
+        "minimax": "AI 模型提供商。大胆的深色界面，搭配霓虹强调色。",
+        "mintlify": "文档平台。简洁，绿色强调色，为阅读优化。",
+        "miro": "视觉协作。明亮的黄色强调色，无限画布美学。",
+        "mission-control": "太空 / 航空航天任务监控。深色指挥中心，琥珀色遥测数据，等宽字体的精准。功能清晰高于一切。",
+        "mistral-ai": "开放权重 LLM 提供商。法式工程的极简主义，偏紫色调。",
+        "modern": "当代编辑风格，衬线字体，极简调色板，简洁布局，适用于精致的数字产品。",
+        "mongodb": "文档数据库。绿叶品牌标识，注重开发者文档。",
+        "mono": "以等宽字体为主、受黑客帝国启发的设计，高对比度元素，紧凑的密度，黑客风美学。",
+        "neobrutalism": "对粗野主义的现代诠释，粗边框，鲜艳的强调色，暖色表面上的原始高对比度布局。",
+        "neon": "电光霓虹的发光效果，高对比度的配色组合，打造大胆、吸睛的界面。",
+        "neumorphism": "柔和、凸起的 UI 元素，单色表面上带有内外阴影，呈现有触感的嵌入式外观。",
+        "nike": "运动零售。单色 UI，超大号大写字体，全幅摄影。",
+        "notion": "一体化工作空间。温暖的极简主义，衬线标题，柔和的表面。",
+        "nvidia": "GPU 计算。绿黑配色的能量感，技术实力美学。",
+        "ollama": "在本地运行 LLM。终端优先，单色的简约。",
+        "openai": "沉静、近乎单色的系统，以深青黑色为基调，充足留白，搭配编辑式字体。",
+        "opencode-ai": "AI 编程平台。以开发者为中心的深色主题。",
+        "pacman": "受复古街机启发的设计，像素字体，点状边框，俏皮的高对比度配色，8 位游戏美学。",
+        "paper": "纸张质感、受印刷启发的设计，极简配色，简洁的衬线 / 无衬线字体，有触感的表面质地。",
+        "perplexity": "对话式 AI 搜索引擎。深邃的暗色画布，锐利的字体，单一的紫罗兰强调色，密集的信息层次。",
+        "perspective": "空间纵深设计，等距视图，灭点，分层元素，以类 3D 的真实感引导视线。",
+        "pinterest": "视觉发现。红色强调色，瀑布流网格，图片优先。",
+        "playstation": "游戏主机零售。三层表面的频道式布局，沉稳权威的展示字体，青色悬停缩放。",
+        "posthog": "产品分析。俏皮的刺猬品牌形象，对开发者友好的深色 UI。",
+        "premium": "受 Apple 启发的高级美学，精确的间距，现代字体，精致打磨的视觉语言。",
+        "professional": "精致、可直接用于商务的设计，现代字体，结构化布局，值得信赖的视觉形象。",
+        "publication": "受印刷启发的视觉语言，适用于书籍、杂志和报告，采用编辑式网格与富有表现力的字体。",
+        "raycast": "效率启动器。时尚的深色外观，鲜艳的渐变强调色。",
+        "refined": "精心甄选的现代极简风格，优雅的衬线字体，低调而考究的调色板。",
+        "renault": "法国汽车。鲜艳的极光渐变，NouvelR 字体，大胆的活力。",
+        "replicate": "通过 API 运行 ML 模型。简洁的白色画布，以代码为先。",
+        "resend": "邮件 API。极简的深色主题，等宽字体点缀。",
+        "retro": "复古设计，复古风格的字体，高对比度的复古调色板，怀旧的视觉元素。",
+        "revolut": "数字银行。时尚的深色界面，渐变卡片，金融科技的精准。",
+        "runwayml": "AI 视频生成。电影感深色 UI，富媒体布局。",
+        "sanity": "无头 CMS。红色强调色，内容优先的编辑式布局。",
+        "sentry": "错误监控。深色仪表盘，数据密集，粉紫色强调色。",
+        "shadcn": "受 shadcn/ui 启发的设计，极简、简洁的组件，单色调色板，实用优先的模式。",
+        "shopify": "电商平台。深色优先的电影感，霓虹绿强调色，超细字体。",
+        "simple": "直截了当、不花哨的设计，简洁的字体，中性色彩，直观的布局，不喧宾夺主。",
+        "skeumorphism": "模仿现实世界，带有纹理表面、3D 效果和熟悉的物理隐喻，打造直观的数字界面。",
+        "slack": "职场沟通平台。茄紫色为主色，多种强调色的标志调色板，浅色表面搭配深色侧边栏，温暖而亲切。",
+        "sleek": "现代极简美学，线条简洁，配色经过斟酌，交互细腻，间距统一。",
+        "spacex": "太空技术。鲜明的黑白配色，全幅影像，未来感。",
+        "spacious": "充足的留白，统一的内边距，基于网格的布局，打造简洁、易读、疏朗通透的界面。",
+        "spotify": "音乐流媒体。深色背景上的鲜艳绿色，粗体字体，以专辑封面驱动。",
+        "starbucks": "全球咖啡零售品牌。四层绿色体系，温暖的奶油色画布，全圆角胶囊按钮。",
+        "storytelling": "叙事驱动的设计，借助视觉、文案与交互，引导用户经历引人入胜、触动情感的旅程。",
+        "stripe": "支付基础设施。标志性的紫色渐变，300 字重的优雅。",
+        "supabase": "开源 Firebase 替代品。深色祖母绿主题，代码优先。",
+        "superhuman": "极速邮件客户端。高级深色 UI，键盘优先，紫色辉光。",
+        "tesla": "电动汽车。极致做减法，全视口摄影，近乎零 UI。",
+        "tetris": "受经典方块游戏启发的设计，俏皮的色彩，粗体展示字体，紧凑而高能的布局。",
+        "theverge": "科技编辑媒体。酸薄荷绿与紫外线色强调，Manuka 展示字体，如派对传单般的故事卡片。",
+        "together-ai": "开源 AI 基础设施。技术感、蓝图风格的设计。",
+        "totality-festival": "界面：网页",
+        "trading-terminal": "彭博风格的金融交易终端。仅限深色，数据密集，青色 / 珊瑚色的买卖信号。两米外也能一眼看清所有内容。",
+        "uber": "出行平台。大胆的黑白配色，紧凑的字体，都市活力。",
+        "urdu": "Urdu Modern（Indus Script System）的内置 Open Design 包，源自精选的 DESIGN.md、tokens.css 和组件",
+        "vercel": "前端部署。黑白相间的精准，Geist 字体。",
+        "vibrant": "活泼、多彩的设计，大胆俏皮的字体，温暖的强调色，动感的视觉能量。",
+        "vintage": "1950 至 1990 年代的怀旧风，带有拟物化细节，颗粒质感，复古调色板，像素风格字体。",
+        "vodafone": "全球电信品牌。宏大的大写展示字体，Vodafone Red 章节色带。",
+        "voltagent": "AI 智能体框架。虚空黑画布，祖母绿强调色，原生终端风格。",
+        "warm-editorial": "以衬线字体为主的杂志美学。暖白色纸张上的赤陶色强调色——",
+        "warp": "现代终端。深色类 IDE 界面，基于区块的命令 UI。",
+        "webex": "协作平台。Momentum 字体，蓝色操作系统，多用户强调色谱。",
+        "webflow": "可视化网页构建器。蓝色强调，精致的营销网站美学。",
+        "wechat": "面向微信小程序、公众号及开放生态扩展的品牌视觉语言。",
+        "wired": "科技杂志。纸白色大报般的密度，定制衬线展示字体，等宽字体的栏目标签，墨蓝色链接。",
+        "wise": "汇款转账。明亮的绿色强调色，友好而清晰。",
+        "x-ai": "Elon Musk 的 AI 实验室。鲜明的单色，未来感极简主义。",
+        "xiaohongshu": "生活方式 UGC 社交平台。独一无二的品牌红，大圆角，内容优先。",
+        "zapier": "自动化平台。温暖的橙色，友好的插画驱动。"
+      }
+    },
+    "promptEnhancer": {
+      "title": "建议",
+      "enhance": "优化提示词",
+      "empty": {
+        "concrete": "描述一个具体的应用（例如“一个待办应用”）",
+        "style": "指明风格（例如深色主题、响应式）",
+        "features": "列出主要功能"
+      },
+      "suggestion": {
+        "stack": "指明技术栈（React + Vite）",
+        "style": "添加风格（精致的深色主题、响应式）",
+        "features": "详述主要功能",
+        "precise": "提示词已经足够明确——可以开始生成。"
+      },
+      "addition": {
+        "stack": "使用 React + Vite",
+        "style": "采用精致的深色主题和响应式布局",
+        "features": "主要功能清晰地拆分为独立组件"
+      }
+    },
+    "stacks": {
+      "static": {
+        "label": "静态网页",
+        "description": "纯 HTML/CSS/JS，提供可直接打开的 index.html，无需构建。"
+      },
+      "react-vite": {
+        "label": "React + Vite",
+        "description": "基于 Vite 的 React/TypeScript 单页应用，包含 package.json 和 npm run dev 命令。"
+      },
+      "vue-vite": {
+        "label": "Vue + Vite",
+        "description": "基于 Vite 的 Vue 3/TypeScript 单页应用，包含 package.json 和 npm run dev 命令。"
+      },
+      "pwa": {
+        "label": "移动 PWA",
+        "description": "可安装的移动网页应用，包含 manifest、Service Worker、图标和离线支持。"
+      },
+      "expo": {
+        "label": "移动端（React Native / Expo）",
+        "description": "通过 Expo/React Native 构建的原生移动应用，包含 App.tsx 和 Expo 的 package.json。"
+      }
+    },
+    "consolePane": {
+      "browser": "浏览器",
+      "browserProblems": "浏览器（{{problems}} ⚠）",
+      "server": "开发服务器",
+      "serverProblems": "开发服务器（{{problems}} ⚠）",
+      "attach": "附加到聊天",
+      "attachTitle": "将这些日志附加到下一次聊天请求",
+      "fix": "修复",
+      "fixTitle": "立即使用这些日志请求修复",
+      "clear": "清除",
+      "clearLabel": "清除日志",
+      "emptyBrowser": "预览控制台没有消息。",
+      "emptyServer": "没有开发服务器日志。"
+    },
+    "contextPanel": {
+      "summary": "已包含 {{included}} 个（约 {{tokens}} 个令牌）· 已排除 {{excluded}} 个 · 预估请求（不含文本）",
+      "total": "约 {{tokens}} 个令牌",
+      "refreshTitle": "刷新列表",
+      "refreshLabel": "刷新",
+      "empty": "项目中没有文本文件。",
+      "stateIncluded": "已包含（点击：排除）",
+      "stateExcluded": "已排除（点击：恢复默认）",
+      "stateNeutral": "默认（点击：包含）"
+    },
+    "secrets": {
+      "intro": "项目的 API 密钥和令牌。存放在项目文件夹之外：绝不发送给模型（只提供名称）、绝不写入日志，也不会出现在版本和导出中。开发服务器以环境变量的形式接收它们（浏览器使用 <code>VITE_</code> 前缀——这类变量在站点构建后会变为公开，因此届时会拒绝导出站点）。",
+      "keyLabel": "密钥名称",
+      "valueLabel": "密钥值",
+      "valuePlaceholder": "值",
+      "save": "保存",
+      "saved": "{{name}} 已保存——请重启预览以使其读取。",
+      "empty": "此项目没有密钥。",
+      "unavailable": "密钥功能不可用。",
+      "remove": "删除 {{key}}",
+      "errors": {
+        "invalidName": "变量名无效：只能使用字母、数字和下划线。",
+        "emptyValue": "{{name}} 的值为空。",
+        "valueRefused": "{{name}} 的值被拒绝（过长，或包含换行）。",
+        "valueTooShort": "{{name}} 的值太短（至少 {{min}} 个字符）。",
+        "tooMany": "此项目的密钥过多。",
+        "generic": "无法保存密钥。请查看技术细节。"
+      },
+      "technicalDetails": "技术细节"
+    },
+    "versions": {
+      "listUnavailable": "版本不可用。",
+      "restored": "版本 {{id}} 已恢复。恢复前的状态仍保留在列表中：再次恢复它即可撤销此次恢复。",
+      "restoreFailed": "无法恢复。",
+      "unavailable": "此版本的 Cowork 不支持版本功能。",
+      "loading": "正在加载…",
+      "auto": {
+        "manual": "手动修改",
+        "baseline": "初始状态",
+        "beforeRestore": "恢复之前",
+        "restore": "恢复 {{id}}",
+        "turn": "回合：{{label}}",
+        "turnBare": "回合"
+      },
+      "technicalDetails": "技术细节"
+    },
+    "iterate": {
+      "noChangesTitle": "没有文件被更改",
+      "noChangesHint": "下一轮迭代会在此列出新增、修改或删除的文件。",
+      "changesRegion": "上一轮中更改的文件",
+      "latestChanges": "最近的更改",
+      "changesSummary": "新增 {{added}} 个，修改 {{modified}} 个，删除 {{deleted}} 个",
+      "statusIdle": "已停止",
+      "statusStarting": "启动中",
+      "statusRunning": "运行中",
+      "statusDead": "错误",
+      "toolbarLabel": "预览测试栏",
+      "stop": "停止",
+      "start": "启动",
+      "stopLabel": "停止预览",
+      "startLabel": "启动预览",
+      "deviceTitle": "{{label}} · {{width}} px",
+      "open": "打开",
+      "openLabel": "在浏览器中打开预览",
+      "urlNonLocal": "已隐藏非本地地址",
+      "urlInvalid": "地址无效",
+      "devServerDidNotStart": "开发服务器未能启动。",
+      "startingServer": "正在启动开发服务器…",
+      "devServerFailed": "开发服务器启动失败。",
+      "liveTitle": "实时预览",
+      "liveHint": "启动预览以测试生成的应用，并实时查看更改。",
+      "log": {
+        "noTarget": "脚手架没有目标目录。",
+        "noProject": "没有可用于启动服务器的项目目录。",
+        "assets": "创意素材：{{error}}",
+        "assetsUnavailable": "素材导入不可用",
+        "projectCreated": "项目已创建：{{path}}",
+        "saved": "已保存：{{file}}",
+        "installExit": "npm install 已退出，退出码为 {{code}}",
+        "previousStopped": "已停止上一个服务器 {{pid}}（重新加载后继续）。",
+        "serverReady": "服务器已就绪：{{url}}",
+        "serverStopped": "服务器已停止：{{pid}}"
+      }
+    },
+    "turnLabels": {
+      "consoleFix": "修复控制台错误",
+      "planContinue": "继续执行计划",
+      "autoFix": "自动修复 {{attempt}}",
+      "fixRequested": "已请求的修复",
+      "generation": "生成",
+      "verifyWebTest": "web_test 验证",
+      "implementPlan": "实施计划"
+    },
+    "templateGallery": {
+      "eyebrow": "模板",
+      "heading": "选择要创建的内容",
+      "subtitle": "用示意缩略图预览成品的样子。",
+      "search": "搜索",
+      "searchPlaceholder": "仪表盘、API、文档…",
+      "select": "选择 {{name}}",
+      "noMatch": "没有符合此搜索的模板。",
+      "thumbnail": "示意预览：{{kind}}",
+      "items": {
+        "web-app": {
+          "name": "网页应用",
+          "tagline": "包含导航、面板和工作区的完整界面。"
+        },
+        "landing": {
+          "name": "落地页",
+          "tagline": "包含主视觉、佐证和行动号召的营销页面。"
+        },
+        "dashboard": {
+          "name": "仪表盘",
+          "tagline": "用于掌控业务的指标、图表和卡片。"
+        },
+        "slide-deck": {
+          "name": "演示文稿",
+          "tagline": "带标题、要点和叙事节奏的结构化幻灯片。"
+        },
+        "sheet": {
+          "name": "电子表格",
+          "tagline": "可整理数字、列表和计算的表格。"
+        },
+        "doc": {
+          "name": "文档",
+          "tagline": "带标题、段落和编辑结构的清晰文本。"
+        },
+        "report": {
+          "name": "报告",
+          "tagline": "杂志风格的可视化摘要，一目了然。"
+        },
+        "api": {
+          "name": "API",
+          "tagline": "包含端点、状态和方法的技术契约。"
+        },
+        "mobile": {
+          "name": "移动端",
+          "tagline": "为触控和快速流程设计的紧凑界面。"
+        },
+        "image": {
+          "name": "图像",
+          "tagline": "包含构图、主体和氛围的视觉作品。"
+        },
+        "extra-creative-portfolio": {
+          "name": "创意作品集",
+          "tagline": "以强烈的视觉呈现作品、理念和联系方式。"
+        },
+        "extra-personal-blog": {
+          "name": "个人博客",
+          "tagline": "一个温馨的空间，长期发布随笔、笔记和故事。"
+        },
+        "extra-saas-landing": {
+          "name": "SaaS 落地页",
+          "tagline": "现代化的转化页面，用于说明、建立信任并促成试用。"
+        },
+        "extra-analytics-dashboard": {
+          "name": "分析仪表盘",
+          "tagline": "清晰的驾驶舱，用于跟踪指标、趋势和运营告警。"
+        },
+        "extra-interactive-quiz": {
+          "name": "互动问答",
+          "tagline": "带问题、进度和可分享最终得分的趣味体验。"
+        },
+        "extra-ecommerce-showcase": {
+          "name": "电商展示",
+          "tagline": "精致的商店，突出商品、系列和购物车。"
+        },
+        "extra-documentation-site": {
+          "name": "文档站点",
+          "tagline": "带导航、搜索和代码示例的结构化文档。"
+        },
+        "extra-memory-game": {
+          "name": "记忆游戏",
+          "tagline": "翻牌小游戏，适合快速、直观地玩一局。"
+        }
+      },
+      "extraPrompts": {
+        "extra-creative-portfolio": "为一位独立设计师打造一个高端创意作品集网站，采用编辑式艺术指导、大量留白和电光紫点缀。包含排版主导的首屏、可筛选的项目网格、三步工作流程板块、简短的客户评价以及醒目的结尾联系方式。",
+        "extra-personal-blog": "为一位充满好奇心的作者生成一个优雅的个人博客，营造奶油色纸张氛围，使用富有表现力的衬线字体和清晰的分类。包含带精选文章的首页、按时间排序的文章列表、订阅通讯、简单搜索以及阅读舒适的文章页。",
+        "extra-saas-landing": "为一款 AI 效率工具设计一个非常利落的 B2B SaaS 落地页，采用午夜蓝背景上的低调玻璃拟态风格。页面结构包括以价值为导向的首屏、客户标志、三个带插图的功能、社会证明、简洁的定价以及多次出现的行动号召。",
+        "extra-analytics-dashboard": "为增长团队创建一个完整的数据分析仪表盘，采用深色主题、高对比度的指标卡片和清晰易读的图表。包含侧边导航、时间段筛选、获客曲线、转化柱状图、营销活动表格以及可执行的提醒。",
+        "extra-interactive-quiz": "生成一个风格活泼、易于使用的互动问答应用，适合在几分钟内测试自己的知识。加入进度条、带动画的题目卡片、四个清晰选项、即时反馈、最终得分页面以及重新开始的功能。",
+        "extra-ecommerce-showcase": "为一个设计家居品牌创建精致的电商展示页，采用沙色、黑色和鼠尾草绿点缀的配色。包含系列主视觉、带标签的商品网格、快速商品详情、侧边购物车、配送保障说明以及品牌故事板块。",
+        "extra-documentation-site": "为面向开发者的 API 生成一个技术文档网站，简洁、快速且非常便于浏览。包含层级式侧边栏、顶部搜索、快速入门页面、可复制的代码块、最佳实践提示框以及上一页/下一页导航。",
+        "extra-memory-game": "创建一个响应式记忆翻牌游戏，氛围欢快，卡片圆润，微交互流畅。包含卡片网格、步数计数器、计时器、翻牌动画、胜利状态、新游戏按钮以及难度等级。"
+      }
+    },
+    "requestContext": {
+      "selectionFailed": "无法选择。请查看技术细节。",
+      "locating": "{{label}} — 正在定位源码…",
+      "component": "组件 {{name}}",
+      "logsBrowser": "{{n}} 行 — 浏览器控制台",
+      "logsServer": "{{n}} 行 — 开发服务器",
+      "selectionFrameMissing": "无法选择：预览尚未显示。请重新加载预览后再试。",
+      "selectionNotLocal": "无法选择：只能检查本地预览。"
+    },
+    "buildNote": {
+      "autoFix": "正在修复…（第 {{attempt}}/{{max}} 次尝试）",
+      "lockedReverted": "已恢复锁定的文件：{{files}}。",
+      "discussionReverted": "讨论模式：已撤销 {{total}} 处修改（{{files}}）。"
+    },
+    "export": {
+      "zipFailed": "无法创建压缩包。",
+      "siteFailed": "站点导出失败。",
+      "zipSecretLeak": "导出已取消：项目密钥以明文出现在 {{files}} 中。",
+      "siteSecretLeak": "导出已取消：项目密钥出现在构建后的站点中（{{files}}）。VITE_ 变量在构建后是公开的：不要在其中放置密钥。"
+    },
+    "github": {
+      "notPushed": "自动推送未完成。",
+      "manualAlternative": "或者，不使用 gh 命令行工具，先在 github.com 上创建仓库，然后："
+    }
+  },
+  "studioChat": {
+    "regionLabel": "应用工作室迭代对话",
+    "title": "迭代应用",
+    "hintBuild": "提出修改，然后查看预览。",
+    "hintDiscuss": "讨论模式：只做规划，不会修改任何文件。",
+    "modeGroup": "对话模式",
+    "modeBuild": "构建",
+    "modeDiscuss": "讨论",
+    "empty": "描述下一步迭代：要添加的样式、组件、数据或测试。",
+    "implementPlan": "实施此计划",
+    "userMessage": "用户消息",
+    "assistantMessage": "助手消息",
+    "iterating": "迭代中…",
+    "responseInProgress": "正在回复",
+    "suggestionsLabel": "迭代建议",
+    "attachmentsLabel": "下一次请求的附件",
+    "remove": "移除 {{label}}",
+    "openInCode": "在“代码”中打开 {{file}}",
+    "composerLabel": "迭代消息",
+    "placeholder": "例如：让主按钮更醒目，并添加空状态",
+    "attachImageTitle": "附加设计稿或截图（也可拖放或粘贴图片）",
+    "image": "图片",
+    "contextTitle": "选择纳入或排除在上下文之外的文件",
+    "context": "上下文",
+    "tokensTitle": "此请求新增的输入令牌估算（不含历史）",
+    "tokensUnit": "个令牌",
+    "keyHint": "Enter 发送 · Shift+Enter 换行",
+    "stop": "停止智能体",
+    "send": "发送",
+    "stopTitle": "停止当前回复，预览服务器继续运行。",
+    "error": {
+      "network": "无法连接到模型。请检查模型是否已启动、提供方地址是否正确，然后重试。",
+      "auth": "提供方拒绝了访问密钥。请检查密钥和所选模型，然后重试。",
+      "rateLimit": "提供方目前限制了请求。请稍候，或选择其他模型。",
+      "server": "模型提供方已宕机或过载。请重试，或选择其他模型。",
+      "checkModel": "检查模型",
+      "details": "技术详情"
+    },
+    "action": {
+      "verifyWebTest": "使用 web_test 验证应用",
+      "planContinue": "继续按计划构建",
+      "implementPlan": "实施提出的计划",
+      "autoFix": "自动修复，第 {{attempt}} 次尝试",
+      "autoFixLegacy": "自动修复",
+      "fixRequested": "修复损坏的预览",
+      "consoleFixBrowser": "修复浏览器控制台错误",
+      "consoleFixServer": "修复开发服务器错误",
+      "generation": "生成应用",
+      "sentInstructions": "发送给智能体的指令"
+    }
+  },
+  "automations": {
+    "title": "自动化",
+    "hint": "管理提醒和可触发的感知规则"
+  },
+  "composer": {
+    "modelLabel": "模型：{{model}}",
+    "chooseModel": "选择模型",
+    "modeLabel": "请求模式",
+    "discuss": "讨论",
+    "plan": "规划",
+    "act": "执行",
+    "noVision": "此模型无法读取图像。",
+    "visionUnknown": "尚未确认此模型是否支持读取图像。",
+    "chooseVision": "选择可以读取图像的模型",
+    "visionOnly": "支持图像的模型",
+    "loadingModels": "正在加载模型…",
+    "noModels": "没有符合筛选条件的模型。",
+    "modelFailed": "无法切换模型，请重试。",
+    "modeFailed": "无法切换模式，请重试。",
+    "imageFormat": "图像格式不支持，请使用 PNG、JPEG、WebP 或 GIF。",
+    "imageSize": "图像大小不得超过 5 MB。",
+    "imageRead": "无法读取图像。",
+    "discussPrompt": "讨论此请求，勿修改文件或执行命令。",
+    "planPrompt": "为此请求制定详细计划，勿修改文件或执行命令。"
+  },
+  "clipboardSummary": {
+    "button": "剪贴板摘要",
+    "title": "剪贴板摘要",
+    "summarizeNow": "立即总结",
+    "autoOn": "自动监控已启用",
+    "autoOff": "自动监控已停用",
+    "empty": "暂无摘要。复制超过 100 个字符的文本后启用监控，或点击“立即总结”。",
+    "summaryLabel": "摘要",
+    "llmFailed": "模型无法生成摘要。",
+    "sourceMeta": "来源",
+    "chars": "字符",
+    "showSource": "显示来源预览",
+    "sendToChat": "作为提示发送"
+  },
+  "runner": {
+    "engineActive": "Code Buddy 引擎运行中",
+    "piFallback": "pi 备用引擎运行中",
+    "error": "引擎错误：{{error}}",
+    "dialog": {
+      "titleEngine": "Code Buddy 引擎",
+      "titlePi": "pi 备用引擎",
+      "bodyEngine": "Cowork 使用内置 Code Buddy 引擎，支持对话保护、成本跟踪和记录修复。设置中的 MCP 服务器保持同步。",
+      "bodyPi": "Cowork 使用 pi 备用引擎。内置引擎不可用或已停用，Code Buddy 引擎保护不可用。",
+      "envHint": "CODEBUDDY_EMBEDDED=0 强制使用 pi 备用引擎。"
+    }
+  },
+  "voiceOverlay": {
+    "button": "语音对话"
+  },
+  "titlebar": {
+    "showDocumentation": "显示文档",
+    "showShortcuts": "显示键盘快捷键",
+    "voiceOverlay": "语音对话浮层",
+    "server": {
+      "start": "启动 Code Buddy 服务器",
+      "stop": "停止 Code Buddy 服务器",
+      "tooltipRunning": "停止 Code Buddy 服务器（运行于 {{host}}:{{port}}{{websocket}}）——右键打开活动面板",
+      "tooltipError": "启动 Code Buddy 服务器——上次错误：{{error}}",
+      "tooltipStopped": "启动 Code Buddy 服务器（端口 3000 + WS 网关 3001）——右键打开面板"
+    }
+  },
+  "navigation": {
+    "discardDraft": "打开的窗口中有未保存的输入或正在进行的操作。要离开并放弃吗？"
+  },
+  "dock": {
+    "tabs": {
+      "chat": "对话",
+      "context": "上下文",
+      "reasoning": "推理轨迹",
+      "autonomy": "自主模式"
+    }
+  },
+  "contextPanel": {
+    "tabs": {
+      "files": "文件",
+      "git": "Git",
+      "memory": "记忆",
+      "knowledge": "知识",
+      "agents": "智能体",
+      "mcp": "MCP"
+    }
+  },
+  "missionControl": {
+    "title": "任务控制",
+    "panelLabel": "Agent OS · 可验证任务",
+    "tabsLabel": "任务控制区域",
+    "empty": {
+      "title": "此会话没有持久意图",
+      "hintBefore": "运行",
+      "goal": "目标",
+      "hintAfter": "来创建一个需要证据才能完成的任务。"
+    },
+    "tabs": {
+      "mission": {
+        "label": "任务",
+        "title": "契约与证据",
+        "description": "把目标转化为可验证的契约。查看标准、Forge 分支以及支撑每个决定的证据。"
+      },
+      "exchange": {
+        "label": "市场",
+        "title": "能力市场",
+        "description": "在同一契约上比较本地模型、云端和你的节点给出的报价。只有符合宪章的报价才能被采纳。"
+      },
+      "shadow": {
+        "label": "预演",
+        "title": "无风险预演",
+        "description": "在把任务交给某个报价之前先衡量它。对比预测与观测，并确认回滚确实可行。"
+      },
+      "constitution": {
+        "label": "宪章",
+        "title": "自主护栏",
+        "description": "设定隐私、成本、延迟、风险和审批的限制。这个范围约束智能体，但永远不会取代安全权限。"
+      },
+      "capsules": {
+        "label": "胶囊",
+        "title": "可携带的成果",
+        "description": "把已证明的成果连同哈希、宪章和多运行时预演编译为可复用的能力。"
+      }
+    }
+  },
+  "maison": {
+    "freshness": {
+      "unknown": "时间未知",
+      "now": "刚刚",
+      "minutes": "{{count}} 分钟前",
+      "hours": "{{count}} 小时前",
+      "days": "{{count}} 天前"
+    },
+    "day": {
+      "holidayNamed": "假日 · {{name}}",
+      "workday": {
+        "label": "工作日",
+        "detail": "保持日常节奏。"
+      },
+      "weekend": {
+        "label": "周末",
+        "detail": "节奏更轻松，不增加紧迫感。"
+      },
+      "holiday": {
+        "label": "公共假日",
+        "detail": "家中以安静和自由时间为先。"
+      },
+      "unknown": {
+        "label": "日期待确认",
+        "detail": "没有可靠来源时不假设任何节奏。"
+      }
+    },
+    "presence": {
+      "isHere": "{{name}} 在家",
+      "present": {
+        "label": "已确认在场",
+        "detail": "可以提供本地互动。"
+      },
+      "away": {
+        "label": "家中无人",
+        "detail": "不会说出任何个人内容。"
+      },
+      "unknown": {
+        "label": "在场情况未知",
+        "detail": "Code Buddy 默认保持低调。"
+      },
+      "details": {
+        "confirmed-masked": "已确认本地有人 · 身份已隐藏",
+        "camera": "本地摄像头",
+        "camera-confidence": "本地摄像头 · 置信度 {{confidence}}%",
+        "unidentified": "检测到未识别的在场者 · 低调模式",
+        "none-recent": "近期未确认有人在场"
+      }
+    },
+    "provenance": {
+      "clock": "本地时钟 · 日历待确认",
+      "calendar": "官方日历 · {{source}}",
+      "calendarPresence": "官方日历 + 本地在场 · {{source}}"
+    },
+    "meal": {
+      "defaultWhen": "下一餐",
+      "defaultDetail": "一个实用的建议，烹饪时再确认。",
+      "privateTitle": "已计划的餐食",
+      "privateDetail": "为保护隐私，已隐藏名称和时间。",
+      "gapForward": "时间已调整到时钟变化后的首个有效时刻。",
+      "localPlan": "本地计划 · {{zone}}",
+      "slot": {
+        "breakfast": "早餐",
+        "lunch": "午餐",
+        "dinner": "晚餐",
+        "snack": "加餐"
+      }
+    },
+    "state": {
+      "refreshing": "正在刷新家居情境…",
+      "preparing": "正在准备家居情境…",
+      "offlineKept": "家居处于离线状态：仍显示最后已知状态，但无法操作。",
+      "offlineEmpty": "家居处于离线状态，暂无本地状态。",
+      "unknownPartial": "部分信号仍需确认，之后才会采取主动行为。",
+      "unknownEmpty": "暂无家居情境。Code Buddy 默认保持安静。"
+    },
+    "card": {
+      "status": {
+        "ready": "就绪",
+        "loading": "刷新中",
+        "offline": "离线",
+        "unknown": "待确认"
+      },
+      "contextKicker": "家居情境",
+      "change": "切换",
+      "changeTitle": "更改家居节奏",
+      "changeHelp": "请选择明确的情境。此卡片不会推断或静默启用任何模式。",
+      "changeKicker": "控制",
+      "chooseMode": "选择家居模式",
+      "rhythm": "家居节奏",
+      "rhythmHelp": "更改仅保存在本地，可立即撤销。",
+      "title": "家居",
+      "provenanceTitle": "此情境从何而来？",
+      "provenanceHelp": "说明此信息来自手动设置、日历还是本地信号，以及观察到的时间。",
+      "provenanceKicker": "透明度",
+      "refresh": "刷新家居",
+      "refreshHelp": "重新读取已授权的信号，不会更改模式，也不会启动任何例程。",
+      "refreshKicker": "情境",
+      "dayEyebrow": "日期类型",
+      "dayHelp": "日历和公共假日只描述可能的节奏，单凭它们无法证明你有空。",
+      "presenceEyebrow": "在场情况",
+      "presenceHelp": "在场情况与模式分开显示。有疑问时，Code Buddy 保持安静，不透露任何个人信息。",
+      "modeEyebrow": "家居模式",
+      "modeHelp": "模式决定主动程度和隐私设置，随时可修改并立即撤销。",
+      "mealNone": "尚无安排",
+      "mealNoneHelp": "根据现有食材询问建议，不设医疗目标，也不评判。",
+      "mealPlanned": "已计划",
+      "mealSuggested": "建议",
+      "mealToChoose": "待选择",
+      "actions": "家居操作",
+      "cookTitle": "切换到免手动烹饪",
+      "cookHelp": "打开免手动厨房：简短步骤、明确的替换和命名计时器。不会自动开始任何餐食。",
+      "cookKicker": "厨房",
+      "cookActive": "烹饪中",
+      "cook": "烹饪",
+      "guestsLeave": "退出访客模式",
+      "guestsProtect": "保护访客隐私",
+      "guestsHelp": "访客模式会隐藏回忆、消息和个人项目，未经同意不会记住任何人。",
+      "privacyKicker": "隐私",
+      "guestsActive": "访客模式已开启",
+      "guests": "访客",
+      "silenceOffTitle": "恢复语音建议",
+      "silenceOnTitle": "请求静音",
+      "silenceHelp": "静音会暂停所有语音主动行为，信息仍可显示而不打扰家人。",
+      "silenceKicker": "静音模式",
+      "silenceOff": "恢复",
+      "silenceOn": "静音"
+    },
+    "home": {
+      "timers": "持久计时器",
+      "timerDone": "已结束",
+      "timerMinutes": "{{count}} 分钟",
+      "timerAckTitle": "确认此计时器",
+      "timerAckHelp": "确认你已看到或听到提醒，计时器将不再重复。",
+      "timerAck": "确认计时器 {{label}}",
+      "timerCancel": "取消计时器 {{label}}",
+      "foodTitle": "私密饮食档案",
+      "foodHelp": "此处只显示摘要。详细限制在本地加密保存，绝不会加入通用档案。",
+      "foodEncrypted": "已加密的饮食档案",
+      "foodConstraints": "明确的限制：{{count}}",
+      "foodUnknown": "{{count}} 项待确认",
+      "foodAllConfirmed": "全部已确认",
+      "privateTimer": "计时器 {{index}}"
+    },
+    "mode": {
+      "normal": {
+        "label": "正常",
+        "detail": "随时可用，主动程度适中。"
+      },
+      "free-day": {
+        "label": "自由日",
+        "detail": "温和的想法，不把这一天变成任务。"
+      },
+      "focus": {
+        "label": "专注",
+        "detail": "非必要的打扰会被暂缓。"
+      },
+      "rest": {
+        "label": "休息",
+        "detail": "此时不提供任何主动建议。"
+      },
+      "cooking": {
+        "label": "烹饪",
+        "detail": "步骤、计时器和免手动回答。"
+      },
+      "guests": {
+        "label": "访客",
+        "detail": "私人回忆和通知保持隐藏。"
+      },
+      "away": {
+        "label": "外出",
+        "detail": "家居只关注你已授权的例程。"
+      },
+      "silent": {
+        "label": "静音",
+        "detail": "重新启用前不会有任何语音主动行为。"
+      },
+      "unknown": {
+        "label": "模式未知",
+        "detail": "情境尚未确认。"
+      }
+    },
+    "source": {
+      "manual": "手动设置",
+      "calendar": "本地日历",
+      "presence": "本地在场",
+      "companion": "本地伙伴",
+      "sensor": "本地传感器",
+      "derived": "推断的情境",
+      "unknown": "来源未知"
+    },
+    "mealOrigin": {
+      "manual": "由你选择",
+      "leftovers": "利用剩菜",
+      "recipe": "食谱灵感",
+      "calendar": "日历中已安排",
+      "unknown": "来源待确认"
+    },
+    "headline": {
+      "silent": {
+        "title": "家中保持安静",
+        "summary": "没有语音主动行为。有用的信息可以在此等候，不会打扰。"
+      },
+      "cooking": {
+        "title": "厨房已准备好协助你",
+        "summary": "简短步骤、命名计时器和免手动回答始终置前。"
+      },
+      "guests": {
+        "title": "家中待客，不泄露隐私",
+        "summary": "访客模式开启期间，回忆、消息和个人项目保持隐藏。"
+      },
+      "rest": {
+        "title": "安静时刻，不打扰",
+        "summary": "你呼叫时 Code Buddy 随时响应，并暂缓所有主动建议。"
+      },
+      "focus": {
+        "title": "家居正在保护你的专注",
+        "summary": "只有直接请求和真正重要的事件才会置前。"
+      },
+      "away": {
+        "title": "家中正在低调守护",
+        "summary": "在确认你在场之前，不会说任何个人内容。"
+      },
+      "free": {
+        "title": "你的时间可以真正自由",
+        "summary": "可提供温和的帮助，不会把这一天变成待办清单。"
+      },
+      "pending": {
+        "title": "家居情境正在明确",
+        "summary": "在信号确认之前，Code Buddy 不会假设你的节奏或是否在场。"
+      },
+      "calm": {
+        "title": "家中一切安好",
+        "summary": "Code Buddy 随时待命，主动程度适中，操作始终明确。"
+      }
+    },
+    "warnings": {
+      "foodUnavailable": "加密饮食档案摘要不可用。",
+      "mealUnavailable": "下一餐计划暂不可用。",
+      "timersUnavailable": "厨房计时器暂不可用。",
+      "calendarUnavailable": "官方日历不可用，不假定为工作日。",
+      "unknownPresence": "检测到有人在场，但身份未确认。"
+    }
+  },
+  "result": {
+    "title": "结果",
+    "open": "显示结果",
+    "close": "收起结果",
+    "tablist": "结果分区",
+    "produced": "已产出 {{count}} 项",
+    "tabs": {
+      "changes": "更改",
+      "files": "文件",
+      "preview": "预览",
+      "journal": "日志"
+    },
+    "changes": {
+      "empty": "此对话尚无任何更改。",
+      "turn": "第 {{turn}} 轮",
+      "fileCount": "{{count}} 个文件",
+      "toggleDiff": "显示或隐藏 {{path}} 的差异",
+      "action": {
+        "create": "新建",
+        "modify": "已修改",
+        "delete": "已删除",
+        "rename": "已重命名"
+      },
+      "turns": "此对话的轮次",
+      "undoneBadge": "已撤销",
+      "diffs": "工作中报告的差异",
+      "diffGroup": "引擎报告 #{{turn}}"
+    },
+    "files": {
+      "showInFolder": "在文件夹中显示",
+      "openPreview": "预览 {{path}}"
+    },
+    "preview": {
+      "empty": "暂无可预览内容：请从“文件”或消息中打开一个文件。",
+      "file": "文件",
+      "artifact": "工件",
+      "app": "应用",
+      "showApp": "显示应用预览",
+      "close": "关闭预览"
+    },
+    "journal": {
+      "thinking": "思考",
+      "text": "回复",
+      "tool": "工具：{{name}}",
+      "toolFallback": "操作",
+      "result": "结果",
+      "resultOf": "结果：{{name}}",
+      "status": {
+        "busy": "运行中…",
+        "error": "已完成（有错误）",
+        "empty": "暂无",
+        "done": "已完成"
+      },
+      "empty": "暂无内容：Code Buddy 工作时，活动会显示在这里。",
+      "continuity": "连续性与资源",
+      "running": "正在运行",
+      "noRunning": "没有正在运行的任务。",
+      "continueInTerminal": "在终端中继续",
+      "apiUnavailable": "API 不可用",
+      "queued": "条排队消息",
+      "approvals": "个待批准",
+      "resources": "已声明的资源（只读）",
+      "observatory": "运行时观测",
+      "defaultModel": "默认模型",
+      "proofs": "会话证据",
+      "proofTurn": "第 {{turn}} 轮 · {{count}} 处更改",
+      "noProofs": "暂无差异证据。",
+      "openCapsules": "打开成果胶囊",
+      "globalActivity": "所有项目的活动"
+    }
+  },
+  "threads": {
+    "title": "对话",
+    "listLabel": "对话列表",
+    "search": "搜索对话…",
+    "empty": "暂无对话。",
+    "untitled": "无标题",
+    "rename": "重命名",
+    "confirmRename": "确认",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "exportMarkdown": "导出为 Markdown",
+    "exportPdf": "导出为 PDF",
+    "archive": "归档",
+    "newThread": "新对话",
+    "choose": "选择一个对话继续，或从主页开始新的对话。",
+    "collapse": "隐藏对话列表",
+    "expand": "显示对话列表",
+    "historyTitle": "历史记录",
+    "closeHistory": "关闭历史记录",
+    "fromTerminal": "来自终端",
+    "importFailed": "导入失败。",
+    "groups": {
+      "pinned": "已置顶",
+      "today": "今天",
+      "yesterday": "昨天",
+      "week": "过去 7 天",
+      "month": "过去 30 天",
+      "older": "更早"
+    }
+  },
+  "chatHeader": {
+    "more": "更多",
+    "moreTitle": "更多对话控制",
+    "result": "结果"
+  },
+  "turnArtifacts": {
+    "summary": "已生成文件 · {{count}}",
+    "showInResult": "在结果中查看",
+    "hintFolder": "点击 = 在文件夹中显示",
+    "kind": {
+      "added": "已创建",
+      "deleted": "已删除",
+      "modified": "已修改"
+    }
+  },
+  "sessionIntelligence": {
+    "runtimeTitle": "会话运行环境",
+    "runtimeLabel": "会话运行环境配置",
+    "thinkingLabel": "会话推理强度",
+    "fastMeasured": "快速路由从会话中学习",
+    "fastHeuristic": "快速路由以启发式开始",
+    "recommendation": "推荐 {{model}}，{{basis}}。此更改仅影响当前会话。",
+    "measuredBasis": "基于 {{count}} 轮测得的 p50 延迟 {{latency}}",
+    "heuristicBasis": "基于模型大小和本地距离",
+    "addRuntime": "添加运行环境配置以启用低延迟路由。",
+    "routing": "自适应路由",
+    "fast": "快速",
+    "withinBudget": "延迟在预算内",
+    "overBudget": "延迟超出预算",
+    "latencyDescription": "首次信号 {{first}}，总计 {{total}}。{{count}} 次测量：p50 {{p50}}，p95 {{p95}}。{{advice}}",
+    "breachAdvice": "连续超出预算：启用快速路由以使用本会话最快的运行环境。",
+    "budget": "本会话的预算为 {{budget}} 毫秒。",
+    "governor": "实时延迟监控",
+    "execution": "执行位置：{{location}}",
+    "thinking": {
+      "off": "关闭",
+      "minimal": "最低",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "xhigh": "极高"
+    },
+    "locations": {
+      "local": "本地",
+      "cloud": "云端",
+      "lan": "局域网"
+    },
+    "defaultProfile": "默认"
+  },
+  "livingBriefing": {
+    "holiday": "公共假日",
+    "weekend": "周末",
+    "workday": "工作日",
+    "unknownDay": "日期待确认",
+    "timerDue": "一个计时器已结束",
+    "confirmTimer": "明确确认后将停止重复提醒。",
+    "timerSpoken": "一个厨房计时器已结束，等待确认。",
+    "silent": "家庭静音",
+    "silentDetail": "重新启用语音前不主动播报。",
+    "rest": "安心休息",
+    "restDetail": "主动建议保持等待。",
+    "focus": "专注模式",
+    "focusDetail": "仅处理直接请求。",
+    "guests": "访客模式已启用",
+    "guestsDetail": "个人信息保持隐藏。",
+    "guestsSpoken": "访客模式已启用，个人信息保持隐藏。",
+    "away": "家庭安静待机",
+    "awayDetail": "不假定有人在场。",
+    "awaySpoken": "家庭安静待机，不假定你在场。",
+    "noMeal": "尚未安排餐食。",
+    "lightDay": "轻松的一天",
+    "normalHome": "家庭正常节奏",
+    "evening": "晚上好",
+    "morning": "早上好",
+    "afternoon": "下午好",
+    "sinceEvening": "自昨晚以来",
+    "sinceMorning": "自今早以来",
+    "lastHours": "过去18小时",
+    "outcomeBlocked": "项目待审核",
+    "outcomeCompleted": "任务已完成",
+    "outcomeError": "运行中断",
+    "outcomeFailed": "运行待检查",
+    "outcomeGoalComplete": "目标已达成",
+    "outcomeGoalContinued": "目标继续",
+    "outcomeIdle": "主动待机",
+    "outcomeImproved": "改进已保留",
+    "outcomeOther": "自主运行",
+    "queueActive": "已在自主循环中运行。",
+    "planned": "已计划",
+    "worklogFallback": "已记录的自主运行",
+    "activityFallback": "Cowork 活动",
+    "activitySource": "活动",
+    "sessionFallback": "会话已更新",
+    "sessionError": "待恢复的会话",
+    "sessionUpdated": "Cowork 会话已更新",
+    "progressAttention": "已有进展，有一项待审核",
+    "progress": "你离开期间已有进展",
+    "calm": "一切平静，持续待机",
+    "ready": "已准备好与你继续",
+    "gathering": "正在汇总工作进展",
+    "noEvents": "近期没有需要关注的事件，已准备好下一项任务的上下文。",
+    "stateLoading": "正在检查状态",
+    "loopActive": "循环已启用",
+    "loopPaused": "循环已暂停",
+    "statProgress": "进展",
+    "statSessions": "会话",
+    "statAgents": "智能体",
+    "statAttention": "待审核",
+    "worklogResult": "结果已记入工作日志",
+    "opportunity": "待审核的机会",
+    "handoverAttention": "交接已就绪，有一项待审核",
+    "watchCalm": "持续待机，一切平静",
+    "handoverReady": "交接已就绪",
+    "handoverLoaded": "交接已加载",
+    "statCompleted": "已完成",
+    "statImproved": "改进",
+    "statRunning": "进行中",
+    "statPaid": "付费运行",
+    "namedHoliday": "公共假日：{{name}}",
+    "foodUnknown": " {{count}} 项饮食限制待确认。",
+    "timersDue": "{{count}} 个计时器已结束",
+    "confirmTimerNote": "明确确认后将停止重复提醒。{{note}}",
+    "timersSpoken": "{{count}} 个厨房计时器已结束，等待确认。",
+    "timersActive": " {{count}} 个计时器仍在运行。",
+    "guestsNote": "个人信息保持隐藏。{{note}}",
+    "awayNote": "不假定有人在场。{{note}}",
+    "kitchenTimers": " {{count}} 个厨房计时器运行中。",
+    "mealSpoken": "{{label}}。下一餐是 {{meal}}。",
+    "homeSpoken": "{{label}}。家庭方面没有紧急安排。",
+    "nextTask": "下一项任务：{{priority}}。",
+    "byAgent": "由 {{agent}}",
+    "progressSummary": "{{progress}}，{{sessions}}，{{agents}}待机。",
+    "activeSummary": "自主循环已启用，{{agents}}。近期没有需要关注的事件。",
+    "nextSpoken": " 下一步意向：{{title}}。",
+    "nextSafeSpoken": " 下一步安全意向：{{title}}。",
+    "artifactSummary": "{{ticks}}，{{completed}}，{{improved}}。",
+    "sourceArtifact": "证据交接 · {{date}}",
+    "activeAgents": "循环已启用 · {{count}} 个智能体",
+    "label": "Code Buddy 动态简报",
+    "refreshTitle": "刷新交接",
+    "refreshHelp": "读取自主报告、会话及活动日志，不启动新任务。",
+    "kicker": "动态简报",
+    "refresh": "刷新简报",
+    "openArtifact": "打开证据交接",
+    "openHelp": "打开根据本地账本和工作日志生成的 Markdown 报告。",
+    "evidence": "证据",
+    "listenTitle": "收听交接",
+    "listenHelp": "Pocket TTS 朗读简要概述，全文和证据保留在此。",
+    "localVoice": "本地语音",
+    "controlTitle": "打开任务控制",
+    "controlHelp": "打开意向、证据、集群、模型委员会和自主队列。",
+    "controlKicker": "控制",
+    "loading": "正在收集交接证据…",
+    "speaking": "朗读中…",
+    "listen": "收听",
+    "today": "今日家庭",
+    "report": "报告",
+    "control": "任务控制",
+    "details": "详情",
+    "changes": "变更内容",
+    "nothing": "没有重大事件：循环可用，不虚构任务。",
+    "next": "下一步安全意向",
+    "noUrgency": "没有紧急事项，可以自由选择下一项任务。",
+    "foodUnknown_one": " {{count}} 项饮食限制待确认。",
+    "foodUnknown_other": " {{count}} 项饮食限制待确认。",
+    "timersActive_one": " {{count}} 个计时器仍在运行。",
+    "timersActive_other": " {{count}} 个计时器仍在运行。",
+    "kitchenTimers_one": " {{count}} 个厨房计时器运行中。",
+    "kitchenTimers_other": " {{count}} 个厨房计时器运行中。",
+    "resultCount_one": "{{count}} 项成果",
+    "resultCount_other": "{{count}} 项成果",
+    "sessionCount_one": "{{count}} 个会话已更新",
+    "sessionCount_other": "{{count}} 个会话已更新",
+    "agentCount_one": "{{count}} 个智能体",
+    "agentCount_other": "{{count}} 个智能体",
+    "presentCount_one": "{{count}} 个智能体在线",
+    "presentCount_other": "{{count}} 个智能体在线",
+    "loopCount_one": "{{count}} 次循环运行",
+    "loopCount_other": "{{count}} 次循环运行",
+    "completedCount_one": "{{count}} 项任务完成",
+    "completedCount_other": "{{count}} 项任务完成",
+    "improvedCount_one": "{{count}} 项改进已保留",
+    "improvedCount_other": "{{count}} 项改进已保留",
+    "activeAgents_one": "循环已启用 · {{count}} 个智能体",
+    "activeAgents_other": "循环已启用 · {{count}} 个智能体"
   }
 }

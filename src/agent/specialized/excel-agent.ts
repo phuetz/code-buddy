@@ -6,6 +6,7 @@
  */
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { assertWorkspaceFile } from '../../security/workspace-file-policy.js';
 import { basename, extname } from 'path';
 import {
   SpecializedAgent,
@@ -128,6 +129,7 @@ function formatCSV(data: unknown[][], delimiter: string = ','): string {
 // ============================================================================
 
 export class ExcelAgent extends SpecializedAgent {
+  private readonly workspaceRoot = process.cwd();
   private xlsx: XLSXModule = null;
 
   constructor() {
@@ -169,6 +171,8 @@ export class ExcelAgent extends SpecializedAgent {
     const startTime = Date.now();
 
     try {
+      for (const file of task.inputFiles ?? []) assertWorkspaceFile(file, 'read', this.workspaceRoot);
+      if (task.outputFile) assertWorkspaceFile(task.outputFile, 'write', this.workspaceRoot);
       switch (task.action) {
         case 'read':
           return await this.readFile(task, startTime);

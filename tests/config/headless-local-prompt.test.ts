@@ -1,3 +1,4 @@
+import { requiredToolsForQuery } from '../../src/agent/execution/tool-selection-strategy.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -5,6 +6,7 @@ import {
   capCompactToolList,
   HEADLESS_LOCAL_COMPACT_MAX_TOOLS,
   HEADLESS_LOCAL_COMPACT_MAX_TOKENS,
+  HEADLESS_LOCAL_COMPACT_ALWAYS_INCLUDE,
   isHeadlessLocalPromptCompact,
   isHeadlessPromptCompact,
   isLocalLlmProvider,
@@ -16,6 +18,16 @@ afterEach(() => {
 });
 
 describe('headless local compact prompt', () => {
+  it('keeps an existing-file editor callable alongside file creation within eight schemas', () => {
+    expect(HEADLESS_LOCAL_COMPACT_ALWAYS_INCLUDE).toContain('str_replace_editor');
+    const candidates = ['view_file', 'bash', 'search', 'tool_search', 'create_file',
+      'restore_context', 'code_explorer_ask', 'self_describe', 'str_replace_editor'];
+    const selected = capCompactToolList(candidates.map(name => ({ function: { name } })));
+    expect(selected.map(tool => tool.function.name)).toEqual(expect.arrayContaining([
+      'view_file', 'create_file', 'str_replace_editor', 'bash', 'restore_context',
+    ]));
+    expect(selected).toHaveLength(8);
+  });
   it('detects Ollama / LM Studio / vLLM and ignores cloud providers', () => {
     expect(isLocalLlmProvider({ CODEBUDDY_PROVIDER: 'ollama' })).toBe(true);
     expect(isLocalLlmProvider({ CODEBUDDY_PROVIDER: 'lmstudio' })).toBe(true);
@@ -106,6 +118,36 @@ describe('headless local compact prompt', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Mémorise dans ma mémoire utilisateur', ['remember', 'recall']],
+    ['Retrouve dans ta mémoire persistante le code du projet', ['remember', 'recall']],
+    ['Schedule a native job tomorrow', ['cronjob']],
+    ['Programme avec ton ordonnanceur une tâche', ['cronjob']],
+    ['Utilise la compétence locale de formatage', ['skills_list', 'skill_view']],
+  ])('keeps native tools callable within the compact ceiling: %s', (query, expected) => {
+    const required = requiredToolsForQuery(query);
+    expect(required).toEqual(expect.arrayContaining(expected));
+    const tools = ['view_file', 'bash', 'search', 'tool_search', 'restore_context', 'create_file',
+      'unrelated_a', 'unrelated_b', ...expected].map(name => ({ function: { name } }));
+    const selected = capCompactToolList(tools, 8, required).map(t => t.function.name);
+    expect(selected).toEqual(expect.arrayContaining(expected));
+    expect(selected).toContain('create_file');
+    expect(selected).toHaveLength(8);
+  });
+
+  it.each([
+    ['Utilise la compétence locale de formatage', ['skills_list', 'skill_view']],
+    ['Mémorise dans ma mémoire utilisateur', ['remember', 'recall']],
+  ])('keeps str_replace_editor when a skill or memory request reserves slots (banc 12): %s', (query, expected) => {
+    // v18-12-buddy-1 : « 15 schemas → 8; dropped str_replace_editor, … ».
+    const required = requiredToolsForQuery(query);
+    const tools = ['view_file', 'bash', 'search', 'tool_search', 'restore_context', 'create_file',
+      'str_replace_editor', 'code_explorer_ask', 'json_query', ...expected].map(name => ({ function: { name } }));
+    const selected = capCompactToolList(tools, 8, required).map(t => t.function.name);
+    expect(selected).toEqual(expect.arrayContaining([...expected, 'create_file', 'str_replace_editor']));
+    expect(selected).toHaveLength(8);
+  });
+
   it('caps the schemas actually sent at 8, with restore_context inside the ceiling', () => {
     const schema = (name: string) => ({ function: { name } });
     // Mesure lot 9, question « Réponds uniquement : OK » : 5 garantis
@@ -137,6 +179,39 @@ describe('headless local compact prompt', () => {
     const already = ['bash', 'view_file'].map(schema);
     expect(capCompactToolList(already).map((tool) => tool.function.name)).toEqual([
       'bash', 'view_file',
+    ]);
+
+    // Pendant buddy loop, le signalement doit rester dans les 8 schémas.
+    // Hors verrou, le troisième argument est vide : le plafond historique tient.
+    const withFlag = [
+      'view_file', 'bash', 'search', 'tool_search', 'restore_context',
+      'video_trailer_plan', 'comfy_recipe', 'x_search', 'peer_tool_invoke',
+      'flag_inconsistent_test',
+    ].map(schema);
+    expect(capCompactToolList(withFlag).map((tool) => tool.function.name)).not.toContain(
+      'flag_inconsistent_test',
+    );
+    // Les noms réservés passent devant le cœur compact (fusion de la
+    // première heure : un outil requis ne doit jamais être le premier coupé).
+    expect(capCompactToolList(withFlag, 8, ['flag_inconsistent_test']).map((tool) => tool.function.name)).toEqual([
+      'flag_inconsistent_test', 'view_file', 'bash', 'search', 'tool_search', 'restore_context',
+      'video_trailer_plan', 'comfy_recipe',
+    ]);
+
+    // Liste statique d'un buddy loop local. L'éditeur fait désormais partie
+    // du cœur compact : il reste dans le plafond même sans réservation, et le
+    // verrou le garde avec le signalement.
+    const loopLocal = [
+      'view_file', 'bash', 'search', 'tool_search', 'restore_context',
+      'create_file', 'find_files', 'str_replace_editor', 'write_file', 'patch',
+      'multi_edit', 'flag_inconsistent_test',
+    ].map(schema);
+    expect(capCompactToolList(loopLocal, 8, ['flag_inconsistent_test']).map((tool) => tool.function.name))
+      .toEqual(expect.arrayContaining(['flag_inconsistent_test', 'str_replace_editor', 'create_file']));
+    expect(capCompactToolList(loopLocal, 8, ['flag_inconsistent_test', 'str_replace_editor'])
+      .map((tool) => tool.function.name)).toEqual([
+      'flag_inconsistent_test', 'str_replace_editor', 'view_file', 'bash', 'search', 'tool_search',
+      'create_file', 'restore_context',
     ]);
   });
 });

@@ -24,7 +24,6 @@ consultation du statut et des métriques du cache de prompts.
 
 Attendu : Affichage du statut et des metriques du cache de prompts
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/prompt-cache/terminal.txt)
 
 ## Invocation prévue
 

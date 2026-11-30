@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Git Merge Conflict Resolver Tool
  *
@@ -283,7 +284,7 @@ function indent(text: string, prefix = '    '): string {
  * Scan the project for files containing merge conflict markers.
  */
 function runGit(args: string[], cwd: string): { ok: true; stdout: string } | { ok: false; reason: string } {
-  const result = spawnSync('git', args, {
+  const result = spawnSync('git', withGitSafety(args, cwd), {
     cwd,
     encoding: 'utf-8',
     timeout: 10000,

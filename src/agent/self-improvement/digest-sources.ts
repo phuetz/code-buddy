@@ -20,7 +20,7 @@ import type {
   ImprovementDigestSources,
 } from './digest.js';
 import { EvolutionaryArchive } from './evolutionary-archive.js';
-import { createWorkspaceLearningStore } from './index.js';
+import { createWorkspaceLearningStore } from './workspace-learning-store.js';
 import type { Experience } from './types.js';
 import {
   queryEvolutionNotes,

@@ -35,8 +35,8 @@ describe('companion channel history', () => {
 
   it('shares turns between telegram and discord for the same person', () => {
     const testEnv = env();
-    rememberCompanionChannelTurn('telegram:patrice', 'j\u2019ai froid', 'Je suis l\u00e0.', testEnv, 1_000);
-    const discord = readCompanionChannelHistory('discord:patrice', testEnv, 1_000);
+    rememberCompanionChannelTurn('telegram:Auteur', 'j\u2019ai froid', 'Je suis l\u00e0.', testEnv, 1_000);
+    const discord = readCompanionChannelHistory('discord:Auteur', testEnv, 1_000);
     expect(discord).toEqual([
       { role: 'user', content: 'j\u2019ai froid' },
       { role: 'assistant', content: 'Je suis l\u00e0.' },
@@ -45,9 +45,9 @@ describe('companion channel history', () => {
 
   it('survives a process-local cache clear by reading the file', () => {
     const testEnv = env();
-    rememberCompanionChannelTurn('telegram:patrice', 'salut', 'Hey.', testEnv, 2_000);
+    rememberCompanionChannelTurn('telegram:Auteur', 'salut', 'Hey.', testEnv, 2_000);
     clearCompanionChannelHistoriesForTests();
-    expect(readCompanionChannelHistory('whatsapp:patrice', testEnv, 2_000)).toEqual([
+    expect(readCompanionChannelHistory('whatsapp:Auteur', testEnv, 2_000)).toEqual([
       { role: 'user', content: 'salut' },
       { role: 'assistant', content: 'Hey.' },
     ]);
@@ -55,19 +55,19 @@ describe('companion channel history', () => {
 
   it('drops stale history after seven idle days', () => {
     const testEnv = env();
-    rememberCompanionChannelTurn('telegram:patrice', 'nuit', 'Dors.', testEnv, 10_000);
+    rememberCompanionChannelTurn('telegram:Auteur', 'nuit', 'Dors.', testEnv, 10_000);
     const later = 10_000 + CHANNEL_HISTORY_IDLE_MS + 1;
-    expect(readCompanionChannelHistory('telegram:patrice', testEnv, later)).toEqual([]);
+    expect(readCompanionChannelHistory('telegram:Auteur', testEnv, later)).toEqual([]);
   });
 
   it('keeps only the last 20 turns', () => {
     const testEnv = env();
     let now = 1;
     for (let i = 0; i < CHANNEL_HISTORY_MAX_TURNS + 4; i += 1) {
-      rememberCompanionChannelTurn('cli:patrice', `u${i}`, `a${i}`, testEnv, now);
+      rememberCompanionChannelTurn('cli:Auteur', `u${i}`, `a${i}`, testEnv, now);
       now += 1;
     }
-    const turns = readCompanionChannelHistory('cli:patrice', testEnv, now);
+    const turns = readCompanionChannelHistory('cli:Auteur', testEnv, now);
     expect(turns).toHaveLength(CHANNEL_HISTORY_MAX_TURNS);
     // Chaque appel enregistre DEUX tours (utilisateur puis assistant) : garder
       // CHANNEL_HISTORY_MAX_TURNS tours revient a garder la moitie des appels.
@@ -77,8 +77,8 @@ describe('companion channel history', () => {
 
   it('can be disabled without writing a file', () => {
     const testEnv = { ...env(), CODEBUDDY_CHANNEL_HISTORY: 'false' };
-    rememberCompanionChannelTurn('telegram:patrice', 'salut', 'Hey.', testEnv, 3_000);
+    rememberCompanionChannelTurn('telegram:Auteur', 'salut', 'Hey.', testEnv, 3_000);
     clearCompanionChannelHistoriesForTests();
-    expect(readCompanionChannelHistory('telegram:patrice', testEnv, 3_000)).toEqual([]);
+    expect(readCompanionChannelHistory('telegram:Auteur', testEnv, 3_000)).toEqual([]);
   });
 });

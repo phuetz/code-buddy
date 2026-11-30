@@ -24,7 +24,6 @@ affichage de l'historique des commandes récentes.
 
 Attendu : Affichage de la liste des commandes recentes
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/history/terminal.txt)
 
 ## Invocation prévue
 

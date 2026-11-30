@@ -302,7 +302,10 @@ async function readTextCandidate(filePath: string): Promise<string | undefined> 
 export async function readJsonAtomic<T>(
   filePath: string,
   fallback: T,
-  options: AtomicReadOptions<T> = {},
+  options: AtomicReadOptions<T> & {
+    /** Serialize recovery with writers or deleters while leaving healthy reads lock-free. */
+    withRecoveryLock?: (recover: () => Promise<T>) => Promise<T>;
+  } = {},
 ): Promise<T> {
   let contents: string;
   let mainFileMissing = false;
@@ -341,6 +344,11 @@ export async function readJsonAtomic<T>(
       const value: unknown = JSON.parse(candidateContents);
       if (!isValidValue(value, options)) {
         continue;
+      }
+      if (options.withRecoveryLock) {
+        // The primary or the candidate may have changed while acquiring the lock.
+        const { withRecoveryLock, ...lockedOptions } = options;
+        return await withRecoveryLock(() => readJsonAtomic(filePath, fallback, lockedOptions));
       }
       await writeJsonAtomic(filePath, value, options);
       return value as T;
@@ -420,7 +428,8 @@ export function readJsonAtomicSync<T>(
     } catch {
       // Fall through to one warning, recovery, and the caller's fallback.
     }
-  } else if (fs.existsSync(filePath)) {
+  }
+  if (contents || fs.existsSync(filePath)) {
     warnUnreadable(filePath, 'empty or invalid JSON');
   }
   for (const candidate of recoveryCandidatesSync(filePath)) {

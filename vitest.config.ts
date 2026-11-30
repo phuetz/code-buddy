@@ -94,7 +94,12 @@ export default defineConfig({
     // whole run if either changed by the time every worker is done — see the
     // guard file for the two real incidents this catches.
     // home-isolation-global : HOME appelant mémorisé et parent des HOME jetables, supprimé à la fin.
-    globalSetup: ['./tests/setup/home-isolation-global.ts', './tests/hygiene/no-repo-writes-global-setup.ts'],
+    // no-qa-leftovers : la suite ne laisse aucune nouvelle entrée dans les _qa/ et tmp/ du dépôt (C3).
+    globalSetup: [
+      './tests/setup/home-isolation-global.ts',
+      './tests/hygiene/no-repo-writes-global-setup.ts',
+      './tests/hygiene/no-qa-leftovers-global-setup.ts',
+    ],
     // windows-latest runners show I/O stall bursts: on 2026-08-22 three
     // different real-I/O suites (migration-e2e, execute-code RPC, ocr-tool)
     // each crossed 20 s once on a Windows job while finishing in < 5 s on

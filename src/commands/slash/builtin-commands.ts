@@ -14,6 +14,16 @@ import { promptCommands } from './prompt-commands.js';
 
 const coreCommands: SlashCommand[] = [
   {
+    name: 'busy',
+    description: 'Saisie pendant un tour : /busy queue|steer|interrupt (terminal)',
+    prompt: '__TERMINAL_BUSY__', filePath: '', isBuiltin: true,
+  },
+  {
+    name: 'paste-image',
+    description: 'Coller une image du presse-papier (Ctrl+V, terminal)',
+    prompt: '__TERMINAL_PASTE_IMAGE__', filePath: '', isBuiltin: true,
+  },
+  {
     name: 'help',
     description: 'Show available commands and help information',
     prompt: '__HELP__',
@@ -115,12 +125,12 @@ const coreCommands: SlashCommand[] = [
   },
   {
     name: 'login',
-    description: 'Authenticate with a provider (default: chatgpt — uses your ChatGPT subscription)',
+    description: 'Authenticate with a provider (default: chatgpt — ChatGPT or xAI subscription)',
     prompt: '__LOGIN__',
     filePath: '',
     isBuiltin: true,
     arguments: [
-      { name: 'provider', description: 'chatgpt (default) | gemini', required: false }
+      { name: 'provider', description: 'chatgpt (default) | xai', required: false }
     ]
   },
   {
@@ -130,7 +140,7 @@ const coreCommands: SlashCommand[] = [
     filePath: '',
     isBuiltin: true,
     arguments: [
-      { name: 'provider', description: 'chatgpt (default) | gemini', required: false }
+      { name: 'provider', description: 'chatgpt (default) | xai', required: false }
     ]
   },
   {
@@ -204,6 +214,17 @@ const modeCommands: SlashCommand[] = [
 // ============================================================================
 
 const checkpointCommands: SlashCommand[] = [
+  {
+    name: 'checkpoint',
+    description: 'Create a named checkpoint or list checkpoints',
+    prompt: '__LIST_CHECKPOINTS__',
+    filePath: '',
+    isBuiltin: true,
+    arguments: [
+      { name: 'action', description: 'create or list', required: false },
+      { name: 'name', description: 'Checkpoint name', required: false },
+    ],
+  },
   {
     name: 'checkpoints',
     description: 'List all checkpoints',
@@ -670,6 +691,16 @@ const contextCommands: SlashCommand[] = [
 
 const sessionCommands: SlashCommand[] = [
   {
+    name: 'resume',
+    description: 'Reprendre une conversation du projet : sélecteur (↑/↓, Entrée, Échap) ou /resume <id>',
+    prompt: '__RESUME_SESSION__',
+    filePath: '',
+    isBuiltin: true,
+    arguments: [
+      { name: 'id', description: 'Identifiant de session (un préfixe sans ambiguïté suffit) ; sans argument, ouvre le sélecteur', required: false }
+    ]
+  },
+  {
     name: 'sessions',
     description: 'List recent sessions with interaction history',
     prompt: '__SESSIONS__',
@@ -785,7 +816,7 @@ const memoryCommands: SlashCommand[] = [
     filePath: '',
     isBuiltin: true,
     arguments: [
-      { name: 'action', description: 'list, remember <key> <value>, recall <key>, forget <key>', required: false }
+      { name: 'action', description: 'list, remember <key> <value>, recall <key> [project|user] (exact), find <query> (semantic), forget <key>', required: false }
     ]
   },
   {
@@ -1244,7 +1275,7 @@ const workflowCommands: SlashCommand[] = [
     filePath: '',
     isBuiltin: true,
     arguments: [
-      { name: 'action', description: 'list, search <query>, install <id>, uninstall <id>, update <id>, status', required: false }
+      { name: 'action', description: 'list, search <query>, install <id|owner/repo> [--ref <ref>], trust <id>, reload <id>, enable|disable <id>, uninstall <id>, status', required: false }
     ]
   },
   {
@@ -1357,6 +1388,20 @@ const agentControlCommands: SlashCommand[] = [
     isBuiltin: true
   },
   {
+    name: 'doctor',
+    description: 'Diagnostic court : version, Node, fournisseurs (clé oui/non), Ollama, modèle, chemins, permissions, MCP',
+    prompt: '__DOCTOR__',
+    filePath: '',
+    isBuiltin: true
+  },
+  {
+    name: 'mcp',
+    description: 'Show connected MCP servers and estimated schema tokens before RAG',
+    prompt: '__MCP__',
+    filePath: '',
+    isBuiltin: true
+  },
+  {
     name: 'resources',
     description: 'List declared resources (RagChat, GPU, storage…) and observation freshness — read-only, no probe',
     prompt: '__RESOURCES__',
@@ -1372,6 +1417,14 @@ const agentControlCommands: SlashCommand[] = [
     arguments: [
       { name: 'model', description: 'Model to switch to (optional)', required: false }
     ]
+  },
+  {
+    name: 'grill',
+    description: 'Entretien décisionnel par rondes : idée, answer <réponse>, cancel',
+    prompt: '__GRILL__',
+    filePath: '',
+    isBuiltin: true,
+    arguments: [{ name: 'idée', description: 'Idée ou answer <réponse> ou cancel ; --lang fr|en', required: false }]
   },
   {
     name: 'grill-me',

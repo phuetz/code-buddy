@@ -6,6 +6,7 @@ import type { BrowserOperatorSessionDraft, BrowserOperatorActionLogEntry } from 
 import { buildBrowserOperatorHarnessBundle } from './browser-operator-harness.js';
 import { logger } from '../utils/logger.js';
 import { ConfirmationService } from '../utils/confirmation-service.js';
+import { importOptionalPeer, STAGEHAND_PEER } from '../utils/optional-peer.js';
 import { getDataRedactionEngine } from '../security/data-redaction.js';
 
 const INIT_TIMEOUT_MS = 30_000;
@@ -495,7 +496,7 @@ export class BrowserOperatorExecutor {
         const stagehandEnvironment = this.session.mode === 'local'
           ? 'LOCAL'
           : process.env.BROWSERBASE_API_KEY ? 'BROWSERBASE' : 'LOCAL';
-        const { Stagehand } = await import('@browserbasehq/stagehand');
+        const { Stagehand } = await importOptionalPeer(STAGEHAND_PEER, () => import('@browserbasehq/stagehand'));
         this.stagehand = new Stagehand({
           env: stagehandEnvironment,
           apiKey: process.env.BROWSERBASE_API_KEY,

@@ -4,8 +4,9 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store';
-import { CAPABILITY_COMMANDS } from './command-palette-capabilities';
+import { CAPABILITY_COMMANDS, capabilityI18nKey } from './command-palette-capabilities';
 import { recordUse, rankByRecency } from './command-recency-model';
+import { getShortcutBinding } from '../utils/shortcut-registry';
 import {
   Search,
   MessageSquare,
@@ -22,7 +23,21 @@ import {
   Scissors,
   PackageOpen,
   Trello,
+  Home,
+  MessagesSquare,
+  Hammer,
+  Sparkles,
+  Network,
 } from 'lucide-react';
+
+// Les cinq destinations du rail : Ctrl K les ouvre directement (plan E7).
+const DESTINATION_COMMANDS = [
+  { view: 'home', label: 'Home', help: 'Start something new, resume a recent session, and see what needs your attention.', icon: <Home size={14} /> },
+  { view: 'threads', label: 'Threads', help: 'Chat with Code Buddy, attach files, follow the plan and the activity of a session.', icon: <MessagesSquare size={14} /> },
+  { view: 'studio', label: 'App Studio', help: 'Build an application with a generate, test, and improve loop.', icon: <Hammer size={14} /> },
+  { view: 'atelier', label: 'Atelier', help: 'Find your deliverables and media: documents, sheets, decks, videos, and exports.', icon: <Sparkles size={14} /> },
+  { view: 'fleet', label: 'Fleet', help: 'Drive your agents and machines: tasks, load, constitution, and proofs.', icon: <Network size={14} /> },
+] as const;
 
 interface CommandItem {
   id: string;
@@ -101,7 +116,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         description: t('commandPalette.newSessionDesc', 'Start a new conversation'),
         icon: <MessageSquare size={14} />,
         action: onNewSession,
-        shortcut: 'Ctrl+N',
+        shortcut: getShortcutBinding('newSession').replace('Mod', /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'),
       },
       {
         id: 'resume-session',
@@ -118,6 +133,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         action: onOpenSettings,
         shortcut: 'Ctrl+,',
       },
+      ...DESTINATION_COMMANDS.map((d) => ({
+        id: `go-${d.view}`,
+        label: t('commandPalette.goTo', 'Go to {{place}}', { place: t(`shell.rail.${d.view}.label`, d.label) }),
+        description: t(`shell.rail.${d.view}.help`, d.help),
+        icon: d.icon,
+        action: () => useAppStore.getState().setPrimaryView(d.view),
+      })),
       {
         id: 'theme',
         label: isDark
@@ -248,8 +270,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       // TopMenuBar, so this is the discoverability net). Each opens its globally-mounted panel.
       ...CAPABILITY_COMMANDS.map((c) => ({
         id: c.id,
-        label: c.label,
-        description: c.description,
+        label: t(`commandPalette.capability.${capabilityI18nKey(c)}.label`, c.label),
+        description: t(`commandPalette.capability.${capabilityI18nKey(c)}.description`, c.description),
         icon: <Brain size={14} />,
         action: () => c.run(useAppStore.getState()),
       })),

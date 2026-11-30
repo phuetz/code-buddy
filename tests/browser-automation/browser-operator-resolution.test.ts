@@ -1,32 +1,17 @@
+// @vitest-environment happy-dom
 import { describe, it, expect } from 'vitest';
-import { JSDOM } from 'jsdom';
 import { executeDOMInspectionScript } from '../../src/browser-automation/browser-operator-executor.js';
 
 function executeIntentResolution(html: string, intent: string) {
-  const dom = new JSDOM(html);
-
-  const context = {
-    document: dom.window.document,
-    location: dom.window.location,
-    globalThis: { CSS: { escape: (v: string) => v } }
-  };
-
-  const input = {
+  document.open();
+  document.write(html);
+  document.close();
+  return executeDOMInspectionScript({
     selectorGroups: [],
-    intent: intent,
+    intent,
     useActiveElement: false,
-    allowIntentFallback: true
-  };
-
-  // We can't directly call executeDOMInspectionScript(input) because it uses `document` and `location`
-  // from the global scope, which in Node are not the JSDOM ones by default.
-  // We recreate its body within the JSDOM window context.
-  const fnString = executeDOMInspectionScript.toString();
-  const functionBody = fnString.substring(fnString.indexOf('{') + 1, fnString.lastIndexOf('}'));
-
-  const executeFn = new Function('input', 'document', 'location', 'globalThis', functionBody);
-
-  return executeFn(input, context.document, context.location, context.globalThis);
+    allowIntentFallback: true,
+  });
 }
 
 describe('Browser Operator Intent Resolution', () => {

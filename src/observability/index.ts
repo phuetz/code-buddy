@@ -12,7 +12,7 @@ export * from "./tracing.js";
 
 let isSentryInitialized = false;
 
-export function initObservability() {
+export function initObservability(options: { headless?: boolean } = {}) {
   // Check telemetry config before initializing
   if (!isTelemetryEnabled()) {
     logger.debug('Telemetry is disabled — skipping Sentry and OTEL initialization');
@@ -20,7 +20,7 @@ export function initObservability() {
   }
 
   // Initialize OpenTelemetry
-  initTracing();
+  initTracing(options);
 
   // Initialize Sentry
   if (!isSentryInitialized && process.env.SENTRY_DSN) {

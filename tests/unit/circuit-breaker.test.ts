@@ -4,6 +4,7 @@
  * Tests the circuit breaker pattern implementation for API provider resilience.
  */
 
+import { vi } from 'vitest';
 import {
   CircuitBreaker,
   CircuitState,
@@ -134,12 +135,16 @@ describe('CircuitBreaker', () => {
 
   describe('OPEN state', () => {
     beforeEach(async () => {
+      // Keep the circuit inside its 100 ms open window even on a loaded host.
+      vi.useFakeTimers();
       // Open the circuit
       for (let i = 0; i < 3; i++) {
         try { await cb.execute(async () => { throw new Error(`fail-${i}`); }); } catch { /* expected failure */ }
       }
       expect(cb.getState()).toBe(CircuitState.OPEN);
     });
+
+    afterEach(() => { vi.useRealTimers(); });
 
     it('should reject calls immediately with CircuitOpenError', async () => {
       await expect(

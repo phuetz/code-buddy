@@ -82,6 +82,8 @@ describe.skipIf(!hasGit())('StudioView — tours, verrous, versions, discussion 
     }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       platform: 'linux',
+      // Depuis E4, le mode Construire/Discuter d'une session est persisté par ce pont.
+      session: { updateSettings: vi.fn(async () => true) },
       studio: {
         preview: { probe },
         devServer: {
@@ -183,34 +185,37 @@ describe.skipIf(!hasGit())('StudioView — tours, verrous, versions, discussion 
     fireEvent.click(screen.getByText('Send'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(1));
     const sent = String(ipc.continueSession.mock.calls[0]?.[1]);
-    expect(sent).toContain('[App Studio — modification ciblée]');
+    expect(sent.startsWith('[App Studio · build]\n')).toBe(true);
     expect(sent).toContain('- index.html');
     expect(sent.endsWith('Change le titre')).toBe(true);
 
     // 3. Fin du tour : fichier verrouillé remis, le reste gardé, version prise, aperçu sondé.
-    expect(await screen.findByText(/Fichier\(s\) verrouillé\(s\) remis en l'état : index.html/, {}, { timeout: 5000 })).toBeTruthy();
+    expect(await screen.findByText(/Locked file\(s\) restored: index.html/, {}, { timeout: 5000 })).toBeTruthy();
     expect(readFileSync(path.join(root, 'index.html'), 'utf8')).toBe('<h1>Bonjour</h1><script src="app.js"></script>\n');
     expect(readFileSync(path.join(root, 'app.js'), 'utf8')).toBe('console.log(2);\n');
     await waitFor(async () => {
       const list = await versions.list(root);
-      expect(list.ok && list.data.map((v) => v.label)).toEqual(['Tour : Change le titre', 'Modifications manuelles']);
+      expect(list.ok && list.data.map((v) => v.label)).toEqual(['auto/turn: Change le titre', 'auto/manual']);
     }, { timeout: 5000 });
     await waitFor(() => expect(probe).toHaveBeenCalled(), { timeout: 5000 });
 
     // 4. Mode discussion : toute écriture de l'agent est annulée, pas de sonde, pas de version.
     const probesBefore = probe.mock.calls.length;
     fireEvent.click(screen.getByTestId('studio-mode-discuss'));
+    // Depuis E4, l'envoi est bloqué tant que le changement de mode n'est pas persisté.
+    await waitFor(() => expect(screen.getByTestId('studio-mode-discuss').getAttribute('aria-pressed')).toBe('true'));
     fireEvent.change(screen.getByLabelText('Iteration message'), { target: { value: 'Et un mode sombre ?' } });
     fireEvent.click(screen.getByText('Send'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(2));
-    expect(String(ipc.continueSession.mock.calls[1]?.[1])).toContain('[App Studio — mode discussion]');
-    expect(await screen.findByText(/Mode discussion : 2 modification\(s\) annulée\(s\)/, {}, { timeout: 5000 })).toBeTruthy();
+    expect(String(ipc.continueSession.mock.calls[1]?.[1]).startsWith('[App Studio · discuss]\n')).toBe(true);
+    expect(await screen.findByText(/Discussion mode: 2 change\(s\) reverted/, {}, { timeout: 5000 })).toBeTruthy();
     expect(readFileSync(path.join(root, 'app.js'), 'utf8')).toBe('console.log(2);\n');
     expect(readFileSync(path.join(root, 'index.html'), 'utf8')).toBe('<h1>Bonjour</h1><script src="app.js"></script>\n');
     expect(probe.mock.calls.length).toBe(probesBefore);
 
     // 4b. Retour en construction : un NOUVEAU tour re-sonde l'aperçu (pas seulement la 1re génération).
     fireEvent.click(screen.getByTestId('studio-mode-build'));
+    await waitFor(() => expect(screen.getByTestId('studio-mode-build').getAttribute('aria-pressed')).toBe('true'));
     fireEvent.change(screen.getByLabelText('Iteration message'), { target: { value: 'Ajoute un pied de page' } });
     fireEvent.click(screen.getByText('Send'));
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(3));
@@ -218,7 +223,8 @@ describe.skipIf(!hasGit())('StudioView — tours, verrous, versions, discussion 
 
     // 5. Onglet Versions : la version de départ se restaure depuis l'interface.
     fireEvent.click(screen.getByTestId('studio-tab-versions'));
-    await screen.findByText('Tour : Ajoute un pied de page', {}, { timeout: 5000 });
+    // L'identifiant persisté est neutre ; l'onglet Versions le présente dans la langue active (anglais).
+    await screen.findByText('Turn: Ajoute un pied de page', {}, { timeout: 5000 });
     const restoreButtons = screen.getAllByText('Restore');
     fireEvent.click(restoreButtons[restoreButtons.length - 1]!); // la plus ancienne = « Modifications manuelles » (état de départ)
     await waitFor(() => expect(readFileSync(path.join(root, 'app.js'), 'utf8')).toBe('console.log(1);\n'), { timeout: 5000 });
@@ -249,7 +255,7 @@ describe.skipIf(!hasGit())('StudioView — tours, verrous, versions, discussion 
     const fixBtn = await screen.findByTestId('build-fix', {}, { timeout: 15000 });
     expect(ipc.continueSession).toHaveBeenCalledTimes(4);
     expect(String(ipc.continueSession.mock.calls[1]?.[1])).toContain("reading 'map'");
-    expect(screen.getByTestId('build-problem').textContent).toContain('Aperçu cassé');
+    expect(screen.getByTestId('build-problem').textContent).toContain('Broken preview');
     fireEvent.click(fixBtn);
     await waitFor(() => expect(ipc.continueSession).toHaveBeenCalledTimes(5));
     // Toujours cassé : le bouton revient, sans nouvelle tentative automatique.
@@ -287,8 +293,10 @@ describe('AppStudioView — bouton « Site »', () => {
         onStopBuild={() => {}}
       />,
     );
+    // E6 : « Site » est une entrée du menu « Publish… ».
+    fireEvent.click(screen.getByRole('button', { name: /^Publish…/ }));
     fireEvent.click(screen.getByTestId('studio-export-site'));
-    expect(await screen.findByText(/Site construit exporté \(3 fichiers\)/)).toBeTruthy();
+    expect(await screen.findByText(/Built site exported \(3 files\)/)).toBeTruthy();
     expect(exportSite).toHaveBeenCalledWith('/tmp/projet');
     fireEvent.click(screen.getByTestId('studio-site-open'));
     expect(showItemInFolder).toHaveBeenCalledWith('/tmp/exports/app-site');

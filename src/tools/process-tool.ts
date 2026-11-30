@@ -78,14 +78,20 @@ export class ProcessTool {
    * Poll whether a process is still running
    */
   async poll(pid: number): Promise<ToolResult> {
+    const managed = this.managed.get(pid);
+    const running = {
+      success: true,
+      output: `Process ${pid} is running${managed ? ` (managed: "${managed.command}")` : ''}`,
+    };
     try {
       process.kill(pid, 0);
-      const managed = this.managed.get(pid);
-      return {
-        success: true,
-        output: `Process ${pid} is running${managed ? ` (managed: "${managed.command}")` : ''}`,
-      };
-    } catch {
+      return running;
+    } catch (error) {
+      // EPERM: the process exists but belongs to another user, so it cannot
+      // be signalled. Only the other errors (ESRCH, ...) mean it is gone.
+      if ((error as NodeJS.ErrnoException | null)?.code === 'EPERM') {
+        return running;
+      }
       return {
         success: true,
         output: `Process ${pid} is not running`,

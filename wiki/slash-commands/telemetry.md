@@ -24,7 +24,6 @@ Configurer la collecte de télémétrie.
 
 Attendu : Statut de la collecte de donnees de telemetrie
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/telemetry/terminal.txt)
 
 ## Invocation prévue
 

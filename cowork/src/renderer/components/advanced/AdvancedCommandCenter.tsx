@@ -167,7 +167,7 @@ const FEATURES: readonly FeatureDefinition[] = [
     id: 'memory',
     label: 'Mémoire',
     description: 'Inspecter et administrer ce que Code Buddy retient.',
-    command: '/memory show · /memory recent',
+    command: '/memory list · /memory recent',
     group: 'Données et qualité',
     icon: Brain,
     panel: 'memory',
@@ -748,7 +748,7 @@ export function AdvancedCommandCenter() {
             }`}
             data-testid="advanced-tab-gpu"
           >
-            GPU GPU node
+            GPU node
           </button>
         </div>
       </header>

@@ -22,7 +22,6 @@ La commande répond après attente : ESLint échoue car la fixture ne possède p
 
 Attendu : Correction automatique des erreurs de linting et verification des types
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays-async/cases/fix/terminal.txt)
 
 ## Invocation prévue
 

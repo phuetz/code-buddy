@@ -12,10 +12,13 @@
  */
 
 import { Router, Request, Response } from 'express';
-import { ApiServerError, asyncHandler } from '../middleware/index.js';
+import { ApiServerError, asyncHandler, requireScope } from '../middleware/index.js';
 import { logger } from '../../utils/logger.js';
 
 const router = Router();
+
+// Triggers expose secrets and can enqueue privileged agent actions.
+router.use(requireScope('admin'));
 
 // Lazy-load the WebhookTriggerManager to avoid circular deps
 async function getManager() {

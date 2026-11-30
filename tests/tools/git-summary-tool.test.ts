@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GitSummaryTool } from '../../src/tools/git-summary-tool.js';
 const execFileAsync = promisify(execFile);
 async function git(root: string, args: string[]) { await execFileAsync('git', ['-C', root, ...args]); }
@@ -28,8 +28,14 @@ describe('GitSummaryTool', () => {
   });
   it('returns failure when not a git repository', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'git-summary-tool-not-repo-'));
-    const result = await new GitSummaryTool().execute({ root });
-    expect(result.success).toBe(false);
-    expect(result.error).toBe('Not a git repository');
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', os.tmpdir());
+    try {
+      const result = await new GitSummaryTool().execute({ root });
+      expect(result.success).toBe(false);
+      expect(result.error).toBe('Not a git repository');
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

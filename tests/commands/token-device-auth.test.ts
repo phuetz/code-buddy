@@ -1,14 +1,12 @@
-import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { webcrypto } from 'node:crypto';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { createDevicesCommand, createPairCommand } from '../../src/commands/device-auth.js';
 import type { SpawnSyncFn } from '../../src/commands/token.js';
 import { DeviceAuthStore } from '../../src/server/auth/device-store.js';
-
-const root = resolve('_qa/device-auth/cli');
-mkdirSync(root, { recursive: true });
 
 describe('buddy pair / buddy devices', () => {
   let store: DeviceAuthStore;
@@ -18,7 +16,7 @@ describe('buddy pair / buddy devices', () => {
   let exit: typeof process.exitCode;
   const spawn = vi.fn<SpawnSyncFn>(() => ({ status: 0, stdout: '\u001b[47mQR\u001b[0m', stderr: '' }));
   beforeEach(() => {
-    store = new DeviceAuthStore(join(mkdtempSync(join(root, 'case-')), 'devices.json'), Date.now, vi.fn());
+    store = new DeviceAuthStore(join(makeTmpDir('device-auth-cli-'), 'devices.json'), Date.now, vi.fn());
     exit = process.exitCode;
     process.exitCode = undefined;
     spawn.mockClear();
@@ -31,9 +29,30 @@ describe('buddy pair / buddy devices', () => {
   afterEach(() => {
     process.exitCode = exit;
     vi.restoreAllMocks();
+    removeTestDir(dirname(store.file));
   });
   const run = (args: string[]) => program.parseAsync(['node', 'buddy', ...args]);
   const printed = () => output.mock.calls.map(args => args.join(' ')).join('\n');
+
+  it('refuses HTTP pairing off loopback before creating a pairing code', async () => {
+    const create = vi.spyOn(store, 'createPairing');
+    await run(['pair', '--url', 'http://192.0.2.10:3000']);
+    expect(process.exitCode).toBe(1);
+    expect(errors.mock.calls.flat().join(' ')).toContain('HTTPS');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('permits explicit insecure network pairing and retains IPv6 loopback', async () => {
+    program = new Command().exitOverride().addCommand(createPairCommand({
+      store, env: { CODEBUDDY_ALLOW_INSECURE_DEVICE_PAIRING: 'true' }, spawn,
+    }));
+    await run(['pair', '--url', 'http://192.0.2.10:3000', '--json']);
+    expect(JSON.parse(printed()).url).toBe('http://192.0.2.10:3000');
+    output.mockClear();
+    program = new Command().exitOverride().addCommand(createPairCommand({ store, env: {}, spawn }));
+    await run(['pair', '--url', 'http://[::1]:3000', '--json']);
+    expect(JSON.parse(printed()).url).toBe('http://[::1]:3000');
+  });
 
   it('prints a single-use code and an ANSI QR containing exactly the agreed JSON payload', async () => {
     await run(['pair', '--url', 'https://buddy.example.test/']);

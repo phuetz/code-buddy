@@ -56,4 +56,4 @@ Phase 3: snapshot/index (end the O(N) replay) + full parity — done.
 Phase 4: HNSW + inverted index (sub-linear recall) + measured default cutover — done.
 
 ## License
-MIT — same as Code Buddy (all dependencies are permissive: ort, tokenizers, serde, chrono, sha2).
+BUSL-1.1 — same as Code Buddy (all dependencies are permissive: ort, tokenizers, serde, chrono, sha2).

@@ -8,8 +8,11 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => ({
     async processUserMessage() {
       throw new Error('agent should not be instantiated for no-agent jobs');
     }
+    abortCurrentOperation(): void { /* mock */ }
+    releaseInstanceResources(): void { /* mock */ }
   },
 }));
+import '../../src/daemon/register-cron-agent.js';
 
 const mockExecute = vi.fn();
 const mockGet = vi.fn();

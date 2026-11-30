@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * `buddy evolve` — git-versioned evolutionary self-improvement CLI (Phase E).
  *
@@ -47,7 +48,7 @@ interface EvolveOptions {
 }
 
 function git(args: string[]): string {
-  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  return execFileSync('git', withGitSafety(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
 /** Branches self-evolved code must NEVER be merged onto directly. */
@@ -151,15 +152,15 @@ export function registerEvolveCommands(program: Command): void {
       const variants = new CodeVariantStore().list().sort((a, b) => b.score - a.score);
       if (opts.json) {
         // Raw JSON to stdout (not via logger) so it's machine-parseable.
-        console.log(JSON.stringify(variants, null, 2));
+        process.stdout.write(JSON.stringify(variants, null, 2) + '\n');
         return;
       }
       if (variants.length === 0) {
-        logger.info('No evaluated variants yet. Run `buddy evolve run --goal "<weakness>"`.');
+        process.stdout.write('No evaluated variants yet. Run `buddy evolve run --goal "<weakness>"`.\n');
         return;
       }
-      logger.info(`Evaluated variants (${variants.length}):`);
-      for (const v of variants) logger.info(fmtVariant(v));
+      process.stdout.write(`Evaluated variants (${variants.length}):\n`);
+      for (const v of variants) process.stdout.write(fmtVariant(v) + '\n');
     });
 
   evolve
@@ -245,7 +246,7 @@ export function registerEvolveCommands(program: Command): void {
         return;
       }
       try {
-        execFileSync('git', ['merge', '--no-ff', '-m', `evolve: keep ${v.id} (${v.detail ?? ''})`, v.sha], {
+        execFileSync('git', withGitSafety(['merge', '--no-ff', '-m', `evolve: keep ${v.id} (${v.detail ?? ''})`, v.sha]), {
           stdio: 'inherit',
         });
         logger.info(`Merged ${v.branch} into '${current}'. Review the result and run your full validation.`);

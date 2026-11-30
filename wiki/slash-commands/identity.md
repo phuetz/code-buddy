@@ -24,7 +24,6 @@ consultation du statut de liaison des identités.
 
 Attendu : Affichage du statut de liaison des identites SOUL, USER et AGENTS
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/identity/terminal.txt)
 
 ## Invocation prévue
 

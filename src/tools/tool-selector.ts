@@ -15,7 +15,7 @@
  * - LRU cache for repeated queries
  */
 
-import { CodeBuddyTool } from "../codebuddy/client.js";
+import type { CodeBuddyTool } from "../codebuddy/client.js";
 import {
   ToolCategory,
   ToolMetadata,

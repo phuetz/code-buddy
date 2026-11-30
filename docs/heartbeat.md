@@ -32,7 +32,7 @@ Headings are kept or dropped before the agent review:
 | `Morning` / `matin` | 06:00–11:00 |
 | `Evening` / `soir` | 18:00–23:00 |
 | `lundi` … `dimanche` (or EN) | that weekday |
-| `SCHEDULE: 0 7 * * 1` | cron hour + weekday |
+| `SCHEDULE: 0 7 * * 1` | cron hour + weekday; lists, ranges and steps supported (minute, month and day of month ignored) |
 | `every 30 min` / `chaque battement` | every tick |
 | no schedule | every tick |
 

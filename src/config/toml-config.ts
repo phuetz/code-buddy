@@ -14,6 +14,7 @@ import { logger } from '../utils/logger.js';
 import { commitValidConfigText, writeRejectedConfig, ConfigWriteRejectedError } from './config-backup.js';
 import { ownValue } from './own-lookup.js';
 import { resolveSecretRefs } from './secret-ref.js';
+import { allowProjectConfig } from '../security/project-trust.js';
 import {
   USER_CONFIG_DELETE,
   configSegmentError,
@@ -273,16 +274,7 @@ export interface AgentDefaultsConfig {
 /**
  * Advisor tool configuration (V4.1) — second opinion from a stronger reviewer model
  */
-export interface AdvisorToolConfig {
-  /** Whether the advisor tool is enabled (default: true) */
-  enabled?: boolean;
-  /** Model to use for the advisor call (default: claude-opus-4-7) */
-  model?: string;
-  /** Environment variable name for the API key (default: ANTHROPIC_API_KEY) */
-  api_key_env?: string;
-  /** Custom base URL (optional — overrides provider default) */
-  base_url?: string;
-}
+export type AdvisorToolConfig = Partial<import('./advisor-config.js').AdvisorSettings>;
 
 /**
  * LSP AI completion configuration
@@ -657,6 +649,8 @@ export const PROFILE_KNOWN_KEYS = new Set<keyof CodeBuddyConfig | 'baseURL' | 'm
  * Full configuration structure
  */
 export interface CodeBuddyConfig {
+  /** Codex client version for ChatGPT catalogue discovery. */
+  codexClientVersion?: string;
   /** Active model name (key from models section) */
   active_model: string;
   /** Provider configurations */
@@ -741,10 +735,14 @@ export const DEFAULT_CONFIG: CodeBuddyConfig = {
   },
 
   models: Object.fromEntries(
-    Object.entries(TOML_MODEL_DATA).map(([alias, data]) => {
-      return [alias, { ...data,
-        get price_per_m_input() { return getModelPricing(data.model_id).inputPerMillion; },
-        get price_per_m_output() { return getModelPricing(data.model_id).outputPerMillion; },
+    Object.entries(TOML_MODEL_DATA).map(([alias, row]) => {
+      // ModelConfig.model_id is optional, so `this.model_id` is `string | undefined`
+      // and cannot be passed to getModelPricing. Read a definite string instead.
+      const readModelId = (): string => TOML_MODEL_DATA[alias]?.model_id ?? row.model_id;
+      return [alias, { ...row,
+        get model_id() { return readModelId(); },
+        get price_per_m_input() { return getModelPricing(readModelId()).inputPerMillion; },
+        get price_per_m_output() { return getModelPricing(readModelId()).outputPerMillion; },
       }];
     }),
   ),
@@ -980,6 +978,28 @@ export function messagingResetConfigSyntaxError(content: string): string | null 
     return `unparseable line ${index + 1}`;
   }
   return null;
+}
+
+/** Remove executable/security-sensitive overrides from an untrusted project layer.
+ * Normalize dotted profile tables first so nested profiles use the same guard.
+ * User config has already been loaded and is never filtered here.
+ */
+function restrictUntrustedProjectConfig(config: Record<string, unknown>): void {
+  delete config.baseURL;
+  delete config.providers;
+  delete config.tool_config;
+  if (isPlainObject(config.advisor)) delete config.advisor.base_url;
+  if (isPlainObject(config.agent)) delete config.agent.yolo_mode;
+  if (isPlainObject(config.profiles)) {
+    const profiles: Record<string, unknown> = {};
+    for (const name of profileNamesOf(config.profiles)) {
+      const profile = resolveProfileEntry(config.profiles, name);
+      if (!profile) continue;
+      restrictUntrustedProjectConfig(profile);
+      profiles[name] = profile;
+    }
+    config.profiles = profiles;
+  }
 }
 
 /**
@@ -1239,6 +1259,9 @@ export function serializeTOML(config: CodeBuddyConfig, preserved?: PreservedUser
   ];
   const rewriting = preserved?.source !== undefined;
   const source = preserved?.source;
+  if (config.codexClientVersion !== undefined) {
+    lines.push(`codexClientVersion = ${JSON.stringify(config.codexClientVersion)}`, '');
+  }
   const sourceHasActive = !!source && Object.prototype.hasOwnProperty.call(source, 'active_model');
   if (!rewriting || sourceHasActive || config.active_model !== DEFAULT_CONFIG.active_model) {
     lines.push(`active_model = "${config.active_model}"`);
@@ -1670,6 +1693,21 @@ class ConfigManager {
         if (label === 'user') {
           this.preservedUser = extractPreservedUserConfig(parsed as Record<string, unknown>);
         }
+        // Provider routing can send an operator's stored key to another host;
+        // tool_config and agent.yolo_mode change what may run. Profiles can carry
+        // the same overrides; never merge any of them before the existing project
+        // trust gate has accepted the folder.
+        const projectLayer = parsed as Record<string, unknown>;
+        if (label === 'project'
+          && (parsed.providers || parsed.profiles || parsed.llm || parsed.advisor || 'baseURL' in parsed
+            || 'tool_config' in projectLayer
+            || (isPlainObject(projectLayer.agent) && 'yolo_mode' in projectLayer.agent))
+          && !allowProjectConfig(process.cwd(), '.codebuddy/config.toml provider routing')) {
+          restrictUntrustedProjectConfig(projectLayer);
+          delete parsed.profiles;
+          delete parsed.llm;
+          delete parsed.advisor;
+        }
         this.mergeConfig(parsed);
       } catch (error) {
         this.loadFailures.push('unparseable');
@@ -1701,6 +1739,9 @@ class ConfigManager {
     }
     if (avecFournisseur.model) {
       (this.config as typeof avecFournisseur).model = avecFournisseur.model;
+    }
+    if (typeof partial.codexClientVersion === 'string') {
+      this.config.codexClientVersion = partial.codexClientVersion;
     }
     if (partial.active_model) {
       this.config.active_model = partial.active_model;
@@ -1753,6 +1794,9 @@ class ConfigManager {
     }
     if (partial.llm) {
       this.config.llm = { ...this.config.llm, ...partial.llm };
+    }
+    if (partial.advisor) {
+      this.config.advisor = { ...this.config.advisor, ...partial.advisor };
     }
     if (partial.profiles) {
       this.config.profiles = { ...this.config.profiles, ...partial.profiles };

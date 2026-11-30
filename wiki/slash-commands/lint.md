@@ -24,7 +24,6 @@ détection des linters en l'absence de linter configuré.
 
 Attendu : Detection et affichage des linters configures dans le projet
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/lint/terminal.txt)
 
 ## Invocation prévue
 

@@ -1,0 +1,41 @@
+{
+  "note": "Politique hors ligne, mise à jour le 2026-11-19 (catalogue Codex models_cache.json : ajout de gpt-6.2-sol et gpt-6.2-astra). Liste historique pré-C19 complétée par les variantes Sol/Terra/Astra/Luna du catalogue du projet. La disponibilité effective dépend du catalogue du compte ; gpt-5 et gpt-5.1 ont été refusés le 8 novembre. Une surcharge remplace toute cette politique au prochain démarrage, sans compilation. o1, o3 et o3-mini conservent la compatibilité testée de C19 ; aucune promesse de disponibilité par compte.",
+  "include": {
+    "exact": [
+      "gpt-5.2",
+      "gpt-5.5",
+      "gpt-5.6",
+      "gpt-6-sol",
+      "gpt-6-astra",
+      "gpt-6-luna",
+      "gpt-6.1-sol",
+      "gpt-6.1-terra",
+      "gpt-6.2-sol",
+      "gpt-6.2-astra",
+      "codex",
+      "o1",
+      "o3-mini",
+      "o3"
+    ],
+    "prefixes": [
+      "gpt-5.5-",
+      "gpt-5.6-",
+      "codex-"
+    ],
+    "contains": [
+      "-codex"
+    ]
+  },
+  "exclude": {
+    "exact": [
+      "gpt-5",
+      "gpt-5.1",
+      "gpt-5.4"
+    ],
+    "prefixes": [],
+    "contains": [
+      ":",
+      "/"
+    ]
+  }
+}

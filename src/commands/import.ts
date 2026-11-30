@@ -665,9 +665,9 @@ export function formatConfigImportResult(result: ConfigImportResult): string {
 
 export function createImportCommand(dependencies: ImportConfigDependencies = {}): Command {
   return new Command('import')
-    .description('Importer les règles et serveurs MCP d’agents concurrents sans écraser l’existant')
-    .option('--dry-run', 'Lister les imports sans écrire de fichier', false)
-    .option('--from <chemin>', 'Dossier source situé dans le projet courant', '.')
+    .description('Import rules and MCP servers from other agents without overwriting existing settings')
+    .option('--dry-run', 'List imports without writing files', false)
+    .option('--from <path>', 'Source directory within the current project', '.')
     .action(async (options: ImportConfigOptions, command: Command) => {
       // La source est --from, pas un argument positionnel : un chemin donné en
       // position était silencieusement ignoré et l'import se faisait depuis le cwd

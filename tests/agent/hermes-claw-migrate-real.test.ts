@@ -52,7 +52,7 @@ function writeOpenClawFixture(home: string): void {
   fs.ensureDirSync(home);
   fs.writeFileSync(path.join(home, 'SOUL.md'), '# Persona\nI am the migrated OpenClaw persona.\n');
   fs.writeFileSync(path.join(home, 'MEMORY.md'), '- OpenClaw remembered fact A\n- fact B\n');
-  fs.writeFileSync(path.join(home, 'USER.md'), '# User\nName: Patrice\n');
+  fs.writeFileSync(path.join(home, 'USER.md'), '# User\nName: Auteur\n');
   fs.writeFileSync(path.join(home, 'AGENTS.md'), '# Agents\nmigrated agent doc\n');
   fs.writeJsonSync(path.join(home, 'clawdbot.json'), {
     model: 'claude-sonnet-4-6',
@@ -171,7 +171,7 @@ describe('hermes claw migrate (real)', () => {
 
     // Identity files copied to the workspace.
     expect(fs.readFileSync(path.join(target, 'SOUL.md'), 'utf-8')).toContain('migrated OpenClaw persona');
-    expect(fs.readFileSync(path.join(target, 'USER.md'), 'utf-8')).toContain('Patrice');
+    expect(fs.readFileSync(path.join(target, 'USER.md'), 'utf-8')).toContain('Auteur');
     expect(fs.readFileSync(path.join(target, 'AGENTS.md'), 'utf-8')).toContain('migrated agent doc');
 
     // Memory appended to the project memory file.
@@ -1154,7 +1154,7 @@ describe('hermes claw migrate (real)', () => {
 
     try {
       const result = await probeOpenClawGatewayWebSocket({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveProbeConfirmed: true,
         timeoutMs: 2_000,
@@ -1234,7 +1234,7 @@ describe('hermes claw migrate (real)', () => {
 
     try {
       const result = await listOpenClawPendingNodes({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
         timeoutMs: 2_000,

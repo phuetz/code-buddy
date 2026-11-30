@@ -28,13 +28,13 @@ import { isAbsolute, resolve as resolvePath, extname } from 'path';
 import { logger } from '../../utils/logger.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secret-files.js';
 import { isYoutubeUrl } from './youtube-captions.js';
+import { resolveModelRole } from '../../config/model-role-resolver.js';
 
 /** Explicit privacy warning attached to every cloud result — the video went to Google. */
 export const CLOUD_PRIVACY_WARNING =
   "⚠️ Compréhension vidéo CLOUD (Gemini) : la vidéo/URL a été envoyée à Google. " +
   'À réserver aux vidéos PUBLIQUES et NON SENSIBLES.';
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 const DEFAULT_TIMEOUT_MS = 120_000;
 /** Inline base64 cap (~20 MB request limit on generateContent). Larger → degrade honestly. */
@@ -116,7 +116,7 @@ function resolveCloudConfig(env: NodeJS.ProcessEnv): CloudConfig | null {
   ).trim();
   if (!apiKey) return null;
   const baseUrl = (env.CODEBUDDY_VIDEO_CLOUD_BASE_URL ?? DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
-  const model = (env.CODEBUDDY_VIDEO_CLOUD_MODEL ?? DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const model = resolveModelRole('video', { provider: 'gemini', env, explicit: env.CODEBUDDY_VIDEO_CLOUD_MODEL, baseURL: baseUrl }).model;
   return { apiKey, baseUrl, model };
 }
 

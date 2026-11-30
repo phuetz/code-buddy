@@ -24,7 +24,6 @@ Gérer la réinitialisation quotidienne de conversation.
 
 Attendu : Statut du planificateur de reinitialisation quotidienne
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/daily-reset/terminal.txt)
 
 ## Invocation prévue
 

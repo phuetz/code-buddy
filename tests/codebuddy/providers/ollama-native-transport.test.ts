@@ -5,6 +5,7 @@
  * results (bound by `tool_call_id` vs `tool_name`).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { reduceStreamChunk } from '../../../src/agent/streaming/message-reducer.js';
 
 import {
   fromOllamaNativeResponse,
@@ -70,8 +71,10 @@ describe('isOllamaEndpoint', () => {
     expect(isOllamaEndpoint('http://ollama.lan:8080/v1', {})).toBe(false);
   });
 
-  it('treats :11434 on loopback as Ollama by default', () => {
-    expect(isOllamaEndpoint('http://127.0.0.1:11434/v1', {})).toBe(true);
+  it('requires a successful probe even on the default port', async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: false }));
+    expect(await resolveOllamaEndpoint('http://127.0.0.1:11434/v1', {}, fetchImpl)).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(isOllamaEndpoint('http://127.0.0.1:11434/v1', { CODEBUDDY_PROVIDER: 'lmstudio' })).toBe(false);
   });
 });
@@ -114,6 +117,16 @@ describe('resolveOllamaEndpoint', () => {
       fetchImpl as FetchLike,
     )).toBe(false);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('probes again after a failed tags request', async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ models: [] }) });
+    const url = 'http://127.0.0.1:11435/v1';
+    expect(await resolveOllamaEndpoint(url, {}, fetchImpl)).toBe(false);
+    expect(await resolveOllamaEndpoint(url, {}, fetchImpl)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it('returns false when the tags probe is not 200', async () => {
@@ -283,6 +296,58 @@ describe('fromOllamaNativeResponse', () => {
 });
 
 describe('streamOllamaNative', () => {
+  it('keeps complete tool calls from separate native chunks distinct through the real reducer', async () => {
+    const body = ndjsonBody([
+      JSON.stringify({ message: { tool_calls: [{ function: { name: 'view_file', arguments: { path: 'liste.mjs' } } }] } }) + '\n',
+      JSON.stringify({ message: { tool_calls: [{ function: { name: 'view_file', arguments: { path: 'courses.txt' } } }] } }) + '\n',
+      JSON.stringify({ message: { content: '' }, done: true, done_reason: 'stop' }),
+    ]);
+    let accumulated: Record<string, unknown> = {};
+    const chunks = [];
+    for await (const chunk of streamOllamaNative(body, 'qwen3.5:4b')) {
+      chunks.push(chunk);
+      accumulated = reduceStreamChunk(accumulated, chunk);
+    }
+    const calls = accumulated.tool_calls as Array<{ id: string }>;
+    expect(calls).toEqual([
+      { id: expect.stringMatching(/^ollama-tool-.+-0$/), type: 'function', function: { name: 'view_file', arguments: '{"path":"liste.mjs"}' } },
+      { id: expect.stringMatching(/^ollama-tool-.+-1$/), type: 'function', function: { name: 'view_file', arguments: '{"path":"courses.txt"}' } },
+    ]);
+    expect(new Set(calls.map((call) => call.id)).size).toBe(2);
+    expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('tool_calls');
+  });
+
+  // Banc de la première heure v2 (19/10) : qwen3.8:27b envoie deux appels
+  // parallèles, chacun dans sa propre ligne NDJSON et avec son propre id.
+  // Avec un index qui repartait à 0 à chaque morceau, le réducteur les
+  // recollait en `create_filecreate_file` / `call_acall_b` et le tour
+  // échouait (480 s perdues).
+  it('keeps parallel calls with server ids, spread over several chunks, as separate calls', async () => {
+    const body = ndjsonBody([
+      JSON.stringify({ message: { role: 'assistant', content: '' } }) + '\n',
+      JSON.stringify({ message: { tool_calls: [{ id: 'call_a', function: { name: 'create_file', arguments: { path: 'fizzbuzz.mjs', content: 'x' } } }] } }) + '\n',
+      JSON.stringify({ message: { content: '' } }) + '\n',
+      JSON.stringify({ message: { tool_calls: [{ id: 'call_b', function: { name: 'create_file', arguments: { path: 'test.mjs', content: 'y' } } }] } }) + '\n',
+      JSON.stringify({ message: { tool_calls: [
+        { id: 'call_c', function: { name: 'view_file', arguments: { path: 'a' } } },
+        { id: 'call_d', function: { name: 'bash', arguments: { command: 'ls' } } },
+      ] } }) + '\n',
+      JSON.stringify({ message: { content: '' }, done: true, done_reason: 'stop' }),
+    ]);
+    let accumulated: Record<string, unknown> = {};
+    for await (const chunk of streamOllamaNative(body, 'qwen3.8:27b')) {
+      accumulated = reduceStreamChunk(accumulated, chunk);
+    }
+    const calls = accumulated.tool_calls as Array<{ id: string; function: { name: string; arguments: string } }>;
+    expect(calls.map((call) => [call.id, call.function.name])).toEqual([
+      ['call_a', 'create_file'],
+      ['call_b', 'create_file'],
+      ['call_c', 'view_file'],
+      ['call_d', 'bash'],
+    ]);
+    for (const call of calls) expect(() => JSON.parse(call.function.arguments)).not.toThrow();
+  });
+
   it('splits NDJSON across reads and only the last chunk finishes', async () => {
     const body = ndjsonBody([
       '{"message":{"role":"assistant","content":"he"}}\n{"message":{"content":"llo"}}\n',

@@ -42,6 +42,7 @@ jest.mock('../../src/checkpoints/checkpoint-manager', () => ({
 
 // Mock diff-generator
 jest.mock('../../src/utils/diff-generator', () => ({
+  PROPOSED_CHANGE_PREFIX: 'Proposed change to',
   generateDiff: jest.fn().mockReturnValue({ diff: '--- a/file\n+++ b/file\n@@ @@\n-old\n+new' }),
 }));
 

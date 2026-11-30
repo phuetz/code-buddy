@@ -41,6 +41,15 @@ describe('Advisor Tool', () => {
     resetAdvisorContextProvider();
   });
 
+  it('accounts for the separate legacy call and prevents nested native consultation', async () => {
+    const recordCost = vi.fn();
+    setAdvisorContextProvider(() => ({ messages: [{ role: 'user', content: 'Review' }], recordCost }));
+    mockChat.mockResolvedValue({ choices: [{ message: { content: 'Advice' } }], usage: { prompt_tokens: 10, completion_tokens: 20, cost: 0.123 } });
+    await executeAdvisor();
+    expect(recordCost).toHaveBeenCalledWith(expect.objectContaining({ role: 'advisor', cost: 0.123 }));
+    expect(mockChat.mock.calls[0]?.[2]).toMatchObject({ skipAdvisor: true });
+  });
+
   describe('config gating', () => {
     it('returns error when disabled', async () => {
       const result = await executeAdvisor({ enabled: false });
@@ -80,6 +89,13 @@ describe('Advisor Tool', () => {
   });
 
   describe('history forwarding', () => {
+    it('keeps defaults when a config provider returns undefined optional fields', async () => {
+      setAdvisorContextProvider(() => ({ messages: [{ role: 'user', content: 'Review this' }] }));
+      mockChat.mockResolvedValue({ choices: [{ message: { role: 'assistant', content: 'review ok' } }] });
+      const result = await executeAdvisor({ enabled: undefined, model: undefined, api_key_env: undefined, base_url: undefined });
+      expect(result.success).toBe(true);
+      expect(result.output).toContain('review ok');
+    });
     it('returns error when history is empty', async () => {
       setAdvisorContextProvider(() => ({ messages: [] }));
       const result = await executeAdvisor({});

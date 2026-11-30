@@ -123,7 +123,7 @@ describe('self-improvement digest', () => {
     expect(digest.benchmark.endScore).toBe(0.75);
     expect(digest.benchmark.delta).toBe(0.5);
     expect(digest.benchmark.deltaPercentPoints).toBe(50);
-    expect(renderImprovementDigestMarkdown(digest)).toContain('Le benchmark a gagné 50 points.');
+    expect(renderImprovementDigestMarkdown(digest)).toContain('The benchmark gained 50 points.');
   });
 
   it('uses an inclusive --since boundary and excludes older activity', () => {
@@ -206,10 +206,10 @@ describe('self-improvement digest', () => {
         rejectionReasons: [],
       });
       expect(digest.benchmark.delta).toBeNull();
-      expect(renderImprovementDigestMarkdown(digest)).toContain('Rien à rapporter');
+      expect(renderImprovementDigestMarkdown(digest)).toContain('Nothing to report');
       const html = renderImprovementDigestHtml(digest);
       expect(html).toContain('<!doctype html>');
-      expect(html).toContain('Rien à rapporter');
+      expect(html).toContain('Nothing to report');
       expect(html).not.toMatch(/https?:\/\//i);
       expect(html).not.toMatch(/<(?:script|iframe)\b/i);
     }
@@ -218,7 +218,7 @@ describe('self-improvement digest', () => {
   it('parses relative periods against an injected clock', () => {
     expect(parseDigestSince('7d', until).toISOString()).toBe('2026-08-09T12:00:00.000Z');
     expect(parseDigestSince('24h', until).toISOString()).toBe('2026-08-15T12:00:00.000Z');
-    expect(() => parseDigestSince('tomorrow', until)).toThrow(/Période invalide/);
+    expect(() => parseDigestSince('tomorrow', until)).toThrow(/Invalid period/);
   });
 
   it('escapes untrusted artifact names in the standalone HTML', () => {

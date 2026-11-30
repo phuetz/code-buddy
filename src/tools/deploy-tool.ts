@@ -5,9 +5,12 @@
  * Supports Fly.io, Railway, Render, Hetzner, Northflank, GCP.
  */
 
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
+import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { ToolResult } from '../types/index.js';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { logger } from '../utils/logger.js';
 
 const execFileAsync = promisify(execFile);
@@ -76,6 +79,11 @@ export class DeployTool {
   async execute(input: DeployToolInput): Promise<ToolResult> {
     const { action, platform } = input;
 
+    if (action !== 'generate_config') {
+      const refusal = await refuseTrackedSecretExecution();
+      if (refusal) return refusal;
+    }
+
     switch (action) {
       case 'generate_config':
         return this.generateConfig(input);
@@ -105,6 +113,10 @@ export class DeployTool {
       };
 
       if (input.outputDir) {
+        const checked = validateWorkspacePath(path.resolve(input.outputDir), 'deploy', 'write');
+        if (!checked.valid) {
+          return { success: false, error: `Deploy output refused: ${checked.error ?? 'invalid output directory'}` };
+        }
         const result = await writeDeployConfigs(input.outputDir, config);
         return {
           success: result.success,

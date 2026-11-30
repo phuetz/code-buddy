@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock child_process before importing agent-tools
-vi.mock('child_process', () => ({
-  execSync: vi.fn(),
-}));
+// execFileSync : sonde des filtres de git-safety (voir tests/helpers/git-filter-probe.ts).
+vi.mock('child_process', async () => {
+  const { execFileSyncWithoutGitFilters } = await import('../../helpers/git-filter-probe.js');
+  return { execSync: vi.fn(), execFileSync: vi.fn(execFileSyncWithoutGitFilters) };
+});
 
 // Mock agent-memory-integration
 vi.mock('../../../src/agent/multi-agent/agent-memory-integration.js', () => ({
@@ -24,6 +26,8 @@ vi.mock('../../../src/utils/logger.js', () => ({
   },
 }));
 
+vi.mock('../../../src/git/safe-worktree-removal.js', () => ({ removeWorktreeSafely: vi.fn() }));
+import { removeWorktreeSafely } from '../../../src/git/safe-worktree-removal.js';
 import { execSync } from 'child_process';
 import path from 'path';
 import {
@@ -40,6 +44,7 @@ describe('worktree isolation', () => {
   beforeEach(() => {
     resetAgentThreads();
     vi.clearAllMocks();
+    vi.mocked(removeWorktreeSafely).mockReset();
   });
 
   describe('spawnAgent with isolation: worktree', () => {
@@ -56,7 +61,7 @@ describe('worktree isolation', () => {
         typeof c[0] === 'string' && c[0].includes('worktree add'),
       );
       expect(worktreeCall).toBeDefined();
-      expect(worktreeCall![0]).toMatch(/git worktree add/);
+      expect(worktreeCall![0]).toMatch(/git .*worktree add/);
       expect(worktreeCall![0]).toMatch(/codebuddy\/agent\/agent-/);
     });
 
@@ -167,130 +172,30 @@ describe('worktree isolation', () => {
   });
 
   describe('closeAgent with worktree', () => {
-    it('runs git status --porcelain in the worktree directory', () => {
+    it('uses checked cleanup and keeps the recovery branch', () => {
       mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string };
-
+      const thread = spawnAgent({ prompt: 'test', isolation: 'worktree' }) as { id: string; worktreePath: string };
       vi.clearAllMocks();
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      closeAgent(thread.id);
-
-      const statusCall = mockExecSync.mock.calls.find(c =>
-        typeof c[0] === 'string' && c[0].includes('git status --porcelain'),
-      );
-      expect(statusCall).toBeDefined();
+      expect(closeAgent(thread.id)).toBe(true);
+      expect(removeWorktreeSafely).toHaveBeenCalledWith(process.cwd(), thread.worktreePath);
+      expect(mockExecSync).not.toHaveBeenCalled();
+      expect(getAgent(thread.id)?.status).toBe('closed');
     });
 
-    it('removes the worktree with --force on close', () => {
+    it('retains dirty or unavailable worktrees and the agent slot without auto-commit', () => {
       mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string; worktreePath?: string };
-
+      const thread = spawnAgent({ prompt: 'test', isolation: 'worktree' }) as { id: string };
       vi.clearAllMocks();
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      closeAgent(thread.id);
-
-      const removeCall = mockExecSync.mock.calls.find(c =>
-        typeof c[0] === 'string' && c[0].includes('worktree remove') && c[0].includes('--force'),
-      );
-      expect(removeCall).toBeDefined();
+      vi.mocked(removeWorktreeSafely).mockImplementation(() => { throw new Error('local files'); });
+      expect(closeAgent(thread.id)).toBe(false);
+      expect(getAgent(thread.id)?.status).toBe('running');
+      expect(mockExecSync).not.toHaveBeenCalled();
     });
 
-    it('deletes the branch on close', () => {
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string; worktreeBranch?: string };
-
-      vi.clearAllMocks();
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      closeAgent(thread.id);
-
-      const branchDeleteCall = mockExecSync.mock.calls.find(c =>
-        typeof c[0] === 'string' && c[0].includes('branch -D'),
-      );
-      expect(branchDeleteCall).toBeDefined();
-      expect(branchDeleteCall![0]).toContain(thread.worktreeBranch);
-    });
-
-    it('auto-commits when worktree has uncommitted changes', () => {
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string };
-
-      vi.clearAllMocks();
-      // status returns non-empty = dirty worktree
-      mockExecSync.mockImplementation((cmd: unknown) => {
-        if (typeof cmd === 'string' && cmd.includes('git status --porcelain')) {
-          return ' M src/foo.ts\n' as unknown as Buffer;
-        }
-        return '' as unknown as Buffer;
-      });
-
-      closeAgent(thread.id);
-
-      const commitCall = mockExecSync.mock.calls.find(c =>
-        typeof c[0] === 'string' && c[0].includes('git commit'),
-      );
-      expect(commitCall).toBeDefined();
-    });
-
-    it('skips commit when worktree is clean', () => {
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string };
-
-      vi.clearAllMocks();
-      mockExecSync.mockReturnValue('' as unknown as Buffer); // empty status
-
-      closeAgent(thread.id);
-
-      const commitCall = mockExecSync.mock.calls.find(c =>
-        typeof c[0] === 'string' && c[0].includes('git commit'),
-      );
-      expect(commitCall).toBeUndefined();
-    });
-
-    it('handles cleanup failure gracefully without throwing', () => {
-      mockExecSync.mockReturnValue('' as unknown as Buffer);
-
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string };
-
-      vi.clearAllMocks();
-      mockExecSync.mockImplementation(() => {
-        throw new Error('git error');
-      });
-
-      expect(() => closeAgent(thread.id)).not.toThrow();
-    });
-
-    it('does not call git cleanup for agents without worktree', () => {
-      const result = spawnAgent({ prompt: 'test' });
-      expect('error' in result).toBe(false);
-      const thread = result as { id: string };
-
-      vi.clearAllMocks();
-      closeAgent(thread.id);
-
-      const worktreeCall = mockExecSync.mock.calls.find(c =>
-        typeof c[0] === 'string' && c[0].includes('worktree'),
-      );
-      expect(worktreeCall).toBeUndefined();
+    it('closes an ordinary agent without Git cleanup', () => {
+      const thread = spawnAgent({ prompt: 'test' }) as { id: string };
+      expect(closeAgent(thread.id)).toBe(true);
+      expect(removeWorktreeSafely).not.toHaveBeenCalled();
     });
   });
 });

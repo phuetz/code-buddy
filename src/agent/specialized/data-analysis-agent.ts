@@ -6,6 +6,7 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
+import { assertWorkspaceFile } from '../../security/workspace-file-policy.js';
 import { extname } from 'path';
 import {
   SpecializedAgent,
@@ -38,6 +39,7 @@ const DATA_ANALYSIS_AGENT_CONFIG: SpecializedAgentConfig = {
 // ============================================================================
 
 export class DataAnalysisAgent extends SpecializedAgent {
+  private readonly workspaceRoot = process.cwd();
   constructor() {
     super(DATA_ANALYSIS_AGENT_CONFIG);
   }
@@ -86,6 +88,7 @@ export class DataAnalysisAgent extends SpecializedAgent {
     const startTime = Date.now();
 
     try {
+      for (const file of task.inputFiles ?? []) assertWorkspaceFile(file, 'read', this.workspaceRoot);
       // Load data
       let data: unknown[];
       if (task.data) {
@@ -185,13 +188,17 @@ export class DataAnalysisAgent extends SpecializedAgent {
 
       if (values.length > 0) {
         const sorted = [...values].sort((a, b) => a - b);
-        stats.numericStats[col.name] = {
-          min: Math.min(...values),
-          max: Math.max(...values),
-          mean: values.reduce((a, b) => a + b, 0) / values.length,
-          median: sorted[Math.floor(sorted.length / 2)],
-          stdDev: this.stdDev(values),
-        };
+        const min = sorted[0];
+        const max = sorted[sorted.length - 1];
+        if (min !== undefined && max !== undefined) {
+          stats.numericStats[col.name] = {
+            min,
+            max,
+            mean: values.reduce((a, b) => a + b, 0) / values.length,
+            median: sorted[Math.floor(sorted.length / 2)],
+            stdDev: this.stdDev(values),
+          };
+        }
       }
     }
 
@@ -224,16 +231,20 @@ export class DataAnalysisAgent extends SpecializedAgent {
         const nums = numericValues.map(Number).filter(n => !isNaN(n));
         const sorted = [...nums].sort((a, b) => a - b);
 
-        description[col] = {
-          count: nums.length,
-          mean: nums.reduce((a, b) => a + b, 0) / nums.length,
-          std: this.stdDev(nums),
-          min: Math.min(...nums),
-          '25%': sorted[Math.floor(sorted.length * 0.25)],
-          '50%': sorted[Math.floor(sorted.length * 0.5)],
-          '75%': sorted[Math.floor(sorted.length * 0.75)],
-          max: Math.max(...nums),
-        };
+        const min = sorted[0];
+        const max = sorted[sorted.length - 1];
+        if (min !== undefined && max !== undefined) {
+          description[col] = {
+            count: nums.length,
+            mean: nums.reduce((a, b) => a + b, 0) / nums.length,
+            std: this.stdDev(nums),
+            min,
+            '25%': sorted[Math.floor(sorted.length * 0.25)],
+            '50%': sorted[Math.floor(sorted.length * 0.5)],
+            '75%': sorted[Math.floor(sorted.length * 0.75)],
+            max,
+          };
+        }
       } else {
         description[col] = {
           count: values.length,
@@ -572,15 +583,15 @@ export class DataAnalysisAgent extends SpecializedAgent {
     }
 
     const numBins = bins || 10;
-    const min = Math.min(...values);
-    const max = Math.max(...values);
+    const min = values.reduce((lowest, value) => Math.min(lowest, value), Infinity);
+    const max = values.reduce((highest, value) => Math.max(highest, value), -Infinity);
     const binWidth = (max - min) / numBins;
 
     const histogram: Array<{ bin: string; count: number; percentage: number }> = [];
     const counts = new Array(numBins).fill(0);
 
     for (const val of values) {
-      const binIndex = Math.min(Math.floor((val - min) / binWidth), numBins - 1);
+      const binIndex = binWidth === 0 ? 0 : Math.min(Math.floor((val - min) / binWidth), numBins - 1);
       counts[binIndex]++;
     }
 
@@ -817,8 +828,8 @@ export class DataAnalysisAgent extends SpecializedAgent {
       case 'sum': return nums.reduce((a, b) => a + b, 0);
       case 'avg':
       case 'mean': return nums.length > 0 ? nums.reduce((a, b) => a + b, 0) / nums.length : null;
-      case 'min': return nums.length > 0 ? Math.min(...nums) : null;
-      case 'max': return nums.length > 0 ? Math.max(...nums) : null;
+      case 'min': return nums.length > 0 ? nums.reduce((lowest, value) => Math.min(lowest, value), Infinity) : null;
+      case 'max': return nums.length > 0 ? nums.reduce((highest, value) => Math.max(highest, value), -Infinity) : null;
       case 'count': return values.length;
       case 'first': return values[0];
       case 'last': return values[values.length - 1];
@@ -935,7 +946,7 @@ export class DataAnalysisAgent extends SpecializedAgent {
   }
 
   private formatHistogram(hist: Array<{ bin: string; count: number; percentage: number }>, column: string): string {
-    const maxCount = Math.max(...hist.map(h => h.count));
+    const maxCount = hist.reduce((highest, bin) => Math.max(highest, bin.count), 0);
     const barWidth = 30;
 
     const lines: string[] = [

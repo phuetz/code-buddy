@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { vi } from 'vitest';
+import { vi, beforeAll, afterAll } from 'vitest';
 import {
   buildCameraSnapshotArgs,
   captureCameraSnapshot,
@@ -15,6 +15,10 @@ import {
 } from '../src/companion/camera.js';
 import { readRecentCompanionPercepts } from '../src/companion/percepts.js';
 import { readRecentCompanionSafetyEvents } from '../src/companion/safety-ledger.js';
+import { useTmpdirWorkspace } from './helpers/workspace-tmp.js';
+let restoreWorkspace: () => void;
+beforeAll(() => { restoreWorkspace = useTmpdirWorkspace(); });
+afterAll(() => restoreWorkspace());
 
 function createRuntime(options: {
   ffmpegAvailable?: boolean;
@@ -100,6 +104,17 @@ describe('companion camera bridge', () => {
     });
     expect(missing.available).toBe(false);
     expect(missing.reason).toContain('ffmpeg is required');
+  });
+
+  it('reports an unavailable camera when starting ffmpeg throws synchronously', async () => {
+    const runtime = createRuntime();
+    runtime.execFile = vi.fn(() => { throw new Error('spawn UNKNOWN'); });
+
+    const status = await checkCameraAvailability({ runtime, platform: 'win32' });
+
+    expect(status.available).toBe(false);
+    expect(status.ffmpegAvailable).toBe(false);
+    expect(status.reason).toContain('ffmpeg is required');
   });
 
   it('captures a webcam snapshot into the workspace camera directory by default', async () => {

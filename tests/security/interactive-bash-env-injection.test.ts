@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stripVTControlCharacters } from 'node:util';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -21,9 +21,16 @@ import { InteractiveBashTool } from '../../src/tools/interactive-bash.js';
 const MARKER = 'CODEBUDDY_INTERACTIVE_ENV_INJECTION_MARKER';
 
 const PYTHON = (() => {
-  for (const candidate of ['python3', 'python']) {
-    const probe = spawnSync(candidate, ['-c', 'print(1)'], { encoding: 'utf8' });
-    if (probe.status === 0) return candidate;
+  // Resolve a real interpreter: Windows App Execution Aliases can fail after ConPTY use.
+  const candidates: Array<[string, string[]]> = process.platform === 'win32'
+    ? [['py', ['-3']], ['python3', []], ['python', []]]
+    : [['python3', []], ['python', []]];
+  for (const [command, prefix] of candidates) {
+    const probe = spawnSync(command, [...prefix, '-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' });
+    const executable = probe.stdout?.trim();
+    if (probe.status !== 0 || !executable) continue;
+    const direct = spawnSync(executable, ['-c', 'print(1)'], { encoding: 'utf8' });
+    if (direct.status === 0 && direct.stdout.trim() === '1') return executable;
   }
   return null;
 })();
@@ -128,24 +135,26 @@ describe('InteractiveBashTool — environnement des sous-processus', () => {
   it('conserve les variables nécessaires au terminal interactif', async () => {
     const pathMarker = join(workDir, 'path-marker');
     const envProbe = join(workDir, 'env-probe.cjs');
+    const envResult = join(workDir, 'env-result.json');
     process.env.PATH = [pathMarker, process.env.PATH].filter(Boolean).join(delimiter);
     process.env.HOME = workDir;
     process.env.SHELL = 'codebuddy-test-shell';
     process.env.LANG = 'C.UTF-8';
     writeFileSync(
       envProbe,
-      `process.stdout.write(JSON.stringify({\n` +
+      `require('node:fs').writeFileSync(${JSON.stringify(envResult)}, JSON.stringify({\n` +
         `  PATH: process.env.PATH,\n` +
         `  HOME: process.env.HOME,\n` +
         `  SHELL: process.env.SHELL,\n` +
         `  LANG: process.env.LANG,\n` +
         `  TERM: process.env.TERM,\n` +
-        `}) + '\\n');\n`,
+        `}));\n`,
     );
 
-    const environment = parseJsonOutput(
-      await runInteractive(commandForExecutable(process.execPath, envProbe)),
-    );
+    await runInteractive(commandForExecutable(process.execPath, envProbe));
+    // ConPTY may wrap terminal output and interleave window-title control sequences.
+    // Read the child's machine-readable capture without treating a terminal stream as JSON.
+    const environment = JSON.parse(readFileSync(envResult, 'utf8')) as Record<string, string>;
     expect(normalizePortablePath(environment.PATH)).toContain(
       normalizePortablePath(pathMarker),
     );

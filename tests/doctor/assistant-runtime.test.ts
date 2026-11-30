@@ -57,7 +57,7 @@ describe('assistant runtime doctor', () => {
     );
 
     expect(report.status).toBe('healthy');
-    expect(report.summary).toEqual({ healthy: 8, unhealthy: 0, unknown: 0, total: 8 });
+    expect(report.summary).toEqual({ healthy: 8, unhealthy: 0, unknown: 0, absent: 0, total: 8 });
     expect(report.probes.map((probe) => probe.id)).toEqual([
       'brain',
       'pocket-tts',
@@ -73,6 +73,71 @@ describe('assistant runtime doctor', () => {
     expect(stateStore.write).not.toHaveBeenCalled();
     expect(services.isLoaded).not.toHaveBeenCalled();
     expect(services.restart).not.toHaveBeenCalled();
+  });
+
+  // Seen on a Linux host on 2026-11-05: neither unit is installed, yet both printed FAIL.
+  it('reports optional organs whose unit is not installed as absent, not unhealthy', async () => {
+    const services = createServiceController();
+    services.isLoaded.mockImplementation(
+      async (service: string) =>
+        service !== 'codebuddy-pocket-tts' && service !== 'codebuddy-cowork-runtime',
+    );
+    const optionalDown = vi.fn(async (url: string) => {
+      if (url.includes(':8766') || url.includes(':9222')) throw new Error('ECONNREFUSED');
+      return { ok: true, status: 200 };
+    });
+    const report = await runAssistantRuntimeDoctor(
+      {},
+      { fetchImpl: optionalDown, tcpProbe: openTcp, services, now: () => 0, platform: 'linux' },
+    );
+
+    expect(report.probes.find((probe) => probe.id === 'pocket-tts')).toMatchObject({
+      status: 'absent',
+      detail: 'not-installed',
+    });
+    expect(report.probes.find((probe) => probe.id === 'cowork-cdp')?.status).toBe('absent');
+    expect(report.summary).toEqual({ healthy: 6, unhealthy: 0, unknown: 0, absent: 2, total: 8 });
+    expect(report.status).toBe('healthy');
+    expect(report.repair.candidates).toEqual([]);
+    expect(formatAssistantRuntimeDoctorReport(report)).toContain('[ABSENT] Pocket TTS: not-installed');
+  });
+
+  // Revue Astra du 19/11 : Pocket TTS répondait HTTP 503 sans unité systemd
+  // chargée, et la sonde affichait « not-installed » avec un état général vert.
+  it('keeps the HTTP error of an optional organ that answered, even without its unit', async () => {
+    const services = createServiceController();
+    services.isLoaded.mockImplementation(async (service: string) => service !== 'codebuddy-pocket-tts');
+    const report = await runAssistantRuntimeDoctor(
+      {},
+      {
+        fetchImpl: vi.fn(async (url: string) => ({ ok: !url.includes(':8766'), status: 503 })),
+        tcpProbe: openTcp,
+        services,
+        now: () => 0,
+        platform: 'linux',
+      },
+    );
+
+    expect(report.probes.find((probe) => probe.id === 'pocket-tts')).toMatchObject({
+      status: 'unhealthy',
+      detail: 'http-503',
+    });
+    expect(report.status).toBe('degraded');
+  });
+
+  it('keeps an installed optional organ that does not answer unhealthy', async () => {
+    const report = await runAssistantRuntimeDoctor(
+      {},
+      {
+        fetchImpl: vi.fn(async (url: string) => ({ ok: !url.includes(':8766'), status: 503 })),
+        tcpProbe: openTcp,
+        services: createServiceController(),
+        now: () => 0,
+        platform: 'linux',
+      },
+    );
+    expect(report.probes.find((probe) => probe.id === 'pocket-tts')?.status).toBe('unhealthy');
+    expect(report.repair.candidates).toEqual(['codebuddy-pocket-tts']);
   });
 
   it('bounds a fetch implementation that ignores AbortSignal', async () => {

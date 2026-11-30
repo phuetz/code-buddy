@@ -1,5 +1,5 @@
 export type ShortcutAction =
-  | 'commandPalette' | 'globalSearch' | 'shortcuts' | 'settings' | 'sessionSearch'
+  | 'commandPalette' | 'newSession' | 'globalSearch' | 'shortcuts' | 'settings' | 'sessionSearch'
   | 'toggleSidebar' | 'toggleSplitPane' | 'snippets' | 'persona' | 'tests'
   | 'reasoning' | 'orchestrator' | 'subagents' | 'diagnostics' | 'quickAsk'
   | 'insights' | 'resume' | 'focus' | 'skills' | 'fileActivity';
@@ -13,6 +13,7 @@ export interface ShortcutDefinition {
 
 export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { action: 'commandPalette', label: 'Ouvrir la palette de commandes', section: 'Général', defaultBinding: 'Mod+K' },
+  { action: 'newSession', label: 'Nouvelle session', section: 'Général', defaultBinding: 'Mod+N' },
   { action: 'globalSearch', label: 'Recherche globale', section: 'Général', defaultBinding: 'Mod+P' },
   { action: 'shortcuts', label: 'Configurer les raccourcis', section: 'Général', defaultBinding: 'Mod+/' },
   { action: 'settings', label: 'Ouvrir les paramètres', section: 'Général', defaultBinding: 'Mod+,' },

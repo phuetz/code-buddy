@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Advanced GitHub/GitLab Integration
  *
@@ -108,7 +109,7 @@ export class GitHubIntegration extends EventEmitter {
   async initialize(): Promise<boolean> {
     try {
       // Get remote URL
-      const result = await this.bash.execute('git remote get-url origin');
+      const result = await this.bash.execute(safeGitCommand('git remote get-url origin'));
       if (!result.success || !result.output) {
         return false;
       }
@@ -203,12 +204,12 @@ export class GitHubIntegration extends EventEmitter {
     // Get current branch if not specified
     let branch = sourceBranch;
     if (!branch) {
-      const branchResult = await this.bash.execute('git branch --show-current');
+      const branchResult = await this.bash.execute(safeGitCommand('git branch --show-current'));
       branch = branchResult.output?.trim() || 'main';
     }
 
     // Ensure branch is pushed
-    await this.bash.execute(`git push -u origin ${branch}`);
+    await this.bash.execute(safeGitCommand(`git push -u origin ${branch}`));
 
     if (this.config.provider.type === 'github') {
       return this.createGitHubPR({
@@ -587,7 +588,14 @@ export class GitHubIntegration extends EventEmitter {
     const targetRef = ref || 'HEAD';
 
     if (this.config.provider.type === 'github') {
-      const result = await this.bash.execute(`gh run list --commit $(git rev-parse ${targetRef}) --json status,conclusion,name --limit 10`);
+      // Resolve separately: neither shell syntax nor Git options may come from ref.
+      const quotedRef = `'${`${targetRef}^{commit}`.replace(/'/g, `'\\''`)}'`;
+      const resolved = await this.bash.execute(safeGitCommand(`git rev-parse --verify --end-of-options ${quotedRef}`));
+      const commit = resolved.output?.trim();
+      if (!resolved.success || !commit || !/^[a-f0-9]{40,64}$/.test(commit)) {
+        return { state: 'unknown', checks: [] };
+      }
+      const result = await this.bash.execute(`gh run list --commit ${commit} --json status,conclusion,name --limit 10`);
 
       if (result.success && result.output) {
         try {
@@ -626,11 +634,11 @@ export class GitHubIntegration extends EventEmitter {
     const base = baseBranch || this.config.defaultBranch;
 
     // Get commits since base
-    const commitsResult = await this.bash.execute(`git log ${base}..HEAD --pretty=format:"%s" --reverse`);
+    const commitsResult = await this.bash.execute(safeGitCommand(`git log ${base}..HEAD --pretty=format:"%s" --reverse`));
     const commits = commitsResult.output?.split('\n').filter(Boolean) || [];
 
     // Get diff stats
-    const statsResult = await this.bash.execute(`git diff ${base}...HEAD --stat`);
+    const statsResult = await this.bash.execute(safeGitCommand(`git diff ${base}...HEAD --stat`));
     const stats = statsResult.output || '';
 
     // Build description
@@ -672,15 +680,15 @@ export class GitHubIntegration extends EventEmitter {
 
     try {
       // Get commits since base
-      const commitsResult = await this.bash.execute(`git log ${base}..HEAD --pretty=format:"%h %s" --reverse`);
+      const commitsResult = await this.bash.execute(safeGitCommand(`git log ${base}..HEAD --pretty=format:"%h %s" --reverse`));
       const commits = commitsResult.output?.trim() || '';
 
       // Get diff (truncated for token budget)
-      const diffResult = await this.bash.execute(`git diff ${base}...HEAD`);
+      const diffResult = await this.bash.execute(safeGitCommand(`git diff ${base}...HEAD`));
       const diff = (diffResult.output || '').substring(0, 12000);
 
       // Get diff stats
-      const statsResult = await this.bash.execute(`git diff ${base}...HEAD --stat`);
+      const statsResult = await this.bash.execute(safeGitCommand(`git diff ${base}...HEAD --stat`));
       const stats = statsResult.output || '';
 
       const prompt = `Write a GitHub Pull Request description based on these changes.

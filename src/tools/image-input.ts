@@ -13,6 +13,7 @@ import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import https from 'https';
 import http from 'http';
+import visionModels from '../config/data/vision-input-patterns.json' with { type: 'json' };
 
 export interface ImageInput {
   type: 'base64' | 'url';
@@ -216,13 +217,7 @@ export function extractImageReferences(text: string): { cleanText: string; image
  * Check if model supports vision
  */
 export function supportsVision(modelName: string): boolean {
-  const visionModels = [
-    'gpt-4-vision', 'gpt-4o', 'gpt-4-turbo',
-    'claude-3', 'claude-4',
-    'gemini-pro-vision', 'gemini-1.5', 'gemini-2',
-    'grok-vision', 'grok-2',
-    'llava', 'bakllava',
-  ];
+
 
   const lower = modelName.toLowerCase();
   return visionModels.some(vm => lower.includes(vm.toLowerCase()));

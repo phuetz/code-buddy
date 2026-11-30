@@ -42,7 +42,7 @@ vi.mock('../../src/security/security-modes.js', () => ({
   getSecurityModeManager: () => ({ getMode: () => 'suggest' }),
 }));
 vi.mock('../../src/utils/autonomy-manager.js', () => ({
-  getAutonomyManager: () => ({ getLevel: () => 'normal' }),
+  getAutonomyManager: () => ({ getLevel: () => 'normal', isYOLOEnabled: () => false }),
 }));
 vi.mock('../../src/themes/theme-manager.js', () => ({
   getThemeManager: () => ({ getCurrentTheme: () => ({ id: 'neon', name: 'Neon' }) }),

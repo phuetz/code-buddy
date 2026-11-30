@@ -1,3 +1,4 @@
+import { fallbackData } from '../config/model-fallbacks.js';
 import type { ToolResult } from '../types/index.js';
 
 export interface MixtureOfAgentsOptions {
@@ -83,12 +84,7 @@ interface MixtureProfile {
  */
 const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
   balanced: {
-    referenceModels: [
-      'openai/gpt-oss-20b:free',
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'google/gemma-4-26b-a4b-it:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.balanced,
     roles: [
       'Analyste — résous le problème indépendamment, explicite les hypothèses et vérifie les faits.',
       'Critique — cherche les erreurs, contre-exemples, ambiguïtés et risques cachés.',
@@ -99,10 +95,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 30_000,
   },
   fast: {
-    referenceModels: [
-      'cohere/north-mini-code:free',
-      'openai/gpt-oss-20b:free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.fast,
     roles: [
       'Répondant rapide — donne la réponse utile la plus courte possible.',
       'Vérificateur — contrôle le calcul, les faits et les conditions importantes.',
@@ -111,12 +104,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 10_000,
   },
   code: {
-    referenceModels: [
-      'qwen/qwen3-coder:free',
-      'cohere/north-mini-code:free',
-      'poolside/laguna-xs-2.1:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.code,
     roles: [
       'Architecte logiciel — identifie les composants, invariants et interfaces à préserver.',
       'Implémenteur — propose le changement minimal, idiomatique et testable.',
@@ -127,12 +115,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 30_000,
   },
   architecture: {
-    referenceModels: [
-      'openai/gpt-oss-120b:free',
-      'nvidia/nemotron-3-super-120b-a12b:free',
-      'google/gemma-4-26b-a4b-it:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.architecture,
     roles: [
       'Architecte système — dessine les frontières, flux, contrats et modes de panne.',
       'Spécialiste performance — analyse latence, débit, mémoire, capacité et observabilité.',
@@ -143,12 +126,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 45_000,
   },
   decision: {
-    referenceModels: [
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'meta-llama/llama-3.3-70b-instruct:free',
-      'tencent/hy3:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.decision,
     roles: [
       'Avocat — construit le meilleur argument en faveur de l’option principale.',
       'Sceptique — construit le meilleur argument contre et expose les coûts cachés.',
@@ -159,12 +137,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 30_000,
   },
   research: {
-    referenceModels: [
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'google/gemma-4-31b-it:free',
-      'openai/gpt-oss-120b:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.research,
     roles: [
       'Cartographe — structure les concepts, acteurs, chronologie et questions ouvertes.',
       'Chercheur — produit les explications et hypothèses les plus fortes.',
@@ -175,12 +148,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 45_000,
   },
   security: {
-    referenceModels: [
-      'nvidia/nemotron-3-super-120b-a12b:free',
-      'openai/gpt-oss-120b:free',
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.security,
     roles: [
       'Threat modeler — identifie actifs, frontières de confiance, attaquants et scénarios.',
       'Défenseur — propose contrôles préventifs, détection, réponse et récupération.',
@@ -483,7 +451,7 @@ async function postChatCompletion(input: {
       headers: {
         authorization: `Bearer ${input.config.apiKey}`,
         'content-type': 'application/json',
-        'http-referer': 'https://codebuddy.dev',
+        'http-referer': 'https://github.com/phuetz/code-buddy',
         'x-title': 'Code Buddy Multi-LLM Council',
       },
       body: JSON.stringify(body),

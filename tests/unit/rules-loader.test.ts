@@ -72,7 +72,7 @@ describe('RulesLoader', () => {
     await fs.mkdir(tmpProjectRulesDir, { recursive: true });
     await fs.mkdir(tmpGlobalRulesDir, { recursive: true });
 
-    loader = new RulesLoader();
+    loader = new RulesLoader(path.join(tmpBase, 'project'));
 
     // Patch the private searchDirs getter to use our temp dirs
     Object.defineProperty(loader, 'searchDirs', {

@@ -222,10 +222,10 @@ interface BackupArchiveFile {
  * Handle `buddy backup <subcommand>` / `/backup`
  */
 export async function handleBackup(
-  args: string,
+  args: string | readonly string[],
   _context?: Record<string, unknown>
 ): Promise<CommandHandlerResult> {
-  const parts = args.trim().split(/\s+/);
+  const parts = typeof args === 'string' ? args.trim().split(/\s+/) : [...args];
   const subcommand = parts[0]?.toLowerCase() || 'list';
 
   // HOMEBACKUP1: Extract profile-related flags that apply to all subcommands

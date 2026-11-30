@@ -240,6 +240,7 @@ export class TextToSpeechTool implements ITool {
         rate: optionalNumber(input, 'rate'),
         volume: optionalNumber(input, 'volume'),
         timeoutMs: optionalNumber(input, 'timeout_ms'),
+        ...(process.env.CODEBUDDY_VOICE_CONTRACT === 'true' ? { signal: context?.abortSignal } : {}),
       }, {
         ...this.options,
         rootDir: this.options.rootDir ?? context?.cwd,
@@ -250,6 +251,10 @@ export class TextToSpeechTool implements ITool {
         data: result,
       };
     } catch (error) {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        const { SpeechError } = await import('../../voice/speech-service.js');
+        if (error instanceof SpeechError) return { success: false, error: error.message, data: { code: error.code, operation: error.operation, attempts: error.attempts } };
+      }
       return {
         success: false,
         error: error instanceof Error ? error.message : String(error),

@@ -511,6 +511,7 @@ export class BrowserDialogExecuteTool implements ITool {
 // ============================================================================
 
 const COMPUTER_CONTROL_ACTIONS = [
+  'observe', 'act',
   'snapshot', 'snapshot_with_screenshot', 'get_element', 'find_elements',
   'click_element_by_name', 'click_button', 'click_link',
   'fill_text_field', 'clear_and_type', 'select_dropdown_option',
@@ -539,7 +540,7 @@ const COMPUTER_CONTROL_ACTIONS = [
  */
 export class ComputerControlExecuteTool implements ITool {
   readonly name = 'computer_control';
-  readonly description = 'Control the computer: mouse, keyboard, window management, system actions. Use snapshot to detect UI elements with refs.';
+  readonly description = 'Control the computer: mouse, keyboard, window management, system actions. On Linux X11 use observe then act with observationId, a unique role/name/ref and expect; each input returns its observed effect and after screenshot. Legacy snapshot detects UI elements with refs.';
 
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
     const tool = await getComputerControl();
@@ -557,6 +558,16 @@ export class ComputerControlExecuteTool implements ITool {
             type: 'string',
             enum: [...COMPUTER_CONTROL_ACTIONS],
             description: 'The action to perform',
+          },
+          operation: { type: 'string', enum: ['click', 'double_click', 'right_click', 'fill_text_field', 'type', 'key', 'hotkey', 'scroll'] },
+          observationId: { type: 'string', description: 'Latest observe/act observationId, required for act.' },
+          expect: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['visible', 'absent', 'value', 'checked', 'focused', 'visual'] },
+              role: { type: 'string' }, name: { type: 'string' }, value: { type: 'string' }, checked: { type: 'boolean' },
+              description: { type: 'string' },
+            }, required: ['kind'],
           },
           pilotMode: {
             type: 'string',

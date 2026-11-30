@@ -49,6 +49,22 @@ describe('Core Handlers', () => {
       expect(content).toContain('Settings & UI');
     });
 
+    // Banc v2 (F16) : /help ajoutait un message de ~250 lignes, plus haut
+    // que le terminal (40 lignes) ; la saisie suivante se perdait et Ctrl+C
+    // ne fermait plus le chat. La page par défaut tient sur un écran, la
+    // liste complète reste sous /help all.
+    it('fits one terminal screen by default and keeps the full list under /help all', async () => {
+      const compact = (await handleHelp()).entry?.content ?? '';
+      expect(compact.split('\n').length).toBeLessThanOrEqual(30);
+      expect(compact).toContain('/help all');
+      expect(compact).toContain('/undo');
+      expect(compact).not.toContain('• ');
+
+      const full = (await handleHelp(['all'])).entry?.content ?? '';
+      expect(full.split('\n').length).toBeGreaterThan(100);
+      expect(full).toContain('• ');
+    });
+
     it('should include tip about natural conversation', async () => {
       const result = await handleHelp();
 

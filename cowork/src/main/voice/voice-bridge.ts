@@ -41,7 +41,6 @@ function voiceStackRoots(): string[] {
   const explicit = process.env.COWORK_VOICE_ROOT;
   return [
     explicit,
-    path.join(os.homedir(), 'DEV', 'ai-stack', 'voice'),
     path.join(os.homedir(), 'ai-stack', 'voice'),
     path.join(os.homedir(), '.codebuddy', 'voice'),
   ].filter((item): item is string => Boolean(item));
@@ -165,8 +164,17 @@ export class VoiceBridge {
    */
   async transcribe(
     audioBuffer: Buffer,
-    options: { language?: string; timeoutMs?: number } = {}
+    options: { language?: string; timeoutMs?: number; signal?: AbortSignal } = {}
   ): Promise<{ text: string; durationMs: number }> {
+    if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+      const { getSpeechService } = await import('../../../../src/voice/speech-service.js');
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cowork-speech-'));
+      try {
+        const file = path.join(dir, 'input.webm'); await fs.writeFile(file, audioBuffer);
+        const result = await getSpeechService().transcribe(file, options);
+        return { ...result, durationMs: result.elapsedMs };
+      } finally { await fs.rm(dir, { recursive: true, force: true }); }
+    }
     await this.ensureWorker();
     if (!this.worker || this.bootError) {
       throw new Error(this.bootError ?? 'voice worker unavailable');

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Clock3, ShieldCheck, TimerReset, X } from 'lucide-react';
 import type {
   MaisonDataStatus,
@@ -8,10 +9,13 @@ import type {
 } from '../../../shared/maison-ipc.js';
 import { GuidedTooltip } from '../Tooltip.js';
 import { MaisonCard } from './MaisonCard.js';
+import { maisonTranslateFrom } from './maison-model.js';
 
 const REFRESH_MS = 15_000;
 
 export function MaisonHomeCard() {
+  const { t } = useTranslation();
+  const tm = maisonTranslateFrom(t as unknown as (key: string, options: Record<string, unknown>) => string);
   const [payload, setPayload] = useState<MaisonSnapshotPayload | null>(null);
   const [status, setStatus] = useState<MaisonDataStatus>('loading');
   const mounted = useRef(true);
@@ -100,7 +104,7 @@ export function MaisonHomeCard() {
             >
               <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-text-muted">
                 <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />
-                Minuteurs persistants
+                {tm('maison.home.timers', 'Minuteurs persistants')}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {payload.activeTimers.map((timer) => (
@@ -113,15 +117,17 @@ export function MaisonHomeCard() {
                     }`}
                   >
                     <TimerReset className="h-3 w-3" aria-hidden="true" />
-                    <span>{timer.label}</span>
+                    <span>{timer.privateLabelIndex ? tm('maison.home.privateTimer', 'Minuteur {{index}}', { index: timer.privateLabelIndex }) : timer.label}</span>
                     <span className="font-mono">
-                      {timer.state === 'due' ? 'terminé' : `${Math.ceil(timer.remainingMs / 60_000)} min`}
+                      {timer.state === 'due'
+                        ? tm('maison.home.timerDone', 'terminé')
+                        : tm('maison.home.timerMinutes', '{{count}} min', { count: Math.ceil(timer.remainingMs / 60_000) })}
                     </span>
                     {timer.state === 'due' ? (
                       <GuidedTooltip
-                        title="Acquitter ce minuteur"
-                        description="Confirme que tu as vu ou entendu l’alerte. Le minuteur ne se répétera plus."
-                        kicker="Cuisine"
+                        title={tm('maison.home.timerAckTitle', 'Acquitter ce minuteur')}
+                        description={tm('maison.home.timerAckHelp', 'Confirme que tu as vu ou entendu l’alerte. Le minuteur ne se répétera plus.')}
+                        kicker={tm('maison.card.cookKicker', 'Cuisine')}
                         side="top"
                       >
                         <button
@@ -129,7 +135,7 @@ export function MaisonHomeCard() {
                           disabled={status !== 'ready'}
                           className="rounded-full p-0.5 hover:bg-warning/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning disabled:cursor-not-allowed disabled:opacity-40"
                           onClick={() => void mutate((maison) => maison.timerAcknowledge(timer.id))}
-                          aria-label={`Acquitter le minuteur ${timer.label}`}
+                          aria-label={tm('maison.home.timerAck', 'Acquitter le minuteur {{label}}', { label: timer.privateLabelIndex ? tm('maison.home.privateTimer', 'Minuteur {{index}}', { index: timer.privateLabelIndex }) : timer.label })}
                         >
                           <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                         </button>
@@ -140,7 +146,7 @@ export function MaisonHomeCard() {
                       disabled={status !== 'ready'}
                       className="rounded-full p-0.5 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40"
                       onClick={() => void mutate((maison) => maison.timerCancel(timer.id))}
-                      aria-label={`Annuler le minuteur ${timer.label}`}
+                      aria-label={tm('maison.home.timerCancel', 'Annuler le minuteur {{label}}', { label: timer.privateLabelIndex ? tm('maison.home.privateTimer', 'Minuteur {{index}}', { index: timer.privateLabelIndex }) : timer.label })}
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
                     </button>
@@ -153,18 +159,18 @@ export function MaisonHomeCard() {
           {payload.foodProfile.configured ? (
             <div className="[&>span]:flex [&>span]:h-full [&>span]:w-full">
               <GuidedTooltip
-                title="Profil repas privé"
-                description="Seul un résumé est affiché ici. Les contraintes détaillées restent chiffrées localement et ne sont jamais ajoutées au profil général."
-                kicker="Confidentialité"
+                title={tm('maison.home.foodTitle', 'Profil repas privé')}
+                description={tm('maison.home.foodHelp', 'Seul un résumé est affiché ici. Les contraintes détaillées restent chiffrées localement et ne sont jamais ajoutées au profil général.')}
+                kicker={tm('maison.card.privacyKicker', 'Confidentialité')}
                 side="top"
               >
                 <div className="h-full w-full rounded-2xl border border-success/15 bg-success/5 px-3 py-2 text-[10px] text-text-secondary shadow-soft">
-                  <div className="font-semibold text-success">Profil repas chiffré</div>
+                  <div className="font-semibold text-success">{tm('maison.home.foodEncrypted', 'Profil repas chiffré')}</div>
                   <div className="mt-0.5">
-                    {payload.foodProfile.constraintCount} contrainte(s) explicite(s)
+                    {tm('maison.home.foodConstraints', 'Contraintes explicites : {{count}}', { count: payload.foodProfile.constraintCount })}
                     {payload.foodProfile.unknownCount > 0
-                      ? ` · ${payload.foodProfile.unknownCount} à confirmer`
-                      : ' · toutes confirmées'}
+                      ? ` · ${tm('maison.home.foodUnknown', '{{count}} à confirmer', { count: payload.foodProfile.unknownCount })}`
+                      : ` · ${tm('maison.home.foodAllConfirmed', 'toutes confirmées')}`}
                   </div>
                 </div>
               </GuidedTooltip>
@@ -178,7 +184,7 @@ export function MaisonHomeCard() {
               aria-live="assertive"
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{payload.warnings.slice(0, 2).join(' ')}</span>
+              <span>{payload.warnings.slice(0, 2).map((warning) => t(warning, { defaultValue: warning })).join(' ')}</span>
             </div>
           ) : null}
         </div>

@@ -1,3 +1,4 @@
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 /**
  * Low-latency Kyutai TTS client for the resident voice.
  *
@@ -161,7 +162,7 @@ export async function openKyutaiPcm24kStream(
   options: KyutaiLocalVoiceOptions = {},
 ): Promise<ReadableStream<Uint8Array> | null> {
   const baseUrl = resolveKyutaiLocalUrl(env);
-  const phrase = text.trim();
+  const phrase = prepareSpeech(text, { env }) ?? '';
   if (!baseUrl || !phrase || signal?.aborted) return null;
   const timeoutMs = options.timeoutMs ?? resolveKyutaiLocalTimeoutMs(env);
   const request = requestController(signal, timeoutMs);

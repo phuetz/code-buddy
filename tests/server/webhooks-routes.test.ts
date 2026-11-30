@@ -42,6 +42,11 @@ describe('webhook HTTP routes', () => {
   beforeAll(async () => {
     const app = express();
     app.use(express.json());
+    // Router unit tests run as the authenticated administrator.
+    app.use((req, _res, next) => {
+      req.auth = { type: 'api_key', scopes: ['admin'] };
+      next();
+    });
     app.use('/api/webhooks', createWebhookRoutes());
     app.use(errorHandler);
     server = createServer(app);

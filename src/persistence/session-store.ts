@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import _fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -15,6 +16,8 @@ import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 
 /** Metadata for chat sessions */
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
+
 export interface SessionMetadata {
   description?: string;
   tags?: string[];
@@ -35,6 +38,7 @@ export interface SessionMetadata {
 }
 
 export interface SessionTurnUsage {
+  costRole?: 'executor' | 'advisor';
   timestamp: string;
   inputTokens: number;
   outputTokens: number;
@@ -71,6 +75,8 @@ export interface Session {
 }
 
 export interface SessionMessage {
+  /** Only on the latest entry. Inside encrypted message content, never metadata. */
+  anthropicTranscript?: CodeBuddyMessage[];
   type: 'user' | 'assistant' | 'tool_result' | 'tool_call' | 'reasoning' | 'plan_progress' | 'steer' | 'diff_preview';
   content: string;
   timestamp: string;
@@ -99,6 +105,32 @@ type PersistedSession = Omit<Session, 'createdAt' | 'lastAccessedAt'> & {
  * not a valid session, is `unreadable` — callers that erase memory must not
  * treat that as an empty session.
  */
+/**
+ * Validate the logical id before encoding its filename. Channel keys embed
+ * colons and relay URLs; these remain valid, but traversal (`x/../../escaped`)
+ * and NUL are refused even though encoding could otherwise hide them. New files
+ * use portable names; existing native paths are preserved when their id matches.
+ */
+export function isSafeSessionId(sessionId: string, sessionsDir: string): boolean {
+  if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.includes('\0')) return false;
+  const root = path.resolve(sessionsDir);
+  const file = path.resolve(root, `${sessionId}.json`);
+  return file.startsWith(root + path.sep);
+}
+
+/** Encode a single filename without changing the logical id or allowing traversal. */
+function portableSessionFilename(sessionId: string): string {
+  let name = encodeURIComponent(sessionId).replace(/[!'()*]/g, char =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  // DOS devices remain reserved even with the .json extension.
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
+    name = `%${name.charCodeAt(0).toString(16).toUpperCase()}${name.slice(1)}`;
+  }
+  // %00 cannot be the encoding of a valid id (NUL is refused above).
+  if (name.length > 200) name = `%00${createHash('sha256').update(sessionId).digest('hex')}`;
+  return `${name}.json`;
+}
+
 export type SessionFileRead =
   | { state: 'absent' }
   | { state: 'unreadable'; reason: 'io' | 'invalid'; error: string }
@@ -336,6 +368,7 @@ export class SessionStore {
    * (F32) so ordinary callers could continue; that null is not an absence.
    */
   async readSessionFileState(sessionId: string): Promise<SessionFileRead> {
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) return { state: 'absent' };
     const filePath = this.getSessionFilePath(sessionId);
     let raw: string;
     try {
@@ -460,12 +493,23 @@ export class SessionStore {
     } catch {
       return { state: 'unreadable', reason: 'invalid', error: 'invalid JSON' };
     }
+    return this.decodeSessionRecord(data);
+  }
+
+  private decodeSessionRecord(data: unknown): SessionFileRead {
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
       return { state: 'unreadable', reason: 'invalid', error: 'session file is not an object' };
     }
     const record = data as Record<string, unknown>;
+    if (typeof record.id !== 'string' || !record.id || typeof record.name !== 'string') {
+      return { state: 'unreadable', reason: 'invalid', error: 'session id or name is invalid' };
+    }
     if (!Array.isArray(record.messages)) {
       return { state: 'unreadable', reason: 'invalid', error: 'session messages are not an array' };
+    }
+    if (record.messages.some(message => !message || typeof message !== 'object' ||
+        typeof message.type !== 'string' || typeof message.content !== 'string')) {
+      return { state: 'unreadable', reason: 'invalid', error: 'session contains an invalid message' };
     }
     const persisted = record as unknown as PersistedSession;
     const createdAt = new Date(persisted.createdAt);
@@ -507,13 +551,15 @@ export class SessionStore {
   /**
    * Update the current session with new messages
    */
-  async updateCurrentSession(chatHistory: ChatEntry[]): Promise<void> {
+  async updateCurrentSession(chatHistory: ChatEntry[], anthropicTranscript?: CodeBuddyMessage[]): Promise<void> {
     if (!this.currentSessionId || !this.autoSave) return;
 
     const session = await this.loadSession(this.currentSessionId);
     if (!session) return;
 
     session.messages = this.convertChatEntriesToMessages(chatHistory);
+    const last = session.messages.at(-1);
+    if (last && anthropicTranscript) last.anthropicTranscript = structuredClone(anthropicTranscript);
     session.lastAccessedAt = new Date();
 
     await this.saveSession(session);
@@ -662,6 +708,7 @@ export class SessionStore {
    * Delete a session
    */
   async deleteSession(sessionId: string): Promise<boolean> {
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) return false;
     const filePath = this.getSessionFilePath(sessionId);
 
     try {
@@ -676,6 +723,31 @@ export class SessionStore {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Delete saved sessions last used more than `days` days before `now`.
+   * The current session and unreadable files are never touched, and each
+   * deletion re-reads the file under its lock so a session another process
+   * resumed meanwhile is kept. Returns the deleted ids.
+   */
+  async pruneSessionsOlderThan(days: number, now: Date = new Date()): Promise<string[]> {
+    if (!Number.isFinite(days) || days <= 0) return [];
+    const cutoff = now.getTime() - days * 24 * 60 * 60 * 1000;
+    const pruned: string[] = [];
+    for (const candidate of this.listSessions()) {
+      if (candidate.id === this.currentSessionId || candidate.lastAccessedAt.getTime() >= cutoff) continue;
+      if (!isSafeSessionId(candidate.id, this.sessionsDir)) continue;
+      const filePath = this.getSessionFilePath(candidate.id);
+      const deleted = await withSessionLock(filePath, async () => {
+        const fresh = this.loadSessionFromDiskSync(candidate.id);
+        if (!fresh || fresh.lastAccessedAt.getTime() >= cutoff) return false;
+        await fsPromises.unlink(filePath);
+        return true;
+      }).catch(() => false);
+      if (deleted) pruned.push(candidate.id);
+    }
+    return pruned;
   }
 
   /**
@@ -1062,6 +1134,15 @@ export class SessionStore {
   }
 
   /**
+   * Stop writing to the current session without touching its file. The next
+   * session creation starts a new one (used by `/clear`, whose saved
+   * conversation must not be overwritten by the fresh one).
+   */
+  detachCurrentSession(): void {
+    this.currentSessionId = null;
+  }
+
+  /**
    * Resume a session (set as current)
    */
   async resumeSession(sessionId: string): Promise<Session | null> {
@@ -1231,13 +1312,11 @@ export class SessionStore {
             ),
           });
           if (data && typeof data.id === 'string') {
-            const persisted = data as unknown as PersistedSession;
-            sessions.push({
-              ...persisted,
-              ...this.decodeContent(persisted),
-              createdAt: new Date(persisted.createdAt),
-              lastAccessedAt: new Date(persisted.lastAccessedAt),
-            });
+            const decoded = this.decodeSessionRecord(data);
+            if (decoded.state === 'ok') sessions.push(decoded.session);
+            else if (decoded.state === 'unreadable') {
+              logger.warn(`[session-store] invalid session file (${decoded.error}): ${fileName}`);
+            }
           }
         } catch {
           // Skip malformed or inaccessible session files
@@ -1251,6 +1330,7 @@ export class SessionStore {
   }
 
   private loadSessionFromDiskSync(sessionId: string): Session | null {
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) return null;
     const filePath = this.getSessionFilePath(sessionId);
 
     try {
@@ -1260,24 +1340,8 @@ export class SessionStore {
           value && typeof value === 'object' && !Array.isArray(value),
         ),
       });
-      if (!data) return null;
-      if (typeof data !== 'object' || data === null || !Array.isArray(data.messages)) {
-        return null;
-      }
-
-      const persisted = data as unknown as PersistedSession;
-      const createdAt = new Date(persisted.createdAt);
-      const lastAccessedAt = new Date(persisted.lastAccessedAt);
-      if (isNaN(createdAt.getTime()) || isNaN(lastAccessedAt.getTime())) {
-        return null;
-      }
-
-      return {
-        ...persisted,
-        ...this.decodeContent(persisted),
-        createdAt,
-        lastAccessedAt,
-      };
+      const decoded = this.decodeSessionRecord(data);
+      return decoded.state === 'ok' ? decoded.session : null;
     } catch (error) {
       if (error instanceof SessionDecryptionError) throw error;
       return null;
@@ -1329,7 +1393,37 @@ export class SessionStore {
    * Get session file path
    */
   private getSessionFilePath(sessionId: string): string {
-    return path.join(this.sessionsDir, `${sessionId}.json`);
+    if (!isSafeSessionId(sessionId, this.sessionsDir)) {
+      throw new Error(`Invalid session id (resolves outside the sessions directory): ${JSON.stringify(sessionId)}`);
+    }
+    const portable = path.join(this.sessionsDir, portableSessionFilename(sessionId));
+    const legacy = path.join(this.sessionsDir, `${sessionId}.json`);
+    if (portable !== legacy) {
+      // Existing Linux paths (including nested relay URLs) and safe Windows
+      // names stay usable. Check identity so a literal percent sequence cannot
+      // alias the new encoding of another id.
+      const legacyAllowed = process.platform !== 'win32' ||
+        (!/[<>:"/\\|?*]/.test(sessionId) && Array.from(sessionId).every(char => char.charCodeAt(0) >= 32) &&
+          !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(sessionId));
+      if (legacyAllowed) {
+        try {
+          const record = JSON.parse(_fs.readFileSync(legacy, 'utf8'));
+          if (typeof record?.id !== 'string' || record.id === sessionId) return legacy;
+        } catch (error) {
+          // Preserve corruption/permission errors: an unreadable old session
+          // must never look absent simply because its filename is not encoded.
+          if (!['ENOENT', 'ENOTDIR'].includes(nodeErrorCode(error) ?? '')) return legacy;
+        }
+      }
+      if (_fs.existsSync(portable)) {
+        let savedId: unknown;
+        try { savedId = JSON.parse(_fs.readFileSync(portable, 'utf8')).id; } catch { /* handled by reader */ }
+        if (typeof savedId === 'string' && savedId !== sessionId) {
+          throw new Error('Session filename conflicts with a different legacy session id');
+        }
+      }
+    }
+    return portable;
   }
 
   /**

@@ -10,11 +10,34 @@
  */
 
 import { Worker } from 'worker_threads';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { EventEmitter } from 'events';
-import { PluginPermissions, validatePermissions } from './types.js';
+import { PLUGIN_HOOK_EVENTS, PluginHookEvent, PluginHookPayload, PluginPermissions, validatePermissions } from './types.js';
 import { createLogger, Logger } from '../utils/logger.js';
+
+/**
+ * Locate the compiled worker script. In the built package it sits next to this
+ * module (`dist/plugins/plugin-worker.js`), whatever the user's cwd. The cwd
+ * fallback only serves dev runs from source (tsx) after a local build.
+ */
+export function resolvePluginWorkerPath(
+  moduleUrl: string,
+  cwd: string = process.cwd(),
+  exists: (file: string) => boolean = fs.existsSync,
+): string {
+  const sibling = path.join(path.dirname(fileURLToPath(moduleUrl)), 'plugin-worker.js');
+  if (exists(sibling)) return sibling;
+  return path.join(cwd, 'dist', 'plugins', 'plugin-worker.js');
+}
+
+/** Hook declared by an isolated plugin; `invoke` dispatches the call back to the worker. */
+export interface IsolatedPluginHook {
+  event: PluginHookEvent;
+  name: string;
+  invoke: (payload: PluginHookPayload) => Promise<unknown>;
+}
 
 export interface IsolatedPluginConfig {
   pluginPath: string;
@@ -29,7 +52,7 @@ export interface IsolatedPluginConfig {
 /** Valid message types from worker */
 const VALID_MESSAGE_TYPES = [
   'init', 'activate', 'deactivate', 'call', 'response',
-  'error', 'log', 'register-tool', 'register-command'
+  'error', 'log', 'register-tool', 'register-command', 'register-hook'
 ] as const;
 
 type MessageType = typeof VALID_MESSAGE_TYPES[number];
@@ -99,6 +122,16 @@ function validateWorkerMessage(message: unknown): message is WorkerMessage {
     // Validate command registration payload
     const p = m.payload as Record<string, unknown>;
     if (typeof p.name !== 'string' || !p.name.match(/^[a-zA-Z0-9_-]+$/)) {
+      return false;
+    }
+  }
+
+  if (m.type === 'register-hook') {
+    const p = (m.payload ?? {}) as Record<string, unknown>;
+    if (!PLUGIN_HOOK_EVENTS.includes(p.event as PluginHookEvent)) {
+      return false;
+    }
+    if (typeof p.name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(p.name)) {
       return false;
     }
   }
@@ -303,6 +336,21 @@ export class IsolatedPluginRunner extends EventEmitter {
         this.emit('register-command', payload);
         break;
       }
+
+      case 'register-hook': {
+        const { event, name } = payload as { event: PluginHookEvent; name: string };
+        const hook: IsolatedPluginHook = {
+          event,
+          name,
+          invoke: (hookPayload) => this.sendMessage('call', {
+            method: 'hook-execute',
+            hookName: `${event}:${name}`,
+            payload: hookPayload,
+          }),
+        };
+        this.emit('register-hook', hook);
+        break;
+      }
     }
   }
 
@@ -312,21 +360,12 @@ export class IsolatedPluginRunner extends EventEmitter {
   private errorCount = 0;
 
   /**
-   * Resolve plugin worker path in both ESM and CommonJS transpilation contexts.
-   * Jest transpiles TS to CommonJS for tests, where direct `import.meta.url`
-   * syntax is rejected by TypeScript (TS1343).
+   * `Function('return import.meta.url')` used to throw a SyntaxError in the
+   * ESM build, so the worker was looked up under `<cwd>/dist` and isolated
+   * plugins never started outside the Code Buddy checkout.
    */
   private resolveWorkerPath(): string {
-    try {
-      const moduleUrl = Function('return import.meta.url')() as string;
-      return fileURLToPath(new URL('plugin-worker.js', moduleUrl));
-    } catch {
-      const baseDir =
-        typeof __dirname !== 'undefined'
-          ? __dirname
-          : path.join(process.cwd(), 'dist', 'plugins');
-      return path.join(baseDir, 'plugin-worker.js');
-    }
+    return resolvePluginWorkerPath(import.meta.url);
   }
 
   /**
@@ -381,7 +420,7 @@ export class IsolatedPluginRunner extends EventEmitter {
         });
 
         this.worker.on('error', (error) => {
-          this.logger.error('Worker error:', error);
+          this.logger.error('Worker error:', error instanceof Error ? error : new Error(String(error)));
           this.isTerminated = true;
           this.emit('error', error);
           // Terminate the worker to prevent resource leak

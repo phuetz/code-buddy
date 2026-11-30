@@ -3,7 +3,7 @@
 
 param(
     [string]$Version = "1.0.0",
-    [string]$NodeVersion = "20.10.0",
+    [string]$NodeVersion = "22.23.4",
     [switch]$SkipNodeDownload,
     [switch]$BuildMsi,
     [switch]$BuildExe

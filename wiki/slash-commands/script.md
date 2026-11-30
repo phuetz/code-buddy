@@ -24,7 +24,6 @@ Exécuter un fichier Buddy Script.
 
 Attendu : Liste des scripts Buddy disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/script/terminal.txt)
 
 ## Invocation prévue
 

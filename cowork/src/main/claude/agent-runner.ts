@@ -12,6 +12,7 @@
  *
  * Dependencies: session-manager, mcp-manager, config-store, skills-manager
  */
+import { anthropicDefaultModel } from '../../shared/anthropic-models';
 import {
   createAgentSession,
   SessionManager as PiSessionManager,
@@ -22,6 +23,7 @@ import {
 } from '@mariozechner/pi-coding-agent';
 import { Type, type TSchema } from '@sinclair/typebox';
 import { getSharedAuthStorage, ModelRegistry } from './shared-auth';
+import { resolvePiApiKey } from './pi-api-key';
 import type { Session, Message, TraceStep, ServerEvent, ContentBlock } from '../../renderer/types';
 import { v4 as uuidv4 } from 'uuid';
 import { PathResolver } from '../sandbox/path-resolver';
@@ -947,7 +949,7 @@ ${hints.join('\n')}
   private getCurrentModelString(preferredModel?: string): string {
     const routeModel = preferredModel?.trim();
     const configuredModel = configStore.get('model')?.trim();
-    const model = routeModel || configuredModel || 'anthropic/claude-sonnet-4';
+    const model = routeModel || configuredModel || `anthropic/${anthropicDefaultModel()}`;
     logCtx('[ClaudeAgentRunner] Current model:', model);
     logCtx(
       '[ClaudeAgentRunner] Model source:',
@@ -1450,7 +1452,7 @@ ${hints.join('\n')}
 
       // Set up API keys via AuthStorage
       const authStorage = getSharedAuthStorage();
-      const apiKey = runtimeConfig.apiKey?.trim();
+      const apiKey = await resolvePiApiKey(runtimeConfig);
       if (apiKey) {
         // Map our config provider to pi-ai provider name
         const piProvider =
@@ -2364,11 +2366,7 @@ Tool routing:
                     content: [
                       {
                         type: 'text',
-                        text: `**Error**: ${resolvedPayload.errorText}\n\n${
-                          /\b4\d{2}\b/.test(resolvedPayload.errorText)
-                            ? '_请检查配置后重试。_'
-                            : '_Agent 正在自动重试，请稍候..._'
-                        }`,
+                        text: `**Error**: ${resolvedPayload.errorText}`,
                       },
                     ],
                     timestamp: Date.now(),
@@ -2598,7 +2596,7 @@ Tool routing:
           id: uuidv4(),
           sessionId: session.id,
           role: 'assistant',
-          content: [{ type: 'text', text: '**请求超时**：长时间未收到响应，操作已中止。' }],
+          content: [{ type: 'text', text: '[RESPONSE_TIMEOUT] No response received for an extended period. The operation was stopped.' }],
           timestamp: Date.now(),
         };
         this.sendMessage(session.id, errorMsg);
@@ -2621,7 +2619,7 @@ Tool routing:
             id: uuidv4(),
             sessionId: session.id,
             role: 'assistant',
-            content: [{ type: 'text', text: '**请求超时**：长时间未收到响应，操作已中止。' }],
+            content: [{ type: 'text', text: '[RESPONSE_TIMEOUT] No response received for an extended period. The operation was stopped.' }],
             timestamp: Date.now(),
           };
           this.sendMessage(session.id, errorMsg);

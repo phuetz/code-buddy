@@ -32,7 +32,8 @@ function run(cmd, args, cwd = projectRoot) {
 
 // ─── Step 1: Build Code Buddy engine ───────────────────────────────────────
 console.log('\n═══ Step 1/3: Building Code Buddy engine ═══');
-run(npx, ['tsc']);
+// Native TypeScript 7 compiler (`npx tsc` would pick the TypeScript 6 `tsc` of @typescript/old).
+run(process.execPath, [resolve(projectRoot, 'node_modules', 'typescript7', 'bin', 'tsc')]);
 
 // ─── Step 2: Build Cowork GUI ──────────────────────────────────────────────
 if (existsSync(coworkDir)) {

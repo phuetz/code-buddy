@@ -21,6 +21,7 @@
 
 import type { ChatCompletionChunk } from 'openai/resources/chat/completions';
 
+import { CLIENT_RUNTIME } from '../../config/client-runtime.js';
 import { getModelToolConfig } from '../../config/model-tools.js';
 
 /** Native `/api/chat` tool call: `arguments` is an object, not a JSON string. */
@@ -53,12 +54,11 @@ export interface OpenAiChatPayload {
   reasoning_effort?: string;
 }
 
-const TAGS_PROBE_TIMEOUT_MS = 300;
-const tagsProbeCache = new Map<string, boolean>();
+const tagsProbeCache = new Set<string>();
 
 export type FetchLike = (
   input: string,
-  init?: { method?: string; signal?: AbortSignal },
+  init?: { method?: string; signal?: AbortSignal; redirect?: RequestRedirect },
 ) => Promise<{
   ok: boolean;
   status?: number;
@@ -134,30 +134,19 @@ export function isOllamaEndpoint(
   if (originsMatch(baseURL, env.OLLAMA_HOST) || originsMatch(baseURL, env.OLLAMA_BASE_URL)) {
     return true;
   }
-  if (isLoopbackLlmHost(baseURL)) {
-    try {
-      const parsed = new URL(withHttpScheme(baseURL.trim()));
-      if (parsed.port === '11434' || parsed.pathname.toLowerCase().includes('/ollama')) {
-        return true;
-      }
-    } catch {
-      // Non-critical
-    }
-  }
-  const origin = ollamaEndpointOrigin(baseURL);
-  return origin !== null && tagsProbeCache.get(origin) === true;
+  return tagsProbeCache.has(ollamaNativeRoot(withHttpScheme(baseURL.trim())));
 }
 
 async function probeOllamaTags(
-  origin: string,
+  root: string,
   fetchImpl: FetchLike,
-  timeoutMs: number = TAGS_PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), CLIENT_RUNTIME.defaults.ollamaTagsTimeoutMs);
   try {
-    const response = await fetchImpl(`${origin}/api/tags`, {
+    const response = await fetchImpl(`${root}/api/tags`, {
       method: 'GET',
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!response.ok) return false;
@@ -173,8 +162,8 @@ async function probeOllamaTags(
 
 /**
  * Async counterpart of `isOllamaEndpoint`. On a loopback URL with no
- * provider/host hint, probes `GET /api/tags` (200, ≤ 300 ms) and memos
- * the answer per origin so later sync checks are free.
+ * provider/host hint, probes `GET /api/tags` (200, ≤ 300 ms) and caches
+ * a successful answer per endpoint so later sync checks are free.
  */
 export async function resolveOllamaEndpoint(
   baseURL: string,
@@ -185,11 +174,9 @@ export async function resolveOllamaEndpoint(
   const provider = declaredProvider(env);
   if (provider && provider !== 'ollama') return false;
   if (!isLoopbackLlmHost(baseURL)) return false;
-  const origin = ollamaEndpointOrigin(baseURL);
-  if (!origin) return false;
-  if (tagsProbeCache.has(origin)) return tagsProbeCache.get(origin) === true;
-  const ok = await probeOllamaTags(origin, fetchImpl);
-  tagsProbeCache.set(origin, ok);
+  const root = ollamaNativeRoot(withHttpScheme(baseURL.trim()));
+  const ok = await probeOllamaTags(root, fetchImpl);
+  if (ok) tagsProbeCache.add(root);
   return ok;
 }
 
@@ -202,9 +189,13 @@ export function isOllamaNativeChatEnabled(env: NodeJS.ProcessEnv = process.env):
   return raw !== 'false' && raw !== '0' && raw !== 'off';
 }
 
+function ollamaNativeRoot(baseURL: string): string {
+  return baseURL.replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
 /** `http://host:11434/v1` → `http://host:11434/api/chat`. */
 export function ollamaNativeChatUrl(baseURL: string): string {
-  return `${baseURL.replace(/\/v1\/?$/i, '').replace(/\/+$/, '')}/api/chat`;
+  return `${ollamaNativeRoot(baseURL)}/api/chat`;
 }
 
 /**
@@ -324,14 +315,25 @@ export function toOllamaNativeRequest(
   };
 }
 
+/** Process-wide sequence for fallback ids (servers that omit `id`). */
+let fallbackToolCallSequence = 0;
+
 function toOpenAiToolCalls(
   toolCalls: OllamaNativeToolCall[] | undefined,
+  offset = 0,
 ): Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }> {
-  return (toolCalls ?? []).flatMap((call, index) => {
+  // `ollama-tool-<index>` repeated the same id on every turn, and transcript
+  // repair keeps only the first call with a given id.
+  const responseTag = (toolCalls ?? []).some((call) => !call.id)
+    ? `${Date.now().toString(36)}-${(fallbackToolCallSequence++).toString(36)}`
+    : '';
+  let nextIndex = offset;
+  return (toolCalls ?? []).flatMap((call) => {
     const name = call.function?.name;
     if (!name) return [];
+    const index = nextIndex++;
     return [{
-      id: call.id || `ollama-tool-${index}`,
+      id: call.id || `ollama-tool-${responseTag}-${index}`,
       type: 'function' as const,
       function: { name, arguments: JSON.stringify(call.function?.arguments ?? {}) },
     }];
@@ -381,13 +383,14 @@ export function toOpenAiChunk(
   data: OllamaNativeChatResponse,
   fallbackModel: string,
   isFirst: boolean,
+  toolCallOffset = 0,
 ): ChatCompletionChunk {
-  const toolCalls = toOpenAiToolCalls(data.message?.tool_calls);
+  const toolCalls = toOpenAiToolCalls(data.message?.tool_calls, toolCallOffset);
   const delta: Record<string, unknown> = {};
   if (isFirst || data.message?.role) delta.role = data.message?.role || 'assistant';
   if (data.message?.content) delta.content = data.message.content;
   if (toolCalls.length > 0) {
-    delta.tool_calls = toolCalls.map((call, index) => ({ index, ...call }));
+    delta.tool_calls = toolCalls.map((call, index) => ({ index: toolCallOffset + index, ...call }));
   }
   return {
     id: `chatcmpl-ollama-${fallbackModel}`,
@@ -397,7 +400,7 @@ export function toOpenAiChunk(
     choices: [{
       index: 0,
       delta,
-      finish_reason: data.done === true ? toFinishReason(data, toolCalls.length > 0) : null,
+      finish_reason: data.done === true ? toFinishReason(data, toolCallOffset + toolCalls.length > 0) : null,
     }],
     ...(data.done === true && toUsage(data) ? { usage: toUsage(data) } : {}),
   } as unknown as ChatCompletionChunk;
@@ -414,6 +417,7 @@ export async function* streamOllamaNative(
   const decoder = new TextDecoder();
   let buffer = '';
   let emitted = 0;
+  let toolCallOffset = 0;
   const emit = function* (line: string): Generator<ChatCompletionChunk> {
     if (!line.trim()) return;
     let parsed: OllamaNativeChatResponse;
@@ -422,7 +426,11 @@ export async function* streamOllamaNative(
     } catch {
       return;
     }
-    yield toOpenAiChunk(parsed, fallbackModel, emitted === 0);
+    // Native Ollama emits complete calls, not OpenAI argument deltas. Calls
+    // arriving in separate NDJSON lines must get distinct stream indices.
+    const chunk = toOpenAiChunk(parsed, fallbackModel, emitted === 0, toolCallOffset);
+    toolCallOffset += chunk.choices[0]?.delta.tool_calls?.length ?? 0;
+    yield chunk;
     emitted++;
   };
 

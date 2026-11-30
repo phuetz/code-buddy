@@ -19,6 +19,7 @@ import {
 } from '../../src/server/websocket/peer-rpc.js';
 import {
   _unwireForTests as unwireChatForTests,
+  getDispatchState,
   wirePeerChatBridge,
 } from '../../src/fleet/peer-chat-bridge.js';
 import {
@@ -64,6 +65,12 @@ function makeClient(usage = {
       choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
       usage,
     })),
+    chatStream: vi.fn(async function* stream() {
+      yield {
+        choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }],
+        usage,
+      };
+    }),
   };
 }
 
@@ -243,6 +250,96 @@ describe('peer.chat-session.continue inbound cost cap', () => {
 
     expect(response.ok).toBe(false);
     expect(response.error?.message).toContain('FLEET_BUDGET_EXCEEDED');
+    expect(client.chat).not.toHaveBeenCalled();
+    expect(tracker.charge).not.toHaveBeenCalled();
+  });
+});
+
+describe('peer.chat-stream inbound cost cap', () => {
+  it('refuses an exceeded budget before opening the stream', async () => {
+    tracker.isWithinBudget.mockResolvedValue({
+      allowed: false,
+      reason: 'Daily cap reached',
+    });
+    const client = makeClient();
+    wirePeerChatBridge(() => client as never, providerInfo);
+
+    const response = await dispatch('peer.chat-stream', { prompt: 'expensive stream', model: 'gpt-4o' });
+
+    expect(response.ok).toBe(false);
+    expect(response.error?.message).toContain('FLEET_BUDGET_EXCEEDED');
+    expect(client.chatStream).not.toHaveBeenCalled();
+    expect(tracker.charge).not.toHaveBeenCalled();
+  });
+
+  it('caps maxTokens before the stream and charges the aggregated usage', async () => {
+    process.env.CODEBUDDY_FLEET_MAX_TOKENS_PER_CALL = '128';
+    const client = makeClient({
+      prompt_tokens: 40,
+      completion_tokens: 8,
+      total_tokens: 48,
+    });
+    wirePeerChatBridge(() => client as never, providerInfo);
+
+    const response = await dispatch('peer.chat-stream', {
+      prompt: 'capped stream',
+      model: 'gpt-4o',
+      maxTokens: 50_000,
+    });
+
+    expect(response.ok).toBe(true);
+    expect(client.chatStream.mock.calls[0]?.[2]).toMatchObject({ model: 'gpt-4o', maxTokens: 128 });
+    expect(tracker.isWithinBudget).toHaveBeenCalled();
+    expect(tracker.charge).toHaveBeenCalledWith(expect.objectContaining({
+      peerId: 'remote-peer-1',
+      tokensIn: 40,
+      tokensOut: 8,
+    }));
+  });
+});
+
+describe('peer.chat-session.continue-stream inbound cost cap', () => {
+  it('refuses an exceeded budget before opening the session stream', async () => {
+    const client = makeClient();
+    await wirePeerSessionBridge(() => client as never, providerInfo);
+    const started = await dispatch('peer.chat-session.start', { model: 'gpt-4o' });
+    const sessionId = (started.payload as { sessionId: string }).sessionId;
+    tracker.isWithinBudget.mockReset().mockResolvedValue({
+      allowed: false,
+      reason: 'Daily cap reached',
+    });
+    tracker.charge.mockClear();
+
+    const response = await dispatch('peer.chat-session.continue-stream', {
+      sessionId,
+      prompt: 'blocked stream',
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.error?.message).toContain('FLEET_BUDGET_EXCEEDED');
+    expect(client.chatStream).not.toHaveBeenCalled();
+    expect(tracker.charge).not.toHaveBeenCalled();
+  });
+});
+
+describe('peer.dispatch inbound cost cap', () => {
+  it('refuses an exceeded budget before the background chat', async () => {
+    tracker.isWithinBudget.mockResolvedValue({
+      allowed: false,
+      reason: 'Daily cap reached',
+    });
+    const client = makeClient();
+    wirePeerChatBridge(() => client as never, providerInfo);
+
+    const accepted = await dispatch('peer.dispatch', { prompt: 'expensive dispatch', model: 'gpt-4o' });
+    expect(accepted.ok).toBe(true);
+    const runId = (accepted.payload as { runId: string }).runId;
+
+    await vi.waitFor(() => {
+      expect(['completed', 'failed']).toContain(getDispatchState(runId)?.status);
+    });
+
+    expect(getDispatchState(runId)?.error).toContain('FLEET_BUDGET_EXCEEDED');
     expect(client.chat).not.toHaveBeenCalled();
     expect(tracker.charge).not.toHaveBeenCalled();
   });

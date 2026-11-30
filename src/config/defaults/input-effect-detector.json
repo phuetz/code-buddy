@@ -1,0 +1,28 @@
+{
+  "consecutiveThreshold": 3,
+  "maxDepth": 12,
+  "volatileKeys": [
+    "clock",
+    "fps",
+    "frame",
+    "frameCount",
+    "frameRate",
+    "deltaTime",
+    "dt",
+    "elapsed",
+    "timestamp",
+    "now",
+    "gameSeconds",
+    "input",
+    "volatile",
+    "_echo"
+  ],
+  "clockKeys": [
+    "gameSeconds",
+    "clock",
+    "gameTime",
+    "elapsed",
+    "time"
+  ],
+  "checksumKey": "checksum"
+}

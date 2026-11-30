@@ -1,12 +1,18 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { MCP_MARKETPLACE_REGISTRY, getRegistryById } from '../mcp/marketplace-registry.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { registerMCPImportCommand } from './mcp-import.js';
 import { registerMCPInvocationCommands } from './mcp-invoke.js';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import {
   addMCPServer,
   removeMCPServer,
   loadMCPConfig,
   PREDEFINED_SERVERS,
   setMCPServerEnabled,
+  type MCPServerLocation,
+  type MCPServerRemoveScope,
 } from '../mcp/config.js';
 import { getMCPManager } from '../codebuddy/tools.js';
 import { MCPServerConfig } from '../mcp/client.js';
@@ -52,9 +58,10 @@ function buildPromptFootprintReport(
 export function confirmPrompt(prompt: string): Promise<boolean> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
+    rl.once('close', () => resolve(false));
     rl.question(prompt, (answer) => {
-      rl.close();
       resolve(answer.trim().toLowerCase() === 'y');
+      rl.close();
     });
   });
 }
@@ -249,6 +256,15 @@ export function createMCPCommand(): Command {
       console.log(chalk.green(`✓ Deleted MCP profile: ${name}`));
     });
 
+  mcpCommand
+    .command('catalog')
+    .description('List the bundled MCP server catalog')
+    .action(() => {
+      for (const entry of MCP_MARKETPLACE_REGISTRY) {
+        console.log(`${entry.id} — ${entry.description}`);
+      }
+    });
+
   // Add server command
   mcpCommand
     .command('add <name>')
@@ -259,11 +275,58 @@ export function createMCPCommand(): Command {
     .option('-u, --url <url>', 'URL for HTTP/SSE transport')
     .option('-h, --headers [headers...]', 'HTTP headers (key=value format)', [])
     .option('-e, --env [env...]', 'Environment variables (key=value format)', [])
-    .action(async (name: string, options) => {
+    .action(async (name: string, options, command: Command) => {
       try {
+        // Bare names select the catalog, then the presets outside it (playwright, exa-search, icm).
+        // Explicit options retain the manual add path.
+        const explicit = ['transport', 'command', 'args', 'url', 'headers', 'env'].some((key) => command.getOptionValueSource(key) === 'cli');
+        const entry = explicit ? undefined : getRegistryById(name);
+        if (!explicit && !entry && !PREDEFINED_SERVERS[name]) {
+          throw new Error(`Unknown catalog server: ${name}. See buddy mcp catalog.`);
+        }
+        if (entry) {
+          if (loadMCPConfig({ includeDisabled: true }).servers.some((server) => server.name === name)) {
+            throw new Error(`MCP server already exists: ${name}`);
+          }
+          const placeholders = [...new Set((entry.args ?? []).flatMap((arg) => [...arg.matchAll(/\{([A-Z_]+)\}/g)].map((m) => m[1]!)))];
+          const envNames = [...new Set([...(entry.requiresEnv ?? []), ...placeholders.filter((key) => key !== 'WORKSPACE')])];
+          console.log(`Add ${entry.name}: ${entry.description}`);
+          console.log(`Command: ${entry.command ?? entry.url ?? ''} ${(entry.args ?? []).join(' ')}`);
+          if (envNames.length) console.log(`Set these environment variables before use: ${envNames.join(', ')}`);
+          if (!process.stdin.isTTY) throw new Error('MCP server addition cancelled: stdin is not a TTY; confirmation is required to add a catalog server.');
+          if (!(await confirmPrompt('Add this server? (y/N): '))) {
+            console.log('MCP server addition cancelled.');
+            return;
+          }
+          const configPath = path.join(process.cwd(), '.codebuddy', 'mcp.json');
+          const existing = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown> : {};
+          if (!existing || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('Invalid MCP configuration');
+          const key = existing.mcpServers ? 'mcpServers' : existing.servers ? 'servers' : 'mcpServers';
+          const servers = existing[key] ?? {};
+          if (!servers || typeof servers !== 'object' || Array.isArray(servers)) throw new Error('Invalid MCP server map');
+          if (Object.hasOwn(servers, name)) throw new Error(`MCP server already exists: ${name}`);
+          const env = Object.fromEntries(envNames.map((key) => [key, `\${${key}}`]));
+          const args = entry.args?.map((arg) => arg.replace(/\{([A-Z_]+)\}/g, (_, key: string) => key === 'WORKSPACE' ? '.' : `\${${key}}`));
+          const transport = { type: entry.type, ...(entry.type === 'stdio' ? { inheritEnv: false } : {}), ...(entry.command ? { command: entry.command } : {}), ...(args ? { args } : {}), ...(entry.url ? { url: entry.url } : {}), ...(envNames.length ? { env } : {}) };
+          existing[key] = { ...servers, [name]: { name, enabled: true, transport } };
+          fs.mkdirSync(path.dirname(configPath), { recursive: true });
+          writeJsonAtomicSync(configPath, existing, { mode: 0o600 });
+          console.log(`Added MCP server: ${name}`);
+          return;
+        }
+
         // Check if it's a predefined server
         if (PREDEFINED_SERVERS[name]) {
           const preset = { ...PREDEFINED_SERVERS[name] };
+          if (preset.transport?.type === 'stdio') {
+            if (!process.stdin.isTTY) throw new Error('MCP server addition cancelled: stdin is not a terminal.');
+            console.log(chalk.yellow('Security notice: This MCP server will execute a command on your system.'));
+            console.log(chalk.yellow(`  Command: ${preset.transport.command} ${(preset.transport.args || []).join(' ')}`));
+            if (!(await confirmPrompt('Do you want to proceed? (y/N): '))) {
+              console.log('MCP server addition cancelled.');
+              return;
+            }
+          }
           preset.enabled = true;
 
           // Inject env vars from CLI --env options or prompt context
@@ -273,17 +336,17 @@ export function createMCPCommand(): Command {
               const [key, value] = envVar.split('=', 2);
               if (key && value) envOverrides[key] = value;
             }
+            if (Object.keys(envOverrides).some((key) => Object.hasOwn(preset.transport!.env!, key))) {
+              throw new Error('Set preset credentials in the environment, not with --env.');
+            }
 
-            // Merge: CLI overrides > process.env > preset defaults
+            // Save references only, including values supplied via --env:
+            // the transport resolves ${KEY} when it connects.
             const transportEnv = { ...preset.transport.env };
             for (const key of Object.keys(transportEnv)) {
-              if (envOverrides[key]) {
-                transportEnv[key] = envOverrides[key];
-              } else if (process.env[key]) {
-                transportEnv[key] = process.env[key]!;
-              }
-              if (!transportEnv[key]) {
-                console.log(chalk.yellow(`⚠ ${key} is not set. Set it via environment or: buddy mcp add ${name} -e ${key}=YOUR_KEY`));
+              transportEnv[key] = `\${${key}}`;
+              if (!process.env[key]) {
+                console.log(chalk.yellow(`⚠ ${key} is not set. Set it in the environment before using ${name}.`));
               }
             }
             preset.transport = { ...preset.transport, env: transportEnv };
@@ -323,6 +386,7 @@ export function createMCPCommand(): Command {
           console.log(chalk.yellow(`  Command: ${options.command} ${(options.args || []).join(' ')}`));
           console.log(chalk.yellow('  Only add MCP servers from trusted sources.\n'));
 
+          if (!process.stdin.isTTY) throw new Error('MCP server addition cancelled: stdin is not a terminal.');
           const confirmed = await confirmPrompt('Do you want to proceed? (y/N): ');
           if (!confirmed) {
             console.log('MCP server addition cancelled.');
@@ -470,11 +534,28 @@ export function createMCPCommand(): Command {
   mcpCommand
     .command('remove <name>')
     .description('Remove an MCP server')
-    .action(async (name: string) => {
+    .addOption(
+      new Option('-s, --scope <scope>', 'Which definition to remove when several files define the server')
+        .choices(['project', 'settings', 'user', 'all'] satisfies MCPServerRemoveScope[]),
+    )
+    .action(async (name: string, options: { scope?: MCPServerRemoveScope }) => {
       try {
         const manager = getMCPManager();
+        const where = (locations: MCPServerLocation[]) => locations.map((location) => location.path).join(', ');
+        const result = options.scope === undefined ? removeMCPServer(name) : removeMCPServer(name, options.scope);
+        if (result.removed.length === 0) {
+          if (result.remaining.length === 0) throw new Error(`MCP server not found: ${name}`);
+          if (options.scope === undefined) {
+            throw new Error(`${name} is defined in several files: ${where(result.remaining)}. Nothing was removed; re-run with --scope all, or --scope project|settings|user`);
+          }
+          throw new Error(`${name} is not defined in the ${options.scope} scope; it is defined in ${where(result.remaining)}`);
+        }
+        console.log(chalk.green(`✓ Removed ${name} from ${where(result.removed)}`));
+        if (result.remaining.length > 0) {
+          console.log(chalk.yellow(`⚠ ${name} is still configured in ${where(result.remaining)}; Code Buddy now uses that definition.`));
+          return;
+        }
         await manager.removeServer(name);
-        removeMCPServer(name);
         console.log(chalk.green(`✓ Removed MCP server: ${name}`));
       } catch (error: unknown) {
         logger.error(chalk.red(`Error removing MCP server: ${getErrorMessage(error)}`));

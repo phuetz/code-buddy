@@ -134,7 +134,7 @@ describe('WorkflowService readiness and ownership', () => {
     { 'content-security-policy': "frame-ancestors 'self'" },
   ])('detects restrictive framing policy %j while keeping the editor available', async (headers) => {
     vi.stubEnv('CODEBUDDY_WORKFLOW_URL', 'http://localhost:18080');
-    fetchMock.mockImplementation(async () => new Response('<title>WorkflowBuilder</title>', { headers }));
+    fetchMock.mockImplementation(async () => new Response('<title>WorkflowBuilder</title>', { headers: new Headers(Object.entries(headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }));
     expect(await service.status()).toMatchObject({ running: true, embeddable: false, managed: false });
   });
   it('allows embedding when no restrictive framing headers are present', async () => {

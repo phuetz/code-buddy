@@ -1,6 +1,5 @@
 import { BaseTool, ParameterDefinition } from './base-tool.js';
 import { ToolResult } from '../types/index.js';
-import { setAgentMode, AgentMode } from '../agent/plan-mode.js';
 import { getOperatingModeManager } from '../agent/operating-modes.js';
 import fs from 'fs-extra';
 import * as path from 'path';
@@ -30,14 +29,17 @@ export class SubmitPlanTool extends BaseTool {
     // This emits a special signal for the CLI UI to intercept and prompt the user
     // We will throw a special error or return a specific status string that the AgentExecutor catches.
     // For now, we return a special result string.
-    
-    // Write plan to .codebuddy/plans/current.md for persistence
-    try {
-      const planDir = path.join(process.cwd(), '.codebuddy', 'plans');
-      await fs.ensureDir(planDir);
-      await fs.writeFile(path.join(planDir, 'current.md'), planContent);
-    } catch (_e) {
-      logger.warn('Failed to write plan file to disk');
+
+    // /plan must remain free of workspace writes. The approval signal below
+    // carries the full plan; outside plan mode retain historical persistence.
+    if (getOperatingModeManager().getMode() !== 'plan') {
+      try {
+        const planDir = path.join(process.cwd(), '.codebuddy', 'plans');
+        await fs.ensureDir(planDir);
+        await fs.writeFile(path.join(planDir, 'current.md'), planContent);
+      } catch (_e) {
+        logger.warn('Failed to write plan file to disk');
+      }
     }
 
     return this.success(

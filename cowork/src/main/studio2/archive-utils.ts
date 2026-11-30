@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from '../utils/path-containment.js';
 import archiver from 'archiver';
 import { createWriteStream, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -18,19 +19,14 @@ export function errorMessage(error: unknown): string {
 
 export function safeResolve(root: string, relPath = '.'): string | null {
   if (!root || root.includes('\0') || relPath.includes('\0')) return null;
-  const normalizedRoot = path.resolve(root);
-  const target = path.resolve(normalizedRoot, relPath || '.');
-  const relative = path.relative(normalizedRoot, target);
-  if (relative === '') return target;
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return null;
-  return target;
+  const normalizedRoot = path.isAbsolute(root) ? root : `${process.cwd()}${path.sep}${root}`;
+  const rawTarget = path.isAbsolute(relPath) ? relPath : `${normalizedRoot}${path.sep}${relPath || '.'}`;
+  if (!isPathWithinRoot(root, rawTarget)) return null;
+  return rawTarget.split(process.platform === 'win32' ? /[\\/]+/ : path.sep).includes('..') ? rawTarget : path.resolve(rawTarget);
 }
 
 export function isInside(root: string, target: string): boolean {
-  const normalizedRoot = path.resolve(root);
-  const normalizedTarget = path.resolve(target);
-  const relative = path.relative(normalizedRoot, normalizedTarget);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return isPathWithinRoot(root, target);
 }
 
 export async function zipDirectory(sourceDir: string, outputZip: string): Promise<void> {

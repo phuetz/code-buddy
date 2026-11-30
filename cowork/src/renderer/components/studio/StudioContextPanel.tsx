@@ -1,4 +1,5 @@
 import { FileMinus, FilePlus, RefreshCw } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { ContextState } from './request-context.js';
 
 export interface ContextCandidate {
@@ -23,6 +24,8 @@ export interface StudioContextPanelProps {
  * ne sont jamais proposés (filtrés par le processus principal).
  */
 export function StudioContextPanel({ candidates, states, onCycle, onRefresh, totalTokens }: StudioContextPanelProps) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language || 'en';
   const included = candidates.filter((c) => states[c.path] === 'inclus');
   const excluded = candidates.filter((c) => states[c.path] === 'exclu');
   const includedTokens = included.reduce((sum, c) => sum + c.tokens, 0);
@@ -30,15 +33,22 @@ export function StudioContextPanel({ candidates, states, onCycle, onRefresh, tot
     <div className="max-h-48 shrink-0 overflow-y-auto border-t border-border bg-surface px-3 py-2 text-xs" data-testid="studio-context-panel">
       <div className="mb-1 flex items-center gap-2 text-muted-foreground">
         <span>
-          {included.length} inclus (~{includedTokens.toLocaleString('fr-FR')} jetons) · {excluded.length} exclu(s) · demande estimée (hors texte){' '}
-          <strong className="text-foreground" data-testid="studio-context-total">~{totalTokens.toLocaleString('fr-FR')} jetons</strong>
+          {t('studio.contextPanel.summary', {
+            included: included.length,
+            tokens: includedTokens.toLocaleString(locale),
+            excluded: excluded.length,
+            defaultValue: '{{included}} included (~{{tokens}} tokens) · {{excluded}} excluded · estimated request (excluding text)',
+          })}{' '}
+          <strong className="text-foreground" data-testid="studio-context-total">
+            {t('studio.contextPanel.total', { tokens: totalTokens.toLocaleString(locale), defaultValue: '~{{tokens}} tokens' })}
+          </strong>
         </span>
-        <button type="button" onClick={onRefresh} className="ml-auto rounded p-0.5 hover:text-foreground" title="Actualiser la liste" aria-label="Actualiser">
+        <button type="button" onClick={onRefresh} className="ml-auto rounded p-0.5 hover:text-foreground" title={t('studio.contextPanel.refreshTitle', 'Refresh the list')} aria-label={t('studio.contextPanel.refreshLabel', 'Refresh')}>
           <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
       {candidates.length === 0 ? (
-        <div className="text-muted-foreground">Aucun fichier texte dans le projet.</div>
+        <div className="text-muted-foreground">{t('studio.contextPanel.empty', 'No text file in the project.')}</div>
       ) : (
         <ul className="space-y-0.5">
           {candidates.map((c) => {
@@ -51,11 +61,17 @@ export function StudioContextPanel({ candidates, states, onCycle, onRefresh, tot
                   data-testid="studio-context-file"
                   data-state={state ?? 'neutre'}
                   className={`flex w-full items-center gap-2 rounded px-1.5 py-0.5 text-left hover:bg-muted ${state === 'inclus' ? 'text-primary' : state === 'exclu' ? 'text-muted-foreground line-through' : 'text-foreground'}`}
-                  title={state === 'inclus' ? 'Inclus (clic : exclure)' : state === 'exclu' ? 'Exclu (clic : neutre)' : 'Neutre (clic : inclure)'}
+                  title={
+                    state === 'inclus'
+                      ? t('studio.contextPanel.stateIncluded', 'Included (click: exclude)')
+                      : state === 'exclu'
+                        ? t('studio.contextPanel.stateExcluded', 'Excluded (click: neutral)')
+                        : t('studio.contextPanel.stateNeutral', 'Neutral (click: include)')
+                  }
                 >
                   {state === 'exclu' ? <FileMinus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : <FilePlus className={`h-3.5 w-3.5 shrink-0 ${state === 'inclus' ? '' : 'opacity-40'}`} aria-hidden="true" />}
                   <span className="min-w-0 flex-1 truncate font-mono">{c.path}</span>
-                  <span className="shrink-0 tabular-nums text-muted-foreground">~{c.tokens.toLocaleString('fr-FR')}</span>
+                  <span className="shrink-0 tabular-nums text-muted-foreground">~{c.tokens.toLocaleString(locale)}</span>
                 </button>
               </li>
             );

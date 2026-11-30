@@ -2,6 +2,7 @@ import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { spawn, execSync, spawnSync } from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
+import { resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 /**
  * Escape a string for safe use in shell commands
@@ -26,7 +27,9 @@ export interface ClipboardContent {
  * Works on Linux (xclip/xsel), macOS (pbcopy/pbpaste), and Windows (PowerShell)
  */
 export class ClipboardTool {
-  private readonly imageOutputDir = path.join(process.cwd(), '.codebuddy', 'clipboard');
+  private get imageOutputDir(): string {
+    return resolveWorkspaceOutputPath('.codebuddy', 'clipboard');
+  }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -131,11 +134,14 @@ export class ClipboardTool {
    */
   async readImage(outputPath?: string): Promise<ToolResult> {
     try {
-      await this.vfs.ensureDir(this.imageOutputDir);
-
       const platform = process.platform;
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const imagePath = outputPath || path.join(this.imageOutputDir, `clipboard_${timestamp}.png`);
+      const imagePath = path.resolve(outputPath || path.join(this.imageOutputDir, `clipboard_${timestamp}.png`));
+      const checked = validateWorkspacePath(imagePath, 'clipboard', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Clipboard output refused: ${checked.error ?? 'invalid output path'}` };
+      }
+      await this.vfs.ensureDir(path.dirname(imagePath));
 
       if (platform === 'darwin') {
         // macOS: Use osascript to check for image and pngpaste to save

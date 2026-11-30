@@ -1,0 +1,18 @@
+Reachy Mini Conversation App
+Copyright Pollen Robotics and contributors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Source: https://github.com/pollen-robotics/reachy_mini_conversation_app
+Revision: e90192559149d6281d782c1c4aed39bb7d84bdef
+The 189 upstream tracked files are included. UPSTREAM.json records their original SHA-256 hashes.
+
+modifié par Agile Up, 2026 :
+- pyproject.toml: remove the unlicensed dance dependency; uv.lock remains byte-identical.
+- config.py: local Realtime by default; reject deployed and non-loopback audio URLs.
+- dance_emotion_moves.py: remove the dance import and refuse dance construction.
+- tools/core_tools.py: exclude dance and emotion tools from every profile.
+- main.py: bind the optional UI to 127.0.0.1 only.
+
+The separate Code Buddy adapter lives in scripts/reachy. It uses main.run(robot=...).
+Neither reachy_mini_dances_library nor reachy-mini-motor-controller is distributed or installed.
+Their historical entries in the unmodified upstream lock are explicitly excluded during installation.

@@ -206,6 +206,7 @@ jest.mock("../../src/memory/knowledge-graph.js", () => ({
 import { CodeBuddyAgent } from "../../src/agent/codebuddy-agent";
 import type { ChatEntry, StreamingChunk } from "../../src/agent/types";
 import { ConfirmationService } from "../../src/utils/confirmation-service.js";
+import { getSessionStore } from '../../src/persistence/session-store.js';
 
 jest.mock("../../src/codebuddy/client.js", () => ({
   CodeBuddyClient: jest.fn().mockImplementation(function() { return {
@@ -351,6 +352,7 @@ jest.mock("../../src/checkpoints/checkpoint-manager.js", () => ({
 // Mock session store
 jest.mock("../../src/persistence/session-store.js", () => ({
   getSessionStore: jest.fn().mockReturnValue({
+    detachCurrentSession: jest.fn(),
     updateCurrentSession: jest.fn(),
     getCurrentSessionId: jest.fn().mockReturnValue("session-123"),
     loadSession: jest.fn().mockReturnValue(null),
@@ -859,6 +861,8 @@ describe("Agent Core Module Tests", () => {
 
       // Clear chat
       agent.clearChat();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(getSessionStore().detachCurrentSession).toHaveBeenCalledOnce();
       expect(agent.getChatHistory().length).toBe(0);
 
       // Start new conversation

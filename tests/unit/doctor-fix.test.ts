@@ -89,6 +89,26 @@ describe('doctor --fix', () => {
     cleanupDir(tmpDir);
   });
 
+  it.each(['model', 'defaultModel'] as const)('identifies the missing %s field when the other tag is advertised', async (missing) => {
+    const tag = 'qwen3:4b-instruct';
+    mockDetectEnvironment.mockResolvedValue({
+      ...OLLAMA_WITHOUT_MODEL,
+      capabilities: [{
+        ...OLLAMA_WITHOUT_MODEL.capabilities[0]!,
+        baseURL: 'http://ollama.example.test:11434',
+        models: [tag],
+      }],
+    });
+    const present = missing === 'model' ? 'defaultModel' : 'model';
+    mockReadUserSettingsIfPresent.mockReturnValue({ provider: 'ollama', [present]: tag });
+
+    const checks = await runDoctorChecks(tmpDir);
+    const readiness = checks.find((check) => check.name === 'AI provider ready');
+    expect(readiness).toMatchObject({ status: 'warn', fixable: true });
+    expect(readiness?.message).toContain(`settings field "${missing}" is missing`);
+    expect(readiness?.message).not.toContain(`settings field "${present}"`);
+  });
+
   describe('Ollama running without a model', () => {
     beforeEach(() => {
       mockDetectEnvironment.mockResolvedValue(OLLAMA_WITHOUT_MODEL);
@@ -117,6 +137,7 @@ describe('doctor --fix', () => {
         baseURL: 'http://127.0.0.1:11434',
         model: 'qwen3:8b',
         defaultModel: 'qwen3:8b',
+        models: ['qwen3:8b'],
       });
 
       const selection = results.find(r => r.action === 'select-running-ollama');

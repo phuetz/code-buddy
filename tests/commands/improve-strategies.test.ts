@@ -82,4 +82,29 @@ describe('buddy improve strategies', () => {
     expect((list.strategies as unknown[]).length).toBe(1);
     expect((list.active as Record<string, string>).headless).toBe(cycle.gate.appliedRef);
   });
+
+  it('without --compose the JSON carries no composition; with --compose the mixed corpus is composed, propose-only installs nothing', async () => {
+    delete process.env.CODEBUDDY_SELF_IMPROVE;
+    const mixed = path.join(prevCwd, 'tests', 'fixtures', 'strategy-mixed-failures.jsonl');
+    const plain = await run(['strategies', '--json', '--experiences', mixed]);
+    const plainCycle = plain.cycle as Record<string, unknown> & { candidate: { verification: { testsForTouchedFiles: boolean } } };
+    expect('composition' in plainCycle).toBe(false);
+    expect(plainCycle.candidate.verification.testsForTouchedFiles).toBe(false);
+
+    const out = await run(['strategies', '--json', '--compose', '--experiences', mixed]);
+    const cycle = out.cycle as {
+      applied: boolean;
+      gate: { accepted: boolean; paired: { wins: number; losses: number } };
+      candidate: { limits: { maxToolRounds: number }; verification: { testsForTouchedFiles: boolean }; provenance: { decisions: string[] } };
+      composition: { keepBase: boolean };
+    };
+    expect(cycle.gate.accepted).toBe(true);
+    expect(cycle.gate.paired).toMatchObject({ wins: 11, losses: 0 });
+    expect(cycle.candidate.limits.maxToolRounds).toBe(75);
+    expect(cycle.candidate.verification.testsForTouchedFiles).toBe(true);
+    expect(cycle.candidate.provenance.decisions[0]).toMatch(/^kept -> inv:raise-max-tool-rounds -> 6\/0\/5/);
+    expect(cycle.composition.keepBase).toBe(false);
+    expect(cycle.applied).toBe(false);
+    expect(fs.existsSync(path.join(work, '.codebuddy', 'strategies'))).toBe(false);
+  });
 });

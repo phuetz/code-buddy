@@ -2,9 +2,10 @@
 
 ## Prerequisites
 
-- **Node.js** 20.0.0 or higher (the **Cowork** desktop GUI needs **Node.js ≥ 22**)
+- **Node.js** 22.23.4 or higher (`engines.node: >=22.23.4`, required for both the CLI and the **Cowork** desktop GUI)
 - **ripgrep** (recommended for faster search)
 - **Docker** (optional, required for CodeAct/sandbox execution)
+- **Git** (only for a source checkout; not required to install the npm package)
 
 ```bash
 # macOS
@@ -20,45 +21,129 @@ choco install ripgrep
 ```
 
 The one-command installer (`install.sh`) runs on Linux and macOS only. On
-Windows, use WSL2, or install with npm from PowerShell / cmd (Node.js 20 or
-newer): `npm install -g @phuetz/code-buddy@latest`.
+Windows, install natively with npm from PowerShell 7 / cmd.exe (Node.js 22.23.4 or
+newer): `npm install -g @phuetz/code-buddy@latest`. WSL2 is optional. After installing
+Node.js, open a new terminal and check `node --version` and `npm --version`.
+If PowerShell blocks `npm.ps1`, use `npm.cmd` in place of `npm`; no execution-policy
+change is needed.
 
 ## Installation
 
+From source (requires Git; uses the checked-in dependency lockfile):
+
 ```bash
-# From source (recommended — gets the latest Code Buddy 2)
 git clone https://github.com/phuetz/code-buddy.git
 cd code-buddy
-npm install
+npm ci
 npm run build
-npm link            # exposes `buddy` globally (or use: npm start / node dist/index.js)
+node dist/cli-boot.js --version
+```
 
-# npm — published stable release
-# The package name is scoped; `code-buddy` (without @phuetz/) is not published.
-# The npm release can lag the source; use @latest and check `buddy --version`.
+Run `node dist/cli-boot.js` from this directory, or optionally use `npm link`
+to expose `buddy` globally. These commands work in PowerShell 7 and cmd.exe.
+
+For the published stable package instead (no source checkout):
+
+```bash
 npm install -g @phuetz/code-buddy@latest
+```
 
-# Native add-ons (better-sqlite3, sharp, node-pty, tree-sitter, usearch, …) are
-# optional dependencies. If one fails to compile, the matching feature falls back;
-# the CLI still starts.
-# npm 11 warns about unreviewed install scripts but still runs them by default.
-# npm 12 blocks unreviewed dependency install scripts with a warning by default. To enable a
-# native add-on you need, allow it by name during a global install:
-#   npm install -g --allow-scripts=better-sqlite3,sharp,node-pty @phuetz/code-buddy@latest
+The package name is scoped; `code-buddy` without `@phuetz/` is not published.
+The npm release can lag the source; check `buddy --version` after installation.
+Native add-ons (better-sqlite3, sharp, node-pty, tree-sitter, usearch, …) are
+optional dependencies. If one fails to compile, the matching feature falls back;
+the CLI still starts. npm 11 warns about unreviewed install scripts but still runs
+them by default; npm 12 blocks them with a warning by default. To enable
+an add-on during a global install, allow it by name, for example:
 
-# Or try without installing (also subject to the lag note above)
+```bash
+npm install -g --allow-scripts=better-sqlite3,sharp,node-pty @phuetz/code-buddy@latest
+```
+
+Or execute the published version without a permanent install (`npx` can still
+download packages into its cache, and the same version-lag note applies):
+
+```bash
 npx @phuetz/code-buddy@latest
 ```
 
 If a source installation fails because `@vscode/ripgrep` receives HTTP 403
 from GitHub, see the [system-ripgrep workaround](install.md#ripgrep-download-blocked-during-npm-ci).
 Its `--ignore-scripts` option also skips native add-on installation. Follow the
-full workaround, including `npm link` (or run `node dist/index.js` directly).
+full workaround, including `npm link` (or run `node dist/cli-boot.js` directly).
 
 For an install from source, configure npm's `allowScripts` policy in the project's
 `package.json` or `.npmrc`; the command-line `--allow-scripts` option is for
 global installs and one-off execution. See the [npm 11 install policy](https://docs.npmjs.com/cli/v11/commands/npm-install/#strict-allow-scripts)
 and [npm 12 install policy](https://docs.npmjs.com/cli/v12/commands/npm-install/#strict-allow-scripts).
+
+For cache-only source installs, use `npm ci --offline`. `ENOTCACHED` means a
+required cache entry is missing: stop there and obtain a complete cache before
+building. npm's offline flag does not constrain dependency install scripts;
+`npm ci --offline --ignore-scripts` also prevents those scripts from downloading
+native binaries, with the feature limits described in the workaround above.
+It also skips the workspace `prepare` script, so compile `companion-core`
+explicitly before the root build or typecheck. From a checkout with a complete
+cache, the sequence is:
+
+```bash
+npm ci --offline --ignore-scripts
+npm --workspace=@phuetz/companion-core run build
+npm run build
+node dist/cli-boot.js --version
+```
+
+`npm link` writes into npm's global prefix; it is optional. After a successful build,
+`node dist/cli-boot.js --version` works from the checkout without linking.
+
+### Windows shells: PowerShell 7 and cmd.exe
+
+Simple `buddy`, `node` and `npm` commands below work in both shells. Blocks
+marked `bash` use Bash syntax when they contain `export`, `NAME=value command`,
+`$(...)`, a trailing `\`, or Unix commands. Do not paste those constructs into
+cmd.exe or PowerShell unchanged. `#` comments are also unsupported in cmd.exe;
+copy only the command before the comment. `~/.codebuddy/` means the `.codebuddy` folder in
+your user home; a path such as `/etc/codebuddy/mobile.env` is a Linux example,
+so choose your own Windows file path and quote paths containing spaces.
+
+| Operation | PowerShell 7 | cmd.exe |
+| --- | --- | --- |
+| Set a variable for this terminal | `$env:NAME = 'value'` | `set "NAME=value"` |
+| Remove that variable | `Remove-Item Env:NAME` | `set "NAME="` |
+| Discard stderr | `2>$null` | `2>NUL` |
+| Continue a command | trailing backtick | trailing `^` |
+| Read JSON | `ConvertFrom-Json` | save with `> result.json` (no built-in JSON parser) |
+
+For a local Ollama server with a tool-capable model **already installed**, replace
+`qwen3:4b` below with its exact name from `ollama list`. These commands do not pull
+a model. PowerShell:
+
+```powershell
+$env:CODEBUDDY_PROVIDER = 'ollama'
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
+buddy doctor --fix
+buddy --model qwen3:4b --prompt "Explain README.md" --output-format text
+```
+
+cmd.exe:
+
+```bat
+set "CODEBUDDY_PROVIDER=ollama"
+set "OLLAMA_HOST=http://127.0.0.1:11434"
+buddy doctor --fix
+buddy --model qwen3:4b --prompt "Explain README.md" --output-format text
+```
+
+`buddy doctor --fix` saves a suitable already-installed model for later runs.
+Plain `buddy doctor` can report "not ready" and exit with status 1 on a fresh
+profile even when Ollama is reachable, because no model selection is saved yet.
+
+If running directly from source, replace `buddy` with
+`node "C:\path to\code-buddy\dist\cli-boot.js"`. When opening another terminal,
+set the variables there again. `jq`, `openssl`, `qrencode`, Bash and Unix utilities
+are not included with Windows or required for this first run. In PowerShell,
+read headless JSON with `(buddy -p "Explain README.md" | ConvertFrom-Json).result`;
+in cmd.exe, use `buddy -p "Explain README.md" > result.json`.
 
 ## Interactive terminal
 
@@ -81,10 +166,13 @@ need either a ChatGPT OAuth login or a reachable Ollama model. If neither is
 available, it exits quickly with the setup commands instead of pretending to
 run an offline AI demo.
 
+With `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GROK_API_KEY`, use
+`buddy try --use-api-key` explicitly; provider usage may be billed.
+
 ```bash
 buddy login          # ChatGPT subscription, no API key (opens a browser)
 buddy try            # ← after login: a real coding demo; duration depends on the model.
-                     #    Writes FizzBuzz + tests, runs them, and independently verifies them.
+                     #    Completes FizzBuzz against provided failing tests, then verifies it.
 
 buddy onboard        # Interactive guided setup. If a free provider is detected,
                      #    it offers the quick path; on a blank machine, choose a provider.
@@ -92,8 +180,14 @@ buddy onboard        # Interactive guided setup. If a free provider is detected,
 buddy try            # prove the configured provider works
 
 buddy                # Start chatting once a provider is configured.
-buddy --prompt "analyze the codebase structure"   # one-shot / headless
+buddy --prompt "analyze the codebase structure"   # one-shot / headless (JSON on stdout)
+buddy --prompt "analyze the codebase structure" --output-format text   # plain answer only
 ```
+
+On the first interactive launch, `buddy` offers local setup automatically when
+Ollama is already available. The coding demo starts with an unfinished function
+and real failing tests. The agent completes the function and runs the tests;
+Code Buddy then independently checks 30 outputs and that test cases executed.
 
 `buddy login` needs an interactive terminal and a browser. If the browser does
 not open automatically, copy the complete URL printed in the terminal into its
@@ -144,8 +238,9 @@ buddy --yolo                       # full autonomy (see Special Modes)
 
 ## Commands to start with (everything else is optional)
 
-`buddy --help` lists many commands and the configuration has many optional
-variables. **Ignore almost all of it to start.** These are the ones a new
+`buddy --help` shows the core commands; `buddy --help-all` lists every command
+and advanced option. The configuration has many optional variables.
+**Ignore almost all of it to start.** These are the ones a new
 user needs; the rest (companion/voice, film, robot, fleet, self-improvement, …)
 are opt-in and stay out of your way until you go looking for them.
 
@@ -205,11 +300,19 @@ Code Buddy connects to configured language servers to expose 5 read-only semanti
 
 ## Onboarding the Cowork GUI (Ollama, $0)
 
-Code Buddy also ships a desktop GUI — **Cowork**. On Linux, do **not** run the
+Code Buddy also has a desktop GUI — **Cowork**. It installs **only from a source
+checkout** of the repository (or from a Cowork AppImage built from it): the npm
+package carries no `cowork/` folder, and `buddy install-gui` run from an npm
+installation stops with an error and a non-zero exit code. From a checkout,
+`buddy install-gui` installs Cowork's dependencies, checks the Electron
+executable, rebuilds `better-sqlite3` and runs `npm run build:vite`; any failed
+step stops it without the success line. On Linux, do **not** run the
 full packager (`npm run build:gui` / `cowork`'s `npm run build`): that path
 downloads standalone Node/Python runtimes and electron-builder installers.
-Follow [`cowork/DEV-LINUX.md`](../cowork/DEV-LINUX.md) (`npx vite build`, then
-`buddy gui`). On first launch a guided
+Follow [`cowork/DEV-LINUX.md`](../cowork/DEV-LINUX.md) (`npm run build:vite` in
+`cowork/`, then `buddy gui`). That script raises Node's heap limit; calling
+Vite directly can stop with `JavaScript heap out of memory`. Plan for about
+6 GB of free RAM. On first launch a guided
 wizard takes you from zero to your first chat. Here is the full journey against a **local Ollama**
 model — no API key, $0. (The captures used `qwen2.5:7b-instruct`, which is fine for
 chat; for coding tasks pick a model that can call tools, such as a `qwen3` tag.) _(Screenshots are real captures from the
@@ -260,6 +363,12 @@ Electron app, generated by `cowork/e2e/onboarding-ollama-screens.spec.ts`.)_
 
 ## Headless Mode (CI / Scripting)
 
+`buddy -p` prints a JSON object on stdout by default; add `--output-format text`
+for the plain answer. Command-line `--api-key` and `--base-url` overrides apply only to the current
+launch. Use `--save-settings` explicitly to store them for future launches;
+`buddy onboard` remains the guided way to configure a provider. A model Code Buddy
+treats as chat-only (qwen2.5 under 14B) gets no tools: the run warns on stderr.
+
 ```bash
 # Single prompt, JSON output to stdout
 buddy -p "create a hello world Express app" --output-format json > result.json
@@ -273,17 +382,22 @@ buddy -p "run tests and fix failures" \
   --output-format json \
   --max-tool-rounds 30
 
-# Auto-approve all tool executions
-buddy -p "fix lint errors" --auto-approve --output-format text
+# Let a headless run edit files without prompts
+buddy -p "fix lint errors" --permission-mode acceptEdits --output-format text
 
 # Write only the final assistant message to a file (atomic write)
 buddy -p "summarize the README" -o result.txt
 
 # Validate the final response against a JSON Schema; exits 1 if it doesn't match
-buddy -p "reply with {\"ok\": true}" --output-schema schema.json
+buddy -p "Return an object matching schema.json" --output-schema schema.json
 ```
 
-Headless mode exits cleanly after completion -- safe for `timeout`, shell scripts, and CI pipelines.
+The multiline, `jq` and `/dev/null` recipes above use Bash. Use the Windows shell
+examples above, or put a complete command on one line. Headless mode exits after
+completion; Windows `timeout.exe` pauses a shell and does not limit a child
+process's runtime (unlike GNU `timeout`).
+
+Create your own `schema.json` before using the schema-validation example.
 
 `-o`/`--output-last-message <file>` writes the agent's last text response
 directly and atomically to a file — handy when you only want the answer, not
@@ -292,7 +406,10 @@ Schema file and validates the final response against it before exiting; a
 non-conforming response makes the process exit with code `1` instead of
 silently returning bad output. Combine with `--permission-mode dontAsk` to
 run a real task (file writes, `bash`) without interactive confirmation
-prompts in a script or CI job.
+prompts in a script or CI job. `--auto-approve` is not enough for file edits
+in headless mode: the editor asks for an approval bound to that exact edit,
+the run refuses it and still exits `0`. Use `--permission-mode acceptEdits`
+or `dontAsk` instead.
 
 ## Session Management
 
@@ -356,26 +473,25 @@ buddy --vim                  # Launch with Vim keybindings
 # 4. Advanced modes
 buddy --model gemini-2.5-flash  # Switch AI model
 buddy --system-prompt architect # Use architect system prompt
-buddy identity awaken           # Install Buddy's companion identity for this project
-buddy companion setup           # Install companion identity + voice/TTS defaults
-buddy companion status          # Check ChatGPT auth, identity, voice, TTS, and camera readiness
-buddy companion self            # Record Buddy's current self-state as a percept
-buddy companion evaluate        # Score readiness and record self-improvement suggestions
-buddy companion radar           # Compare Buddy to Hermes, OpenClaw, Lisa, and UNI
-buddy companion impulses        # Ask Buddy for the next proactive companion move
-buddy companion missions sync   # Turn radar gaps into a local mission board
-buddy companion missions run-next # Prepare the next mission brief
-buddy companion safety recent   # Inspect sensitive companion events
-buddy companion camera snapshot # Capture one webcam frame into .codebuddy/camera/
-buddy companion percepts recent # Read Buddy's local sensory journal
-buddy lora lisa                 # Init a Krea 2 character LoRA project for Lisa's visual identity
-# CODEBUDDY_LORA_TRAIN=true FAL_KEY=… buddy lora train cloud lisa --steps 1000
-# buddy lora install .codebuddy/lora/lisa/output/*.safetensors --name lisa
-# Full guide: docs/krea-lora.md
-buddy speak "Bonjour"           # Speak text aloud through the configured TTS provider
-buddy daemon start              # Run 24/7 in background
 buddy server --port 3000        # Expose the REST API + the WebSocket `/ws` on that ONE port
 ```
+
+To use the local dashboard with authentication enabled, start the server with
+the Bash command `CODEBUDDY_DASHBOARD_LOGIN=true buddy server --host 127.0.0.1`.
+In PowerShell, set `$env:CODEBUDDY_DASHBOARD_LOGIN = 'true'` first; in cmd.exe,
+use `set "CODEBUDDY_DASHBOARD_LOGIN=true"`, then run
+`buddy server --host 127.0.0.1`. Open the
+one-time dashboard login link printed in that terminal on the same machine.
+The link expires after five minutes and can be used once; restart the server
+for a new link. The browser session expires after 30 minutes or on server
+restart. Treat the link as a credential. This option is inactive for other bind
+addresses and does not change JWT authentication for API clients.
+
+To access sessions from that dashboard, also set `CODEBUDDY_OWNER_USER_ID` to
+the intended local owner's identity. The cookie authenticates the operator;
+it does not bypass session ownership. Without an explicit owner, session API
+requests return 401. With an owner, sessions belonging to other users remain
+hidden unless they explicitly authorize that identity.
 
 Code Buddy autonomously reads files, writes code, runs commands, and fixes errors -- typically 5-15 tool calls per task (up to 50, or 400 in YOLO mode). After each edit, it can auto-commit (Aider-style), run linters, and execute tests automatically.
 
@@ -434,6 +550,8 @@ To inspect what's been persisted:
 
 Same UX pattern as Claude Code's auto-managed `MEMORY.md`. The agent re-reads these files into the system prompt at the start of every session, so what it learned yesterday stays available today. Edit the markdown by hand any time — Code Buddy parses it on next launch.
 
+<a id="fleet"></a>
+
 ## Talking to other Code Buddy instances (Fleet)
 
 Code Buddy can connect to other Code Buddy instances over your network so multiple agents can share events live and invoke each other's LLMs. This is the **Fleet Hub**. Skip it until `buddy try` has exited 0.
@@ -444,6 +562,16 @@ A fleet peer is a second `buddy server` process plus a shared secret. `--no-auth
 does not enable `peer.chat`.
 
 On the instance that should be observed and called:
+
+The Bash blocks below use `openssl` and shell-specific variable syntax. A Windows PowerShell equivalent
+uses Node's built-in crypto module (keep this terminal's secret private and use
+the same value when minting tokens):
+
+```powershell
+$env:JWT_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+buddy server --port 3000 --host 127.0.0.1
+```
+
 ```bash
 export JWT_SECRET="$(openssl rand -hex 32)"
 # Keep this value: without JWT_SECRET the server picks a new random secret on every start,
@@ -473,19 +601,20 @@ You're now streaming the peer's `fleet:agent:tool_started`, `fleet:workflow:even
 
 To send a message to the peer (and have it route to its LLM):
 ```
-> /fleet send hub-linux peer.chat {"prompt":"hello, can you analyze this file?"}
+> /fleet send local peer.chat {"prompt":"hello, can you analyze this file?"}
 ```
 
 For a longer conversation, open a multi-turn chat session with an
 operating posture:
 ```
-> /fleet chat start hub-linux --provider lemonade --profile review
+> /fleet chat start local --profile review
 > /fleet chat say audit the dispatch flow before we change it
 > /fleet status --with-sessions
 ```
 
-`--provider` pins the session to that exact backend; an unavailable
-provider fails closed instead of silently switching models.
+Without `--provider`, the peer uses its configured backend. To pin a
+different backend with `--provider`, first configure and verify that
+backend on the peer; an unavailable provider will not silently switch.
 
 Inspect connection state:
 ```
@@ -546,6 +675,18 @@ curl -s http://127.0.0.1:3721/v1/chat/completions \
   -d '{"model":"qwen3:4b-instruct","messages":[{"role":"user","content":"say hi"}]}'
 ```
 
+The `curl` request above uses Bash quoting. In a second PowerShell terminal,
+after starting that same loopback server, use the built-in HTTP client:
+
+```powershell
+$body = @{ model = 'qwen3:4b-instruct'; messages = @(@{ role = 'user'; content = 'say hi' }) }
+Invoke-RestMethod -Uri 'http://127.0.0.1:3721/v1/chat/completions' -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 4)
+```
+
+Use an installed model's exact name. `curl.exe` is a separate Windows executable;
+`curl` can be a PowerShell alias in older shells. Stop the server with Ctrl+C in
+its terminal when finished.
+
 `--no-auth` is explicitly loopback-only — the server logs a warning if you
 combine it with a non-loopback `--host`. Drop `--no-auth` and set
 `JWT_SECRET` once you want the same endpoint reachable from another machine
@@ -592,9 +733,7 @@ Each member gets an independent full agent. Tasks for the same member remain FIF
 
 See [`docs/fleet-guide.md`](fleet-guide.md) for: provider auto-detection (two different orders: CLI vs server), all peer-rpc methods, env vars (`CODEBUDDY_FLEET_*`), security model, hub-vs-spoke topology, and the V1.x roadmap. Its lab narrative and phase numbers are project history, not install steps.
 
-Short operator checklists (archived, for maintainers):
-[`cli-smoke.md`](archive/internal/reprise/cli-smoke.md) and
-[`fleet-minimal.md`](archive/internal/reprise/fleet-minimal.md).
+See the [application validation guide](application-validation-guide.md) for verification steps.
 
 ## Troubleshooting
 
@@ -613,10 +752,16 @@ Most providers need an env var **and** the matching base URL. Common pairs:
 Run `buddy doctor` to verify which keys are detected. Check the active provider mid-session with `/status`.
 
 ### "Cannot find module" or ESM import errors
-Code Buddy is ESM-only. From source, ensure Node.js ≥ 20.0.0 and that you ran `npm install && npm run build` in the project root. Imports of `.ts` files need a `.js` extension at the import site (the build handles this for you).
+Code Buddy is ESM-only. From source, ensure Node.js ≥ 22.23.4, run `npm ci`, then
+`npm run build` in the project root. Imports of `.ts` files need a `.js` extension
+at the import site (the build handles this for you).
 
 ### Slow startup (> 5s) or noticeable cold-start cost
 Set `PERF_TIMING=true` to see which lazy-loaded modules dominate startup. Most heavy features (voice, browser automation, desktop) are loaded on demand when first invoked; startup time varies by machine and installation.
+
+On PowerShell, use `$env:PERF_TIMING = 'true'`; on cmd.exe, use
+`set "PERF_TIMING=true"`. The same shell rules apply to API-key variables and
+`CODEBUDDY_STREAM_RETRY` below; `export` is Bash syntax.
 
 ### "Lock file exists" / stale session
 ```bash
@@ -632,7 +777,7 @@ buddy --yolo                          # Full autonomy (use with care, $100 cap)
 Or use `/yolo on` mid-session.
 
 ### Memory not persisting across sessions
-Confirm `.codebuddy/CODEBUDDY_MEMORY.md` exists in your project. If not, run `buddy --init`. Then run `/memory recent` to confirm the agent is actually persisting (auto-memory shipped in 1.0.0-rc.2). If `/memory recent` shows "never", make sure `memoryEnabled` is on in your config (default).
+`.codebuddy/CODEBUDDY_MEMORY.md` appears in your project only once a memory has been saved (`/memory remember <key> <value>`, or the agent's `remember` tool); `buddy --init` does not create it. Run `/memory recent` to inspect what the current session has persisted. If `/memory recent` shows "never", make sure `memoryEnabled` is on in your config (default).
 
 ### Fleet: "AUTH_FAILED" or "Invalid credentials" when connecting to a peer
 1. The URL must end with `/ws` (`ws://host:3000/ws`).
@@ -646,7 +791,7 @@ Confirm `.codebuddy/CODEBUDDY_MEMORY.md` exists in your project. If not, run `bu
 4. `--no-auth` never grants `peer:invoke`. Restart the server with authentication on.
 
 ### Fleet: connection drops repeatedly
-Auto-reconnect is opt-in (`autoReconnect: true` in the listener options). Without it, a single drop ends the session. With it, the listener uses exponential backoff. Check `/fleet status` for the current state. Persistent drops usually indicate a token scope issue or a network/firewall problem (Tailscale ACLs, port 3000 reachable?).
+Auto-reconnect is opt-in (`/fleet listen <url> --auto-reconnect`, optionally `--max-attempts <n>`). Without it, a single drop ends the session. With it, the listener uses exponential backoff. Check `/fleet status` for the current state. Persistent drops usually indicate a token scope issue or a network/firewall problem (Tailscale ACLs, port 3000 reachable?).
 
 ### Cannot find ripgrep / search is slow
 Install ripgrep (see Prerequisites). Some searches have a slower fallback;
@@ -659,7 +804,7 @@ Enable opt-in stream retry:
 export CODEBUDDY_STREAM_RETRY=1     # Exponential backoff, 4 attempts max
 buddy
 ```
-Trade-off: a retried stream restarts from the beginning, so you may see duplicated content across the retry boundary. Still opt-in as of 1.0.0.
+Trade-off: a retried stream restarts from the beginning, so you may see duplicated content across the retry boundary. Stream retry is opt-in.
 
 ### Cowork launch fails after a Windows or Electron update
 If Cowork reports that it cannot locate `better_sqlite3.node`, rebuild the
@@ -676,12 +821,51 @@ cd cowork
 npm run rebuild
 ```
 
-`buddy install-gui` now prefers Cowork's own Electron binary and rebuilds
-Cowork native modules, which keeps `better-sqlite3` aligned with the Electron
-runtime that launches the app.
+`buddy install-gui` (source checkout only) uses Cowork's own Electron binary and
+rebuilds Cowork native modules, which keeps `better-sqlite3` aligned with the
+Electron runtime that launches the app. A failed rebuild, a missing Electron
+executable or a failed build ends with a non-zero exit code.
 
 ### More
 - `buddy doctor` — full environment check
 - [`docs/fleet-guide.md`](fleet-guide.md) — Fleet-specific issues and architecture
 - [`CHANGELOG.md`](../CHANGELOG.md) — what changed when
 - [GitHub Issues](https://github.com/phuetz/code-buddy/issues) — known problems
+
+### WhatsApp connector: explicit installation
+
+The WhatsApp channel supports QR pairing, messages, media and groups. Its Baileys
+connector is excluded from the standard installation. Install the supported version
+**in the Code Buddy installation directory** to enable it.
+
+In a development checkout (containing `src/index.ts`), keep development dependencies:
+`--omit=dev` removes tools such as `tsx` and `vitest`. `npm ci` restores them.
+
+```bash
+npm install --no-save --ignore-scripts @whiskeysockets/baileys@6.7.23
+```
+
+For an installed package, including a global installation, use `--omit=dev`:
+
+```bash
+cd "$(npm root -g)/@phuetz/code-buddy"
+npm install --no-save --omit=dev --ignore-scripts @whiskeysockets/baileys@6.7.23
+```
+
+In Windows PowerShell, replace the first line with
+`Set-Location (Join-Path (npm.cmd root -g) '@phuetz/code-buddy')`. In cmd.exe,
+run `npm root -g`, then `cd /d "reported-path\@phuetz\code-buddy"`.
+
+The channel diagnostic prints the command for its installation directory: it omits
+`--omit=dev` when `src/index.ts` is present and includes it otherwise.
+`--ignore-scripts` prevents installation scripts from running; Baileys uses its script
+only to check the Node version. Loading with these flags has been verified on Linux.
+With npm 11, installing without that flag can print an unapproved-script warning;
+script approval is not required to load the connector.
+Installing in an unrelated project does not make the module available to Code Buddy.
+`npm ci` restores the standard installation; reinstall the connector afterwards if needed.
+Starting the channel without the connector prints its installation command.
+
+Baileys adds `libsignal`, declared GPL-3.0. This is an explicit operator choice:
+review the licenses before redistribution. Generate a local inventory with
+`node scripts/audit-installed-licenses.mjs`.

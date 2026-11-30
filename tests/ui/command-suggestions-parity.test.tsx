@@ -15,7 +15,7 @@ it('makes every help command, including custom commands, reachable from slash', 
     writeFileSync(join(root, '.codebuddy/commands/zz-review.md'), '# Local review\nReview this project.');
     const manager = getSlashCommandManager(root);
     const suggestions = manager.getCommands().map(cmd => ({ command: `/${cmd.name}`, description: cmd.description }));
-    const help = (await handleHelp()).entry!.content;
+    const help = (await handleHelp(['all'])).entry!.content;
     const helpCommands = [...help.matchAll(/^ {2}(\/[\w-]+)(?:\s|$)/gm)].map(match => match[1]);
     const menu = filterCommandSuggestions(suggestions, '/');
     expect(menu.length).toBeGreaterThan(15);

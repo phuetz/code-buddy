@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXIT_CODES } from '../../src/utils/exit-codes.js';
 import {
   GracefulShutdownManager,
+  claimSignalHandling,
   signalExitCode,
 } from '../../src/utils/graceful-shutdown.js';
 
@@ -49,5 +50,38 @@ describe('headless interrupt shutdown', () => {
     const stderr = stderrChunks.join('');
     expect(stderr).toContain('[shutdown]');
     expect(exitSpy).toHaveBeenCalledWith(EXIT_CODES.USER_CANCELLED);
+  });
+});
+
+describe('signal ownership by a supervised service (CODEBUDDY_SERVICE_RELIABILITY)', () => {
+  afterEach(() => {
+    GracefulShutdownManager.reset();
+    vi.restoreAllMocks();
+  });
+
+  const handleSignal = (manager: GracefulShutdownManager, signal: string): Promise<void> =>
+    (manager as unknown as { handleSignal(signal: string): Promise<void> }).handleSignal(signal);
+
+  it('leaves the signal to the owning service, then handles it again once released', async () => {
+    const manager = GracefulShutdownManager.getInstance();
+    const shutdown = vi.spyOn(manager, 'shutdown').mockResolvedValue(undefined);
+    const release = claimSignalHandling('codebuddy-autonomy');
+    await handleSignal(manager, 'SIGTERM');
+    await handleSignal(manager, 'SIGINT');
+    expect(shutdown).not.toHaveBeenCalled();
+    release();
+    await handleSignal(manager, 'SIGTERM');
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('a stale release does not drop a newer owner', async () => {
+    const manager = GracefulShutdownManager.getInstance();
+    const shutdown = vi.spyOn(manager, 'shutdown').mockResolvedValue(undefined);
+    const releaseFirst = claimSignalHandling('first');
+    const releaseSecond = claimSignalHandling('second');
+    releaseFirst();
+    await handleSignal(manager, 'SIGTERM');
+    expect(shutdown).not.toHaveBeenCalled();
+    releaseSecond();
   });
 });

@@ -81,6 +81,7 @@ def run(index, case, shared):
         env={'PATH':os.environ['PATH'],'HOME':home,'USERPROFILE':home,'XDG_CONFIG_HOME':home+'/config','XDG_DATA_HOME':home+'/data','TERM':'xterm-256color','LANG':'C.UTF-8',
              'GROK_API_KEY':'local-ollama','CODEBUDDY_DISABLE_MCP':'true','CODEBUDDY_SENSORY':'false','CODEBUDDY_TELEMETRY':'false','CODEBUDDY_LEARNING_BACKGROUND_REVIEW':'false',
              'CODEBUDDY_SEMANTIC_GATE':'false','CODEBUDDY_MAX_TOKENS':'700','GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_NOSYSTEM':'1','GIT_TERMINAL_PROMPT':'0'}
+        # os.devnull vaut « nul » sous Windows. Le device Win32 de Node est refusé par Git ; côté TypeScript, gitNullDevice().
         if not omit_model:
             env['GROK_BASE_URL']=args.base_url
             env['GROK_MODEL']=args.model

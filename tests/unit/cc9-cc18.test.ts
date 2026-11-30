@@ -2,11 +2,16 @@
  * Tests for CC9-CC18 — Enterprise parity Round 2
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
 
-const qaTempRoot = path.join(process.cwd(), '_qa', 'swarmfix1', 'tmp');
+const qaTempRoot = makeTmpDir('cc9-cc18-', repoScratchRoot(process.cwd()));
+
+afterAll(() => {
+  removeTestDir(qaTempRoot);
+});
 
 // ============================================================================
 // CC10 — Glob Utils + Instruction Excludes
@@ -330,21 +335,22 @@ describe('CC11: Skill Variable Resolver', () => {
 });
 
 describe('CC11: Bash Injection', () => {
+  const shippedSkill = path.resolve('src/skills/bundled/git-commit.skill.md');
   it('resolves !`echo hello` patterns', async () => {
     const { resolveBashInjections } = await import('../../src/skills/bash-injection.js');
-    const result = resolveBashInjections('Version: !`echo 1.0.0`');
+    const result = resolveBashInjections('Version: !`echo 1.0.0`', process.cwd(), shippedSkill);
     expect(result).toBe('Version: 1.0.0');
   });
 
   it('handles failed commands gracefully', async () => {
     const { resolveBashInjections } = await import('../../src/skills/bash-injection.js');
-    const result = resolveBashInjections('Result: !`nonexistent_command_12345`');
+    const result = resolveBashInjections('Result: !`nonexistent_command_12345`', process.cwd(), shippedSkill);
     expect(result).toContain('<!-- bash error');
   });
 
   it('blocks dangerous shell injection syntax before execution', async () => {
     const { resolveBashInjections } = await import('../../src/skills/bash-injection.js');
-    const result = resolveBashInjections('Result: !`echo safe; rm -rf /`');
+    const result = resolveBashInjections('Result: !`echo safe; rm -rf /`', process.cwd(), shippedSkill);
     expect(result).toContain('<!-- bash blocked:');
   });
 

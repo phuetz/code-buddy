@@ -9,6 +9,12 @@ Cette matrice a été vérifiée le **23 août 2026** à partir des documentatio
 officielles liées plus bas. Les offres et quotas changent : vérifiez les pages
 tarifaires avant de choisir un abonnement.
 
+## English overview
+
+Code Buddy can edit repositories and execute tools through local and cloud providers. It offers an optional Cowork desktop interface, MCP client/server support and authenticated peer collaboration. Provider accounts, model capabilities and permission settings determine what a configured installation can do. Local inference requires a separately installed runtime and model.
+
+The French matrix below is a dated documentation comparison (23 August 2026), not a current benchmark or a promise about another product's subscription. Check each linked official source for current limits.
+
 ## Matrice
 
 Légende : ✅ natif ; ◐ partiel, séparé ou conditionnel ; ❌ non proposé
@@ -17,7 +23,7 @@ la qualité générale du produit.
 
 | Critère                                          | Code Buddy                                                                | Claude Code                                                              | Codex CLI                                                             | Aider                                                                                       | Gemini CLI                                                            |
 | :----------------------------------------------- | :------------------------------------------------------------------------ | :----------------------------------------------------------------------- | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------- |
-| Plusieurs fournisseurs de modèles                | ✅ 64 intégrations, routage et repli                                      | ❌ modèles Claude uniquement, avec plusieurs backends d'hébergement      | ◐ OpenAI, providers compatibles configurables et modèles locaux OSS   | ✅ nombreux fournisseurs via LiteLLM et APIs compatibles                                    | ❌ modèles Gemini via Google AI ou Vertex AI                          |
+| Plusieurs fournisseurs de modèles                | ✅ fournisseurs locaux et cloud, routage et repli                                      | ❌ modèles Claude uniquement, avec plusieurs backends d'hébergement      | ◐ OpenAI, providers compatibles configurables et modèles locaux OSS   | ✅ nombreux fournisseurs via LiteLLM et APIs compatibles                                    | ❌ modèles Gemini via Google AI ou Vertex AI                          |
 | Forfait existant, sans facture API marginale     | ✅ ChatGPT Plus/Pro et SuperGrok ; limites du forfait                     | ✅ Claude Pro, Max, Team ou Enterprise ; limites du forfait              | ✅ connexion ChatGPT ; limites du forfait                             | ◐ forfait GitHub Copilot possible ; les forfaits ChatGPT/Claude ne remplacent pas leurs API | ✅ compte Google gratuit ; quotas supérieurs avec Google AI Pro/Ultra |
 | Inférence locale / hors ligne                    | ✅ Ollama et LM Studio                                                    | ❌ connexion réseau requise pour le modèle                               | ✅ `--oss` avec Ollama ou LM Studio                                   | ✅ Ollama, LM Studio et endpoints locaux compatibles                                        | ❌ le CLI appelle les services Gemini                                 |
 | MCP                                              | ✅ client **et** serveur                                                  | ✅ client **et** serveur                                                 | ✅ client **et** serveur                                              | ❌ pas de prise en charge MCP native documentée                                             | ✅ client MCP                                                         |

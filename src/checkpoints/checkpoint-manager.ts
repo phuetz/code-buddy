@@ -7,6 +7,10 @@ export interface FileSnapshot {
   path: string;
   content: string;
   existed: boolean;
+  /** `base64` when the file was not valid UTF-8 (binary); absent means UTF-8 text. */
+  encoding?: 'base64';
+  /** Permission bits of the file when it was captured. */
+  mode?: number;
 }
 
 export interface Checkpoint {
@@ -15,6 +19,18 @@ export interface Checkpoint {
   description: string;
   files: FileSnapshot[];
   workingDirectory: string;
+}
+
+/**
+ * - `files` (default): restore only the files captured by the chosen checkpoint.
+ * - `instant`: put EVERY file tracked by the chosen and later checkpoints back
+ *   in the state it had at the chosen instant, then drop the later history
+ *   (only after full success; any failure rolls everything back).
+ */
+export type RewindMode = 'files' | 'instant';
+
+export interface RewindOptions {
+  mode?: RewindMode;
 }
 
 export interface CheckpointManagerOptions {
@@ -27,6 +43,7 @@ export interface CheckpointManagerOptions {
  */
 export class CheckpointManager extends EventEmitter {
   private checkpoints: Checkpoint[] = [];
+  private redoEntries: Array<{ checkpoint: Checkpoint; files: FileSnapshot[] }> = [];
   private maxCheckpoints: number;
   private autoCheckpoint: boolean;
   private workingDirectory: string;
@@ -42,6 +59,7 @@ export class CheckpointManager extends EventEmitter {
    * Create a new checkpoint
    */
   createCheckpoint(description: string, files?: string[]): Checkpoint {
+    this.redoEntries = [];
     const checkpoint: Checkpoint = {
       id: this.generateId(),
       timestamp: new Date(),
@@ -101,11 +119,17 @@ export class CheckpointManager extends EventEmitter {
         if (fs.existsSync(resolvedPath)) {
           const stat = fs.statSync(resolvedPath);
           if (stat.isFile()) {
-            const content = fs.readFileSync(resolvedPath, 'utf-8');
+            // Read bytes: decoding a binary file as UTF-8 replaced its invalid
+            // bytes with U+FFFD, and the rewind wrote that corruption back.
+            const bytes = fs.readFileSync(resolvedPath);
+            const text = bytes.toString('utf-8');
+            const isText = Buffer.from(text, 'utf-8').equals(bytes);
             snapshots.push({
               path: resolvedPath,
-              content,
-              existed: true
+              content: isText ? text : bytes.toString('base64'),
+              existed: true,
+              ...(isText ? {} : { encoding: 'base64' as const }),
+              mode: stat.mode & 0o7777,
             });
           }
         } else {
@@ -125,7 +149,7 @@ export class CheckpointManager extends EventEmitter {
   }
 
   /**
-   * Rewind to a specific checkpoint.
+   * Restore the files captured by a specific checkpoint (not a global timeline).
    *
    * Two-phase atomic restore (F30):
    *
@@ -151,7 +175,8 @@ export class CheckpointManager extends EventEmitter {
    * The in-memory `this.checkpoints` slice is now only applied when the
    * restore is fully successful.
    */
-  rewindTo(checkpointId: string): { success: boolean; restored: string[]; errors: string[] } {
+  rewindTo(checkpointId: string, options: RewindOptions = {}): { success: boolean; restored: string[]; errors: string[] } {
+    if (options.mode === 'instant') return this.rewindToInstant(checkpointId);
     const checkpoint = this.checkpoints.find(cp => cp.id === checkpointId);
 
     if (!checkpoint) {
@@ -185,7 +210,13 @@ export class CheckpointManager extends EventEmitter {
           // Stage content in a sibling temp file so Phase 2 only has
           // to do a rename — much harder to fail partway through.
           const tmpPath = `${snapshot.path}.restore-${this.generateId()}.tmp`;
-          fs.writeFileSync(tmpPath, snapshot.content);
+          fs.writeFileSync(
+            tmpPath,
+            snapshot.encoding === 'base64' ? Buffer.from(snapshot.content, 'base64') : snapshot.content,
+          );
+          // The rename replaces the inode: carry the captured mode over
+          // (an executable script otherwise came back as 0644/0664).
+          if (snapshot.mode !== undefined) fs.chmodSync(tmpPath, snapshot.mode);
           staged.push({ kind: 'write', target: snapshot.path, tmpPath });
         } else {
           // Nothing to stage for a delete; we only need to know the target.
@@ -242,8 +273,13 @@ export class CheckpointManager extends EventEmitter {
     // successful. The previous code truncated unconditionally, which
     // destroyed the user's ability to recover after a partial failure.
     if (errors.length === 0) {
+      this.redoEntries = [];
       const checkpointIndex = this.checkpoints.indexOf(checkpoint);
-      if (checkpointIndex >= 0) {
+      const restoredPaths = new Set(checkpoint.files.map(file => file.path));
+      const newer = this.checkpoints.slice(checkpointIndex + 1);
+      // A checkpoint is a partial snapshot. Keep the history if any newer
+      // snapshot covers a file that this operation did not restore.
+      if (checkpointIndex >= 0 && newer.every(cp => cp.files.every(file => restoredPaths.has(file.path)))) {
         this.checkpoints = this.checkpoints.slice(0, checkpointIndex + 1);
       }
     }
@@ -255,6 +291,126 @@ export class CheckpointManager extends EventEmitter {
       restored,
       errors
     };
+  }
+
+  /**
+   * "Revert to this instant". A checkpoint holds the state of its files BEFORE
+   * the edit that followed it, so the state at instant N of a file is the
+   * snapshot in the earliest checkpoint >= N that mentions it (a file no later
+   * checkpoint mentions was not touched). Transactional: current bytes of every
+   * target are captured first; if a stage or commit step fails, files already
+   * changed are put back and the history is left intact.
+   */
+  private rewindToInstant(checkpointId: string): { success: boolean; restored: string[]; errors: string[] } {
+    const index = this.checkpoints.findIndex(cp => cp.id === checkpointId);
+    const checkpoint = this.checkpoints[index];
+    if (!checkpoint) {
+      return { success: false, restored: [], errors: [`Checkpoint not found: ${checkpointId}`] };
+    }
+
+    const targets = new Map<string, FileSnapshot>();
+    for (const cp of this.checkpoints.slice(index)) {
+      for (const snapshot of cp.files) {
+        if (!targets.has(snapshot.path)) targets.set(snapshot.path, snapshot);
+      }
+    }
+
+    const fail = (errors: string[]) => {
+      this.emit('rewind', checkpoint, [], errors);
+      return { success: false, restored: [] as string[], errors };
+    };
+
+    // Current state of every target, kept to undo a failed restore.
+    const before = new Map<string, FileSnapshot>();
+    for (const target of targets.keys()) {
+      const [current] = this.snapshotFiles([target]);
+      if (!current) return fail([`Cannot capture current state of ${target}; nothing was changed`]);
+      before.set(target, current);
+    }
+
+    const staged: Array<{ snapshot: FileSnapshot; tmpPath?: string }> = [];
+    // Directories this restore created: removed again if it has to abort.
+    const createdDirs: string[] = [];
+    const dropCreatedDirs = () => {
+      for (const dir of createdDirs.reverse()) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } }
+    };
+    const cleanTmp = () => {
+      for (const op of staged) if (op.tmpPath) { try { fs.unlinkSync(op.tmpPath); } catch { /* ignore */ } }
+    };
+    const stagingErrors: string[] = [];
+    for (const snapshot of targets.values()) {
+      try {
+        if (snapshot.existed) {
+          const firstCreated = fs.mkdirSync(path.dirname(snapshot.path), { recursive: true });
+          if (firstCreated) createdDirs.push(firstCreated);
+          const tmpPath = `${snapshot.path}.restore-${this.generateId()}.tmp`;
+          staged.push({ snapshot, tmpPath });
+          fs.writeFileSync(tmpPath, this.snapshotBytes(snapshot));
+          if (snapshot.mode !== undefined) fs.chmodSync(tmpPath, snapshot.mode);
+        } else {
+          staged.push({ snapshot });
+        }
+      } catch (error) {
+        stagingErrors.push(`Failed to stage ${snapshot.path}: ${getErrorMessage(error)}`);
+      }
+    }
+    if (stagingErrors.length > 0) {
+      cleanTmp();
+      dropCreatedDirs();
+      return fail(stagingErrors);
+    }
+
+    const restored: string[] = [];
+    const applied: string[] = [];
+    const errors: string[] = [];
+    for (const op of staged) {
+      const target = op.snapshot.path;
+      try {
+        applied.push(target);
+        if (op.tmpPath) {
+          fs.renameSync(op.tmpPath, target);
+          restored.push(target);
+        } else if (fs.existsSync(target)) {
+          fs.unlinkSync(target);
+          restored.push(`Deleted: ${target}`);
+        }
+      } catch (error) {
+        errors.push(`Failed to commit ${target}: ${getErrorMessage(error)}`);
+        break;
+      }
+    }
+
+    if (errors.length > 0) {
+      cleanTmp();
+      for (const target of applied.reverse()) {
+        const previous = before.get(target);
+        if (!previous) continue;
+        try {
+          if (previous.existed) {
+            const tmpPath = `${target}.rollback-${this.generateId()}.tmp`;
+            fs.writeFileSync(tmpPath, this.snapshotBytes(previous));
+            if (previous.mode !== undefined) fs.chmodSync(tmpPath, previous.mode);
+            fs.renameSync(tmpPath, target);
+          } else if (fs.existsSync(target)) {
+            fs.unlinkSync(target);
+          }
+        } catch (error) {
+          errors.push(`Rollback failed for ${target}: ${getErrorMessage(error)}`);
+        }
+      }
+      dropCreatedDirs();
+      this.emit('rewind', checkpoint, [], errors);
+      return { success: false, restored: [], errors };
+    }
+
+    this.redoEntries = [];
+    this.checkpoints = this.checkpoints.slice(0, index + 1);
+    this.emit('rewind', checkpoint, restored, errors);
+    return { success: true, restored, errors };
+  }
+
+  private snapshotBytes(snapshot: FileSnapshot): Buffer | string {
+    return snapshot.encoding === 'base64' ? Buffer.from(snapshot.content, 'base64') : snapshot.content;
   }
 
   /**
@@ -292,6 +448,43 @@ export class CheckpointManager extends EventEmitter {
     return [...this.checkpoints];
   }
 
+  /** Undo an edit while retaining its current bytes for the matching /redo. */
+  undoLast(): { success: boolean; restored: string[]; errors: string[] } {
+    const checkpoint = this.checkpoints.at(-1);
+    if (!checkpoint) return { success: false, restored: [], errors: ['No checkpoints available'] };
+    const files = this.snapshotFiles(checkpoint.files.map(file => file.path));
+    if (files.length !== checkpoint.files.length) {
+      return { success: false, restored: [], errors: ['Cannot capture all files for redo'] };
+    }
+    const previous = this.redoEntries;
+    const result = this.rewindTo(checkpoint.id);
+    if (result.success) {
+      this.deleteCheckpoint(checkpoint.id);
+      this.redoEntries = [...previous, { checkpoint, files }];
+    }
+    return result;
+  }
+
+  canRedo(): boolean {
+    return this.redoEntries.length > 0;
+  }
+
+  /** Reapply the last undone tool edit through the same staged restore path. */
+  redoLast(): { success: boolean; restored: string[]; errors: string[] } {
+    const entry = this.redoEntries.at(-1);
+    if (!entry) return { success: false, restored: [], errors: ['Nothing to redo'] };
+    const previous = this.redoEntries;
+    const restore = { ...entry.checkpoint, id: this.generateId(), files: entry.files };
+    this.checkpoints.push(restore);
+    const result = this.rewindTo(restore.id);
+    this.deleteCheckpoint(restore.id);
+    if (result.success) {
+      this.checkpoints.push(entry.checkpoint);
+      this.redoEntries = previous.slice(0, -1);
+    }
+    return result;
+  }
+
   /**
    * Get a specific checkpoint by ID
    */
@@ -311,6 +504,7 @@ export class CheckpointManager extends EventEmitter {
    */
   clearCheckpoints(): void {
     this.checkpoints = [];
+    this.redoEntries = [];
     this.emit('checkpoints-cleared');
   }
 

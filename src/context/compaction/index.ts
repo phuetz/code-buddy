@@ -59,6 +59,7 @@ export {
 // Main Compaction Function
 // ============================================================================
 
+import { DEFAULT_TOKENIZER_MODEL } from '../../config/model-fallbacks.js';
 import type { ChatMessage } from '../../types/index.js';
 import type { CompactionConfig, CompactionResult } from './types.js';
 import { DEFAULT_COMPACTION_CONFIG } from './types.js';
@@ -93,7 +94,7 @@ export async function compactMessages(
   const startTime = Date.now();
   const config = { ...DEFAULT_COMPACTION_CONFIG, ...options.config };
   const summarizer = options.summarizer ?? defaultSummarizer;
-  const model = options.model ?? 'gpt-4';
+  const model = options.model ?? DEFAULT_TOKENIZER_MODEL;
 
   // Calculate original tokens
   let originalTokens = 0;

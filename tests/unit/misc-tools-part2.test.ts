@@ -2,12 +2,13 @@
 import { OCRTool } from '../../src/tools/ocr-tool.js';
 import { QRTool } from '../../src/tools/qr-tool.js';
 import { OperationHistory } from '../../src/tools/advanced/operation-history.js';
-import { recordAudio, transcribeWithWhisperAPI, getVoiceInput } from '../../src/tools/voice-input.js';
+import { getVoiceInput } from '../../src/tools/voice-input.js';
 import { BatchProcessor } from '../../src/tools/batch-processor.js';
 import { ClipboardTool } from '../../src/tools/clipboard-tool.js';
 import { BrowserTool } from '../../src/tools/browser-tool.js';
 import { VideoTool } from '../../src/tools/video-tool.js';
-import { UnifiedVfsRouter } from '../../src/services/vfs/unified-vfs-router.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import nodePath from 'path';
 
 // Mock UnifiedVfsRouter
@@ -88,25 +89,28 @@ describe('Miscellaneous Tools VFS Migration Part 2', () => {
   });
 
   describe('OperationHistory', () => {
-    it('should use VFS for history operations', async () => {
-      const history = new OperationHistory();
-      
-      // Initialize calls ensureDir and readFile (if exists)
-      await history.initialize();
-      expect(mockEnsureDir).toHaveBeenCalled();
-      
-      // Record calls save which calls writeFile
-      mockExists.mockResolvedValue(true);
-      mockStat.mockResolvedValue({ size: 100, mtime: new Date() });
-      mockReadFile.mockResolvedValue('content');
-      
-      await history.record('test op', [{ 
-        type: 'create', 
-        filePath: 'test.txt', 
-        id: '1', 
-        timestamp: Date.now() 
-      }], []);
-      expect(mockWriteFile).toHaveBeenCalled();
+    it('keeps application history in internal storage, outside the agent VFS', async () => {
+      const root = mkdtempSync(nodePath.join(tmpdir(), 'operation-history-'));
+      const persistPath = nodePath.join(root, 'state', 'history.json');
+      try {
+        const history = new OperationHistory({ persistPath });
+        await history.initialize();
+        await history.record('test op', [{
+          type: 'create',
+          filePath: 'test.txt',
+          id: '1',
+          timestamp: Date.now(),
+        }], []);
+
+        const persisted = JSON.parse(readFileSync(persistPath, 'utf8')) as {
+          history: Array<{ description: string }>;
+        };
+        expect(persisted.history[0]?.description).toBe('test op');
+        expect(mockEnsureDir).not.toHaveBeenCalled();
+        expect(mockWriteFile).not.toHaveBeenCalled();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 

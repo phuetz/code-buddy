@@ -7,6 +7,7 @@ export type ModelEgress = 'local' | 'lan' | 'cloud';
  */
 const CLOUD_SUBPROCESS_PROVIDERS = new Set([
   'agy-cli',
+  'claude-cli',
   'gemini-cli',
   'chatgpt',
   'chatgpt-oauth',

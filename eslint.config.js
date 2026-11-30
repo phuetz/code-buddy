@@ -74,6 +74,7 @@ export default [
   },
   {
     ignores: [
+      'vendor/**', // Sources tierces conservées, vérifiées contre leur révision amont.
       'node_modules/**',
       '**/.venv/**',
       '**/venv/**',
@@ -84,6 +85,7 @@ export default [
       'cowork/**',
       '.benchmarks/**',
       '.codebuddy/**',
+      '.flotte/**',
       '.custom-output/**',
       '.test-backups/**',
       // Copies éphémères du dépôt créées pour isoler les agents : linter une copie

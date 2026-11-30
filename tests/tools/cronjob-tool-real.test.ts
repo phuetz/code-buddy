@@ -41,7 +41,7 @@ describe('cronjob tool real scheduler integration', () => {
       action: 'create',
       name: 'Real scheduled hello',
       at: '2035-01-01T00:00:00Z',
-      message: 'bonjour depuis un vrai CronScheduler',
+      command: { executable: process.execPath, args: ['-e', "process.stdout.write('bonjour depuis un vrai CronScheduler')"] },
     }));
     const createdJob = created.job as { id: string; name: string; schedule: { at: string } };
     expect(createdJob.name).toBe('Real scheduled hello');
@@ -61,9 +61,13 @@ describe('cronjob tool real scheduler integration', () => {
     expect((resumed.job as { status: string; enabled: boolean }).status).toBe('active');
     expect((resumed.job as { status: string; enabled: boolean }).enabled).toBe(true);
 
+    // Legacy behaviour (CODEBUDDY_CRON_RELIABLE unset): no executor is attached,
+    // so this "success" means nothing ran. The reliable mode, which runs for
+    // real and fails without provider, is covered by tests/daemon/reliable-cron.test.ts.
     const runNow = await parseOutput(await tool!.execute({ action: 'run', id: createdJob.id }));
     expect((runNow.run as { status: string }).status).toBe('success');
-    expect((runNow.job as { runCount: number }).runCount).toBe(1);
+    expect((runNow.run as { outputData: string }).outputData).toBe('bonjour depuis un vrai CronScheduler');
+    expect((runNow.job as { runCount: number }).runCount).toBe(0);
 
     const removed = await parseOutput(await tool!.execute({ action: 'remove', id: createdJob.id }));
     expect((removed.job as { id: string }).id).toBe(createdJob.id);

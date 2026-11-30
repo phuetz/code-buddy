@@ -24,7 +24,6 @@ consultation du statut du processus de surveillance des fichiers (inactif).
 
 Attendu : Affichage du statut du processus de surveillance des fichiers
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/watch/terminal.txt)
 
 ## Invocation prévue
 

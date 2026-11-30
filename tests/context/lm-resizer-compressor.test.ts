@@ -30,7 +30,7 @@ describe('lm-resizer compressor', () => {
     else process.env.CODEBUDDY_LM_RESIZER = prev;
   });
 
-  // Real binary path (Patrice's machine / wherever lm-resizer is built). Skips cleanly elsewhere.
+  // Real binary path (Auteur's machine / wherever lm-resizer is built). Skips cleanly elsewhere.
   describe('with the real lm-resizer binary', () => {
     const bin = resolveLmResizerBin();
     const hasBin = bin.includes('/') && existsSync(bin);

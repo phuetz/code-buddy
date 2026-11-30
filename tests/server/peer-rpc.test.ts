@@ -199,10 +199,10 @@ describe('peer-rpc — Phase (d).13', () => {
       });
       await dispatchPeerRequest({ id: 't1', method: 'inspect-trace' }, ctx);
       expect(captured?.traceId).toMatch(/^trace-[a-z0-9]+-[a-z0-9]+$/);
-      expect(captured?.depth).toBe(0);
+      expect(captured?.depth).toBe(1);
     });
 
-    it('propagates the frame.traceId + depth verbatim to the handler ctx', async () => {
+    it('increments the trusted parent depth instead of propagating frame depth verbatim', async () => {
       let captured: PeerMethodContext | null = null;
       registerPeerMethod('inspect-trace', async (_p, c) => {
         captured = c;
@@ -210,10 +210,10 @@ describe('peer-rpc — Phase (d).13', () => {
       });
       await dispatchPeerRequest(
         { id: 't2', method: 'inspect-trace', traceId: 'trace-custom-xyz', depth: 2 },
-        ctx,
+        { ...ctx, depth: 2 },
       );
       expect(captured?.traceId).toBe('trace-custom-xyz');
-      expect(captured?.depth).toBe(2);
+      expect(captured?.depth).toBe(3);
     });
 
     it('rejects with MAX_DEPTH_EXCEEDED when depth is past the cap (default 3)', async () => {
@@ -238,48 +238,33 @@ describe('peer-rpc — Phase (d).13', () => {
         );
         expect(r.ok).toBe(false);
         expect(r.error?.code).toBe('MAX_DEPTH_EXCEEDED');
-        // depth=0 still allowed at cap=0
+        // Even a top-level call consumes a server hop at cap=0
         const r2 = await dispatchPeerRequest(
           { id: 'd3', method: 'peer.ping', depth: 0 },
           ctx,
         );
-        expect(r2.ok).toBe(true);
+        expect(r2.error?.code).toBe('MAX_DEPTH_EXCEEDED');
       } finally {
         if (orig === undefined) delete process.env.CODEBUDDY_PEER_MAX_DEPTH;
         else process.env.CODEBUDDY_PEER_MAX_DEPTH = orig;
       }
     });
 
-    it('treats negative / NaN / non-numeric depth as 0 (defensive)', async () => {
-      let captured: PeerMethodContext | null = null;
-      registerPeerMethod('inspect-d', async (_p, c) => {
-        captured = c;
-        return null;
-      });
-      await dispatchPeerRequest(
-        { id: 'd4', method: 'inspect-d', depth: -5 },
-        ctx,
-      );
-      expect(captured?.depth).toBe(0);
-      await dispatchPeerRequest(
-        { id: 'd5', method: 'inspect-d', depth: NaN },
-        ctx,
-      );
-      expect(captured?.depth).toBe(0);
+    it.each([-5, NaN, 2.7, '2'])('rejects invalid client depth %s', async depth => {
+      const r = await dispatchPeerRequest({ id: 'bad', method: 'peer.ping', depth: depth as number }, ctx);
+      expect(r.error?.code).toBe('INVALID_DEPTH');
     });
 
-    it('floors fractional depth values', async () => {
-      let captured: PeerMethodContext | null = null;
-      registerPeerMethod('inspect-d', async (_p, c) => {
-        captured = c;
-        return null;
-      });
-      await dispatchPeerRequest(
-        { id: 'd6', method: 'inspect-d', depth: 2.7 },
-        ctx,
-      );
-      expect(captured?.depth).toBe(2);
+    it('refuses a client depth below the trusted parent context', async () => {
+      const r = await dispatchPeerRequest({ id: 'reset', method: 'peer.ping', depth: 0 }, { ...ctx, depth: 2 });
+      expect(r.error?.code).toBe('INVALID_DEPTH');
     });
+
+    it('applies the cap even when the client omits depth', async () => {
+      const r = await dispatchPeerRequest({ id: 'cap', method: 'peer.ping' }, { ...ctx, depth: 3 });
+      expect(r.error?.code).toBe('MAX_DEPTH_EXCEEDED');
+    });
+
   });
 
   describe('Phase (d).14 — getPeerRole', () => {

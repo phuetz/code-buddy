@@ -12,7 +12,8 @@
  * - Simplified API focused on compression/stats
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../config/model-fallbacks.js';
 import { getModelToolConfig } from '../config/model-tools.js';
 import { createTokenCounter, estimateImageUrlTokens, TokenCounter } from './token-counter.js';
 import { ContextCompressor } from './compression.js';
@@ -41,7 +42,7 @@ export class ContextManagerV3 {
     recentMessagesCount: 10,
     enableSummarization: true,
     compressionRatio: 2,
-    model: 'gpt-4',
+    model: DEFAULT_TOKENIZER_MODEL,
     autoCompactThreshold: 100000,
     warningThresholds: [80, 95],
     enableWarnings: true,

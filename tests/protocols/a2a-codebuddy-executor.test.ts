@@ -10,6 +10,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 // vi.mock factories are hoisted above imports — variables they reference
 // must be declared via vi.hoisted (audit pattern, see MEMORY.md).
@@ -92,6 +93,7 @@ const SAFE_TOOL = {
 
 describe('A2A inbound TaskExecutor', () => {
   beforeEach(() => {
+    stubAllProviderApiKeys();
     chatMock.mockReset();
     formalExecuteMock.mockReset();
     fleetSafeListMock.mockReset();
@@ -100,13 +102,13 @@ describe('A2A inbound TaskExecutor', () => {
     loggerWarnMock.mockReset();
 
     // Default: GROK_API_KEY present, fleet list non-empty.
-    process.env.GROK_API_KEY = 'test-key';
+    vi.stubEnv('GROK_API_KEY', 'test-key');
     fleetSafeListMock.mockReturnValue([SAFE_TOOL]);
     isFleetSafeMock.mockImplementation((name: string) => name === 'view_file');
   });
 
   afterEach(() => {
-    delete process.env.GROK_API_KEY;
+    vi.unstubAllEnvs();
   });
 
   it('happy path: LLM returns final answer in one turn', async () => {

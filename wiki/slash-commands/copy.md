@@ -24,7 +24,6 @@ garde-fou en l'absence de réponse de l'assistant à copier.
 
 Attendu : Aucun bloc de code disponible dans la conversation vide ; presse-papier inchangé.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/copy/terminal.txt)
 
 ## Invocation prévue
 

@@ -67,6 +67,7 @@ vi.mock('../../src/server/agent-adapter.js', async () => {
       systemPromptReady: Promise.resolve(),
     })),
     listServerModels: vi.fn(() => []),
+    resolveServerOnboardedProvider: vi.fn(() => null),
     runAgentCompletion: vi.fn(),
     streamAgentDeltas: vi.fn(),
   };
@@ -277,11 +278,12 @@ describe('desktop WebSocket endpoint (/desktop)', () => {
       }, 8_000);
 
       ws.on('open', () => {
-        // The /ws handler sends a `connected` frame on open, then answers ping.
-        ws.send(JSON.stringify({ type: 'ping' }));
+        // /ws requires authentication before answering application ping.
+        ws.send(JSON.stringify({ type: 'authenticate', payload: { token: generateToken({ sub: 'ws-ping', scopes: ['chat'] }, process.env.JWT_SECRET!) } }));
       });
       ws.on('message', (data) => {
         const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (msg.type === 'authenticated') ws.send(JSON.stringify({ type: 'ping' }));
         if (msg.type === 'pong') {
           clearTimeout(timer);
           ws.close();

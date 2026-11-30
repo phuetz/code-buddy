@@ -12,6 +12,7 @@ import type { CommandHandlerResult } from './backup-handlers.js';
 
 import { failureFlag } from '../slash-failure.js';
 import { getOllamaBaseUrl } from '../../utils/ollama-url.js';
+import { fallbackData, MODEL_DEFAULTS } from '../../config/model-fallbacks.js';
 
 // ---------------------------------------------------------------------------
 // Health check helpers
@@ -105,7 +106,7 @@ function isGemma4Ready(version: string | null, models: string[]): boolean {
   if (major > 0) return true;
   if (minor > 24) return true;
   if (minor === 24 && patch >= 1) return true;
-  return models.some((model) => model.toLowerCase().includes('gemma4'));
+  return models.some((model) => model.toLowerCase().includes(fallbackData.localGuidance.ollamaVisionCheckFamily));
 }
 
 // ---------------------------------------------------------------------------
@@ -158,13 +159,13 @@ async function handleInfraDashboard(): Promise<CommandHandlerResult> {
   ];
 
   if (vllmUrl) {
-    checks.push(checkEndpoint('vLLM', `${vllmUrl.replace(/\/$/, '')}/v1/models`));
+    checks.push(checkEndpoint('vLLM', `${vllmUrl.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1/models`));
   }
 
   // Also check cloud/proxy if GROK_BASE_URL is set
   const grokBase = process.env['GROK_BASE_URL'];
   if (grokBase) {
-    checks.push(checkEndpoint('Grok/xAI (cloud)', `${grokBase.replace(/\/$/, '')}/v1/models`));
+    checks.push(checkEndpoint('Grok/xAI (cloud)', `${grokBase.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1/models`));
   }
 
   const statuses = await Promise.all(checks);
@@ -198,8 +199,8 @@ async function handleInfraDashboard(): Promise<CommandHandlerResult> {
   lines.push('TurboQuant Config:');
   lines.push(`  TURBOQUANT_VLLM_ENDPOINT    = ${process.env['TURBOQUANT_VLLM_ENDPOINT'] ?? '(not set)'}`);
   lines.push(`  TURBOQUANT_OLLAMA_ENDPOINT  = ${process.env['TURBOQUANT_OLLAMA_ENDPOINT'] ?? '(not set)'}`);
-  lines.push(`  TURBOQUANT_LIGHTWEIGHT_MODEL= ${process.env['TURBOQUANT_LIGHTWEIGHT_MODEL'] ?? 'llama3.2'}`);
-  lines.push(`  TURBOQUANT_HEAVY_MODEL      = ${process.env['TURBOQUANT_HEAVY_MODEL'] ?? 'qwen2.5-72b-instruct'}`);
+  lines.push(`  TURBOQUANT_LIGHTWEIGHT_MODEL= ${process.env['TURBOQUANT_LIGHTWEIGHT_MODEL'] ?? MODEL_DEFAULTS.ollama}`);
+  lines.push(`  TURBOQUANT_HEAVY_MODEL      = ${process.env['TURBOQUANT_HEAVY_MODEL'] ?? fallbackData.turboQuantHeavy}`);
 
   const response = lines.join('\n');
   logger.debug('handleInfra: dashboard rendered');

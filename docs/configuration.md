@@ -4,6 +4,29 @@
 
 `buddy config set`, `buddy config patch` et `buddy config unset` modifient le fichier utilisateur hors session. `--dry-run --json` imprime un rapport `ok`, `operations`, `checks`, `errors` et passe par les mêmes contrôles que l'écriture. Une clé inconnue est refusée. `buddy config validate` vérifie les variables d'environnement et le TOML actif. `buddy config schema` imprime le schéma JSON du TOML et des variables d'environnement. L'exemple commenté, généré depuis ce schéma, est `docs/config.toml.example`. Une référence `${env:NOM}` est enregistrée telle quelle et résolue seulement à l'usage. Chaque écriture valide tourne `.bak`, `.bak.1` et `.last-good`. Une écriture refusée laisse le fichier actif en place et dépose `.rejected.*`. `buddy doctor --fix` restaure `.last-good` quand le fichier actif est illisible ou refusé.
 
+## Sortie de recherche dans le code
+
+La pagination et les extraits de l'outil `search` utilisent le gestionnaire TOML
+existant : fichier utilisateur, projet, puis profil actif. Réglages facultatifs :
+
+```toml
+[tool_config.search.settings]
+pageSize = 20
+excerptMaxChars = 200
+fileNameLimit = 100
+```
+
+Sans réglage, les trois bornes réutilisent `SEARCH_CONFIG.MAX_RESULTS` (100),
+sans nouvelle constante ni second fichier utilisateur. L'exemple ci-dessus
+réduit la taille des pages et augmente la longueur des extraits. Ces trois réglages sont validés à l'usage :
+entiers positifs sûrs, clés inconnues refusées ; une table invalide est ignorée
+en entier avec un avertissement. Redémarrer la session après une modification.
+`max_results` remplace la taille de page pour un appel, dans la limite existante
+`SEARCH_CONFIG.MAX_RESULTS`. `offset` poursuit les résultats capturés. Le plafond
+des noms et une capture texte incomplète sont annoncés ; dans ce cas le total est
+une borne inférieure et il faut réduire le périmètre pour obtenir les résultats
+non capturés. `search_multi` et les recherches de dépôts gardent leur format.
+
 ## Politiques par domaine
 
 `buddy policy check`, `buddy policy repair` et le constat `Domain policy` de `buddy doctor` comparent la configuration à un fichier de politique. Le résultat est un DIAGNOSTIC NON APPLIQUÉ : il ne change ni la passerelle, ni les canaux, ni l'écriture MCP, ni le bac à sable, ni les approbations. Réparer n'écrit que des clés ; ces clés ne sont pas lues par les exécuteurs.
@@ -189,9 +212,11 @@ remote endpoint's retention policy.
 | `CODEBUDDY_RTK_REWRITE` | Alias flag for RTK shell command rewriting | false |
 | `CODEBUDDY_RTK_TIMEOUT_MS` | Timeout for `rtk rewrite` before fallback | 1000 |
 | `CODEBUDDY_LM_RESIZER` | Enable recoverable post-execution compression of large tool outputs | false (Cowork: auto) |
+| `CODEBUDDY_LM_RESIZER_MAX_INPUT_BYTES` | Memory ceiling (UTF-16 units, despite the name) for a tool output handed whole to lm-resizer (the provider cap of ~100 KB is only applied afterwards, as a fallback and to the display copy); ignored when `CODEBUDDY_LM_RESIZER` is off | `16777216` |
 | `CODEBUDDY_LM_RESIZER_BIN` | Override path to the `lm-resizer` binary | local release build, then PATH |
 | `CODEBUDDY_LM_RESIZER_STORE` | Override the CCR SQLite store used by Code Buddy | `~/.codebuddy/lm-resizer.db` |
 | `CODEBUDDY_LM_RESIZER_URL` / `LM_RESIZER_URL` | HTTP sidecar URL (preferred low-latency transport; CLI is the fallback) | `http://127.0.0.1:8787` |
+| *(contrat CLI, 04/10/2026)* | Le repli CLI exige `lm-resizer` >= 0.2.4 : `tool-output --command <cmd> --exit-code <n> --json --store <db>` avec le texte sur stdin (la forme `--request-json` des anciennes branches est reconnue si l'aide l'annonce). La forme est détectée une fois par processus (`tool-output --help`). Un échec est journalisé en `warn` une seule fois, puis la sortie reste brute. `buddy doctor --integrations` signale un binaire incompatible. Le sidecar HTTP de 0.2.4 n'annonce pas `tool-output-v1` : le CLI sert alors de transport. Une commande de lecture (`cat`, `view_file`) reste littérale par conception ; la compression porte sur les sorties de journaux, de builds, de tests. | — |
 | `CODEBUDDY_LM_RESIZER_TOKEN_FILE` | Private sidecar-token file; rejected when group/world-readable on Unix | `~/.codebuddy/lm-resizer/server-token` |
 | `CODEBUDDY_LM_RESIZER_SERVER_TOKEN` / `CODEBUDDY_LM_RESIZER_TOKEN` | Direct sidecar-token override (sensitive; prefer the token file) | unset |
 | `CODEBUDDY_FALLBACK_PROVIDERS` | Comma-separated provider/model fallbacks, for example `openai:gpt-4o,glm:glm-5-code` | unset |
@@ -237,8 +262,9 @@ pending candidates in `.codebuddy/memory-candidates.json`; approve them with
 | `CACHE_TRACE` | Debug prompt construction | false |
 | `PERF_TIMING` | Startup phase profiling | false |
 | `VERBOSE` | Verbose output | false |
-| `SENTRY_DSN` | Sentry error reporting | - |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry OTLP endpoint | - |
+| `SENTRY_DSN` | Sentry error reporting. Ignored until `/telemetry on`. | - |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry OTLP endpoint. Ignored until `/telemetry on`. | - |
+| `DO_NOT_TRACK` | `1` disables telemetry even if the saved setting is on. | unset |
 | `LOG_MAX_SIZE` | Max log file size | 10MB |
 | `LOG_MAX_FILES` | Max rotated log files | 5 |
 
@@ -299,18 +325,19 @@ warnings_enabled = true
 hard_stop_enabled = true
 
 [tool_loop_guardrails.warn_after]
-# 0 turns exact_failure and same_tool_failure off. It does not turn the
+# Defaults: identical failed arguments warn at 2 and stop at 3 (one retry,
+# then one chance to react). Explicit 0 turns either failure threshold off. It does not turn the
 # historical guard off: idempotent_no_progress of 0 keeps the default (warn at
 # 5, stop at 8) and cannot go below 2. same_tool_failure counts every failure
 # of that tool during the turn, even when the arguments change — keep it high
 # if a search is allowed to retry. exact_failure can also stop a legitimate
 # retry of the same arguments after a changing external error.
-exact_failure = 0
+exact_failure = 2
 same_tool_failure = 0
 idempotent_no_progress = 5
 
 [tool_loop_guardrails.hard_stop_after]
-exact_failure = 0
+exact_failure = 3
 same_tool_failure = 0
 idempotent_no_progress = 8
 
@@ -320,7 +347,7 @@ idempotent_no_progress = 8
 # trip the historical identical-result mode. The section is read from the
 # profile config.toml, not from a named [profiles.<name>] overlay.
 # A fifo, directory, or other non-regular config.toml is not read: the guard
-# keeps its historical thresholds and the security audit fails that path.
+# keeps its default thresholds and the security audit fails that path.
 # The read is capped at 512 KiB. A symlink is followed only when its target
 # is a regular file inside that cap.
 
@@ -328,6 +355,28 @@ idempotent_no_progress = 8
 checkId = "skills.firewall.review"
 reason = "reviewed before this profile was shared"
 ```
+
+### Cache and context
+
+The compatible OpenAI prompt keeps application instructions before runtime
+context, memory and intro hooks. Daily prompt variation is disabled by default.
+`CODEBUDDY_OPENAI_STABLE_CONTEXT=true` additionally preserves successive system
+snapshots after the existing turns, including when resuming an old session.
+This mode is opt-in: current compactors pin system snapshots, so long sessions
+can exhaust their context budget. The default replaces the current system
+snapshot while preserving user, assistant and tool turns. Native Anthropic
+chronology is unchanged.
+
+MCP schemas are deferred above **10 tools**, with selected schemas hydrated by
+RAG or `tool_search`. Set `CODEBUDDY_MCP_DEFER_THRESHOLD=30` to retain the previous
+threshold (`0` defers every nonempty MCP catalog). `/mcp` shows the connected
+servers' full schema token estimates before selection; `buddy mcp audit` gives
+the detailed existing report. These estimates use characters/4, not provider
+billing token counts.
+
+`CODEBUDDY_CONTEXT_ZOOM=true` stays opt-in. It makes compacted tool outputs
+recoverable with `context_expand`; the existing compactor provides the token
+reduction. Offline measurements and limitations: Internal validation record (not included in the public tree).
 
 ### Config Profiles
 

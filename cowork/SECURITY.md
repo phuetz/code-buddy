@@ -11,7 +11,7 @@
 
 **Please do not open a public GitHub issue for security vulnerabilities.**
 
-Report security issues by emailing **security@opencowork.ai** (or the maintainer contact listed in the repository). Include:
+Report security issues privately through GitHub's [Report a vulnerability](https://github.com/phuetz/code-buddy/security/advisories/new) form, as described in the [root security policy](../SECURITY.md). Include:
 
 - A clear description of the vulnerability
 - Steps to reproduce or a proof-of-concept

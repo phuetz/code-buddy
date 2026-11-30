@@ -258,6 +258,11 @@ describe('PersistentAnalytics', () => {
   });
 
   describe('calculateCost', () => {
+    it('selects long context pricing for each request input', () => {
+      expect(analytics.calculateCost('claude-haiku-5-5', 150_000, 5_000)).toBeCloseTo(0.0875, 10);
+      expect(analytics.calculateCost('claude-haiku-5-5', 50_000, 5_000)).toBeCloseTo(0.0075, 10);
+    });
+
     it('should calculate cost for grok model', () => {
       const cost = analytics.calculateCost('grok', 1000000, 500000);
       // The grok alias targets Grok Code Fast 1: $0.20/M in, $1.50/M out.

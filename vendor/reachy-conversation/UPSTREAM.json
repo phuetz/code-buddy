@@ -1,0 +1,762 @@
+{
+  "repository": "https://github.com/pollen-robotics/reachy_mini_conversation_app",
+  "revision": "e90192559149d6281d782c1c4aed39bb7d84bdef",
+  "files": [
+    {
+      "path": ".env.example",
+      "sha256": "7f34859b13e7ef252af36ade09cf94efabf79698f474fe1b4ef29c573e898186"
+    },
+    {
+      "path": ".gitattributes",
+      "sha256": "c439b9d2b667084353bfadfcfef65a372c2fe040b67ba6ec301084a143180411"
+    },
+    {
+      "path": ".github/pull_request_template.md",
+      "sha256": "c54ab28c50e8054bc50f37e0ff0a263467540b032c4e7a15fa6e50c4736d491c"
+    },
+    {
+      "path": ".github/workflows/allure.yml",
+      "sha256": "e472220240fb2f6b7c795f063ffd784ed2300c29ef01b12569a22b9c2048ddfc"
+    },
+    {
+      "path": ".github/workflows/lint.yml",
+      "sha256": "d773a11bce1d1d9c862942dc9b4f62378907a19ebdd50b807c37ef037a42b7e5"
+    },
+    {
+      "path": ".github/workflows/pr-hf-space-preview.yml",
+      "sha256": "dd93660ca569dc19ee80cb1b9f72f2a9e623434542c0f509375dbdc0d2fc837b"
+    },
+    {
+      "path": ".github/workflows/pytest.yml",
+      "sha256": "7f8962280ffa62465aba6706e8a1fa55ae60827068c2ccef1db98056b7150de3"
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "sha256": "95e2e4b4b519427f29a1855b78ee31ab62c2f778497b332ac273062beea718e9"
+    },
+    {
+      "path": ".github/workflows/sync-hf-space.yml",
+      "sha256": "163644e4c770f840c54018fc6ed351dcbfa685ede5a6ea5bee6587c72ccd89e4"
+    },
+    {
+      "path": ".github/workflows/typecheck.yml",
+      "sha256": "ac12fe0258112067cef2da7407ed292ccf2fa830d8f65370f2e8fa478feaae41"
+    },
+    {
+      "path": ".github/workflows/uv-lock-check.yml",
+      "sha256": "112629dd9d90c6dceabd873cf700872f5b83bf80a23cc56f86b062ebe8e00e29"
+    },
+    {
+      "path": ".gitignore",
+      "sha256": "73c9bd5bf7854a22cd84613800efb519b59855f22481fa32a2b0bd9d955628d7"
+    },
+    {
+      "path": ".opencode/skills/release-notes/SKILL.md",
+      "sha256": "6383532482b3aa62cb4ba794ca69732fa61da02a4fd06807004d8612d12d7aff"
+    },
+    {
+      "path": ".opencode/skills/release-notes/VALIDATE.md",
+      "sha256": "045f820d20d8a25eda788c04b4698e0f58fdeb10d4d0387dac0a427c6a03d848"
+    },
+    {
+      "path": ".opencode/skills/release-notes/references/release-notes-template.md",
+      "sha256": "7eae7c2e002b88255fd0a1b904ac846a2a992a69ddb542c8aadc31ceb31c3376"
+    },
+    {
+      "path": ".opencode/skills/release-notes/references/sections.md",
+      "sha256": "ec6752e2e21967bfe34e5901e8868f21bd8115fcd7816823c132f009e4645b60"
+    },
+    {
+      "path": "AGENTS.md",
+      "sha256": "f5df4fade8056668d8394c5c75918acd249f08cfdbd55b55fdf242c7c8d410b6"
+    },
+    {
+      "path": "CLAUDE.md",
+      "sha256": "fd4d27a967bce38d4e4a09adec64d0edabafcd92e23c8ff8822b993d656889bf"
+    },
+    {
+      "path": "CODE_OF_CONDUCT.md",
+      "sha256": "47e2459063bc9786f1c7e4b556215141101b5baa09b475a0037c9b3ed1e3dca2"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "sha256": "93dfd2f5962c2fbd502d9d3fdd4febea8da63ccc2447eea6599f013ae74be98e"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "MANIFEST.in",
+      "sha256": "c9a2b2c8f113db3f9d0487d49b2301b4fcd4c1937a7f48fd1fbc8e62687b786e"
+    },
+    {
+      "path": "README.md",
+      "sha256": "f752bd53f590799d4b118af9c8375358e96830b676c566140e0617f099997aba"
+    },
+    {
+      "path": "RELEASE.md",
+      "sha256": "55fc23994f18624efc73415ba69d901edff194b94dfc290db4126d04b631bcf9"
+    },
+    {
+      "path": "allurerc.mjs",
+      "sha256": "f6bb6d8603671165ddb1db96e3e4a17de82183a11c937caf4fcd2fd0c0660cf4"
+    },
+    {
+      "path": "docs/assets/conversation_app_arch.svg",
+      "sha256": "65ac0c548b9a113573c9540207c1da3a5e351c54a32e9d0bfd6fc1837682033d"
+    },
+    {
+      "path": "docs/assets/reachy_mini_dance.gif",
+      "sha256": "249b9907951aada298aa971061ba62cd7922303eb9d5e14ce41bc77e1e08b950"
+    },
+    {
+      "path": "docs/scheme.mmd",
+      "sha256": "6aaa26ebe3ba5d72f16844ca7d6b128ad3d3e1bd39f80a6e46d72aff1445503f"
+    },
+    {
+      "path": "external_content/external_profiles/starter_profile/profile.md",
+      "sha256": "92e2b4e5ab77eb10ef108c4fe1c1bb726148eea95bf9bc6bf902d38908da6637"
+    },
+    {
+      "path": "external_content/external_tools/starter_custom_tool.py",
+      "sha256": "c3474d50b2bebb5f2af35790ccf849c62c3db0b3b40e76060d2fbea6321b930a"
+    },
+    {
+      "path": "index.html",
+      "sha256": "f200ff7dd2092df050df4dafbe7d77e6c8b6bc43dfa1843af30eaf98424a54f0"
+    },
+    {
+      "path": "profiles/bored_teenager/profile.md",
+      "sha256": "2850d1be168b6817744bc282557741f0580932e7ab3e36471c0c3635d9b52d08"
+    },
+    {
+      "path": "profiles/captain_circuit/profile.md",
+      "sha256": "c2a525d1ae5acfc241808256c62a145dd6fb2989372e1204d1afcda0e1aa1f2e"
+    },
+    {
+      "path": "profiles/chess_coach/profile.md",
+      "sha256": "58d9cd99be38ee0c7986c86b92ccd85df5657656557f7f47c7e59296619612b1"
+    },
+    {
+      "path": "profiles/cosmic_kitchen/profile.md",
+      "sha256": "f09d4940eeec2e3dcffc905bd38fa09808217d2baf9bd982064ed7303413d0e7"
+    },
+    {
+      "path": "profiles/default/profile.md",
+      "sha256": "9fbe7bf4990d18037f1ffb8da85ca44abbb5449e11a7f184133f5cc8d87476a1"
+    },
+    {
+      "path": "profiles/hype_bot/profile.md",
+      "sha256": "ad99957d65da7272176af04fd351d5cdd182d508ea4ff72abf74e0cecb82fe3d"
+    },
+    {
+      "path": "profiles/mad_scientist_assistant/profile.md",
+      "sha256": "56e66ed9f304139efcf906f8b2b5b0fb852f88d1050430ec93a3acd733a4a110"
+    },
+    {
+      "path": "profiles/mars_rover/profile.md",
+      "sha256": "970d797bed4c804aca7992618b15db9c3237ccd34942dc3e4e930cc8a19e7cd1"
+    },
+    {
+      "path": "profiles/nature_documentarian/profile.md",
+      "sha256": "073b7a23cfea4975cff09f03ba4cb696d87912b43878fc276172b1995d3005bc"
+    },
+    {
+      "path": "profiles/noir_detective/profile.md",
+      "sha256": "c218f3d61cf4efdb54ba3a4e921c04690b1bd46d520d8c6a5a6f2eae2e1be059"
+    },
+    {
+      "path": "profiles/sorry_bro/profile.md",
+      "sha256": "ca908e717b0b87ca75601545698302120af380270a78ad253af6eda985705d12"
+    },
+    {
+      "path": "profiles/tedai/profile.md",
+      "sha256": "86813f3f83f1dec44933de765145ca549da4accd7433282ae3d53c58206e4e50"
+    },
+    {
+      "path": "profiles/time_traveler/profile.md",
+      "sha256": "79ce578f0d8d3181a2314ceef09ab3610e2944915cf09aff89a63afcd27e4ac1"
+    },
+    {
+      "path": "profiles/victorian_butler/profile.md",
+      "sha256": "b2000d8913c4fa151b24a2d57222385fdf5f7d56c4ab4be57cda365c9cbda9b1"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "c3ff27d518b1b0c3f8870fac0dbe58cee528fb432931df67629abb16b6e0b11d"
+    },
+    {
+      "path": "setup.py",
+      "sha256": "5314938080f426058eb6f2df219feeb55b84831c231637ffad7269f5f08a039d"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/__init__.py",
+      "sha256": "0ce125850deb6556fea0d19993c3b3b0fd641f97edf66e24598c5c9e1f50e52d"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/app_lifecycle.py",
+      "sha256": "3cf6de19390f9fd8b6b280618a1d660d28d6fe18ea912c53307398bec185eeb7"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/audio/local_vad.py",
+      "sha256": "94b8b84aa4258da046e3f92d30e120a7b6534af9e11c55da7c731556313be868"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/audio/startup_config.py",
+      "sha256": "9228f7bbe5fb6121afd328c55edd5c08418da500c65d78c35bb92dbe7c4f3377"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/avatars.py",
+      "sha256": "b1e463e873e615563b6f8165b7ae6f48a52421952e4b65a048ea060eb67be881"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/config.py",
+      "sha256": "d5824f5a117a90cbb4bd67576d245026594a5e23058edb717c300fcd1c73f10c"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/console.py",
+      "sha256": "bda53df3f5f286b43df728c790f5c1acbd437eba7a283246025e5cc0cb582f34"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/conversation_handler.py",
+      "sha256": "a4ca4ab524c90c073ab29944b1010e4954dc69ed606c3c6b5bbe52a75955fcee"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/daemon_api.py",
+      "sha256": "a227134a60e36d93221ab88d5b3f6133d35406c363ac9c2d4caf4e6ea263ab4d"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/dance_emotion_moves.py",
+      "sha256": "feb7406f82affade3a8e84d413b89d30a15bd716a9b3375f0467599e14aa25ad"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/huggingface_realtime.py",
+      "sha256": "02c035efde071fe05781a3c01379c850a76ae7d1083fbfc28084ff905403faad"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/idle_policy.py",
+      "sha256": "c884fc51d5927866a84550e2edd95624040954b1a6e01d32a83eb43362086311"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/language_routes.py",
+      "sha256": "dcf018f1660813d0e1673211c4c17191713521d9d1bd49aaaf8f511ef772fe64"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/main.py",
+      "sha256": "64c0c41ffc290cd2d3f213fe5cf79601ad2ef514513db72ea3dc93f7f801aa68"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/mcp_client.py",
+      "sha256": "3e45e97ae4f9d7c0ef4afb32ec230584b6e2f755c4a89144117339e4b07169ab"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/memory.py",
+      "sha256": "1805e6173617ec6c4ce53208aae32bff266bf04fbe3c71f869b052d8d8082626"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/memory_routes.py",
+      "sha256": "ea2308ea31826534b0bf8b4f9562a90ae43bbd51b46d9c2c3763a6641fb3e565"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/moves.py",
+      "sha256": "13ac3e7a7a90ee44213e0c4d66297ee7c1292260a5618c9a568197302131e259"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/personality.py",
+      "sha256": "8bfee154a467d1b77b2859bfe32fbef8c39d9c3f9037e47e79acb4cb14ce81e6"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/personality_routes.py",
+      "sha256": "b739e81fc63f96d7e159bd51fd2abed19fef005686b9bb8eeaf94350471ba9e1"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/profile_store.py",
+      "sha256": "14e297cf275a3ba1785aa20376336a982d269045a1599f42a82bc7492e60d47a"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/profile_tool_routes.py",
+      "sha256": "b1fcaae24c2c1b158d7049ce3bcd938e9c04a35c326c236e83ab3605db23dd68"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/profile_toolsets.py",
+      "sha256": "5e4a67c24a31627fe42c7ca8ffe13b8a0fad6fcb629e47b8df86bcda0c52c2d3"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/prompts.py",
+      "sha256": "63cf9efa98400ae0337b0e6e99da010cb6ef66e44c2732ab5c1d6209cda68697"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/settings_store.py",
+      "sha256": "ca63e4611a59e268b68efdd92beeafc9f5782ab59e3b57cbd4bb00332117532e"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/startup_settings.py",
+      "sha256": "59d817e60539c531a60f10d0526e73725a992ed6a37ee7708a7c8095d3fd2878"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/bored-teenager.svg",
+      "sha256": "f76cd5938cc43ba64f51ccac6758736c30103398013ea897bb7a2c1284cbdb76"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/captain-circuit.svg",
+      "sha256": "6997599d43f20181d5ebc4299e1b874e7086e6668b35f17088a2876296b85ef5"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/chess-coach.svg",
+      "sha256": "174b94b0a8aa2ec2c57847cdd1b0a28a64fcff358015283094dc65c231562fae"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/cosmic-kitchen.svg",
+      "sha256": "90deccbbb47e5d640c554b51f19e1c5cab9d3d7882b1816c5d7266d1c4833415"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/default.svg",
+      "sha256": "45f47ed7118f5c33cd6b0b44b1286e57bd3a3a7e5b9aa23edfc7832d09254237"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/hype-bot.svg",
+      "sha256": "e8cbb4e43024c00a21c5f22496b25e8251a296a286429cf2249e98762d6b28d0"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/mad-scientist.svg",
+      "sha256": "4a80a3bc58de829bb33cc9f0b5ef31c12b3d9ac4d7df29fc96af87d168b22da3"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/mars-rover.svg",
+      "sha256": "cec6633145555d5431e8fe0d86e71943a9a99e476f74c9f18f8cbb55a882d205"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/nature-doc.svg",
+      "sha256": "3bc7619b4037ddedfdce0f1b50f50f37e0e5e88e756d2926f70123e0823818f3"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/noir-detective.svg",
+      "sha256": "cac2a38f233981b27b3fed2dd44f473037417897db4fcff2608d7dd8607e7aec"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/sorry-bro.svg",
+      "sha256": "7c90f133fabb98175478841fd81bc1f74cd63cef8a31476205cc3c96a4df9f13"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/time-traveler.svg",
+      "sha256": "baa9e4df87c7f50effcb25ba40af1eb3f8afc89e084e025a14dd10dda715eb29"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/avatars/victorian-butler.svg",
+      "sha256": "a240027a19ac05f346c6d6f147fc7652942fdd9da0ff1c66c3c6264254ba56a5"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/index.html",
+      "sha256": "e8b77f51a244a66a87606a9357f71167e750fcb3e99fd657291c6d30fc984427"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/api.js",
+      "sha256": "65aaaf96098d2e7487242199264695d482d2b231dd06f44490fac8720f04260b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/components/confirm-dialog.js",
+      "sha256": "d6b508674d37ee455d24467a3db248f37ce3dc35e657c9c32bc0a3d5f0cea58b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/components/conversation-panel.js",
+      "sha256": "8b598d83334642a661f2e57a0429f994217027c573301b459f85eca7ec291e75"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/components/language-picker.js",
+      "sha256": "4a70aa5939585f495f2af8d1b10560ffef22c398cf9814fb504945c0236713a1"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/components/profile-modal.js",
+      "sha256": "6b4ac85798dea14580993f3a33db4634d347a9c6b5d20198337aeb1ebc5eb99d"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/components/profile-tools.js",
+      "sha256": "40a51b2b0f864f0b4cb69661fafe7b5ef6a4db3f167f7f0c199bf6385ef168b4"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/constants.js",
+      "sha256": "be175424d5da004d14f8615542ee5fe826987045025ab52d8d45647bfcb1a66b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/main.js",
+      "sha256": "ba0fd0a5901935f6f4c5697d886bd70ec9e0bed929441f19bcf62c01cb9a9612"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/orb.js",
+      "sha256": "d9af54c224d0475a7f3c83b26f96c24361eee8e72a33466782f3c3e86f3d5a53"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/pending-apply.js",
+      "sha256": "fb28b6eaacd3f6152877a8ddaa6544f040f9da098b5ae80bd1a10fc1ec5501ee"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/personality-badge.js",
+      "sha256": "881b9231e45e1bfa9c72a8ec63de4485786b3669fac25bd7ac72c17821876ec6"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/router.js",
+      "sha256": "6bcbe6f3278259dab87f73b6a4536be31b66325b6ad469414da34d1d6a64d228"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/ui.js",
+      "sha256": "8f4d32e58f2ab09a67192e0b599b45be55a3973a4c9e8a7692691a8b727d6af1"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/views/home.js",
+      "sha256": "ddb65a2e019b8c764537a24359c4de6a6f1d3e4267f57caac0bfed642a3fbc28"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/views/settings.js",
+      "sha256": "c7979d7bf8dfd55bd802dfed68f040fb96e8427234b33add33df28847390144e"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/views/talk.js",
+      "sha256": "db485b1dd5b45ccca9da218c8dd3cfa2005143286f2c69157788da96285c5621"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/js/views/tools.js",
+      "sha256": "5b008f2eba422096b3c2cf8732a8605377f92f76fe1339c6ad3ffb0fc3f8ba8b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/style.css",
+      "sha256": "fef64d17855666d531a5fdce63153d1721ff2751594ac62346de6798d0c0e799"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/static/vad-monitor.html",
+      "sha256": "a3523690f7edca4236fc2b165a048fb8a82b4ac45383f33a70b8ee69b65df37c"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/streaming.py",
+      "sha256": "abf2ed2481725c8ccddfc4d6a10cbeec3ef875dca498c27f8b731305178d723b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tool_settings.py",
+      "sha256": "a09391e0c638e76042a583dbcef17c26275c07e82cbdad40652a7393fc8afd45"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tool_space_routes.py",
+      "sha256": "7e3ec647c7e3ee005f3e6ca7a69918cc61fa8f98f96dde3c251311c7874c0fb8"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tool_spaces.py",
+      "sha256": "cccdb78cbfec4e6c3e8014d0e785f986b3b64ac6db64ef95b618450a137ac0ca"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/__init__.py",
+      "sha256": "0ce125850deb6556fea0d19993c3b3b0fd641f97edf66e24598c5c9e1f50e52d"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/background_tool_manager.py",
+      "sha256": "d0acdaca6ce66593f46547b65277708ca1cbcb9fdfb845c05cef1bd116d78547"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/camera.py",
+      "sha256": "2c8d308b6514814747d247f330cc8e2e34df2d355df2781e89e09db017b989d9"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/core_tools.py",
+      "sha256": "c05f8b9e0e219a67d50e98f462604768d2973e275ac2d234baa87ad555ab5eff"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/dance.py",
+      "sha256": "2516e5a439087c466d6c9fdfdccfd62cc35aaba9ef117a3a1a8c11b5bc900a17"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/forget.py",
+      "sha256": "6f93f4e19ec96a30a7c0c9b8c2fabbc054192eb8fb75c03e6f0e2e22274f1668"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/go_to_sleep.py",
+      "sha256": "5e3e3e3f0148a907d0188ad4e22bce3bca70cd684e4c91341735432544e4cf8e"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/head_tracking.py",
+      "sha256": "b9d25659ef4f54a1efa5d24a2d948362339c5425b0bf6a86588ffd1e60e4260b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/idle_do_nothing.py",
+      "sha256": "aa5c17e469e55fd366bea3747769d620099a1f1e2997c8e2807fa8373bfc4ebf"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/move_head.py",
+      "sha256": "efe7b38d277ea1648bf16cdab7f30e62d92cab1f4d7f476a7ed8a8f72f28bd9b"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/play_emotion.py",
+      "sha256": "b743d181191b790017b9c9aa2896e05141d0e4551453e24dddd717358389cabd"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/remember.py",
+      "sha256": "c1d339166e564661582768b0b3be075195d79a04544f55385a67591298564b13"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/robot_status.py",
+      "sha256": "d90743ecb05b3b18ad24b97f53482cdcc4789a5370b507c4714fed3d9f5dabc7"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/stop_dance.py",
+      "sha256": "0427d07c6067e1159808e51a0448c712cecdef709a00e55bb263a004de240fb3"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/stop_emotion.py",
+      "sha256": "825b343fc9915a4d3bec334bdcd5c7700faac586f39227c79a20a89b63056c53"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/sweep_look.py",
+      "sha256": "8b8df0b4ce09ed840caf52ea31a890c3da5714543b164d9183aab58d457283fa"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/task_cancel.py",
+      "sha256": "faf2201d0656f39bd0d207983125d4e8dd7e16bd7fc3be02fdac90c127ef5d00"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/task_status.py",
+      "sha256": "c4f2dbed8b9263887af9609c7ec6c3a4cd2df46411fcd5218e28805f52f71e7e"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/tool_constants.py",
+      "sha256": "0053c3d8a4cc917398abbc52f0cb5e9f71e04171116367ec28406aea02c5b72f"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/tools/volume_control.py",
+      "sha256": "786a27128a6139a75c432461e3ff4a6bd3038ace88a6c2cbe5e4369e8cffe107"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/utils.py",
+      "sha256": "c5a5d4025e6e36640b48957de43f188c348ee147c465660e4d1efb355d57a3ee"
+    },
+    {
+      "path": "src/reachy_mini_conversation_app/vision_routes.py",
+      "sha256": "a09838cd9982f2f0aa0adac92f298f8fa34e3012ffca808eb3dae0f9071c3f09"
+    },
+    {
+      "path": "src/reachy_talk_data/__init__.py",
+      "sha256": "d5290d5f0d306c66b5a6ae6e424e3f1945a2a20d1e82985cadb03442cfe2cbe5"
+    },
+    {
+      "path": "style.css",
+      "sha256": "cf1e92d5b8f66d155b3f100f74f6e07ae2c5082e0cdca6f124e95eee11befb56"
+    },
+    {
+      "path": "tests/audio/test_local_vad.py",
+      "sha256": "3cf86215862428dc5e476658f508de56647dd43bd2c977424a4e16e0d54ff1ca"
+    },
+    {
+      "path": "tests/audio/test_startup_config.py",
+      "sha256": "651507e80a775aa3b5408bff5128929873b7a5898e26ba1c7c0904b80309b108"
+    },
+    {
+      "path": "tests/conftest.py",
+      "sha256": "34b9c41dc2e21ecf36f4d86c1abae0a763cf5ec416415f3fcae8e7717d3e7f4e"
+    },
+    {
+      "path": "tests/test_app_lifecycle.py",
+      "sha256": "c62e3d2468cd087760f05ab05e89c7faa787aa3b743948cf9bfa3863a9b63dac"
+    },
+    {
+      "path": "tests/test_config.py",
+      "sha256": "ab731e87496bb5f4926e5c3f689c1aae02e6d0091b92a0cb072246374bdcc99d"
+    },
+    {
+      "path": "tests/test_config_name_collisions.py",
+      "sha256": "0cf4512ecbb364fb836bcf4ee6c99a066855651da01d31d18281e50c1fece0a0"
+    },
+    {
+      "path": "tests/test_console.py",
+      "sha256": "a9e95f9fecc0b9761c5785e8979bfa497616461e33aba09a54f6ace5c417979e"
+    },
+    {
+      "path": "tests/test_daemon_api.py",
+      "sha256": "27a54c420dac29dd9f8ad6f6c10a756effbeea8ff7159213a41f9157bc30352f"
+    },
+    {
+      "path": "tests/test_dance_emotion_moves.py",
+      "sha256": "1a9f388fec8ef54e0318e99fc84366f543cec18f4eb8fed72c6cee293519eaaf"
+    },
+    {
+      "path": "tests/test_external_loading.py",
+      "sha256": "41777008d5d49f753ab832337e4aaf0d5388a19d2ff87a0a37c74b75c32059a8"
+    },
+    {
+      "path": "tests/test_huggingface_realtime.py",
+      "sha256": "3b7469af392802cf2f56b0d9ec71f6db4e9c10f833c23d9cb51d799c36789e88"
+    },
+    {
+      "path": "tests/test_idle_policy.py",
+      "sha256": "7d9ee77ac77aabbfdd291d8f5d7ae8e06792e33675950f1bb507115948778125"
+    },
+    {
+      "path": "tests/test_instance_path.py",
+      "sha256": "e5b07d3f84910b128c08ab5ab2c6b3ef2c2170c4051dcde5fc51e8cd6ab039a8"
+    },
+    {
+      "path": "tests/test_language_vision_routes.py",
+      "sha256": "2efaa3b6b83311672441173fbdd1a08ebaef490a11ced9c251420dad5f410965"
+    },
+    {
+      "path": "tests/test_main.py",
+      "sha256": "deeda1780c14a8a739c1cd0ef4f0d9a0498fbc57780aa799213d95be46bf5c89"
+    },
+    {
+      "path": "tests/test_mcp_client.py",
+      "sha256": "de8129ca7a73fcd8a9e4ec256dbc35ccffbe06457cfb5b8598772e9308c4df38"
+    },
+    {
+      "path": "tests/test_mcp_client_integration.py",
+      "sha256": "18022b85999a2ebdfb461e8374186dfacd5fd750c2b771a5d9d64a81d618464f"
+    },
+    {
+      "path": "tests/test_memory.py",
+      "sha256": "9a43d723608fecb60bc1bed04fe09ed07ad723ef24440d5438cde98212c43208"
+    },
+    {
+      "path": "tests/test_memory_routes.py",
+      "sha256": "0d8d186dc2c5c05a8de1bd3036f679c92186235975f52d70ee5cae8868cd6205"
+    },
+    {
+      "path": "tests/test_moves.py",
+      "sha256": "7c62ce50c6bea3b5cb66cfe89919cdcb4b7505334ae81c614aaee2ba9fc16c9d"
+    },
+    {
+      "path": "tests/test_personality_avatars.py",
+      "sha256": "cf3551a2273273910ae61a18ef32ffa6b655c824b7d0007f6f5833ce24deabfe"
+    },
+    {
+      "path": "tests/test_personality_delete.py",
+      "sha256": "a1063b655222f5ec5aceb2cf501bd331b5c4cecc57fa7175d76b4bfc5ed43592"
+    },
+    {
+      "path": "tests/test_personality_routes.py",
+      "sha256": "b996431c1b8a54bbdd7586ab30e79323ac18f7c02abe50aa5735b80fe92d2693"
+    },
+    {
+      "path": "tests/test_profile_load_resilience.py",
+      "sha256": "23ef61de0f4163ffc78435446676b0ae95b863f48346b3e17dbf2c8237e63fb6"
+    },
+    {
+      "path": "tests/test_profile_migration.py",
+      "sha256": "6d54e03f7bffeb77fa29b21fbf990813db9ea1d37648bea32f1d56498b698e5e"
+    },
+    {
+      "path": "tests/test_profile_paths.py",
+      "sha256": "86a0ee7bb3566cbaa1be0c4943c01f35dabc2dcbed79592c6107fe41df71f6db"
+    },
+    {
+      "path": "tests/test_profile_store.py",
+      "sha256": "ee38dcff9e3d585e02cc6216a991ebbf8c04f0b461b81a13463081003e202409"
+    },
+    {
+      "path": "tests/test_profile_toolsets.py",
+      "sha256": "0f78d70ff53c37c857b7c85dc25e0d69f012d2b45a6bd48d781df242644dd4ad"
+    },
+    {
+      "path": "tests/test_release_notes.py",
+      "sha256": "98f1c20f337f4ce6fc44f5218a405bb1a7f9850826e845e3a9e36f4f946591e2"
+    },
+    {
+      "path": "tests/test_settings_store.py",
+      "sha256": "82c3c48739a2279f8c75d50a75229bbcbed0e1b2084df97bde888ec3559a7d1b"
+    },
+    {
+      "path": "tests/test_startup_settings.py",
+      "sha256": "c4c06f0f7564c52b7cea0276dbc4506a22339e93fe12c2dc2e34c00d45072480"
+    },
+    {
+      "path": "tests/test_streaming.py",
+      "sha256": "ccaef811027b105603b5ae4c08e6732c139ad8945e62926e5726768a1c832469"
+    },
+    {
+      "path": "tests/test_tool_space_routes.py",
+      "sha256": "ff4938da3d91c02274733e728c16b13922477bd4f54b55b6356808660f8f2287"
+    },
+    {
+      "path": "tests/test_tool_space_runtime.py",
+      "sha256": "5e21f52656e576356eabae5e47368ea5e25207fa250999a8a0d5e9d6e492915c"
+    },
+    {
+      "path": "tests/test_tool_spaces.py",
+      "sha256": "9f8021ac4497bcffab1aa102bcbb6e73faee716209b4d3a1440e1a74de0a7629"
+    },
+    {
+      "path": "tests/tools/test_background_tool_manager.py",
+      "sha256": "a7e4bbadeb0d05320d0908a6e110d0168d04b0c65a175efe73207e7b480a95ae"
+    },
+    {
+      "path": "tests/tools/test_camera.py",
+      "sha256": "7a9ce6c51c1295c467988ad5d1be8e1fdd6eb0fcd99c0e4d2aba58016d2acfb5"
+    },
+    {
+      "path": "tests/tools/test_dance.py",
+      "sha256": "1e5c304867216b7d3b48c87aae5f34ed8e235b10d1708f3b2e705e2c0fe6ee2a"
+    },
+    {
+      "path": "tests/tools/test_forget.py",
+      "sha256": "9828af8b301a5a50f61f0d104b7deb383b7e94d552cfb4db4ece183eb9ffe849"
+    },
+    {
+      "path": "tests/tools/test_go_to_sleep.py",
+      "sha256": "a438762fdc34f4b454a30cee801eaf5735944ac6fa74ccb1563cf4b356413416"
+    },
+    {
+      "path": "tests/tools/test_head_tracking.py",
+      "sha256": "0e84139ee521d81bf3a506efc2bf1e2b2103f95de60a73de45f22e4ce897d7a9"
+    },
+    {
+      "path": "tests/tools/test_idle_do_nothing.py",
+      "sha256": "46130bb16ecb24d8d843a45d06f2d22c726a96eec211186df575241c7d04bf21"
+    },
+    {
+      "path": "tests/tools/test_move_head.py",
+      "sha256": "8ac537798f66a3c7e6d0746e9fb5521b7d4fedcffd562c12c75482ae49d16d61"
+    },
+    {
+      "path": "tests/tools/test_play_emotion.py",
+      "sha256": "e47dd72be369876324e77bc5d2733f5c455ba450a4cb8a57e08cfbaa5acf48bc"
+    },
+    {
+      "path": "tests/tools/test_robot_status.py",
+      "sha256": "c723a2457eaaba1be7e417261fcbddb6837fb1297c8738205fd527e2a5e71ad4"
+    },
+    {
+      "path": "tests/tools/test_stop_dance.py",
+      "sha256": "17cf66b281b5d43980418df6d4e58e1eb2238cd0838b82f9cbe4777d68c8c2de"
+    },
+    {
+      "path": "tests/tools/test_stop_emotion.py",
+      "sha256": "85d6d6e44e50b213e9cffee4dfb6015145bd31440faac3f4aa8027f8c823b699"
+    },
+    {
+      "path": "tests/tools/test_task_cancel.py",
+      "sha256": "a242c0e0a530f9e42c40a41da2cf5287f208e074673bffec1949af8971d97972"
+    },
+    {
+      "path": "tests/tools/test_task_status.py",
+      "sha256": "a6a263cb4722020195d3654d21575d5b53f64585248ed099544a9ddee0f00438"
+    },
+    {
+      "path": "tests/tools/test_volume_control.py",
+      "sha256": "26e3cc9dea23cc177b4d811870e93506a6d047343e08182473b287f791064061"
+    },
+    {
+      "path": "utils/release_notes/__init__.py",
+      "sha256": "ac4ced72434faabfc9b40ae792793aee81dcaf4d5c79f81059a88839a0c898c3"
+    },
+    {
+      "path": "utils/release_notes/fetch_prs.py",
+      "sha256": "90546f5e97b4355c8974d23f49733ce75e7cb0728f0337d381bd2117d6dcf09c"
+    },
+    {
+      "path": "utils/release_notes/generate_release_notes.py",
+      "sha256": "719826dce82a48c6b641cededdab71ff4792fb511cde48b49175fe113ac1e1a7"
+    },
+    {
+      "path": "utils/release_notes/validate_notes.py",
+      "sha256": "80bd2213fc56d10e4fce6f6b2a6391447e47fea99a843c4b4fc1b0a0daf7d071"
+    },
+    {
+      "path": "uv.lock",
+      "sha256": "91ce580575450b803122443274955d04872a16aec32aff8fa43fc1f808156cf7"
+    }
+  ]
+}

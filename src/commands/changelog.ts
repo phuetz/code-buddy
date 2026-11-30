@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -66,7 +67,7 @@ const defaultGitRunner: ChangelogGitRunner = (args, cwd) =>
   new Promise((resolve, reject) => {
     execFile(
       'git',
-      [...args],
+      withGitSafety([...args], cwd),
       {
         cwd,
         encoding: 'utf8',
@@ -85,14 +86,14 @@ const defaultGitRunner: ChangelogGitRunner = (args, cwd) =>
 
 function normalizeOption(value: string | undefined, fallback: string, label: string): string {
   const normalized = value?.trim() ?? fallback;
-  if (!normalized) throw new Error(`${label} ne peut pas être vide.`);
+  if (!normalized) throw new Error(`${label} must not be empty.`);
   return normalized;
 }
 
 function validateDate(value: string): void {
   const parsed = new Date(`${value}T00:00:00.000Z`);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
-    throw new Error(`Date invalide pour --since : ${value}`);
+    throw new Error(`Invalid date for --since: ${value}`);
   }
 }
 
@@ -105,7 +106,7 @@ function parseGitLog(output: string): ChangelogCommit[] {
   const fields = output.split('\0');
   if (fields.at(-1) === '') fields.pop();
   if (fields.length % 3 !== 0) {
-    throw new Error('La sortie de `git log` est incomplète ou illisible.');
+    throw new Error('The output of `git log` is incomplete or unreadable.');
   }
 
   const commits: ChangelogCommit[] = [];
@@ -114,7 +115,7 @@ function parseGitLog(output: string): ChangelogCommit[] {
     const subject = fields[index + 1];
     const body = fields[index + 2];
     if (hash === undefined || subject === undefined || body === undefined) {
-      throw new Error('La sortie de `git log` est incomplète ou illisible.');
+      throw new Error('The output of `git log` is incomplete or unreadable.');
     }
     commits.push({ hash, subject, body });
   }
@@ -124,14 +125,14 @@ function parseGitLog(output: string): ChangelogCommit[] {
 async function ensureGitRepository(cwd: string, runGit: ChangelogGitRunner): Promise<void> {
   try {
     const gitDirectory = await runGit(['rev-parse', '--git-dir'], cwd);
-    if (!gitDirectory.trim()) throw new Error('Répertoire Git introuvable.');
+    if (!gitDirectory.trim()) throw new Error('Git directory not found.');
   } catch (error) {
     if (error instanceof GitCommandError && error.code === 'ENOENT') {
-      throw new Error('Git est introuvable ou inaccessible sur cette machine.');
+      throw new Error('Git is not installed or accessible on this machine.');
     }
     throw new Error(
-      `Ce dossier n’est pas un dépôt Git : ${cwd}. ` +
-        'La commande `buddy changelog` nécessite un checkout Git ; une installation npm pack n’inclut pas `.git`.',
+      `This directory is not a Git repository: ${cwd}. ` +
+        'The `buddy changelog` command requires a Git checkout; an npm package does not include `.git`.',
     );
   }
 }
@@ -186,12 +187,12 @@ export async function collectChangelogCommits(
     if (to === 'HEAD' && !(await repositoryHasCommits(cwd, runGit))) {
       return { commits: [], range: { since: null, to, mode: 'all' } };
     }
-    throw new Error(`Référence Git invalide pour --to : ${to}`);
+    throw new Error(`Invalid Git reference for --to: ${to}`);
   }
 
   const requestedSince = options.since?.trim();
   if (options.since !== undefined && !requestedSince) {
-    throw new Error('--since ne peut pas être vide.');
+    throw new Error('--since must not be empty.');
   }
 
   let range: ChangelogRange;
@@ -204,14 +205,14 @@ export async function collectChangelogCommits(
     range = { since: requestedSince, to, mode: 'date' };
   } else if (requestedSince) {
     const sinceHash = await tryResolveCommit(requestedSince, cwd, runGit);
-    if (!sinceHash) throw new Error(`Référence Git invalide pour --since : ${requestedSince}`);
+    if (!sinceHash) throw new Error(`Invalid Git reference for --since: ${requestedSince}`);
     revision = `${sinceHash}..${toHash}`;
     range = { since: requestedSince, to, mode: 'ref' };
   } else {
     const tag = await latestReachableTag(toHash, cwd, runGit);
     if (tag) {
       const sinceHash = await tryResolveCommit(tag, cwd, runGit);
-      if (!sinceHash) throw new Error(`Impossible de résoudre le dernier tag Git : ${tag}`);
+      if (!sinceHash) throw new Error(`Cannot resolve the latest Git tag: ${tag}`);
       revision = `${sinceHash}..${toHash}`;
       range = { since: tag, to, mode: 'tag' };
     } else {
@@ -232,9 +233,9 @@ export async function collectChangelogCommits(
 
 function noCommitsMessage(range: ChangelogRange): string {
   if (range.mode === 'all') {
-    return `Aucun commit trouvé dans l’historique Git jusqu’à ${range.to}.`;
+    return `No commits found in Git history up to ${range.to}.`;
   }
-  return `Aucun commit trouvé sur la plage ${range.since} → ${range.to}.`;
+  return `No commits found in the range ${range.since} → ${range.to}.`;
 }
 
 async function readExistingFile(filePath: string): Promise<string> {
@@ -259,17 +260,17 @@ function writeStdout(content: string, writer?: (content: string) => void): void 
 
 /** Shared presenter for `buddy changelog --self` and `buddy self evolution`. */
 export function renderEvolutionNotesMarkdown(notes: readonly EvolutionNote[]): string {
-  if (notes.length === 0) return 'Aucune note d’évolution trouvée dans CHANGELOG.md.';
+  if (notes.length === 0) return 'No evolution notes found in CHANGELOG.md.';
   return [
-    '# Évolutions documentées de Code Buddy',
+    '# Documented Code Buddy evolution',
     '',
     ...notes.flatMap((note) => [
-      `## ${note.date ?? 'Date inconnue'} — ${note.title}`,
+      `## ${note.date ?? 'Unknown date'} — ${note.title}`,
       '',
       ...note.facts.map((fact) => `- ${fact}`),
-      ...(note.variables.length > 0 ? [`- Variables : ${note.variables.map((value) => `\`${value}\``).join(', ')}`] : []),
-      ...(note.commands.length > 0 ? [`- Commandes : ${note.commands.map((value) => `\`${value}\``).join(', ')}`] : []),
-      ...(note.activation !== 'unspecified' ? [`- Activation : ${note.activation}`] : []),
+      ...(note.variables.length > 0 ? [`- Variables: ${note.variables.map((value) => `\`${value}\``).join(', ')}`] : []),
+      ...(note.commands.length > 0 ? [`- Commands: ${note.commands.map((value) => `\`${value}\``).join(', ')}`] : []),
+      ...(note.activation !== 'unspecified' ? [`- Activation: ${note.activation}`] : []),
       '',
     ]),
   ].join('\n').trimEnd();
@@ -279,32 +280,32 @@ function parseSelfLimit(value: string | undefined): number {
   if (value === undefined) return 5;
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
-    throw new Error('--limit doit être un entier compris entre 1 et 50.');
+    throw new Error('--limit must be an integer between 1 and 50.');
   }
   return parsed;
 }
 
 export function createChangelogCommand(dependencies: ChangelogCommandDependencies = {}): Command {
   const command = new Command('changelog')
-    .description('Générer des release notes depuis les Conventional Commits')
-    .option('--self', 'lire les notes d’évolution de CHANGELOG.md au lieu de l’historique Git')
-    .option('--since <tag|YYYY-MM-DD|ref>', 'Début exclu de la plage, ou date YYYY-MM-DD')
-    .option('--to <ref>', 'Fin incluse de la plage Git', 'HEAD')
-    .option('--subject <sujet>', 'filtrer les notes de soi par sujet (avec --self)')
-    .option('--limit <n>', 'nombre maximal de notes de soi (avec --self)', '5')
-    .option('--out <CHANGELOG.md>', 'Préfixer les release notes dans ce fichier Markdown')
-    .option('--json', 'Émettre la structure groupée en JSON sur stdout', false);
+    .description('Generate release notes from Conventional Commits')
+    .option('--self', 'read evolution notes from CHANGELOG.md instead of Git history')
+    .option('--since <tag|YYYY-MM-DD|ref>', 'Exclusive start of the range, or YYYY-MM-DD date')
+    .option('--to <ref>', 'Inclusive end of the Git range', 'HEAD')
+    .option('--subject <subject>', 'filter evolution notes by subject (with --self)')
+    .option('--limit <n>', 'maximum evolution notes (with --self)', '5')
+    .option('--out <CHANGELOG.md>', 'Prepend release notes to this Markdown file')
+    .option('--json', 'Write grouped JSON to stdout', false);
 
   command.action(async (options: ChangelogCliOptions) => {
     try {
       if (options.json && options.out) {
-        throw new Error('`--json` et `--out` ne peuvent pas être utilisés ensemble.');
+        throw new Error('`--json` and `--out` cannot be used together.');
       }
 
       if (options.self) {
-        if (options.out) throw new Error('`--out` ne peut pas être utilisé avec `--self`.');
+        if (options.out) throw new Error('`--out` cannot be used with `--self`.');
         if (options.since !== undefined && !isIsoDate(options.since.trim())) {
-          throw new Error('Avec `--self`, --since doit être une date YYYY-MM-DD.');
+          throw new Error('With `--self`, --since must be a YYYY-MM-DD date.');
         }
         if (options.since !== undefined) validateDate(options.since.trim());
         const cwd = path.resolve(dependencies.cwd ?? process.cwd());
@@ -356,7 +357,7 @@ export function createChangelogCommand(dependencies: ChangelogCommandDependencie
       const cwd = path.resolve(dependencies.cwd ?? process.cwd());
       const outputPath = path.resolve(cwd, options.out);
       await prependOutput(outputPath, markdown);
-      logger.info(`Changelog mis à jour : ${outputPath}`);
+      logger.info(`Changelog updated: ${outputPath}`);
     } catch (error) {
       command.error(error instanceof Error ? error.message : String(error), {
         code: 'buddy.changelog',

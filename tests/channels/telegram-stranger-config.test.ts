@@ -5,6 +5,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { spawn } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -13,12 +14,11 @@ import {
   startConfiguredChannels,
 } from '../../src/commands/handlers/channel-handlers.js';
 import { getChannelManager, resetChannelManager } from '../../src/channels/index.js';
-import { listenFakeTelegram } from '../../_qa/gk10/fake-telegram.mjs';
+import { listenFakeTelegram } from '../fixtures/telegram/fake-telegram.mjs';
 
 const TOKEN = '123456:gk10-fake-token';
-const QA_HOME_ROOT = path.join(process.cwd(), '_qa', 'gk10', 'home');
 
-function runCliHelp(): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
+function runCliHelp(flag: '--help' | '--help-all'): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
   );
@@ -28,7 +28,7 @@ function runCliHelp(): Promise<{ stdout: string; stderr: string; exitCode: numbe
   env.CI = '1';
   const child = spawn(
     process.execPath,
-    [path.resolve('node_modules/tsx/dist/cli.mjs'), 'src/index.ts', '--help'],
+    [path.resolve('node_modules/tsx/dist/cli.mjs'), 'src/index.ts', flag],
     { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   return new Promise((resolve, reject) => {
@@ -54,8 +54,7 @@ describe('documented Telegram setup for a stranger', () => {
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
 
   beforeEach(() => {
-    fs.mkdirSync(QA_HOME_ROOT, { recursive: true });
-    home = fs.mkdtempSync(path.join(QA_HOME_ROOT, 'e2-'));
+    home = makeTmpDir('gk10-e2-');
     process.env.HOME = home;
     delete process.env.TELEGRAM_BOT_TOKEN;
     delete process.env.CODEBUDDY_CHANNEL_CONFIG;
@@ -68,6 +67,7 @@ describe('documented Telegram setup for a stranger', () => {
     __resetChannelAIHandlerForTests();
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     if (previousToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
@@ -126,8 +126,10 @@ describe('documented Telegram setup for a stranger', () => {
 });
 
 describe('buddy --channel help (documented start flag)', () => {
-  it('advertises --channel <name> on the root CLI', async () => {
-    const result = await runCliHelp();
+  // The compact first screen lists --channel on purpose (fix(help) 6de0ac9611);
+  // --help-all must keep it too.
+  it.each(['--help', '--help-all'] as const)('advertises --channel <name> on the root CLI (%s)', async (flag) => {
+    const result = await runCliHelp(flag);
     const text = `${result.stdout}\n${result.stderr}`;
     expect(result.exitCode).toBe(0);
     expect(text).toMatch(/--channel <name>/);

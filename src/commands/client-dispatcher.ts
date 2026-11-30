@@ -38,6 +38,21 @@ export class ClientCommandDispatcher {
     const trimmedInput = input.trim();
 
     try {
+      // An active interview owns input before shell bypasses, slash commands and the agent loop.
+      // Plain "oui" is a decision answer; automatic permissions cannot escape this boundary.
+      const client = context.agent.getClient?.();
+      if (client && getEnhancedCommandHandler().hasActiveGrill?.(client)
+        && !/^\/grill(?:\s|$)/.test(trimmedInput)) {
+        if (/^\/(?:help|aide)$/.test(trimmedInput)) {
+          return await this.delegateToEnhanced('__GRILL__', input, context, ['help']);
+        }
+        if (/^\/(?:exit|quit)$/.test(trimmedInput)) {
+          await this.delegateToEnhanced('__GRILL__', input, context, ['cancel']);
+          process.exit(0);
+          return true;
+        }
+        return await this.delegateToEnhanced('__GRILL__', input, context, ['answer', trimmedInput]);
+      }
       // 1. Handle Slash Commands
       if (trimmedInput.startsWith("/")) {
         return await this.handleSlashCommand(trimmedInput, context);
@@ -81,6 +96,35 @@ export class ClientCommandDispatcher {
     context.setProcessingTime(0);
     context.processingStartTime.current = 0;
     context.clearInput();
+  }
+
+  private static async handleResume(
+    originalInput: string,
+    context: ClientCommandContext,
+  ): Promise<void> {
+    const {
+      listResumableSessions,
+      formatResumeList,
+      resumeIntoChat,
+    } = await import("./handlers/resume-handler.js");
+    const id = originalInput.trim().split(/\s+/).slice(1).join(" ").trim();
+    context.clearInput();
+    if (id) {
+      const outcome = await resumeIntoChat(context.agent, id, context.setChatHistory);
+      // Comme /clear : le compteur de la conversation précédente ne vaut plus.
+      if (outcome.kind === "resumed") context.setTokenCount(0);
+      return;
+    }
+    const store = context.agent.getSessionStore();
+    const rows = listResumableSessions(store.listSessions(), {
+      cwd: process.cwd(),
+      excludeId: store.getCurrentSessionId(),
+    });
+    if (rows.length > 0) {
+      const { requestSessionPicker } = await import("./session-picker-request.js");
+      if (requestSessionPicker(rows)) return;
+    }
+    this.finishCommandWithMessage(context, formatResumeList(rows));
   }
 
   private static async handleSlashCommand(
@@ -156,6 +200,12 @@ export class ClientCommandDispatcher {
       }
       // Fall through to enhanced handler for other /context subcommands
       return false;
+    }
+
+    // /resume : sans argument, sélecteur de l'interface ; avec un id, reprise directe.
+    if (token === "__RESUME_SESSION__") {
+      await this.handleResume(originalInput, context);
+      return true;
     }
 
     // __CHANGE_MODEL__ without args opens the interactive model picker UI

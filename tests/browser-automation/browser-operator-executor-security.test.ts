@@ -141,7 +141,7 @@ function session(actionLog: BrowserOperatorSessionDraft['actionLog'], sessionId 
       granted: true,
       scopes: ['public_web_read'],
       reason: 'Reviewed',
-      grantedBy: 'Patrice',
+      grantedBy: 'Auteur',
     },
     stopControl: { enabled: true, label: 'Stop', stopConditions: [] },
     actionLog,

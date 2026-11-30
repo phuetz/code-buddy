@@ -1,3 +1,4 @@
+import { renderOutput, resolveOutputMode, type OutputMode } from '../conversation/output-presentation.js';
 /**
  * ONE companion turn, shared by every surface that talks to Lisa.
  * @module companion/companion-turn
@@ -36,6 +37,8 @@ export type CompanionSurface = CompanionSelfieSurface;
 export type { CompanionHistoryTurn } from './companion-history.js';
 
 export interface CompanionTurnResult {
+  outputMode?: OutputMode;
+  spokenText?: string;
   text: string;
   kind: 'selfie' | 'text';
   image?: { mimeType: string; data: string };
@@ -57,6 +60,8 @@ export interface CompanionTurnProvider {
 }
 
 export interface RunCompanionTurnOptions {
+  voiceInput?: boolean;
+  outputMode?: OutputMode;
   surface: CompanionSurface;
   history?: CompanionHistoryTurn[];
   env?: NodeJS.ProcessEnv;
@@ -68,6 +73,11 @@ export interface RunCompanionTurnOptions {
   onWaitingWord?: (word: string) => Promise<void> | void;
   attachments?: CompanionPhotoAttachment[];
   includeImageBytes?: boolean;
+  /**
+   * Per-turn system block (e.g. a shared `<location_context>`). Goes to the
+   * provider for this turn only; never added to the message or the history.
+   */
+  turnContext?: string;
   resolveProvider?: (env: NodeJS.ProcessEnv) => CompanionTurnProvider | null;
   serveSelfie?: (
     text: string,
@@ -91,7 +101,8 @@ async function defaultResolveProvider(
   env: NodeJS.ProcessEnv,
 ): Promise<CompanionTurnProvider | null> {
   const { resolveCommandProvider } = await import('../commands/llm-provider-resolution.js');
-  const resolved = resolveCommandProvider({});
+  const { overrideAuxiliaryCommandProvider } = await import('../providers/auxiliary-llm.js');
+  const resolved = overrideAuxiliaryCommandProvider('companion', resolveCommandProvider({}));
   if (!resolved) return null;
   const model = resolved.model || env.CODEBUDDY_MODEL || env.GROK_MODEL || '';
   if (!model) return null;
@@ -102,7 +113,15 @@ async function defaultResolveProvider(
   };
 }
 
-export async function runCompanionTurn(
+export async function runCompanionTurn(message: string, options: RunCompanionTurnOptions): Promise<CompanionTurnResult> {
+  const outputMode = resolveOutputMode(options);
+  const result = await generateCompanionTurn(message, { ...options, outputMode });
+  const { spokenText, ...canonical } = result;
+  return { ...canonical, outputMode, ...(outputMode === 'spoken'
+    ? { spokenText: renderOutput(spokenText ?? result.text, 'spoken', { env: options.env }) } : {}) };
+}
+
+async function generateCompanionTurn(
   message: string,
   options: RunCompanionTurnOptions,
 ): Promise<CompanionTurnResult> {
@@ -165,14 +184,20 @@ export async function runCompanionTurn(
     });
   }
 
-  const buildPrompt = (batch: PreparedCompanionPhotos | null) =>
-    assembleCompanionChannelPrompt({
+  const turnContext = options.turnContext?.trim();
+  const buildPrompt = (batch: PreparedCompanionPhotos | null) => {
+    const extraSystem = [
+      batch && batch.photos.length > 0 ? batch.guidance : '',
+      turnContext ?? '',
+    ].filter(Boolean).join('\n\n');
+    return assembleCompanionChannelPrompt({
       userText: batch?.userText ?? message,
       history: history.map((turn) => ({ role: turn.role, content: turn.content })),
       env,
       ...(sessionKey ? { sessionKey } : {}),
-      ...(batch && batch.photos.length > 0 ? { extraSystem: batch.guidance } : {}),
+      ...(extraSystem ? { extraSystem } : {}),
     });
+  };
 
   const prompt = await buildPrompt(prepared);
 
@@ -200,6 +225,8 @@ export async function runCompanionTurn(
     model: provider.model,
     identity,
     surface: options.surface,
+    voiceInput: options.voiceInput,
+    outputMode: options.outputMode,
     env,
     ...(sessionKey ? { sessionKey } : {}),
     ...(options.onWaitingWord ? { onWaitingWord: options.onWaitingWord } : {}),
@@ -266,6 +293,7 @@ export async function runCompanionTurn(
     return {
       text: prependUserFacingFailoverNotice(limited.text, 'companion-turn'),
       kind: firstMedia ? 'selfie' : 'text',
+      ...(limited.text === generated.text && generated.spokenText ? { spokenText: generated.spokenText } : {}),
       ...(firstMedia?.imagePath ? { imagePath: firstMedia.imagePath } : {}),
       ...(generatedImage ? { image: generatedImage } : {}),
       model: generated.model,

@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Command } from 'commander';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { CronAgentBridge, resetCronAgentBridge } from '../../src/daemon/cron-agent-bridge.js';
 import { CronScheduler, getCronScheduler, resetCronScheduler } from '../../src/scheduler/cron-scheduler.js';
 import { JobNotepadStore, MAX_VALUE_BYTES } from '../../src/scheduler/job-notepad.js';
@@ -31,15 +31,17 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => ({
     async processUserMessage(message: string) {
       return mockProcessUserMessage(message);
     }
+    abortCurrentOperation(): void { /* mock */ }
+    releaseInstanceResources(): void { /* mock */ }
   },
 }));
+import '../../src/daemon/register-cron-agent.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const QA_HOME = path.join(REPO_ROOT, '_qa', 'home');
 
 describe('cron per-job continuity', () => {
   let previousHome: string | undefined;
   let previousCronHome: string | undefined;
+  let qaHome: string;
   let tmpDir: string;
   let scheduler: CronScheduler;
   let bridge: CronAgentBridge;
@@ -47,9 +49,10 @@ describe('cron per-job continuity', () => {
   beforeEach(() => {
     previousHome = process.env.HOME;
     previousCronHome = process.env.CODEBUDDY_CRON_HOME;
-    mkdirSync(QA_HOME, { recursive: true, mode: 0o700 });
-    process.env.HOME = QA_HOME;
-    tmpDir = mkdtempSync(path.join(QA_HOME, 'cron-'));
+    qaHome = makeTmpDir('cron-home-');
+    process.env.HOME = qaHome;
+    tmpDir = path.join(qaHome, 'cron');
+    mkdirSync(tmpDir, { recursive: true });
     process.env.CODEBUDDY_CRON_HOME = tmpDir;
     resetCronAgentBridge();
     mockLearningEnabled.mockReturnValue(false);
@@ -79,7 +82,7 @@ describe('cron per-job continuity', () => {
     else process.env.HOME = previousHome;
     if (previousCronHome === undefined) delete process.env.CODEBUDDY_CRON_HOME;
     else process.env.CODEBUDDY_CRON_HOME = previousCronHome;
-    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(qaHome);
   });
 
   it('injects last successful output after a scheduler restart', async () => {

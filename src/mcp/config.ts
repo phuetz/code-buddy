@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import { getSettingsManager } from "../utils/settings-manager.js";
 import { logger } from '../utils/logger.js';
+import { allowProjectConfig } from '../security/project-trust.js';
 import { readJsonAtomicSync, readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import type { MCPServerConfig, MCPConfig } from "./types.js";
 
@@ -72,7 +73,10 @@ export function loadMCPConfig(options: LoadMCPConfigOptions = {}): MCPConfig {
   // 1. First, try project-level .codebuddy/mcp.json (highest priority, committable)
   const projectDir = options.cwd ?? process.cwd();
   const projectMCPPath = path.join(projectDir, '.codebuddy', 'mcp.json');
-  if (fs.existsSync(projectMCPPath)) {
+  // Repository-declared servers are spawned with the whole environment: only
+  // from a trusted folder (audit 2026-10-21, finding 1).
+  const projectTrusted = (what: string) => allowProjectConfig(projectDir, what);
+  if (fs.existsSync(projectMCPPath) && projectTrusted('.codebuddy/mcp.json')) {
     try {
       const projectMCP = readJsonAtomicSync<Record<string, unknown>>(projectMCPPath, {});
       const mcpServers = projectMCP.mcpServers || projectMCP.servers || {};
@@ -96,9 +100,14 @@ export function loadMCPConfig(options: LoadMCPConfigOptions = {}): MCPConfig {
 
   // 2. Then, try project settings (.codebuddy/settings.json). Without an explicit `cwd`
   // the settings manager keeps its historical path; with one, that project's file is read.
-  const projectSettingsServers = options.cwd === undefined
+  const declaredSettingsServers = options.cwd === undefined
     ? getSettingsManager().loadProjectSettings().mcpServers
     : readProjectSettingsServers(projectDir);
+  const projectSettingsServers = declaredSettingsServers
+    && Object.keys(declaredSettingsServers).length > 0
+    && projectTrusted('.codebuddy/settings.json mcpServers')
+    ? declaredSettingsServers
+    : undefined;
   if (projectSettingsServers) {
     for (const [name, config] of Object.entries(projectSettingsServers)) {
       if (!seenServers.has(name)) {
@@ -269,15 +278,89 @@ export function addMCPServer(config: MCPServerConfig): void {
   manager.updateProjectSetting('mcpServers', mcpServers);
 }
 
-export function removeMCPServer(serverName: string): void {
-  const manager = getSettingsManager();
-  const projectSettings = manager.loadProjectSettings();
-  const mcpServers = projectSettings.mcpServers;
+/** A file that can define an MCP server, listed in `loadMCPConfig` priority order. */
+export type MCPServerSource = 'project-mcp' | 'project-settings' | 'user-mcp';
 
-  if (mcpServers) {
-    delete mcpServers[serverName];
-    manager.updateProjectSetting('mcpServers', mcpServers);
+/** Which definitions `removeMCPServer` may delete; `all` deletes every definition of the name. */
+export type MCPServerRemoveScope = 'project' | 'settings' | 'user' | 'all';
+
+export interface MCPServerLocation {
+  source: MCPServerSource;
+  path: string;
+}
+
+export interface MCPServerRemoval {
+  /** Definitions deleted by this call. */
+  removed: MCPServerLocation[];
+  /** Definitions still present after this call; the first one is what the runtime loads. */
+  remaining: MCPServerLocation[];
+}
+
+const REMOVE_SCOPE_SOURCES: Record<MCPServerRemoveScope, readonly MCPServerSource[]> = {
+  project: ['project-mcp'],
+  settings: ['project-settings'],
+  user: ['user-mcp'],
+  all: ['project-mcp', 'project-settings', 'user-mcp'],
+};
+
+function mcpSourcePath(source: MCPServerSource): string {
+  if (source === 'user-mcp') return path.join(os.homedir(), '.codebuddy', 'mcp.json');
+  return path.join(process.cwd(), '.codebuddy', source === 'project-mcp' ? 'mcp.json' : 'settings.json');
+}
+
+/** The server map an `mcp.json` file contributes at runtime (`mcpServers || servers`), with its file object. */
+function runtimeMcpJsonServers(filePath: string): { file: Record<string, unknown>; servers: Record<string, unknown> } | undefined {
+  if (!fs.existsSync(filePath)) return undefined;
+  const file = readJsonAtomicSync<unknown>(filePath, null);
+  if (!isServerMap(file)) return undefined;
+  const servers = file.mcpServers || file.servers;
+  return isServerMap(servers) ? { file, servers } : undefined;
+}
+
+/**
+ * Every definition of `serverName`, highest priority first. Reads each source through the
+ * same accessors as `loadMCPConfig`, so the answer matches what the next session loads.
+ */
+export function findMCPServerLocations(serverName: string): MCPServerLocation[] {
+  const defines: Record<MCPServerSource, () => boolean> = {
+    'project-mcp': () => Object.hasOwn(runtimeMcpJsonServers(mcpSourcePath('project-mcp'))?.servers ?? {}, serverName),
+    'project-settings': () => Object.hasOwn(getSettingsManager().loadProjectSettings().mcpServers ?? {}, serverName),
+    'user-mcp': () => Object.hasOwn(runtimeMcpJsonServers(mcpSourcePath('user-mcp'))?.servers ?? {}, serverName),
+  };
+  return REMOVE_SCOPE_SOURCES.all
+    .filter((source) => defines[source]())
+    .map((source) => ({ source, path: mcpSourcePath(source) }));
+}
+
+function deleteMCPServerDefinition(source: MCPServerSource, serverName: string): void {
+  if (source === 'project-settings') {
+    const manager = getSettingsManager();
+    const { [serverName]: _removed, ...remaining } = manager.loadProjectSettings().mcpServers ?? {};
+    manager.updateProjectSetting('mcpServers', remaining);
+    return;
   }
+  const filePath = mcpSourcePath(source);
+  const current = runtimeMcpJsonServers(filePath);
+  if (!current || !Object.hasOwn(current.servers, serverName)) {
+    throw new Error(`MCP configuration changed during removal: ${filePath}`);
+  }
+  delete current.servers[serverName];
+  writeJsonAtomicSync(filePath, current.file, { mode: 0o600 });
+}
+
+/**
+ * Remove `serverName` from the configuration files.
+ * Without `scope`, a name defined in exactly one file is removed there; a name defined in
+ * several files is left untouched (`removed` empty, `remaining` lists them) so the caller
+ * can ask which one, since removing only the first would let the next one take over.
+ */
+export function removeMCPServer(serverName: string, scope?: MCPServerRemoveScope): MCPServerRemoval {
+  const before = findMCPServerLocations(serverName);
+  const targets = scope === undefined
+    ? (before.length === 1 ? before : [])
+    : before.filter((location) => REMOVE_SCOPE_SOURCES[scope].includes(location.source));
+  for (const target of targets) deleteMCPServerDefinition(target.source, serverName);
+  return { removed: targets, remaining: before.filter((location) => !targets.includes(location)) };
 }
 
 export function getMCPServer(serverName: string): MCPServerConfig | undefined {
@@ -313,15 +396,22 @@ function updateEnabledInJsonFile(
 
 /** Update the highest-priority source that actually defines the server. */
 export function setMCPServerEnabled(serverName: string, enabled: boolean): MCPServerEnabledUpdate {
-  const projectPath = path.join(process.cwd(), '.codebuddy', 'mcp.json');
-  if (updateEnabledInJsonFile(projectPath, serverName, enabled)) {
+  // Mirror loadMCPConfig: project sources of an untrusted folder are never
+  // loaded, so they must not be rewritten nor reported as the updated source.
+  const projectDir = process.cwd();
+  const projectPath = path.join(projectDir, '.codebuddy', 'mcp.json');
+  if (
+    fs.existsSync(projectPath)
+    && allowProjectConfig(projectDir, '.codebuddy/mcp.json')
+    && updateEnabledInJsonFile(projectPath, serverName, enabled)
+  ) {
     return { updated: true, source: 'project-mcp', path: projectPath };
   }
 
   const manager = getSettingsManager();
   const settings = manager.loadProjectSettings();
   const settingsServers = settings.mcpServers;
-  if (settingsServers?.[serverName]) {
+  if (settingsServers?.[serverName] && allowProjectConfig(projectDir, '.codebuddy/settings.json mcpServers')) {
     manager.updateProjectSetting('mcpServers', {
       ...settingsServers,
       [serverName]: { ...(settingsServers[serverName] as MCPServerConfig), enabled },

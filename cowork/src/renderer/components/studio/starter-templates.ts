@@ -16,6 +16,8 @@
  * @module renderer/components/studio/starter-templates
  */
 
+import { bodyLang, type PromptLang } from './prompt-lang.js';
+
 export interface StarterFile {
   path: string;
   content: string;
@@ -272,23 +274,37 @@ export function shouldSeedStarter(stackId: string | undefined, existingPaths: re
 }
 
 /** Short description injected in the generation prompt (kept in sync with the files above). */
-export function describeStarter(stackId: string | undefined): string | null {
-  if (stackId === 'react-vite') {
-    return (
+const STARTER_COPY = {
+  'react-vite': {
+    fr:
       'SQUELETTE DÉJÀ EN PLACE (ne le recrée pas, ne le supprime pas) : package.json (React 18, Vite 5, ' +
       'TypeScript ; scripts dev/build/typecheck), vite.config.ts, tsconfig.json, index.html (#root), ' +
       'src/main.tsx (monte <App /> et importe ./index.css), src/index.css, et un src/App.tsx PROVISOIRE à ' +
       'REMPLACER entièrement. Écris l\'application dans src/App.tsx (export default) et src/components/*. ' +
-      'Ne modifie main.tsx, vite.config.ts, tsconfig.json et index.html que si c\'est indispensable (titre de page autorisé).'
-    );
-  }
-  if (stackId === 'vue-vite') {
-    return (
+      'Ne modifie main.tsx, vite.config.ts, tsconfig.json et index.html que si c\'est indispensable (titre de page autorisé).',
+    en:
+      'SKELETON ALREADY IN PLACE (do not recreate it, do not delete it): package.json (React 18, Vite 5, ' +
+      'TypeScript; dev/build/typecheck scripts), vite.config.ts, tsconfig.json, index.html (#root), ' +
+      'src/main.tsx (mounts <App /> and imports ./index.css), src/index.css, and a PLACEHOLDER src/App.tsx to ' +
+      'REPLACE entirely. Write the app in src/App.tsx (export default) and src/components/*. ' +
+      'Only modify main.tsx, vite.config.ts, tsconfig.json and index.html if it is essential (page title allowed).',
+  },
+  'vue-vite': {
+    fr:
       'SQUELETTE DÉJÀ EN PLACE (ne le recrée pas, ne le supprime pas) : package.json (Vue 3, Vite 5), ' +
       'vite.config.ts, index.html (#app), src/main.ts (monte App.vue et importe ./style.css), src/env.d.ts, ' +
       'src/style.css, et un src/App.vue PROVISOIRE à REMPLACER entièrement. Écris l\'application dans ' +
-      'src/App.vue et src/components/*.'
-    );
-  }
+      'src/App.vue et src/components/*.',
+    en:
+      'SKELETON ALREADY IN PLACE (do not recreate it, do not delete it): package.json (Vue 3, Vite 5), ' +
+      'vite.config.ts, index.html (#app), src/main.ts (mounts App.vue and imports ./style.css), src/env.d.ts, ' +
+      'src/style.css, and a PLACEHOLDER src/App.vue to REPLACE entirely. Write the app in ' +
+      'src/App.vue and src/components/*.',
+  },
+} as const;
+
+/** Description du squelette déjà écrit, pour l'invite de génération, dans la langue de l'interface. */
+export function describeStarter(stackId: string | undefined, lang: PromptLang = 'en'): string | null {
+  if (stackId === 'react-vite' || stackId === 'vue-vite') return STARTER_COPY[stackId][bodyLang(lang)];
   return null;
 }

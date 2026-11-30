@@ -12,7 +12,7 @@ describe('first-run overlays and close controls', () => {
     const app = fs.readFileSync(appPath, 'utf8');
     const newShell = fs.readFileSync(newShellPath, 'utf8');
 
-    expect(app).toContain('<NewShell onboardingActive={showOnboarding} />');
+    expect(app).toMatch(/<NewShell\b[^>]*onboardingActive=\{showOnboarding\}/);
     expect(newShell).toContain('onboardingActive: boolean');
     expect(newShell).toContain('open={!onboardingActive && show}');
   });

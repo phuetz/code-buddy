@@ -199,7 +199,7 @@ describe('Core Handlers', () => {
     });
 
     test('should show command arguments', async () => {
-      const result = await handleHelp();
+      const result = await handleHelp(['all']);
 
       expect(result.entry?.content).toContain('<mode>');
       expect(result.entry?.content).toContain('[model]');

@@ -178,6 +178,7 @@ export class ElevenLabsProvider implements ITTSProvider {
       voiceId,
       text,
       modelId,
+      languageCode: options?.language,
       voiceSettings: {
         stability: this.config.stability ?? 0.5,
         similarityBoost: this.config.similarityBoost ?? 0.75,

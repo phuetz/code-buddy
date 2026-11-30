@@ -1,3 +1,4 @@
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 /**
  * ElevenLabs synthesis for Lisa's resident voice, guarded by a persistent
  * robot-only monthly character budget.
@@ -46,6 +47,8 @@ export interface ElevenLabsVoiceSynthesisOptions {
   now?: () => Date;
   fetchImpl?: typeof fetch;
   usagePath?: string;
+  /** Overrides CODEBUDDY_ELEVENLABS_LANGUAGE. Dropped for models that refuse it. */
+  languageCode?: string;
 }
 
 /**
@@ -373,6 +376,8 @@ export async function synthesizeElevenLabsPcm24k(
     return null;
   }
 
+  text = prepareSpeech(text, { env }) ?? '';
+  if (!text) return null;
   const now = options.now?.() ?? new Date();
   const path = usagePath(env, options.usagePath);
   const reservation = await reserveBudget(
@@ -389,6 +394,7 @@ export async function synthesizeElevenLabsPcm24k(
       voiceId,
       text,
       modelId: env.CODEBUDDY_ELEVENLABS_MODEL?.trim() || DEFAULT_ELEVENLABS_MODEL,
+      languageCode: options.languageCode ?? env.CODEBUDDY_ELEVENLABS_LANGUAGE,
       outputFormat: ELEVENLABS_VOICE_OUTPUT_FORMAT,
       ...(resolveElevenLabsVoiceSettings(env) ? { voiceSettings: resolveElevenLabsVoiceSettings(env) } : {}),
       signal,
@@ -435,6 +441,8 @@ export async function openElevenLabsPcm24kStream(
   }
   if (signal?.aborted) return null;
 
+  text = prepareSpeech(text, { env }) ?? '';
+  if (!text) return null;
   const now = options.now?.() ?? new Date();
   const path = usagePath(env, options.usagePath);
   const reservation = await reserveBudget(
@@ -459,6 +467,7 @@ export async function openElevenLabsPcm24kStream(
       voiceId,
       text,
       modelId: env.CODEBUDDY_ELEVENLABS_MODEL?.trim() || DEFAULT_ELEVENLABS_MODEL,
+      languageCode: options.languageCode ?? env.CODEBUDDY_ELEVENLABS_LANGUAGE,
       outputFormat: ELEVENLABS_VOICE_OUTPUT_FORMAT,
       ...(resolveElevenLabsVoiceSettings(env) ? { voiceSettings: resolveElevenLabsVoiceSettings(env) } : {}),
       signal: controller.signal,

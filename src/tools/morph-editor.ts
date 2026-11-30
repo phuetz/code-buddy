@@ -4,6 +4,8 @@ import { ToolResult, getErrorMessage } from "../types/index.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
 import { logger } from "../utils/logger.js";
 import { UnifiedVfsRouter } from "../services/vfs/unified-vfs-router.js";
+import { rootForms } from "../security/protected-project-paths.js";
+import { writeGuardRefusal } from "../security/write-guard.js";
 import { generateDiff as sharedGenerateDiff } from "../utils/diff-generator.js";
 
 export class MorphEditorTool {
@@ -49,6 +51,15 @@ export class MorphEditorTool {
   ): Promise<ToolResult> {
     try {
       const resolvedPath = path.resolve(targetFile);
+      const guard = writeGuardRefusal({
+        resolvedPath,
+        workspaceRoots: rootForms(process.cwd()),
+        access: "write",
+        displayPath: targetFile,
+      });
+      if (guard) {
+        return { success: false, error: guard.error };
+      }
 
       if (!(await this.vfs.exists(resolvedPath))) {
         return {

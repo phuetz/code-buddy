@@ -82,8 +82,8 @@ npm run build:e2e
 npx playwright test e2e/cowork-smoke.spec.ts --reporter=list --workers=1
 ```
 
-Cowork itself requires Node.js 22 or newer. The root CLI still supports Node.js
-18 or newer.
+Cowork and the root CLI share the same minimum: Node.js 22.23.4 or newer
+(`engines.node`).
 
 ## Visual Tour
 
@@ -96,7 +96,7 @@ screenshots remain excluded until the capture-review pass is complete.
 The home work surface is the default place to pick a workspace, start a new
 chat, resume a session, or use a quick prompt.
 
-![Cowork home work surface](qa/code-buddy-studio/screenshots/01-home-work-surface.jpg)
+![Home work surface](qa/code-buddy-studio/screenshots/01-home-work-surface.jpg)
 
 ### Run Verification From The GUI
 
@@ -105,7 +105,7 @@ unit tests, E2E checks, real-provider opt-in checks, and Hermes smoke bundles.
 The panel separates safe, manual, and real checks so public docs can cite
 exactly which proof was run.
 
-![Cowork test runner catalog](qa/code-buddy-studio/screenshots/30-test-runner-window.png)
+Internal validation record (not included in the public tree)
 
 ### Follow Autonomous Work
 
@@ -114,7 +114,7 @@ core observability store. Cowork reads those runs from the same store and shows
 the status, completed workflow nodes, active node, approval state, and next
 action in the Executions tab.
 
-![Cowork autonomous progress card](qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png)
+Internal validation record (not included in the public tree)
 
 Reproduction and privacy rules: [Autonomous Coding And Cowork Progress](autonomous-coding-cowork-progress.md).
 
@@ -202,14 +202,14 @@ external-channel interoperability. It shows secret-safe discovery status,
 dry-run preview actions, handoff draft creation, and separately confirmed live
 attach/send buttons.
 
-![Cowork OpenClaw bridge proof](qa/code-buddy-studio/screenshots/111-companion-openclaw-bridge.png)
+Internal validation record (not included in the public tree)
 
 ### Check Hermes From Cowork
 
 Hermes rows in the test runner rebuild the CLI, run real local smoke checks,
 and show reproducible command output without printing private checkout paths.
 
-![Hermes built CLI real smoke from Cowork](qa/code-buddy-studio/screenshots/109-test-runner-hermes-built-cli-real.png)
+Internal validation record (not included in the public tree)
 
 ### Review Tool Permissions
 
@@ -217,7 +217,7 @@ Permission dialogs show the requested tool, input, scoped rule suggestion, and
 allow/deny choices before a command is approved. This is the normal supervised
 path for shell, file, and computer-use operations.
 
-![Cowork permission review dialog](qa/code-buddy-studio/screenshots/41-permission-dialog-real-flow.png)
+Internal validation record (not included in the public tree)
 
 ## ChatGPT Subscription Route
 
@@ -280,13 +280,9 @@ Result:
   completions, model listing) through real ChatGPT `gpt-5.5`: passed.
 - Cowork `Tests & executions` launching the real server `gpt-5.5` smoke: passed.
 
-Public-safe real-provider proof screenshots:
-
-![Cowork real GPT-5.5 chat proof](qa/code-buddy-studio/screenshots/public-real-gpt55-cowork-chat.png)
-
-![Cowork test runner launching real GPT-5.5 chat](qa/code-buddy-studio/screenshots/public-test-runner-cowork-real-gpt55.png)
-
-![Cowork test runner launching real GPT-5.5 server API proof](qa/code-buddy-studio/screenshots/public-test-runner-server-real-gpt55.png)
+The public tree does not include the raw or cropped real-provider captures.
+Those files stay out of Git. The stills that remain are the four reviewed
+studio images linked from this page.
 
 ### Publication Hardening
 
@@ -393,10 +389,14 @@ Current reviewed GitHub user-attachments demo videos:
 - GUI operation / computer-use demonstration.
 - Feishu/Lark remote-control demonstration.
 
-Current reviewed OpenClaw bridge screenshot:
-`docs/qa/code-buddy-studio/screenshots/111-companion-openclaw-bridge.png`.
-It is a cropped Playwright fixture capture with a synthetic workspace, local
-loopback endpoint, and no gateway token value.
+The cropped OpenClaw bridge capture is not in the public tree. The published
+companion and settings stills are the reviewed studio images below.
+
+![Buddy companion](qa/code-buddy-studio/screenshots/21-buddy-companion.jpg)
+
+![Settings](qa/code-buddy-studio/screenshots/22-settings.jpg)
+
+![Fleet command center](qa/code-buddy-studio/screenshots/07-fleet-command-center.jpg)
 
 ## Useful Entry Points
 
@@ -404,9 +404,7 @@ loopback endpoint, and no gateway token value.
 - [Cowork architecture](../cowork/ARCHITECTURE.md)
 - [Application validation guide](application-validation-guide.md)
 - [Autonomous coding + Cowork progress](autonomous-coding-cowork-progress.md)
-- [Cowork pilotability matrix](archive/internal/cowork-pilotability-matrix.md)
-- [Hermes / Cowork / CLI improvement log](archive/internal/hermes-cowork-cli-improvement-plan.md)
-- [Full QA ledger](qa/code-buddy-studio/feature-qa.md)
+- Internal validation record (not included in the public tree)
 
 ## Troubleshooting
 
@@ -414,5 +412,5 @@ loopback endpoint, and no gateway token value.
   `CODEBUDDY_REAL_GPT55_SERVER=1` explicitly.
 - If `whoami` is not connected, rerun `buddy login`.
 - If Electron cannot start, rerun `cd cowork && npm run build:e2e` and verify
-  Node.js 22 or newer is active in the Cowork package.
+  Node.js 22.23.4 or newer is active in the Cowork package.
 - If screenshots are generated during testing, review them before staging.

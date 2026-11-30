@@ -53,7 +53,8 @@ vi.mock('../../../src/agent/multi-agent/enhanced-coordination.js', () => ({
   getEnhancedCoordinator: mocks.getEnhancedCoordinatorMock,
 }));
 
-vi.mock('../../../src/config/toml-config.js', () => ({
+vi.mock('../../../src/config/toml-config.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/config/toml-config.js')>(),
   getConfigManager: mocks.getConfigManagerMock,
 }));
 

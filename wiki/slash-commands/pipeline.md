@@ -24,7 +24,6 @@ Exécuter et gérer des pipelines.
 
 Attendu : Liste des pipelines disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/pipeline/terminal.txt)
 
 ## Invocation prévue
 

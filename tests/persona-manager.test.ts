@@ -22,8 +22,6 @@ import {
   resetPersonaManager,
 } from '../src/personas/persona-manager';
 
-const qaRoot = path.join(process.cwd(), '_qa', 'persona1');
-
 // Mock fs-extra
 jest.mock('fs-extra', () => {
   const impl = {
@@ -43,7 +41,7 @@ describe('PersonaManager', () => {
 
   beforeEach(async () => {
     resetPersonaManager();
-    customPersonasDir = makeTmpDir('personas-', qaRoot);
+    customPersonasDir = makeTmpDir('personas-');
     manager = new PersonaManager({
       autoSwitch: true,
       customPersonasDir,

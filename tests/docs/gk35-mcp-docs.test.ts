@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 describe('GK35 MCP / Code Explorer docs', () => {
-  it('documents CODEBUDDY_MCP_INIT_TIMEOUT_MS in CLAUDE.md', () => {
-    const text = readFileSync(new URL('../../CLAUDE.md', import.meta.url), 'utf8');
+  it('documents CODEBUDDY_MCP_INIT_TIMEOUT_MS in the env reference linked from CLAUDE.md', () => {
+    // CLAUDE.md delegates long sections to docs/environment-variables.md and docs/reference-sous-systemes.md (CTX1, 2026-10-24).
+    const text = readFileSync(new URL('../../docs/environment-variables.md', import.meta.url), 'utf8');
     expect(text).toMatch(/CODEBUDDY_MCP_INIT_TIMEOUT_MS/);
     expect(text).toMatch(/background/i);
   });

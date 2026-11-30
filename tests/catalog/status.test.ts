@@ -90,15 +90,22 @@ describe('catalog states and evidence', () => {
         }
       }
     }
-    const replay = catalog.features.find((feature) => feature.id === 'cli-run');
-    expect(replay?.latestEvidence?.artifact).toBe('docs/preuves/p5-cli-run-2026-09-29.log');
-    expect(replay?.latestEvidence?.result).toBe('passed');
-    if (replay?.latestEvidence?.sourceDigest === currentCatalogSourceDigest(root, 'cli-run')) {
-      expect(replay?.states.testedInSituation).toBe('vrai');
-    } else {
-      expect(replay?.states.testedInSituation).toBe('inconnu');
-      expect(replay?.reasons).toContain(STALE_PROOF_REASON);
-    }
+    // Public checkouts do not carry private historical execution traces.
+    // Exercise evidence binding with a synthetic, explicitly local fixture.
+    const replayRoot = fixture();
+    proof(replayRoot);
+    const proofPath = path.join(replayRoot, 'docs/preuves/feature.json');
+    const record = JSON.parse(readFileSync(proofPath, 'utf8'));
+    record.sourceDigest = currentCatalogSourceDigest(replayRoot, 'feature');
+    writeFileSync(proofPath, JSON.stringify(record));
+    const replay = buildCatalog({ root: replayRoot, revision: REVISION }).features[0]!;
+    expect(replay.latestEvidence?.artifact).toBe('docs/preuves/trace.log');
+    expect(replay.latestEvidence?.result).toBe('passed');
+    expect(replay.states.testedInSituation).toBe('vrai');
+    put(replayRoot, 'src/catalog/feature.ts', 'export const feature = false;');
+    const stale = buildCatalog({ root: replayRoot, revision: OLD_REVISION }).features[0]!;
+    expect(stale.states.testedInSituation).toBe('inconnu');
+    expect(stale.reasons).toContain(STALE_PROOF_REASON);
   });
 
   it('finds each declared entrypoint in the real source inventory', () => {

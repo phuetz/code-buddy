@@ -197,7 +197,7 @@ function App() {
   const setSearchActive = useAppStore((s) => s.setSearchActive);
   const setContextPanelCollapsed = useAppStore((s) => s.setContextPanelCollapsed);
 
-  const { listSessions, stopSession, isElectron } = useIPC();
+  const { listSessions, stopSession, isElectron } = useIPC({ listen: true });
   const initialSessionLoader = useMemo(
     () => ({ isElectron, listSessions }),
     [isElectron, listSessions]
@@ -219,11 +219,15 @@ function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [configProviderHint, setConfigProviderHint] = useState<ProviderType | undefined>();
   // P2.6 — Sub-agent dashboard (Cmd+Shift+A)
-  const [showSubAgentDashboard, setShowSubAgentDashboard] = useState(false);
+  // Surcouches remontées dans le store (E7, reprise 3) : la navigation les ferme comme les autres.
+  const showSubAgentDashboard = useAppStore((s) => s.showSubAgentDashboard);
+  const setShowSubAgentDashboard = useAppStore((s) => s.setShowSubAgentDashboard);
   // P3.4 — security diagnostics panel
-  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const showDiagnostics = useAppStore((s) => s.showDiagnostics);
+  const setShowDiagnostics = useAppStore((s) => s.setShowDiagnostics);
   // P3.9 — /btw quick ask popup (Cmd+Shift+/)
-  const [showBtwQuickAsk, setShowBtwQuickAsk] = useState(false);
+  const showBtwQuickAsk = useAppStore((s) => s.showBtwQuickAsk);
+  const setShowBtwQuickAsk = useAppStore((s) => s.setShowBtwQuickAsk);
   const [shortcutRevision, setShortcutRevision] = useState(0);
   const sessions = useAppStore((s) => s.sessions);
   const sessionStates = useAppStore((s) => s.sessionStates);
@@ -380,7 +384,11 @@ function App() {
       if (handleHelpKeyDown(e)) {
         return;
       }
-      if (matchesShortcut('globalSearch', e)) {
+      if (matchesShortcut('newSession', e)) {
+        e.preventDefault();
+        setShowCommandPalette(false);
+        useAppStore.getState().startNewSession();
+      } else if (matchesShortcut('globalSearch', e)) {
         e.preventDefault();
         setShowGlobalSearch(!showGlobalSearch);
       } else if (matchesShortcut('snippets', e)) {
@@ -406,15 +414,15 @@ function App() {
       } else if (matchesShortcut('subagents', e)) {
         // P2.6 — sub-agent dashboard
         e.preventDefault();
-        setShowSubAgentDashboard((v) => !v);
+        setShowSubAgentDashboard(!useAppStore.getState().showSubAgentDashboard);
       } else if (matchesShortcut('diagnostics', e)) {
         // P3.4 — security diagnostics
         e.preventDefault();
-        setShowDiagnostics((v) => !v);
+        setShowDiagnostics(!useAppStore.getState().showDiagnostics);
       } else if (matchesShortcut('quickAsk', e)) {
         // P3.9 — /btw quick ask
         e.preventDefault();
-        setShowBtwQuickAsk((v) => !v);
+        setShowBtwQuickAsk(!useAppStore.getState().showBtwQuickAsk);
       } else if (matchesShortcut('insights', e)) {
         e.preventDefault();
         setShowSessionInsights(true);
@@ -452,9 +460,10 @@ function App() {
         e.preventDefault();
         if (newShellEnabled) {
           // The new shell has no collapsible sidebar; repurpose Cmd+B as the "power drawer" toggle
-          // (chat ⇄ Advanced launcher) so the chord isn't dead.
-          const cur = useAppStore.getState().primaryView;
-          useAppStore.getState().setPrimaryView(cur === 'advanced' ? 'chat' : 'advanced');
+          // (thread ⇄ Advanced launcher, which turns developer mode on) so the chord isn't dead.
+          const { primaryView: cur, primarySection, setPrimaryView } = useAppStore.getState();
+          if (cur === 'fleet' && primarySection === 'advanced') setPrimaryView('threads', 'chat');
+          else setPrimaryView('advanced');
         } else {
           setSidebarCollapsed(!sidebarCollapsed);
         }
@@ -518,11 +527,11 @@ function App() {
           {/* Main Content Area */}
           <Panel id="main" minSize={30}>
             <main className="h-full min-h-0 min-w-0 flex flex-col overflow-hidden bg-background relative">
-              <div className={`absolute inset-0 z-0 ${showSettings ? 'hidden' : ''}`}>
-                {newShellEnabled ? <NewShell onboardingActive={showOnboarding} /> : <DockWorkspace />}
+              <div className={`absolute inset-0 z-0 ${showSettings && !newShellEnabled ? 'hidden' : ''}`}>
+                {newShellEnabled ? <NewShell onboardingActive={showOnboarding} settingsOpen={showSettings} /> : <DockWorkspace />}
               </div>
               {showSettings && (
-                <div className="absolute inset-0 z-10 bg-background">
+                <div className={`absolute inset-0 z-10 bg-background ${newShellEnabled ? 'bottom-8' : ''}`}>
                   <PanelErrorBoundary name="SettingsPanel" resetKey="settings" fallback={null}>
                     <Suspense fallback={null}>
                       <SettingsPanel onClose={() => useAppStore.getState().setShowSettings(false)} />
@@ -603,7 +612,7 @@ function App() {
       )}
 
       {/* Permission Dialog */}
-      {pendingPermission && <PermissionDialog permission={pendingPermission} />}
+      {pendingPermission && <PermissionDialog key={pendingPermission.toolUseId} permission={pendingPermission} />}
 
       {/* Sudo Password Dialog */}
       {pendingSudoPassword && <SudoPasswordDialog request={pendingSudoPassword} />}
@@ -694,8 +703,8 @@ function App() {
         <CommandPalette
           onClose={() => setShowCommandPalette(false)}
           onNewSession={() => {
-            setShowSettings(false);
-            useAppStore.getState().setActiveSession(null);
+            // Une nouvelle session se démarre depuis Accueil, quelle que soit la destination courante.
+            useAppStore.getState().startNewSession();
           }}
           onResumeSession={() => setShowResumeChooser(true)}
           onOpenSettings={() => setShowSettings(true)}

@@ -2,6 +2,7 @@ import { test, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../../src/workspace/workspace-isolation';
 import { GenerateDocumentExecuteTool } from '../../../src/tools/registry/document-generator-tools';
 
 let tmpDir: string;
@@ -10,9 +11,12 @@ beforeEach(async () => {
   tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cb-test-generate-doc-'));
   vi.stubEnv('HOME', tmpDir);
   vi.stubEnv('CODEBUDDY_HOME', tmpDir);
+  resetWorkspaceIsolation();
+  getWorkspaceIsolation({ workspaceRoot: tmpDir });
 });
 
 afterEach(async () => {
+  resetWorkspaceIsolation();
   vi.unstubAllEnvs();
   await fs.promises.rm(tmpDir, { recursive: true, force: true });
 });

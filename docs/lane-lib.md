@@ -3,7 +3,7 @@
 ## Synopsis
 
 Bibliothèque bash pure (sans dépendances externes) qui élimine les 6 pièges identifiés dans l'audit
-[`AUDIT-SCRIPTS-FLOTTE-QWENFLASH-2026-09-09`](./reports/2026-09/AUDIT-SCRIPTS-FLOTTE-QWENFLASH-2026-09-09.md) :
+Internal validation record (not included in the public tree) :
 
 | N° | Piège corrigé | Fonction |
 |----|---------------|----------|

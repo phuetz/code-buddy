@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   runCheckoutCli,
   runProc,
+  TSC_CLIS,
 } from '../../../../src/agent/self-improvement/evolution/variant-fitness.js';
 
 const ctx = { checkoutDir: process.cwd(), timeoutMs: 3000 };
@@ -12,9 +13,10 @@ const node = (code: string, timeoutMs = 3000) => runProc(process.execPath, ['-e'
 
 describe('runProc lifecycle', () => {
   it('executes the checkout compiler without an npm shell shim', async () => {
-    const result = await runCheckoutCli('typescript/bin/tsc', ['--version'], ctx);
+    const result = await runCheckoutCli(TSC_CLIS, ['--version'], ctx);
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toMatch(/Version \d/);
+    // The build compiler is the native 7.x, not the `tsc6` of the API package.
+    expect(result.stdout).toMatch(/Version 7\./);
   });
 
   it('reports unavailable checkout CLIs as failed evaluations', async () => {

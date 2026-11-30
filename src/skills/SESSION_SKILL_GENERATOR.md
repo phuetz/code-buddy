@@ -1,34 +1,40 @@
-# Session Skill Generator
+# Skills proposés en fin de session
 
-Turns a hard session into a reusable skill, automatically.
+Opt-in : `CODEBUDDY_SESSION_SKILLS=true`. Le CLI appelle le générateur après une
+exécution headless et lors de la sortie du terminal (Ctrl+C, `exit`, `quit`, signal).
+En headless `-p`, `CODEBUDDY_HEADLESS_PROJECT_STATE=true` est aussi requis,
+pour respecter la suspension des écritures de projet par défaut.
+Il utilise les appels d'outils réels, les erreurs suivies d'un résultat sans erreur
+et les chemins écrits du transcript. Le résumé est extrait des réponses, borné et
+expurgé par le filtre de secrets existant. Aucun modèle supplémentaire n'est appelé.
 
-## When it fires
+`generateSessionSkill()` et `maybeGenerateFromSessionEnd()` créent uniquement un
+brouillon `.codebuddy/skill-proposals/authored-<sujet>-<empreinte>/SKILL.md`.
+Le champ historique `register` est conservé pour compatibilité des appelants mais
+n'autorise plus une installation. Le scanner s'applique à la proposition.
 
-At session end, if the session crossed any of these thresholds:
+À la fin, le CLI affiche « Skill proposé : X, l'accepter ? » avec les commandes :
 
-- at least 8 tool calls, or
-- at least 1 recovered error, or
-- at least 2 files touched
-
-## What it does
-
-1. Builds a `SKILL.md` under `.codebuddy/skills/authored-<slug>/`.
-2. Runs it through the security scanner (`scanSkillFile`). Critical findings block the install.
-3. Registers it in the `SkillRegistry` (workspace tier) so it can auto-activate later.
-
-## Usage
-
-```ts
-import { maybeGenerateFromSessionEnd } from './skills/session-skill-generator.js';
-
-// inside your session-end hook:
-maybeGenerateFromSessionEnd({
-  toolCalls: 12,
-  errorsRecovered: 2,
-  filesTouched: ['src/a.ts', 'src/b.ts', 'tests/a.test.ts'],
-  summary: 'Hardened the retry logic against transient network errors.',
-}, 'retry-logic');
+```sh
+buddy skills
+buddy skills proposals
+buddy skills accept X --yes
+buddy skills list --json
 ```
 
-The generator is idempotent: running it twice with the same topic overwrites
-the same `authored-` directory instead of creating duplicates.
+`--yes` est obligatoire. L'acceptation scanne à nouveau, refuse tout écrasement,
+installe dans `.codebuddy/skills/` et enregistre au niveau workspace. Les brouillons
+restent invisibles au registre avant cet accord. Les répétitions identiques sont
+idempotentes ; une empreinte différencie les contenus d'un même sujet.
+
+Les mesures sont heuristiques : un résultat contenant « error » peut décrire un
+cas testé, et le résumé ne garantit pas qu'une méthode mérite d'être réutilisée.
+La lecture et l'accord humains restent donc nécessaires.
+
+Le brouillon présente un « Résumé de session à relire », pas une procédure validée.
+Les chemins indiqués sont ceux ciblés par des outils d’écriture ; les simples lectures
+ne sont pas comptées dans cette liste. Le résumé et les résultats restent à vérifier.
+
+Les brouillons sont des données locales créées avec l’opt-in dans
+`.codebuddy/skill-proposals/`. Ils apparaissent dans `git status` si le dépôt ne les
+ignore pas ; la politique d’exclusion reste un choix du dépôt.

@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../../utils/git-safety.js';
 /** Execute a reviewed, archived fiche against the reversible lessons benchmark. */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -61,7 +62,7 @@ export function runArchivedFicheExperiment(
   const graph = options.graph ?? getCollectiveKnowledgeGraph();
   if (hasTriedExperimentLesson(graph, fiche)) throw new Error('ALREADY_TRIED: article, feature and method have a lesson');
   const workDir = options.workDir ?? process.cwd();
-  const revision = options.revision ?? execFileSync('git', ['rev-parse', 'HEAD'], {
+  const revision = options.revision ?? execFileSync('git', withGitSafety(['rev-parse', 'HEAD'], workDir), {
     cwd: workDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
   const provenance = {

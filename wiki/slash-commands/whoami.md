@@ -22,7 +22,6 @@ consultation du statut d'authentification sans session active.
 
 Attendu : Affichage du statut d'authentification, compte et forfait actuel
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/whoami/terminal.txt)
 
 ## Invocation prévue
 

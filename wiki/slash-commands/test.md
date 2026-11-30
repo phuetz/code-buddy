@@ -24,7 +24,6 @@ exécution de la suite de tests automatisés du projet.
 
 Attendu : Execution de la suite de tests du projet ou rapport d'absence de tests
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/test/terminal.txt)
 
 ## Invocation prévue
 

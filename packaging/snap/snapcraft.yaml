@@ -50,7 +50,7 @@ parts:
     plugin: npm
     source: .
     npm-include-node: true
-    npm-node-version: "20.10.0"
+    npm-node-version: "22.23.4"
     build-packages:
       - build-essential
       - python3
