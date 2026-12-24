@@ -1,5 +1,11 @@
-import { expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findCredentialPathInCommand } from '../../src/tools/bash/command-validator.js';
+
+// A Windows host has no POSIX home: without one, `~` stays unexpanded when
+// linux or darwin is simulated and the command never reaches a credential root.
+beforeEach(() => { vi.stubEnv('HOME', '/home/operator'); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
 it('does not interpret shell exit status as a wildcard below a CLI home', () => {
   expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'win32')).toBeNull();
   expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'linux')).toBeNull();

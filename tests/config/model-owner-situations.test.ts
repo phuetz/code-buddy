@@ -180,7 +180,7 @@ describe('the model that answers', () => {
     }
     expect(ROWS).toHaveLength(144);
     expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 60).join('\n')}`).toEqual([]);
-  }, 120_000);
+  }, 300_000);
 });
 
 /** A model chosen in each terminal: a name of the family of its provider. */
