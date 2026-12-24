@@ -41,6 +41,17 @@ class PublicExclusionTests(unittest.TestCase):
             self.assertEqual({f['file'] for f in result['failures']},
                              {'docs/sub/page.md', 'docs/sub/page.html', 'cowork/README.md'})
 
+    def test_reports_a_kept_test_whose_script_is_left_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'tests' / 'scripts').mkdir(parents=True)
+            (root / 'tests' / 'scripts' / 'a.test.ts').write_text(
+                "import { a } from '../../scripts/qa/a.mjs';\nimport { b } from '../../scripts/b.mjs';\n")
+            (root / 'tests' / 'scripts' / 'c.test.ts').write_text("const c = await import('../../scripts/qa/c.mjs');\n")
+            self.assertEqual(EXPORT.orphan_tests(root, ['scripts/qa/']), [
+                {'test': 'tests/scripts/a.test.ts', 'missing': 'scripts/qa/a.mjs'},
+                {'test': 'tests/scripts/c.test.ts', 'missing': 'scripts/qa/c.mjs'}])
+
 
 if __name__ == '__main__':
     unittest.main()

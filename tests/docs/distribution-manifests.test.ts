@@ -209,7 +209,8 @@ describe('distribution manifests', () => {
 
   // pwsh is not available on the Linux runners: check the script's own floor
   // statically against engines.node instead of executing it.
-  it('makes the Windows preview installer refuse Node below engines.node', () => {
+  // The published tree leaves out scripts/qa.
+  it.skipIf(!existsSync(new URL('../../scripts/qa/', import.meta.url)))('makes the Windows preview installer refuse Node below engines.node', () => {
     const script = read('scripts/qa/install-windows-preview.ps1');
     const floor = script.match(/\[version\]\$Version -lt \[version\]'([^']+)'/)?.[1];
     expect(parseVersion(floor)).toEqual(enginesMinimum());

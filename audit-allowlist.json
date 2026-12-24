@@ -1,5 +1,5 @@
 {
-  "$comment": "Revue du 11/11/2026. Planchers : npm 11.21.2 (undici 6.29.1 et brace-expansion 5.0.12 embarqués), vite 7.3.8, happy-dom 21.0.4, body-parser 2.4.0, follow-redirects 1.16.3, undici 7.30.2 pour @actions/http-client et @semantic-release/github. Les exceptions restantes héritent de zod 3 (GHSA-mrhx-c7xc-m3w5) et, pour jimp, de file-type 16.5.4 (GHSA-5v7r-6r5c-r473). Aucun critical. Les anciennes exceptions semantic-release, braces, micromatch, http-cache-semantics, undici et brace-expansion ne correspondent plus à un avis high vivant.",
+  "$comment": "Revue du 24/12/2026. Corrigés par mise à jour : axios 1.23.0, ws 8.23.4, tar 8.2.0. Exceptions restantes : zod 3 (GHSA-mrhx-c7xc-m3w5) et ce qui en hérite, et les copies de tar et promzard enfermées dans l’outil npm de semantic-release, sans correctif publié. Aucun critical. Les anciennes exceptions jimp ne correspondent plus à un avis high vivant.",
   "allow": [
     {
       "package": "@browserbasehq/stagehand",
@@ -10,394 +10,62 @@
       "nodes": [
         "node_modules/@browserbasehq/stagehand"
       ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. Le correctif npm proposé est @browserbasehq/stagehand 4.4.0, une majeure. L’avis vivant est celui de zod, hérité via openai. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-mrhx-c7xc-m3w5 : Dépendance facultative ; avis hérité de zod par openai : vise zod <4.6.6 (mémoire épuisée par une collection trop grande). Code Buddy déclare zod ^3.25.0, résolu en 3.25.76, dernière version de la majeure 3, sans correctif publié ; passer à zod 4 et à openai 7 est une migration à part. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
     },
     {
-      "package": "@jimp/core",
+      "package": "init-package-json",
       "severity": "high",
       "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
+        "https://github.com/advisories/GHSA-fc4x-77cm-c82f"
       ],
       "nodes": [
-        "node_modules/@jimp/core",
-        "node_modules/@jimp/custom/node_modules/@jimp/core"
+        "node_modules/npm/node_modules/init-package-json"
       ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-fc4x-77cm-c82f : L’outil npm 11.21.3 est embarqué par semantic-release, dépendance de développement absente du paquet publié. La dernière version, npm 12.2.3, embarque encore tar 7 et promzard 4 : aucun correctif publié. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
     },
     {
-      "package": "@jimp/diff",
+      "package": "npm",
       "severity": "high",
       "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
+        "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+        "https://github.com/advisories/GHSA-c859-jr93-m5j4",
+        "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+        "https://github.com/advisories/GHSA-qxr8-q827-836c",
+        "https://github.com/advisories/GHSA-fc4x-77cm-c82f",
+        "https://github.com/advisories/GHSA-25mm-r35j-6hgm",
+        "https://github.com/advisories/GHSA-mhqm-9wj8-w7r4",
+        "https://github.com/advisories/GHSA-jmj2-9c5q-vw73",
+        "https://github.com/advisories/GHSA-hqgx-p3r3-2cfg",
+        "https://github.com/advisories/GHSA-gvrf-jx37-rjv5",
+        "https://github.com/advisories/GHSA-6wwr-g865-f46r",
+        "https://github.com/advisories/GHSA-4pf9-5fpx-xmr6",
+        "https://github.com/advisories/GHSA-3wwj-8j6r-q339",
+        "https://github.com/advisories/GHSA-98v3-7xjr-fg83",
+        "https://github.com/advisories/GHSA-wpwg-r92p-fjjh",
+        "https://github.com/advisories/GHSA-rgjp-p5j7-w36x",
+        "https://github.com/advisories/GHSA-qv2w-fc3h-pm27",
+        "https://github.com/advisories/GHSA-p96f-8xj2-g85p",
+        "https://github.com/advisories/GHSA-mpg7-vg3p-wc3m",
+        "https://github.com/advisories/GHSA-ffhw-4r4q-5cwv",
+        "https://github.com/advisories/GHSA-7c32-79xj-j3jp",
+        "https://github.com/advisories/GHSA-72fp-85cc-g945",
+        "https://github.com/advisories/GHSA-ph3c-p786-j4rp",
+        "https://github.com/advisories/GHSA-xm6h-2993-3ch9",
+        "https://github.com/advisories/GHSA-9hmx-4f52-v64x",
+        "https://github.com/advisories/GHSA-5qxq-cgm8-6j7r",
+        "https://github.com/advisories/GHSA-343g-5v7x-x325",
+        "https://github.com/advisories/GHSA-9239-v992-p74f"
       ],
       "nodes": [
-        "node_modules/@jimp/diff"
+        "node_modules/npm"
       ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/js-bmp",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/js-bmp"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/js-gif",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/js-gif"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/js-jpeg",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/js-jpeg"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/js-png",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/js-png"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/js-tiff",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/js-tiff"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-blit",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-blit"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-blur",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-blur"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-circle",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-circle"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-color",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-color"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-contain",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-contain"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-cover",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-cover"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-crop",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-crop"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-displace",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-displace"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-dither",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-dither"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-fisheye",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-fisheye"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-flip",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-flip"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-hash",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-hash"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-mask",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-mask"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-print",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-print"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-quantize",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-quantize"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-resize",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-resize"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-rotate",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-rotate"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/plugin-threshold",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@jimp/plugin-threshold"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/types",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/types"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "@jimp/utils",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5"
-      ],
-      "nodes": [
-        "node_modules/@jimp/utils"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La chaîne jimp 1.6.1 hérite de ces avis et n’a pas de correctif semver. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
-    },
-    {
-      "package": "jimp",
-      "severity": "high",
-      "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
-      ],
-      "nodes": [
-        "node_modules/@nut-tree-fork/nut-js/node_modules/jimp",
-        "node_modules/@nut-tree-fork/shared/node_modules/jimp",
-        "node_modules/jimp"
-      ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. jimp 1.6.1 est la dernière version publiée et fixAvailable vaut false, y compris pour les copies de @nut-tree-fork. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4, GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-fc4x-77cm-c82f, GHSA-25mm-r35j-6hgm, GHSA-mhqm-9wj8-w7r4, GHSA-jmj2-9c5q-vw73, GHSA-hqgx-p3r3-2cfg, GHSA-gvrf-jx37-rjv5, GHSA-6wwr-g865-f46r, GHSA-4pf9-5fpx-xmr6, GHSA-3wwj-8j6r-q339, GHSA-98v3-7xjr-fg83, GHSA-wpwg-r92p-fjjh, GHSA-rgjp-p5j7-w36x, GHSA-qv2w-fc3h-pm27, GHSA-p96f-8xj2-g85p, GHSA-mpg7-vg3p-wc3m, GHSA-ffhw-4r4q-5cwv, GHSA-7c32-79xj-j3jp, GHSA-72fp-85cc-g945, GHSA-ph3c-p786-j4rp, GHSA-xm6h-2993-3ch9, GHSA-9hmx-4f52-v64x, GHSA-5qxq-cgm8-6j7r, GHSA-343g-5v7x-x325, GHSA-9239-v992-p74f : L’outil npm 11.21.3 est embarqué par semantic-release, dépendance de développement absente du paquet publié. La dernière version, npm 12.2.3, embarque encore tar 7 et promzard 4 : aucun correctif publié. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
     },
     {
       "package": "openai",
@@ -409,23 +77,57 @@
         "node_modules/@browserbasehq/stagehand/node_modules/openai",
         "node_modules/openai"
       ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. La dépendance directe openai ^5.23.2 n’a pas d’avis propre : le seul correctif npm est openai 7.55.0, une majeure, et l’avis vivant est celui de zod. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-mrhx-c7xc-m3w5 : Avis hérité de zod : vise zod <4.6.6 (mémoire épuisée par une collection trop grande). Code Buddy déclare zod ^3.25.0, résolu en 3.25.76, dernière version de la majeure 3, sans correctif publié ; passer à zod 4 et à openai 7 est une migration à part. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
     },
     {
-      "package": "terminal-image",
+      "package": "promzard",
       "severity": "high",
       "advisories": [
-        "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
-        "https://github.com/advisories/GHSA-5v7r-6r5c-r473"
+        "https://github.com/advisories/GHSA-fc4x-77cm-c82f"
       ],
       "nodes": [
-        "node_modules/terminal-image"
+        "node_modules/npm/node_modules/promzard"
       ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. GHSA-5v7r-6r5c-r473 est l’avis modéré file-type de la copie 16.5.4 enfermée dans @jimp/custom (plage >=13 <21.3.1, fixAvailable false). La copie hissée du dépôt est déjà file-type 21.3.4. terminal-image ^4.1.0 est en 4.3.0. Le correctif annoncé par npm est un retour à 3.0.0, pas une montée. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-fc4x-77cm-c82f : L’outil npm 11.21.3 est embarqué par semantic-release, dépendance de développement absente du paquet publié. La dernière version, npm 12.2.3, embarque encore tar 7 et promzard 4 : aucun correctif publié. Aucune version corrigée de promzard. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
+    },
+    {
+      "package": "tar",
+      "severity": "high",
+      "advisories": [
+        "https://github.com/advisories/GHSA-25mm-r35j-6hgm",
+        "https://github.com/advisories/GHSA-mhqm-9wj8-w7r4",
+        "https://github.com/advisories/GHSA-jmj2-9c5q-vw73",
+        "https://github.com/advisories/GHSA-hqgx-p3r3-2cfg",
+        "https://github.com/advisories/GHSA-gvrf-jx37-rjv5",
+        "https://github.com/advisories/GHSA-6wwr-g865-f46r",
+        "https://github.com/advisories/GHSA-4pf9-5fpx-xmr6",
+        "https://github.com/advisories/GHSA-3wwj-8j6r-q339",
+        "https://github.com/advisories/GHSA-98v3-7xjr-fg83",
+        "https://github.com/advisories/GHSA-wpwg-r92p-fjjh",
+        "https://github.com/advisories/GHSA-rgjp-p5j7-w36x",
+        "https://github.com/advisories/GHSA-qv2w-fc3h-pm27",
+        "https://github.com/advisories/GHSA-p96f-8xj2-g85p",
+        "https://github.com/advisories/GHSA-mpg7-vg3p-wc3m",
+        "https://github.com/advisories/GHSA-ffhw-4r4q-5cwv",
+        "https://github.com/advisories/GHSA-7c32-79xj-j3jp",
+        "https://github.com/advisories/GHSA-72fp-85cc-g945",
+        "https://github.com/advisories/GHSA-ph3c-p786-j4rp",
+        "https://github.com/advisories/GHSA-xm6h-2993-3ch9",
+        "https://github.com/advisories/GHSA-9hmx-4f52-v64x",
+        "https://github.com/advisories/GHSA-5qxq-cgm8-6j7r",
+        "https://github.com/advisories/GHSA-343g-5v7x-x325",
+        "https://github.com/advisories/GHSA-9239-v992-p74f"
+      ],
+      "nodes": [
+        "node_modules/npm/node_modules/tar"
+      ],
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-25mm-r35j-6hgm, GHSA-mhqm-9wj8-w7r4, GHSA-jmj2-9c5q-vw73, GHSA-hqgx-p3r3-2cfg, GHSA-gvrf-jx37-rjv5, GHSA-6wwr-g865-f46r, GHSA-4pf9-5fpx-xmr6, GHSA-3wwj-8j6r-q339, GHSA-98v3-7xjr-fg83, GHSA-wpwg-r92p-fjjh, GHSA-rgjp-p5j7-w36x, GHSA-qv2w-fc3h-pm27, GHSA-p96f-8xj2-g85p, GHSA-mpg7-vg3p-wc3m, GHSA-ffhw-4r4q-5cwv, GHSA-7c32-79xj-j3jp, GHSA-72fp-85cc-g945, GHSA-ph3c-p786-j4rp, GHSA-xm6h-2993-3ch9, GHSA-9hmx-4f52-v64x, GHSA-5qxq-cgm8-6j7r, GHSA-343g-5v7x-x325, GHSA-9239-v992-p74f : Seule la copie enfermée dans npm reste en 7 ; Code Buddy emploie tar 8.2.0, corrigé. L’outil npm 11.21.3 est embarqué par semantic-release, dépendance de développement absente du paquet publié. La dernière version, npm 12.2.3, embarque encore tar 7 et promzard 4 : aucun correctif publié. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
     },
     {
       "package": "zod",
@@ -436,9 +138,9 @@
       "nodes": [
         "node_modules/zod"
       ],
-      "reviewedOn": "2026-11-11",
-      "reason": "GHSA-mrhx-c7xc-m3w5 vise zod <4.6.6. Code Buddy déclare zod ^3.25.0, résolu en 3.25.76 ; npm ne propose aucun correctif dans la majeure 3 (fixAvailable false) et zod 4.6.7 casse les pairs @ai-sdk déjà installés. Migrer le dépôt vers zod 4 n’est pas une mise à jour minimale. Revue du 2026-11-11, à reprendre le 2026-12-11.",
-      "reviewBy": "2026-12-11"
+      "reviewedOn": "2026-12-24",
+      "reason": "GHSA-mrhx-c7xc-m3w5 : vise zod <4.6.6 (mémoire épuisée par une collection trop grande). Code Buddy déclare zod ^3.25.0, résolu en 3.25.76, dernière version de la majeure 3, sans correctif publié ; passer à zod 4 et à openai 7 est une migration à part. Revue du 2026-12-24, à reprendre le 2027-01-24.",
+      "reviewBy": "2027-01-24"
     }
   ]
 }

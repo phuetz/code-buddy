@@ -68,8 +68,8 @@ describe.skipIf(!browser)('audit n° 7 — interface WebChat et liste blanche', 
     await page.fill('#user-input', 'bob');
     await page.fill('#token-input', 'jeton-factice-n07b');
     await page.click('#auth-btn');
-    await say(page, 'je suis bob');
     await expect.poll(() => page.locator('#messages').innerText(), { timeout: 5_000 }).toMatch(/not allowed/i);
+    expect(await page.locator('#msg-input').isDisabled()).toBe(true);
     expect(delivered).toEqual([]);
     await page.close();
   });

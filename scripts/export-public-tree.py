@@ -10,6 +10,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import posixpath
+import re
 from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
@@ -60,6 +62,18 @@ def export(root, revision, destination, patterns, include=()):
             'manifest_sha256': digest.hexdigest(), 'excluded': omitted}
 
 
+def orphan_tests(out, patterns, include=()):
+    """Exported tests that import a file left out of the export: they can only fail."""
+    found = []
+    for test in sorted(out.rglob('*.test.ts*')):
+        name = test.relative_to(out).as_posix()
+        for target in re.findall(r"""(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]""", test.read_text(encoding='utf-8')):
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+            if excluded(path, patterns, include):
+                found.append({'test': name, 'missing': path})
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
@@ -78,6 +92,7 @@ def main():
     spec.loader.exec_module(link_checker)
     result['excluded_links'] = link_checker.check_excluded_links(
         out, policy['exclude'], policy.get('include', []))
+    result['orphan_tests'] = orphan_tests(out, policy['exclude'], policy.get('include', []))
     # The source scanner is used deliberately: the scan includes ALL exported files.
     spec = importlib.util.spec_from_file_location('personal_scan', root / 'scripts/scan-personal-data.py')
     scanner = importlib.util.module_from_spec(spec)
@@ -93,7 +108,7 @@ def main():
     result['gitleaks_exit_code'] = run.returncode
     # Never forward scanner stderr: only bounded counts and fully redacted JSON.
     result['gitleaks_findings'] = len(json.loads(leaks_report.read_text())) if leaks_report.exists() else None
-    result['passed'] = not result['excluded_links']['failures'] and not result['personal_data']['findings'] and not result['personal_data']['errors'] and run.returncode == 0
+    result['passed'] = not result['excluded_links']['failures'] and not result['orphan_tests'] and not result['personal_data']['findings'] and not result['personal_data']['errors'] and run.returncode == 0
     report.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     print(json.dumps({key: result[key] for key in ['revision', 'files', 'excluded_files', 'manifest_sha256', 'gitleaks_exit_code', 'gitleaks_findings', 'passed']}))
     return 0 if result['passed'] else 1

@@ -84,6 +84,7 @@ class MockWebSocket extends EventEmitter {
 }
 
 class MockWebSocketServer extends EventEmitter {
+  clients = new Set<unknown>();
   close = jest.fn();
   constructor(_opts?: unknown) {
     super();
@@ -196,6 +197,7 @@ function simulateConnection(
   const ws = new MockWebSocket();
   const req = fakeReq('/', 'GET', reqHeaders);
   const handler = getWssConnectionHandler(channel);
+  (channel as unknown as { wss: MockWebSocketServer }).wss.clients.add(ws);
   handler(ws, req);
   return ws;
 }

@@ -242,10 +242,11 @@ export class WebChatChannel extends BaseChannel {
    * Stop the servers and disconnect all clients
    */
   async disconnect(): Promise<void> {
-    // Close all WebSocket connections
-    for (const [id, client] of this.clients) {
+    // Close every WebSocket connection, admitted or not: one left open would
+    // keep the HTTP server from ever closing.
+    for (const ws of this.wss?.clients ?? []) {
       try {
-        client.ws.close(1000, 'Server shutting down');
+        ws.close(1000, 'Server shutting down');
       } catch {
         // Ignore close errors
       }

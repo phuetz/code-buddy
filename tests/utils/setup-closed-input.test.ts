@@ -2,13 +2,17 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+
+// `--import` takes a URL: a Windows path would be read as the protocol `d:`.
+const TSX_LOADER = pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).href;
 
 it.each(['', '\n'])('fails --setup on EOF without writing settings (%#)', input => {
   const home = mkdtempSync(join(tmpdir(), 'setup-eof-'));
   try {
     const result = spawnSync(process.execPath, [
-      '--import', resolve('node_modules/tsx/dist/loader.mjs'), resolve('src/cli-boot.ts'), '--setup',
+      '--import', TSX_LOADER, resolve('src/cli-boot.ts'), '--setup',
     ], {
       cwd: home, encoding: 'utf8', input, timeout: 20000,
       env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home, CODEBUDDY_LOCAL_ONLY: 'true' },
@@ -48,7 +52,7 @@ it.each(['end', 'close', 'Ctrl+D', 'Ctrl+C'])('fails on %s during masked input w
       };
     `;
     const result = spawnSync(process.execPath, [
-      '--import', resolve('node_modules/tsx/dist/loader.mjs'), '--import',
+      '--import', TSX_LOADER, '--import',
       'data:text/javascript,' + encodeURIComponent(script), resolve('src/cli-boot.ts'), '--setup',
     ], { cwd: home, encoding: 'utf8', timeout: 20000,
       env: { TEST_EVENT: signal, PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home, CODEBUDDY_LOCAL_ONLY: 'true' } });
@@ -82,7 +86,7 @@ function setupWithEnter(settings: object, answers: Record<string, string> = {}):
       };
     `;
     const result = spawnSync(process.execPath, [
-      '--import', resolve('node_modules/tsx/dist/loader.mjs'), '--import',
+      '--import', TSX_LOADER, '--import',
       'data:text/javascript,' + encodeURIComponent(script), resolve('src/cli-boot.ts'), '--setup',
     ], { cwd: home, encoding: 'utf8', timeout: 20000,
       env: { TEST_ANSWERS: JSON.stringify(answers), PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home, CODEBUDDY_LOCAL_ONLY: 'true' } });

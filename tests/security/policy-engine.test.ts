@@ -283,7 +283,8 @@ describe('PolicyEngine', () => {
     it('is read by a plain command whatever its name', () => {
       for (const command of ['cat config/production.json', 'ls -la && cat package.json config/production.json config/developpement.json',
         'cat config/developpement.json; echo ---; cat config/production.json', 'head -n 5 docker/release.txt', 'cat src/token.ts 2>&1 | wc -l',
-        `cat ${path.join(root, 'config/production.json')}`]) {
+        // Forward slashes: in a shell, a backslash is an escape and not a plain word.
+        `cat ${path.join(root, 'config/production.json').replaceAll('\\', '/')}`]) {
         expect(decide(command), command).toBe('allow');
       }
     });

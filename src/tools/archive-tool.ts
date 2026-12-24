@@ -654,19 +654,14 @@ export class ArchiveTool {
       });
     };
     if (type === 'tar.bz2' || type === 'tar.xz') {
-      const parser = list({ strict: true, onReadEntry });
       const unpack = spawn(type === 'tar.bz2' ? 'bzip2' : 'xz', ['-dc', '--', archivePath]);
       try {
         await Promise.all([
-          new Promise<void>((resolve, reject) => {
-            parser.on('error', reject);
-            parser.on('end', resolve);
-          }),
+          list({ input: unpack.stdout, strict: true, onReadEntry }),
           new Promise<void>((resolve, reject) => {
             unpack.on('error', reject);
             unpack.on('close', code => code === 0 ? resolve() : reject(new Error(`Decompression failed: ${code}`)));
           }),
-          Promise.resolve(unpack.stdout.pipe(parser)),
         ]);
       } finally {
         if (unpack.exitCode === null) unpack.kill();

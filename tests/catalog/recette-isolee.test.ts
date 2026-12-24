@@ -13,10 +13,15 @@ const servers: http.Server[] = [];
 const sandboxAvailable = process.platform === 'linux' && spawnSync('bwrap', ['--unshare-net', '--ro-bind', '/', '/', 'true']).status === 0;
 // A low port needs uid 0 and CAP_NET_BIND_SERVICE inside the sandbox (unprivileged user namespaces).
 const LOW_PORT_SANDBOX = ['--unshare-user', '--uid', '0', '--gid', '0', '--cap-add', 'CAP_NET_BIND_SERVICE', '--cap-add', 'CAP_SETFCAP', '--unshare-net'];
-const lowPortAvailable = sandboxAvailable && spawnSync('bwrap', [...LOW_PORT_SANDBOX, '--ro-bind', '/', '/', 'true']).status === 0;
+// Creating the namespace is not enough: AppArmor on Ubuntu 24.04 allows it, then withholds the capability.
+const lowPortAvailable = sandboxAvailable && spawnSync('bwrap', [...LOW_PORT_SANDBOX, '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--',
+  process.execPath, '-e', "require('node:net').createServer().listen(80, '127.0.0.1', () => process.exit(0)).on('error', () => process.exit(1))"]).status === 0;
+
+/** The sandbox puts its own empty /tmp over the one of the host: a recipe kept there would show through it. */
+const base = /^\/tmp(\/|$)/.test(tmpdir()) ? '/var/tmp' : tmpdir();
 
 function workspace(): string {
-  const root = mkdtempSync(path.join(tmpdir(), 'recette-isolee-'));
+  const root = mkdtempSync(path.join(base, 'recette-isolee-'));
   roots.push(root);
   return root;
 }

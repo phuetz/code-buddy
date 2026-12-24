@@ -28,7 +28,7 @@ if (process.platform === 'linux' && process.arch === 'x64') {
       mkdirSync(source);
       if (lstatSync(path.join(root, '.git'), { throwIfNoEntry: false })) {
         execFileSync('git', ['archive', '--format=tar', '--output', archive, 'HEAD'], { cwd: root });
-        await x({ file: archive, cwd: source, sync: true });
+        await x({ file: archive, cwd: source });
       } else {
         const relative = path.relative(root, scratch);
         if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {

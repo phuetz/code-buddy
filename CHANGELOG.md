@@ -92,6 +92,7 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 - Un modèle Ollama avec étiquette (`deepseek-r1:8b`, `mistral:7b`) reste sur Ollama, même si un fournisseur distant porte le même nom de famille.
 - Un numéro de PR, un nom de branche, un texte lu à voix haute ou une notification reçus d’un canal ne passent plus par un shell.
 - WebChat : chaque page a sa propre conversation, retrouvée après un rechargement, avec la réponse en cours.
+- WebChat : un visiteur connecté mais jamais admis n’empêche plus le canal de s’arrêter.
 - Mémoire et leçons : une clé d’API reconnue n’est plus enregistrée, et les souvenirs d’un projet n’apparaissent plus dans un autre.
 - Un fichier de réglages ou d’identifiants abîmé est conservé dans une copie `.corrupt.<date>` avant d’être remplacé ; un journal n’est plus remplacé par une copie plus courte.
 - Modèles : le fournisseur enregistré passe avant la famille que le nom évoque. `qwen3:8b` ou `llama3.3:70b` restent sur LM Studio, vLLM, Lemonade, OpenRouter ou Ollama Cloud quand ils sont enregistrés, et `org/modele` n’est plus pris pour un modèle Ollama.

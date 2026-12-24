@@ -119,6 +119,21 @@ describe('WebChat conversations', () => {
     expect(closed.size).toBe(0);
   });
 
+  it.each([['without a name', undefined], ['refused', { token: 'secret', user: { id: 'bob' } }]])('stops while a visitor %s is still connected', async (_label, auth) => {
+    await start({ authToken: 'secret', allowedUsers: ['alice'] });
+    const ws = new WebSocket(`ws://${base}/`);
+    sockets.push(ws);
+    await new Promise((done) => ws.once('open', done));
+    if (auth) {
+      const refused = new Promise((done) => ws.once('message', done));
+      ws.send(JSON.stringify({ type: 'auth', ...auth }));
+      await refused;
+    }
+    const closed = new Promise<number>((done) => ws.once('close', done));
+    await channel.disconnect();
+    expect(await closed).toBe(1000);
+  }, 5000);
+
   it('gives a reloaded page the answer that was on its way', async () => {
     channel = new WebChatChannel({ type: 'webchat', enabled: true, port: 0 });
     const askers: string[] = [];
