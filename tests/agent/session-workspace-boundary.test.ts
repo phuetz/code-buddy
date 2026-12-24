@@ -29,7 +29,8 @@ beforeEach(() => {
   session = path.join(base, 'projet');
   fs.mkdirSync(session);
   host = makeTmpDir('frontiere-hote-', repoScratchRoot(process.cwd()));
-  expect(path.relative(process.cwd(), session).startsWith('..')).toBe(true);
+  const fromRepo = path.relative(fs.realpathSync.native(process.cwd()), session);
+  expect(fromRepo === '..' || fromRepo.startsWith(`..${path.sep}`) || path.isAbsolute(fromRepo)).toBe(true);
   // Even an approved call must respect the boundary.
   vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: true });
   checkpoints = new CheckpointManager({ workingDirectory: process.cwd() });
@@ -317,7 +318,7 @@ describe('a session on the host directory keeps the host rules', () => {
   });
 
   it('an approved listing outside is accepted', async () => {
-    expect((await run('list_directory', { path: '/etc' })).success).toBe(true);
+    expect((await run('list_directory', { path: process.platform === 'win32' ? process.env.SystemRoot : '/etc' })).success).toBe(true);
   });
 });
 

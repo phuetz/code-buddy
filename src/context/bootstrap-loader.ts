@@ -14,6 +14,7 @@ import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
 import { readProjectFile } from '../security/project-file.js';
+import { getDirectoryChain } from './directory-chain.js';
 import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 // ============================================================================
@@ -170,7 +171,7 @@ export class BootstrapLoader {
     const root = this.findProjectRoot(cwd, rootMarkers);
     if (!root || root === cwd) return [];
 
-    const dirs = this.getDirectoryChain(root, cwd);
+    const dirs = getDirectoryChain(root, cwd);
     const results: Array<{ text: string; source: string; fileName: string }> = [];
 
     for (const dir of dirs) {
@@ -205,25 +206,6 @@ export class BootstrapLoader {
       depth++;
     }
     return null;
-  }
-
-  /**
-   * Get directory chain from root to target (inclusive).
-   */
-  private getDirectoryChain(root: string, target: string): string[] {
-    const resolved = path.resolve(target);
-    const resolvedRoot = path.resolve(root);
-    const chain: string[] = [resolvedRoot];
-
-    const relativePath = path.relative(resolvedRoot, resolved);
-    if (!relativePath || relativePath.startsWith('..')) return chain;
-
-    let current = resolvedRoot;
-    for (const seg of relativePath.split(path.sep).filter(Boolean)) {
-      current = path.join(current, seg);
-      chain.push(current);
-    }
-    return chain;
   }
 
   /**

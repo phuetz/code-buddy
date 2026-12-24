@@ -105,7 +105,7 @@ src/codebuddy/providers/provider-claude-cli.ts 43f0e8dae499873c (this.config.spa
 src/codebuddy/providers/provider-gemini-cli.ts b885fa64e8856519 spawn=R-checkAutomaticNetwork spawn=R-checkAutomaticNetwork
 src/commands/assistant.ts cab9d44f96cd0caf execFileSync=L-media
 src/commands/changelog.ts 4458e0c091ce62eb execFile=L-git
-src/commands/cli/catalog-command.ts 897e4c275483d6ff execFileSync=L-git
+src/commands/cli/catalog-command.ts 963f921e192a0d14 execFileSync=L-git
 src/commands/cli/evolve-command.ts 92132070621dd885 execFileSync=L-git execFileSync=L-git
 src/commands/cli/fleet-mission-commands.ts 055afa71bb8b916d execFileSync=L-git
 src/commands/cli/ruche-command.ts 4bf5ac4dcddcc7cc execFileSync=L-git

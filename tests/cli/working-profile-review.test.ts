@@ -11,6 +11,7 @@ import { RUNTIME_PROVIDER_CATALOG } from '../../src/providers/provider-catalog.j
 import { checkSecretFileAccess } from '../../src/security/secret-files.js';
 import { findCredentialPathInCommand } from '../../src/tools/bash/command-validator.js';
 import { detectProviderFromEnv } from '../../src/utils/provider-detector.js';
+import { quoteShellArgument } from '../../src/utils/shell-configuration.js';
 import { WorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { CLI_TEST_TIMEOUT_MS, runCliWithFileOutput } from '../helpers/cli-process.js';
 import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
@@ -87,14 +88,18 @@ describe('working profile boundaries', () => {
     expect.soft(checkSecretFileAccess(file, 'write').secret).toBe(true);
     const workspace = new WorkspaceIsolation({ workspaceRoot: project, logBlockedAccess: false });
     expect(workspace.validatePath(file, 'read').reason).toBe('secret_file');
-    expect(findCredentialPathInCommand(`cat "$CODEBUDDY_HOME/${directory}/session-fixture.json"`)).not.toBeNull();
+    expect(findCredentialPathInCommand(`cat ${quoteShellArgument(file)}`)).not.toBeNull();
+    // POSIX shells expand this spelling; PowerShell does not.
+    if (process.platform !== 'win32') {
+      expect(findCredentialPathInCommand(`cat "$CODEBUDDY_HOME/${directory}/session-fixture.json"`)).not.toBeNull();
+    }
     expect(checkSecretFileAccess(path.join(project, 'README.md'), 'read').secret).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('protects canonical profile storage as well as its configured spelling', () => {
+  it('protects canonical profile storage as well as its configured spelling', () => {
     const storage = path.join(root, 'storage');
     fs.mkdirSync(storage);
-    fs.symlinkSync(storage, profile, 'dir');
+    fs.symlinkSync(storage, profile, process.platform === 'win32' ? 'junction' : 'dir');
     expect(checkSecretFileAccess(path.join(storage, 'sessions', 'fixture.json'), 'read').secret).toBe(true);
     expect(checkSecretFileAccess(path.join(profile, 'codebuddy.db'), 'read').secret).toBe(true);
     expect(checkSecretFileAccess(path.join(storage, 'codebuddy.db'), 'read').secret).toBe(true);
@@ -131,14 +136,14 @@ describe('working profile boundaries', () => {
     expect(result.entry?.content).not.toContain('home-entry');
   });
 
-  it.skipIf(process.platform === 'win32')('excludes linked directories from the cleanup preview', () => {
+  it('excludes linked directories from the cleanup preview', () => {
     const externalDay = path.join(home, '.codebuddy', 'logs', '2000-01-01');
     write(path.join(externalDay, 'session.json'), JSON.stringify({
       metadata: { short_id: 'external-entry', started_at: '2000-01-01T00:00:00.000Z' },
     }));
     const logs = path.join(profile, 'logs');
     fs.mkdirSync(logs, { recursive: true });
-    fs.symlinkSync(externalDay, path.join(logs, '2000-01-01'), 'dir');
+    fs.symlinkSync(externalDay, path.join(logs, '2000-01-01'), process.platform === 'win32' ? 'junction' : 'dir');
     expect(handleSessions(['cleanup', '--days', '1', '--dry-run']).entry?.content).toBe('No sessions to clean up.');
   });
 

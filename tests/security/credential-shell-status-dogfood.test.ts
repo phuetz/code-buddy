@@ -2,12 +2,43 @@ import { expect, it } from 'vitest';
 import { findCredentialPathInCommand } from '../../src/tools/bash/command-validator.js';
 it('does not interpret shell exit status as a wildcard below a CLI home', () => {
   expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'win32')).toBeNull();
+  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'linux')).toBeNull();
 });
 it.each([
   `cat %s/n; printf 'EXIT_CODE=%s\\n' "$?"`,
   `printf 'EXIT_CODE=%s\\n' "$?"; cat %s/n`,
+  `printf 'EXIT_CODE=%s\\n' "$?"; cat 'EXIT_CODE=%s/n'`,
+  String.raw`cat a.txt\; printf 'EXIT_CODE=%s/n'`,
+  String.raw`cat a.txt\; printf %s/n`,
+  String.raw`cat a.txt\; printf %s\\n`,
+  String.raw`cat a.txt\& printf %s\\n`,
+  String.raw`cat a.txt\| printf %s\\n`,
+  String.raw`cat a.txt\; printf EXIT_CODE=%s\\n`,
+  String.raw`cat a.txt >& printf %s\\n`,
+  String.raw`cat a.txt >| printf %s\\n`,
+  'cat a.txt `; printf %s/n',
+  'cat a.txt ^& printf %s/n',
+  String.raw`cat \'a\; printf %s\\n \'`,
 ])('still checks an identically named path used by a reader: %s', (command) => {
   expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'win32')).not.toBeNull();
+  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'linux')).not.toBeNull();
+  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'darwin')).not.toBeNull();
+});
+
+it.each([
+  String.raw`cat a.txt 2>&1; printf 'EXIT_CODE=%s\n' "$?"`,
+])('accepts a status line after an everyday command: %s', (command) => {
+  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'linux')).toBeNull();
+  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'darwin')).toBeNull();
+});
+// The exemption covers the format itself, never another operand.
+it.each([
+  'cat a.txt; printf ~/.codex/auth.json',
+  'printf %s\\n; cat ~/.codex/auth.json',
+])('keeps checking real credential files next to printf: %s', (command) => {
+  for (const platform of ['win32', 'linux', 'darwin'] as const) {
+    expect(findCredentialPathInCommand(command, platform)).not.toBeNull();
+  }
 });
 
 it('does not treat a printf %s\\n escape as a directory when the host is Windows', () => {

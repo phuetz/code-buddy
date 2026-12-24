@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createSandboxConfigForMode } from '../../src/sandbox/os-sandbox.js';
 import { setNativeSandboxAdditionalPaths } from '../../src/security/native-sandbox.js';
@@ -36,21 +36,29 @@ afterEach(() => {
 
 it.each(['read-only', 'workspace-write'] as const)('adds linked metadata reads and mounts --add-dir according to the %s profile', async mode => {
   const config = await createSandboxConfigForMode(mode, linked);
-  expect(config.readOnlyPaths).toEqual(expect.arrayContaining([join(main, '.git'), join(main, '.git/worktrees/liee')]));
-  expect(config.readOnlyPaths).not.toContain(main);
-  expect(config.readWritePaths).not.toContain(join(main, '.git'));
+  const existingCanonical = (paths: string[]) => paths.filter(candidate => existsSync(candidate))
+    .map(candidate => realpathSync.native(candidate));
+  const reads = existingCanonical(config.readOnlyPaths ?? []);
+  const writes = existingCanonical(config.readWritePaths ?? []);
+  const metadata = realpathSync.native(join(main, '.git'));
+  const external = realpathSync.native(ext);
+  expect(reads).toEqual(expect.arrayContaining([metadata, realpathSync.native(join(metadata, 'worktrees', 'liee'))]));
+  expect(reads).not.toContain(realpathSync.native(main));
+  expect(writes).not.toContain(metadata);
   if (mode === 'read-only') {
-    expect(config.readOnlyPaths).toContain(ext);
-    expect(config.readWritePaths).not.toContain(ext);
+    expect(reads).toContain(external);
+    expect(writes).not.toContain(external);
   } else {
-    expect(config.readWritePaths).toContain(ext);
-    expect(config.readOnlyPaths).not.toContain(ext);
+    expect(writes).toContain(external);
+    expect(reads).not.toContain(external);
   }
 });
 
 it('explains unsafe Git linkage without running the shell', async () => {
-  unlinkSync(join(linked, '.git'));
-  writeFileSync(join(linked, '.git'), 'gitdir: /etc\n');
+  const unsafe = process.platform === 'win32' ? parse(linked).root : '/etc';
+  // Git hides this file on Windows, and a hidden file cannot be truncated in place.
+  rmSync(join(linked, '.git'));
+  writeFileSync(join(linked, '.git'), `gitdir: ${unsafe}\n`);
   const result = await executeInWorkspaceSandbox('git status', linked, 10_000);
   expect(result.available).toBe(false);
   expect(result.reason).toMatch(/Git|metadata/i);

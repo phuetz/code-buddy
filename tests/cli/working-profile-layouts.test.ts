@@ -6,6 +6,7 @@ import { checkSecretFileAccess, trackedNameClassifier } from '../../src/security
 import { TrustFolderManager } from '../../src/security/trust-folders.js';
 import { workspaceFileRefusal } from '../../src/security/workspace-file-policy.js';
 import { findCredentialPathInCommand } from '../../src/tools/bash/command-validator.js';
+import { quoteShellArgument } from '../../src/utils/shell-configuration.js';
 import { WorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { CLI_TEST_TIMEOUT_MS, runCliWithFileOutput } from '../helpers/cli-process.js';
 import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
@@ -66,6 +67,25 @@ describe('working profile that contains the workspace', () => {
     removeTmpDir(root);
   });
 
+  it('classifies quoted Windows paths using PowerShell path spelling', () => {
+    vi.stubEnv('CODEBUDDY_HOME', 'C:\\Test Profile');
+    for (const quote of ["'", '"']) {
+      for (const file of [
+        'C:\\Test Profile\\sessions\\private.json',
+        'c:/Test Profile\\sessions/private.json',
+      ]) {
+        expect(findCredentialPathInCommand(`Get-Content -LiteralPath ${quote}${file}${quote}`, 'win32')).not.toBeNull();
+      }
+      expect(findCredentialPathInCommand(
+        `Get-Content -LiteralPath ${quote}C:\\Test Profile\\src\\index.ts${quote}`, 'win32',
+      )).toBeNull();
+    }
+    vi.stubEnv('CODEBUDDY_HOME', "C:\\Test's Profile");
+    expect(findCredentialPathInCommand(
+      "Get-Content -LiteralPath 'C:\\Test''s Profile\\sessions\\private.json'", 'win32',
+    )).not.toBeNull();
+  });
+
   it.each(LAYOUTS)('keeps ordinary project files usable when the profile is %s', (layout) => {
     select(layout);
     const workspace = new WorkspaceIsolation({ workspaceRoot: project, logBlockedAccess: false });
@@ -78,9 +98,9 @@ describe('working profile that contains the workspace', () => {
       expect.soft(workspaceFileRefusal(relative, 'write', project), `${relative} workspace write`).toBeNull();
       expect.soft(workspace.validatePath(file, 'read').reason, `${relative} isolation read`).toBeUndefined();
       expect.soft(workspace.validatePath(file, 'write').reason, `${relative} isolation write`).toBeUndefined();
-      expect.soft(findCredentialPathInCommand(`cat ${file}`), `${relative} bash`).toBeNull();
+      expect.soft(findCredentialPathInCommand(`cat ${quoteShellArgument(file)}`), `${relative} bash`).toBeNull();
     }
-    expect.soft(findCredentialPathInCommand(`grep -r MARQUE ${path.join(project, 'src')}`)).toBeNull();
+    expect.soft(findCredentialPathInCommand(`grep -r MARQUE ${quoteShellArgument(path.join(project, 'src'))}`)).toBeNull();
     expect.soft(new TrustFolderManager().trustSessionFolder(path.join(project, 'src'))).toBe(true);
   });
 
@@ -94,7 +114,8 @@ describe('working profile that contains the workspace', () => {
       expect.soft(checkSecretFileAccess(file, 'write').secret, `${relative} write`).toBe(true);
       expect.soft(workspaceFileRefusal(file, 'read', project), `${relative} workspace read`).not.toBeNull();
       expect.soft(workspace.validatePath(file, 'read').valid, `${relative} isolation read`).toBe(false);
-      expect.soft(findCredentialPathInCommand(`cat ${file}`), `${relative} bash`).not.toBeNull();
+      expect.soft(findCredentialPathInCommand(`cat ${quoteShellArgument(file)}`), `${relative} bash`).not.toBeNull();
+      if (!/\s/.test(file)) expect.soft(findCredentialPathInCommand(`cat ${file}`), `${relative} bare`).not.toBeNull();
     }
   });
 

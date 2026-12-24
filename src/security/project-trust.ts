@@ -48,7 +48,7 @@ function canonical(dir: string): string {
 /**
  * Spellings under which `dir` may be recorded. Up to 2.3 Windows kept the drive
  * letter or abbreviated name it was given: those decisions stay valid, and can
- * still be revoked. The stored entry itself is never resolved again.
+ * still be revoked. The stored entry itself is never resolved again to grant trust.
  */
 function recordedForms(dir: string): string[] {
   const real = canonical(dir);
@@ -61,6 +61,14 @@ function recordedForms(dir: string): string[] {
   } catch {
     return [real];
   }
+}
+
+/**
+ * Whether a recorded entry names `dir`, for removing or replacing it only. Resolving the stored
+ * entry is safe here because it can take trust away, never grant it.
+ */
+function recordsFolder(entry: string, forms: string[]): boolean {
+  return forms.some((form) => isSamePath(entry, form)) || isSamePath(canonical(entry), forms[0] ?? '');
 }
 
 function readTrusted(): string[] {
@@ -169,7 +177,8 @@ export function trustProject(dir: string): TrustResult {
   }
   const folders = readTrusted();
   // One entry per folder: a former spelling left behind would survive a revocation.
-  const others = folders.filter((folder) => !recordedForms(dir).some((form) => isSamePath(folder, form)));
+  const forms = recordedForms(dir);
+  const others = folders.filter((folder) => !recordsFolder(folder, forms));
   if (others.length !== folders.length - 1 || !folders.some((folder) => isSamePath(folder, real))) {
     writeTrusted([...others, real]);
   }
@@ -181,7 +190,7 @@ export function trustProject(dir: string): TrustResult {
 export function revokeProjectTrust(dir: string): boolean {
   const forms = recordedForms(dir);
   const folders = readTrusted();
-  const kept = folders.filter((folder) => !forms.some((form) => isSamePath(folder, form)));
+  const kept = folders.filter((folder) => !recordsFolder(folder, forms));
   if (kept.length === folders.length) return false;
   writeTrusted(kept);
   return true;

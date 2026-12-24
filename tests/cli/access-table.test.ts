@@ -52,6 +52,31 @@ class Machine {
   write(name: string, value: unknown): void {
     fs.writeFileSync(path.join(this.home, name), typeof value === 'string' ? value : JSON.stringify(value));
   }
+  writeFailingProvider(): string {
+    if (process.platform !== 'win32') {
+      const program = path.join(this.home, 'program');
+      fs.writeFileSync(program, '#!/bin/sh\ntouch "$(dirname "$0")/called"\nexit 1\n', { mode: 0o755 });
+      return program;
+    }
+    // Both provider adapters spawn directly. Build a native fixture with the
+    // Windows .NET Framework compiler so the test exercises the same launch.
+    const program = path.join(this.home, 'program.exe');
+    const source = path.join(this.home, 'program.cs');
+    const windows = process.env.SystemRoot;
+    if (!windows) throw new Error('SystemRoot is required to build the Windows provider fixture');
+    const compiler = path.join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    fs.writeFileSync(source, `
+class Program {
+  static int Main() {
+    var directory = System.AppDomain.CurrentDomain.BaseDirectory;
+    System.IO.File.WriteAllText(System.IO.Path.Combine(directory, "called"), "");
+    return 1;
+  }
+}
+`);
+    execFileSync(compiler, ['/nologo', '/out:' + program, source], { windowsHide: true });
+    return program;
+  }
   async run(args: string[], extra: Record<string, string> = {}): Promise<{ code: number; text: string }> {
     const env = {
       PATH: process.env.PATH, HOME: this.home, USERPROFILE: this.home, TMPDIR: process.env.TMPDIR, SystemRoot: process.env.SystemRoot,
@@ -241,8 +266,7 @@ describe('a saved key keeps the address it was saved for', () => {
   it.each(['claude-cli', 'agy-cli'])('buddy provider use %s sends the next session there, not to the address saved before', async (provider) => {
     const machine = await newMachine();
     saved(machine, { apiKey: FOREIGN, baseURL: machine.url });
-    const program = path.join(machine.home, 'program');
-    fs.writeFileSync(program, `#!/bin/sh\ntouch "${machine.home}/called"\nexit 1\n`, { mode: 0o755 });
+    const program = machine.writeFailingProvider();
     const env = { CODEBUDDY_CLAUDE_CLI_PATH: program, AGY_CLI_PATH: program };
     const used = await machine.run(['provider', 'use', provider], env);
     expect(used.code, used.text).toBe(0);
@@ -253,8 +277,7 @@ describe('a saved key keeps the address it was saved for', () => {
 
   it('uses the newly saved address on the next launch after a program provider', async () => {
     const machine = await newMachine();
-    const program = path.join(machine.home, 'program');
-    fs.writeFileSync(program, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const program = machine.writeFailingProvider();
     const env = { CODEBUDDY_CLAUDE_CLI_PATH: program };
     const used = await machine.run(['provider', 'use', 'claude-cli'], env);
     expect(used.code, used.text).toBe(0);

@@ -119,7 +119,9 @@ describe('buddy shadow list/clean', () => {
     expect(archives).toHaveLength(1);
     const archivedPath = path.join(archiveBase, archives[0]!);
     expect(path.basename(archivedPath).length).toBeLessThan(64);
-    expect(logs.join('\n')).toContain(`Archived shadow ${shadowPath} to ${archivedPath}`);
+    const archiveMessage = logs.join('\n').match(/Archived shadow (.+) to (.+); data and Git registration preserved\./);
+    expect(archiveMessage?.[1]).toBe(shadowPath);
+    expect(fs.realpathSync.native(archiveMessage?.[2] ?? '')).toBe(fs.realpathSync.native(archivedPath));
     expect(fs.existsSync(shadowPath)).toBe(false);
     expect((await workspace.getStatus()).exists).toBe(false);
     expect(git(archivedPath, 'status', '--porcelain', '--ignored')).toBe(previousStatus);
@@ -129,7 +131,10 @@ describe('buddy shadow list/clean', () => {
     expect(fs.readFileSync(path.join(archivedPath, 'ignored.txt'), 'utf8')).toBe('ignored recovery\n');
     expect(fs.readFileSync(path.join(archivedPath, 'untracked.txt'), 'utf8')).toBe('untracked recovery\n');
     // Git for Windows prints worktree paths with `/` even when Node joins with `\`.
-    expect(git(repo, 'worktree', 'list', '--porcelain').replaceAll('\\', '/')).toContain(archivedPath.replaceAll('\\', '/'));
+    const registered = git(repo, 'worktree', 'list', '--porcelain')
+      .split(/\r?\n/).filter(line => line.startsWith('worktree '))
+      .map(line => fs.realpathSync.native(line.slice('worktree '.length)));
+    expect(registered).toContain(fs.realpathSync.native(archivedPath));
     expect(fs.readFileSync(path.join(repo, 'tracked.txt'), 'utf8')).toBe('committed-v1\n');
   });
 

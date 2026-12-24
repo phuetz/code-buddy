@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Snapshot, UIElement } from '../../src/desktop-automation/smart-snapshot.js';
 
@@ -483,7 +484,7 @@ describe('ComputerControlTool semantic actions', () => {
     const notepadSaveResult = await tool.execute({
       action: 'save_app_document',
       appName: 'notepad',
-      filePath: 'C:\\temp\\codebuddy-notepad.txt',
+      filePath: path.join(process.cwd(), 'codebuddy-notepad.txt'),
     });
     expect(notepadSaveResult.success).toBe(false);
     expect(notepadSaveResult.error).toContain('requires explicit confirmation');

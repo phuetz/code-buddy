@@ -93,7 +93,8 @@ describe.skipIf(!chromiumExecutableExists())('GK21 real mini-app (app_server + w
     const port = (existing.address() as AddressInfo).port;
     try {
       const result = await getAppServerTool().start({
-        command: `PORT=${port + 1} node server.mjs`,
+        command: 'node server.mjs',
+        env: { PORT: String(port + 1) },
         url: `http://127.0.0.1:${port}/`,
         cwd: appCwd,
       });
@@ -109,7 +110,8 @@ describe.skipIf(!chromiumExecutableExists())('GK21 real mini-app (app_server + w
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
     const started = await getAppServerTool().start({
-      command: `PORT=${port} node server.mjs`,
+      command: 'node server.mjs',
+      env: { PORT: String(port) },
       url: `${base}/`,
       cwd: appCwd,
       timeoutMs: 15_000,

@@ -64,11 +64,14 @@ function expected({ approved, owner, saved, kept }: Row, provider: string): stri
 const shown = (model: string | null | undefined, provider: string) =>
   !model || model === findRuntimeProvider(provider)?.defaultModel ? 'default' : model;
 
-const rows: Row[] = [true, false].flatMap(approved => OWNERS.flatMap(owner => [undefined, ...PROVIDERS].flatMap(saved =>
-  [false, true].flatMap(kept => PROVIDERS.map(terminal => ({ approved, owner, saved, kept, terminal }))))));
+const projectCases = [true, false].flatMap(approved => OWNERS.map(owner => ({ approved, owner })));
 
 describe('the owner of a model', () => {
-  it('gives the preview, the session and the one-shot commands the same model', () => {
+  // Keep the full cross-product, with a separate timeout for each project
+  // trust/owner pair. Each row rereads real settings files several times.
+  it.each(projectCases)('agrees across preview, session and commands ($approved, $owner)', ({ approved, owner }) => {
+    const rows: Row[] = [undefined, ...PROVIDERS].flatMap(saved =>
+      [false, true].flatMap(kept => PROVIDERS.map(terminal => ({ approved, owner, saved, kept, terminal }))));
     const wrong: string[] = [];
     for (const row of rows) for (const isNamed of [true, false]) {
       prepare(row, isNamed);
@@ -94,7 +97,7 @@ describe('the owner of a model', () => {
       const named = resolveCommandProvider({ explicitModel: 'tomorrow' });
       if (named?.model !== 'tomorrow') wrong.push(`${JSON.stringify({ ...row, isNamed })}: refused the model named for the command`);
     }
-    expect(rows).toHaveLength(240);
+    expect(rows).toHaveLength(24);
     expect(wrong, `${wrong.length} differences`).toEqual([]);
   }, 60_000);
 

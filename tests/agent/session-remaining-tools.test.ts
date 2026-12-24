@@ -47,6 +47,7 @@ import Database from 'better-sqlite3';
 import { getBrowserManager } from '../../src/browser-automation/browser-manager.js';
 import { getLSPClient } from '../../src/lsp/lsp-client.js';
 import { PaperQaTool } from '../../src/tools/paper-qa-tool.js';
+import { LeadScoutRunTool } from '../../src/tools/registry/lead-scout-tools.js';
 import { PlanTool } from '../../src/tools/plan-tool.js';
 import { DockerSandbox } from '../../src/sandbox/docker-sandbox.js';
 import { MacroManager } from '../../src/tools/macro-manager.js';
@@ -298,13 +299,34 @@ describe('path arguments of the other tools', () => {
       }
     });
 
-  it('a written path is never taken for a URL', async () => {
+  it('resolves a written path locally even when it resembles a URL', async () => {
     fill(session);
-    for (const name of ['ab:pwn.json', 'https:/pwn.json']) {
-      await run('lead_scout_run', { goal: 'x', localDatasetPaths: ['a.csv'], path: name });
-      expect(fs.readdirSync(host), name).toEqual([]);
-      expect(fs.existsSync(path.join(session, name)), name).toBe(true);
+    if (process.platform !== 'win32') {
+      for (const name of ['ab:pwn.json', 'https:/pwn.json']) {
+        await run('lead_scout_run', { goal: 'x', localDatasetPaths: ['a.csv'], path: name });
+        expect(fs.readdirSync(host), name).toEqual([]);
+        expect(fs.existsSync(path.join(session, name)), name).toBe(true);
+      }
     }
+    // Inspect the resolved argument before the writer reaches the filesystem.
+    // Windows reserves the colon in a directory name.
+    const execute = vi.spyOn(LeadScoutRunTool.prototype, 'execute')
+      .mockResolvedValue({ success: true });
+    for (const name of ['ab:pwn.json', 'https:/pwn.json']) {
+      const result = await run('lead_scout_run', { goal: 'x', localDatasetPaths: ['a.csv'], path: name });
+      expect(result.success, result.error).toBe(true);
+      expect(execute.mock.lastCall?.[0].path).toBe(path.join(session, name));
+      expect(fs.readdirSync(host), name).toEqual([]);
+    }
+  });
+
+  it('writes to the session rather than the host with a portable filename', async () => {
+    fill(session);
+    const localPath = path.join('https', 'pwn.json');
+    const result = await run('lead_scout_run', { goal: 'x', localDatasetPaths: ['a.csv'], path: localPath });
+    expect(result.success, result.error).toBe(true);
+    expect(fs.existsSync(path.join(session, localPath))).toBe(true);
+    expect(fs.readdirSync(host)).toEqual([]);
   });
 
   it('an alias missing from the schema is refused, not guessed', async () => {
@@ -415,7 +437,7 @@ describe('tools with their own way to a file', () => {
     }
     const inside = await call('./f');
     expect(inside.success, inside.error).toBe(true);
-    expect(JSON.stringify(launched)).toContain(path.join(session, 'f') + suffix);
+    expect(launched.flatMap(({ args }) => args)).toContain(path.join(session, 'f') + suffix);
   });
 
   it('a named volume and a remote manifest are left alone', async () => {

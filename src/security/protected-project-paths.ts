@@ -65,9 +65,13 @@ export function realPathOf(target: string): string {
  * again from there (audit 2026-10-21, finding 14). Otherwise a write to
  * `workspace/link` validated `workspace/link` while the write itself created
  * the link's target outside the workspace. Returns null for a symlink loop or
- * an unreadable link.
+ * an unreadable link. `realPath` lets a caller ask for the spelling recorded by
+ * earlier Windows versions; links are followed the same way.
  */
-export function canonicalViaExistingAncestor(resolvedPath: string): string | null {
+export function canonicalViaExistingAncestor(
+  resolvedPath: string,
+  realPath: (target: string) => string = realPathOf,
+): string | null {
   let current = path.resolve(resolvedPath);
   for (let hops = 0; hops <= MAX_SYMLINK_HOPS; hops++) {
     let ancestor = current;
@@ -78,7 +82,7 @@ export function canonicalViaExistingAncestor(resolvedPath: string): string | nul
     }
     const suffix = path.relative(ancestor, current);
     try {
-      const realAncestor = realPathOf(ancestor);
+      const realAncestor = realPath(ancestor);
       return suffix ? path.resolve(realAncestor, suffix) : realAncestor;
     } catch {
       // The entry exists but does not resolve: a dangling symlink (or a loop).

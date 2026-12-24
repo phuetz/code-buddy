@@ -54,7 +54,7 @@ function archiveSourceRefusal(source: string): string | null {
   if (verdict.secret) return formatSecretRefusal(source, verdict);
   if (isSecretFileReadAllowedByOperator()) return null;
   const canonical = canonicalPath(source);
-  if (getHomeCredentialRoots().some(root => isWithin(canonical, root))) {
+  if (getHomeCredentialRoots().some(root => isWithin(canonical, root) || isWithin(canonical, canonicalPath(root)))) {
     return formatSecretRefusal(source, { secret: true, reason: 'archive under a home credential directory' });
   }
   return null;

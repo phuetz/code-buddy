@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { canonicalViaExistingAncestor, rootForms } from '../../src/security/protected-project-paths.js';
 import { isProjectConfigTrusted, revokeProjectTrust, trustProject } from '../../src/security/project-trust.js';
 import { checkSecretFileAccess, scanTrackedNames } from '../../src/security/secret-files.js';
+import { TrustFolderManager } from '../../src/security/trust-folders.js';
 import { workspaceFileRefusal } from '../../src/security/workspace-file-policy.js';
 import { WorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { makeTmpDir, removeTmpDirAsync, repoScratchRoot } from '../helpers/tmp.js';
@@ -46,6 +47,46 @@ describe('second name of a protected entry, simulated', () => {
     fs.mkdirSync(path.join(project, 'AUTRE~1'), { recursive: true });
     expect(workspaceFileRefusal(path.join('AUTRE~1', 'config'), 'write', project)).toContain('Refusé');
     expect(workspaceFileRefusal('neuf.txt', 'write', project)).toBeNull();
+  });
+
+  it('writes in the current directory opened under its second name', () => {
+    const project = path.join(root, 'PROJET~1');
+    fs.mkdirSync(project);
+    vi.spyOn(process, 'cwd').mockReturnValue(project);
+    const manager = new TrustFolderManager();
+    manager.setEnforcement(true);
+    expect(manager.isTrusted(path.join(project, 'neuf.txt'))).toBe(true);
+    expect(manager.isTrusted(path.join(root, 'neuf.txt'))).toBe(false);
+    expect(manager.isTrusted(path.join(root, 'PROJET~1-voisin', 'neuf.txt'))).toBe(false);
+  });
+
+  it('does not open a whole disk when the current directory is its root', () => {
+    vi.spyOn(process, 'cwd').mockReturnValue(path.parse(root).root);
+    const manager = new TrustFolderManager();
+    manager.setEnforcement(true);
+    expect(manager.isTrusted(path.join(root, 'neuf.txt'))).toBe(false);
+  });
+
+  it('does not open a whole disk either when its root was explicitly recorded', () => {
+    const disk = path.parse(root).root;
+    const manager = new TrustFolderManager();
+    // Bypasses the refusal of trustFolder, as an older or hand-edited record would.
+    (manager as unknown as { trustedFolders: Set<string> }).trustedFolders.add(disk);
+    expect(manager.isExplicitlyTrusted(root)).toBe(false);
+    expect(manager.isExplicitlyTrusted(disk)).toBe(true);
+  });
+
+  it('grants, then forgets, a folder given under its second name', () => {
+    const project = path.join(root, 'PROJET~1');
+    fs.mkdirSync(project);
+    vi.spyOn(process, 'cwd').mockReturnValue(path.join(root, 'REGLAG~1'));
+    const manager = new TrustFolderManager();
+    manager.setEnforcement(true);
+    expect(manager.isTrusted(path.join(project, 'neuf.txt'))).toBe(false);
+    expect(manager.trustFolder(project)).toBe(true);
+    expect(manager.isTrusted(path.join(project, 'neuf.txt'))).toBe(true);
+    expect(manager.untrustFolder(project)).toBe(true);
+    expect(manager.isTrusted(path.join(project, 'neuf.txt'))).toBe(false);
   });
 
   it('refuses to replace a credential store reached by the second name of its directory', () => {
@@ -88,6 +129,29 @@ describe('second name of a protected entry, simulated', () => {
     await expect(isolation.withWorkspaceRootAsync(root, async () => 'ouvert')).resolves.toBe('ouvert');
   });
 
+  it('replaces and revokes by its real name a folder recorded under a second one', () => {
+    const home = path.join(root, 'profil');
+    const project = path.join(root, 'PROJET~1');
+    fs.mkdirSync(path.join(home, '.codebuddy'), { recursive: true });
+    fs.mkdirSync(project);
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('CODEBUDDY_TRUST_PROJECT', undefined);
+    const recorded = path.join(home, '.codebuddy', 'trusted-projects.json');
+    const real = path.join(root, 'projet-long');
+    const other = path.join(root, 'autre-projet');
+    const folders = () => JSON.parse(fs.readFileSync(recorded, 'utf8')).folders as string[];
+    fs.writeFileSync(recorded, JSON.stringify({ folders: [project, other] }));
+    // Resolving a stored entry must never open a folder, only close it.
+    expect(isProjectConfigTrusted(real)).toBe(false);
+    expect(trustProject(real).ok).toBe(true);
+    expect(folders()).toEqual([other, real]);
+    fs.writeFileSync(recorded, JSON.stringify({ folders: [project, other] }));
+    expect(revokeProjectTrust(real)).toBe(true);
+    expect(folders()).toEqual([other]);
+    expect(revokeProjectTrust(real)).toBe(false);
+  });
+
   it('keeps the JavaScript answer on a volume where the native call fails', () => {
     const expected = path.join(fs.realpathSync(root), 'neuf.txt');
     const native = vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => { throw new Error('volume'); });
@@ -121,6 +185,20 @@ describe.skipIf(process.platform !== 'win32')('second name on a real Windows dis
       return;
     }
     context.skip();
+  });
+
+  it('writes in the current directory whatever its letter case or name', () => {
+    const project = makeTmpDir('Dossier-Au-Nom-Long-', os.tmpdir());
+    dirs.push(project);
+    const manager = new TrustFolderManager();
+    manager.setEnforcement(true);
+    for (const cwd of [project, project.toLowerCase(), second(project), fs.realpathSync.native(project)]) {
+      const spy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+      expect(manager.isTrusted(path.join(cwd, 'neuf.txt')), cwd).toBe(true);
+      expect(manager.isTrusted(path.join(project, 'neuf.txt')), cwd).toBe(true);
+      expect(manager.isTrusted(path.join(path.dirname(project), 'neuf.txt')), cwd).toBe(false);
+      spy.mockRestore();
+    }
   });
 
   it('keeps, and can revoke, a trust decision recorded under the abbreviated name', (context) => {

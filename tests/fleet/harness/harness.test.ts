@@ -163,6 +163,24 @@ it('reads an absolute report inside an ordinary lot without links', async () => 
   expect((await registry.show('lot')).stages[0]?.verdict).toBe('LIVRÉ');
 });
 
+it('accepts an absolute report written with the configured registry alias', async () => {
+  const alias = path.join(root, 'registry-alias');
+  const actual = path.join(root, 'registry');
+  await fs.mkdir(actual);
+  await fs.symlink(actual, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const aliasedRegistry = new HarnessRegistry(alias);
+  await createHarnessLot(aliasedRegistry, 'lot', author, reviewer);
+  const report = path.join(alias, 'lot', 'RAPPORT.md');
+  await fs.writeFile(report, '## Verdict\nLIVRÉ');
+  await fs.writeFile(path.join(actual, 'lot', 'FILE.json'), JSON.stringify([[{ ...author, report }]]));
+  expect((await aliasedRegistry.show('lot')).stages[0]?.verdict).toBe('LIVRÉ');
+
+  await fs.symlink(root, path.join(actual, 'outside'), process.platform === 'win32' ? 'junction' : 'dir');
+  const outside = path.join(alias, 'outside', 'RAPPORT.md');
+  await fs.writeFile(path.join(actual, 'lot', 'FILE.json'), JSON.stringify([[{ ...author, report: outside }]]));
+  await expect(aliasedRegistry.show('lot')).rejects.toThrow('hors registre');
+});
+
 it('rejects a root that is a file before reading any lot', async () => {
   const file = path.join(root, 'file');
   await fs.writeFile(file, '{}');

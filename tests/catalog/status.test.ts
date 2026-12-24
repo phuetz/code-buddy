@@ -399,6 +399,18 @@ describe('source revision detection', () => {
     expect(checkoutRevision(root)).toBe(git(root, 'rev-parse', 'HEAD'));
   });
 
+  it('reads the revision independently of the spelling of the checkout path', () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'catalog alias '));
+    roots.push(parent);
+    const root = path.join(parent, process.platform === 'win32' ? 'checkout with spaces' : 'checkout\nwith spaces');
+    mkdirSync(root);
+    git(root, 'init', '-q');
+    git(root, 'commit', '--allow-empty', '-q', '-m', 'init');
+    const alias = path.join(parent, 'alias');
+    symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(checkoutRevision(alias)).toBe(git(root, 'rev-parse', 'HEAD'));
+  });
+
   it('does not borrow the revision of a repository that contains an installed package', () => {
     const project = mkdtempSync(path.join(tmpdir(), 'catalog-project-'));
     roots.push(project);

@@ -5,8 +5,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
+import { createIsolatedHome } from '../helpers/isolated-home.js';
 import { spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   __resetChannelAIHandlerForTests,
@@ -28,7 +29,7 @@ function runCliHelp(flag: '--help' | '--help-all'): Promise<{ stdout: string; st
   env.CI = '1';
   const child = spawn(
     process.execPath,
-    [path.resolve('node_modules/tsx/dist/cli.mjs'), 'src/index.ts', flag],
+    ['--import', pathToFileURL(path.resolve('node_modules/tsx/dist/loader.mjs')).href, 'src/index.ts', flag],
     { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   return new Promise((resolve, reject) => {
@@ -46,7 +47,7 @@ function runCliHelp(flag: '--help' | '--help-all'): Promise<{ stdout: string; st
 }
 
 describe('documented Telegram setup for a stranger', () => {
-  const previousHome = process.env.HOME;
+  const isolatedHome = createIsolatedHome('gk10-e2-');
   const previousToken = process.env.TELEGRAM_BOT_TOKEN;
   const previousBase = process.env.TELEGRAM_API_BASE;
   const previousChannelConfig = process.env.CODEBUDDY_CHANNEL_CONFIG;
@@ -54,8 +55,7 @@ describe('documented Telegram setup for a stranger', () => {
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
 
   beforeEach(() => {
-    home = makeTmpDir('gk10-e2-');
-    process.env.HOME = home;
+    home = isolatedHome.enter();
     delete process.env.TELEGRAM_BOT_TOKEN;
     delete process.env.CODEBUDDY_CHANNEL_CONFIG;
     __resetChannelAIHandlerForTests();
@@ -67,9 +67,7 @@ describe('documented Telegram setup for a stranger', () => {
     __resetChannelAIHandlerForTests();
     await fake?.close();
     fake = undefined;
-    removeTestDir(home);
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
+    isolatedHome.leave();
     if (previousToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
     else process.env.TELEGRAM_BOT_TOKEN = previousToken;
     if (previousBase === undefined) delete process.env.TELEGRAM_API_BASE;
@@ -131,7 +129,7 @@ describe('buddy --channel help (documented start flag)', () => {
   it.each(['--help', '--help-all'] as const)('advertises --channel <name> on the root CLI (%s)', async (flag) => {
     const result = await runCliHelp(flag);
     const text = `${result.stdout}\n${result.stderr}`;
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, text).toBe(0);
     expect(text).toMatch(/--channel <name>/);
     expect(text.toLowerCase()).toMatch(/messaging channel/);
   }, 25_000);

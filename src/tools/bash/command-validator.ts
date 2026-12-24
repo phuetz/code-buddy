@@ -433,7 +433,7 @@ const BASH_CREDENTIAL_BASENAMES = new Set([
 const RECURSIVE_READERS = new Set([
   'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'tar', 'zip', '7z', 'cp', 'rsync', 'scp',
   'find', 'cat', 'xargs', 'base64', 'xxd', 'od', 'strings', 'head', 'tail', 'less', 'more',
-  'curl', 'wget', 'nc', 'ncat', 'socat', 'python', 'python3', 'node', 'perl', 'ruby',
+  'get-content', 'select-string', 'copy-item', 'curl', 'wget', 'nc', 'ncat', 'socat', 'python', 'python3', 'node', 'perl', 'ruby',
   'awk', 'sed', 'diff', 'cmp', 'tee', 'openssl',
 ]);
 
@@ -462,11 +462,17 @@ export function findCredentialPathInCommand(
     variants.push(expandHomeReferences(unquoted.replace(/\\([^\n])/g, '/$1'), platform));
   }
   const roots = getHomeCredentialRoots({ platform });
+  // Decided on the original text: the readings above drop backslashes, after
+  // which an escaped separator looks like the start of another command.
+  const allowPrintfFormat = !/[\\`^][;|&]/.test(command);
   for (const expanded of new Set(variants)) {
-    const found = findCredentialPathInExpandedCommand(expanded, platform, roots, cwd);
+    const found = findCredentialPathInExpandedCommand(expanded, platform, roots, cwd, allowPrintfFormat);
     if (found) return found;
   }
-  return null;
+  // Keep the existing scan of shell fragments, and also inspect quoted operands
+  // as a whole. A profile path can contain spaces on either shell.
+  if (!/["']/.test(command)) return null;
+  return findCredentialPathInExpandedCommand(expandHomeReferences(command, platform), platform, roots, cwd, allowPrintfFormat, true);
 }
 
 function findCredentialPathInExpandedCommand(
@@ -474,11 +480,23 @@ function findCredentialPathInExpandedCommand(
   platform: NodeJS.Platform,
   roots: readonly string[],
   cwd: string,
+  allowPrintfFormat: boolean,
+  preserveQuotes = false,
 ): string | null {
   const paths = pathForPlatform(platform);
   const fold = (value: string): string => foldPathCase(value, platform);
-  const tokenMatches = [...expanded.matchAll(/[^\s`;|&<>()=,]+/g)];
-  const tokens = tokenMatches.map((match) => match[0]);
+  const tokenPattern = preserveQuotes
+    ? /(?:'(?:[^']|'')*'|"(?:[^"]|"")*"|[^\s`;|&<>()=,"'])+/g
+    : /[^\s`;|&<>()=,]+/g;
+  const tokenMatches = [...expanded.matchAll(tokenPattern)];
+  const tokens = tokenMatches.map(([token]) => {
+    if (!preserveQuotes) return token;
+    return token.replace(/'((?:[^']|'')*)'|"((?:[^"]|"")*)"/g,
+      (_match, single: string | undefined, double: string | undefined) => {
+        if (single !== undefined) return platform === 'win32' ? single.replace(/''/g, "'") : single.replace(/''/g, '');
+        return (double ?? '').replace(/""/g, platform === 'win32' ? '"' : '');
+      });
+  });
   const words = new Set(
     tokens.map((token) => token.split(/[\\/]/).filter(Boolean).at(-1)?.toLowerCase() ?? ''),
   );
@@ -507,11 +525,13 @@ function findCredentialPathInExpandedCommand(
     const raw = tokens[i] ?? '';
     const offset = tokenMatches[i]?.index ?? 0;
     for (; scannedThrough < offset; scannedThrough += 1) {
-      if (expanded[scannedThrough] === ';' || expanded[scannedThrough] === '|' || expanded[scannedThrough] === '&') {
+      if (/[;|&]/.test(expanded[scannedThrough] ?? '')) {
+        // `>&`, `<&` and `>|` are redirections inside the same command.
+        if (/[<>]/.test(expanded[scannedThrough - 1] ?? '')) continue;
         commandStart = scannedThrough + 1;
       }
     }
-    scannedThrough = offset + raw.length;
+    scannedThrough = offset + (tokenMatches[i]?.[0].length ?? 0);
     const token = raw.replace(/^--?[A-Za-z0-9-]+=/, '');
     // `{ ...process.env }` in a script written by a heredoc is JavaScript,
     // not a `.env` file: only these two exact expressions are exempt.
@@ -560,8 +580,15 @@ function findCredentialPathInExpandedCommand(
     // Windows separator reading turns it into %s/n: exempt that format only
     // in its own printf command; the same operand given to a reader is checked.
     let printfFormatEscape = false;
-    if (offset - commandStart <= 256 && /^%[-+#0-9.*]*[a-zA-Z][\\/][nrt]$/.test(raw)) {
-      printfFormatEscape = /^\s*printf\s+(?:[A-Za-z_][A-Za-z0-9_]*=)?$/.test(expanded.slice(commandStart, offset));
+    const formatPattern = platform === 'win32'
+      ? /^(?:[A-Za-z_][A-Za-z0-9_]*=)?%[-+#0-9.*]*[a-zA-Z][\\/][nrt]$/
+      : /^(?:[A-Za-z_][A-Za-z0-9_]*=)?%[-+#0-9.*]*[a-zA-Z]\\[nrt]$/;
+    if (allowPrintfFormat && offset - commandStart <= 256 && formatPattern.test(raw)) {
+      const beforeFormat = expanded.slice(commandStart, offset);
+      // The label is either part of the quoted operand or split before it.
+      printfFormatEscape = raw.startsWith('%')
+        ? /^\s*printf\s+(?:[A-Za-z_][A-Za-z0-9_]*=)?$/.test(beforeFormat)
+        : /^\s*printf\s+$/.test(beforeFormat);
     }
     if (usesRecursiveReader && !isCdTarget && !printfFormatEscape &&
       (isDirectory || (!exists && /[\\/]/.test(token) && !paths.extname(normalized)))) return raw;

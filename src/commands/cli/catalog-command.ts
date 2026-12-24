@@ -35,11 +35,11 @@ export function installedPackageVersion(root: string, executable: string): strin
  */
 export function checkoutRevision(root: string): string | null {
   try {
-    const [topLevel, head] = execFileSync('git', withGitSafety(['rev-parse', '--show-toplevel', 'HEAD'], root), {
+    const output = execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree', '--show-prefix', 'HEAD'], root), {
       cwd: root, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim().split(/\r?\n/);
-    if (!topLevel || !head || realpathSync(topLevel) !== realpathSync(root)) return null;
-    return head;
+    });
+    // An empty prefix is Git's own answer that cwd is the worktree root.
+    return /^true\r?\n\r?\n([a-f0-9]{40}|[a-f0-9]{64})\r?\n?$/.exec(output)?.[1] ?? null;
   } catch { /* npm packages normally have no Git metadata. */ }
   return null;
 }

@@ -2,6 +2,7 @@
  * GK21 — a web_test that cannot capture a screenshot must not announce PASSED.
  */
 import net from 'node:net';
+import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,16 +25,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-function appCommand(port: number): string {
-  const js = [
-    'const http=require("http");',
-    'http.createServer((q,s)=>{',
-    's.setHeader("Content-Type","text/html");',
-    's.end("<!doctype html><title>Shot app</title><h1>Welcome</h1>");',
-    `}).listen(${port},"127.0.0.1");`,
-  ].join('');
-  return `node -e '${js}'`;
-}
+const appCwd = fileURLToPath(new URL('../fixtures/gk21-app/', import.meta.url));
 
 describe.skipIf(!chromiumExecutableExists())('GK21 web_test refuses PASSED without a screenshot', () => {
   const webTest = new WebTestTool();
@@ -63,7 +55,9 @@ describe.skipIf(!chromiumExecutableExists())('GK21 web_test refuses PASSED witho
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
     const started = await getAppServerTool().start({
-      command: appCommand(port),
+      command: 'node screenshot-server.mjs',
+      cwd: appCwd,
+      env: { PORT: String(port) },
       url: `${base}/`,
       timeoutMs: 15_000,
     });

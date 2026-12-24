@@ -21,9 +21,9 @@ describe('WorkspaceIsolation with a symlinked HOME', () => {
   let mod: IsolationModule;
 
   beforeAll(async () => {
-    realHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ws-iso-real-home-')));
-    linkHome = path.join(fs.realpathSync(os.tmpdir()), `ws-iso-link-home-${process.pid}-${Date.now()}`);
-    fs.symlinkSync(realHome, linkHome, 'dir');
+    realHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ws-iso-real-home-')));
+    linkHome = path.join(fs.realpathSync.native(os.tmpdir()), `ws-iso-link-home-${process.pid}-${Date.now()}`);
+    fs.symlinkSync(realHome, linkHome, process.platform === 'win32' ? 'junction' : 'dir');
     fs.mkdirSync(path.join(realHome, '.codebuddy'));
     fs.mkdirSync(path.join(realHome, '.ssh'));
     // BLOCKED_PATHS / SYSTEM_WHITELIST are computed from os.homedir() at import time.

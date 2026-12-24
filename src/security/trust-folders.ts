@@ -14,7 +14,8 @@ import * as os from 'os';
 import { logger } from '../utils/logger.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { getHomeCredentialRoots } from './secret-files.js';
-import { canonicalViaExistingAncestor } from './protected-project-paths.js';
+import { isPathInside, isSamePath } from './path-comparison.js';
+import { canonicalViaExistingAncestor, realPathOf } from './protected-project-paths.js';
 
 const CONFIG_DIR = path.join(os.homedir(), '.codebuddy');
 const TRUST_FILE = path.join(CONFIG_DIR, 'trusted-folders.json');
@@ -49,6 +50,28 @@ const ALWAYS_BLOCKED: string[] = [
   path.join(os.homedir(), '.aws'),
 ];
 
+/** Real form of a path, its links followed; the resolved path when that fails. */
+function realForm(target: string): string {
+  return canonicalViaExistingAncestor(target) ?? path.resolve(target);
+}
+
+/**
+ * Spellings under which a path may have been recorded. Up to 2.3 Windows kept
+ * the letter case or abbreviated name it was given: those decisions stay valid.
+ * The stored entry itself is never resolved again to grant trust.
+ */
+function recordedForms(target: string): string[] {
+  const real = realForm(target);
+  if (process.platform !== 'win32') return [real];
+  const former = canonicalViaExistingAncestor(target, entry => fs.realpathSync(entry));
+  return former ? [real, former] : [real];
+}
+
+/** Same folder, or below it. Working at the root of a disk never opens the whole disk. */
+function isWithinFolder(form: string, folder: string): boolean {
+  return isSamePath(form, folder) || (path.dirname(folder) !== folder && isPathInside(form, folder));
+}
+
 export class TrustFolderManager {
   private trustedFolders: Set<string> = new Set();
   private sessionFolders: Set<string> = new Set();
@@ -71,32 +94,28 @@ export class TrustFolderManager {
     if (!this.enforcementEnabled) return true;
 
     // A dangling symlink is followed to its target (audit 2026-10-21, n° 14).
-    const resolved = canonicalViaExistingAncestor(targetPath) ?? path.resolve(targetPath);
+    const forms = recordedForms(targetPath);
+    const inside = (folder: string) => forms.some(form => isWithinFolder(form, folder));
 
     // Check if the path is within any trusted folder
     for (const trusted of [...this.trustedFolders, ...this.sessionFolders]) {
-      if (resolved === trusted || resolved.startsWith(trusted + path.sep)) {
-        return true;
-      }
+      if (inside(trusted)) return true;
     }
 
-    // Also trust current working directory by default
+    // Also trust current working directory by default. It keeps the spelling it was
+    // opened with (letter case, abbreviated name), the target has the real one.
     const cwd = process.cwd();
-    if (resolved === cwd || resolved.startsWith(cwd + path.sep)) {
-      return true;
-    }
-
-    return false;
+    return inside(cwd) || inside(realForm(cwd));
   }
 
   /** Explicit approval only: never inherits cwd or disabled enforcement. */
   isExplicitlyTrusted(targetPath: string): boolean {
     try {
-      const resolved = fs.realpathSync(targetPath);
+      const forms = [realPathOf(targetPath), fs.realpathSync(targetPath)];
       return [...this.trustedFolders].some((trusted) => {
         try {
           if (fs.realpathSync(trusted) !== trusted) return false;
-          return resolved === trusted || resolved.startsWith(trusted + path.sep);
+          return forms.some(form => isWithinFolder(form, trusted));
         } catch {
           return false;
         }
@@ -142,7 +161,9 @@ export class TrustFolderManager {
    */
   isBlocked(dirPath: string): boolean {
     const resolved = path.resolve(dirPath);
-    return ALWAYS_BLOCKED.some(blocked => resolved === path.resolve(blocked));
+    return ALWAYS_BLOCKED.some(blocked => isSamePath(resolved, path.resolve(blocked)) ||
+      // The home directory can be given under a second name on Windows.
+      (process.platform === 'win32' && isSamePath(realForm(resolved), realForm(blocked))));
   }
 
   /**
@@ -158,7 +179,7 @@ export class TrustFolderManager {
     }
 
     let canonical: string;
-    try { canonical = fs.realpathSync(resolved); } catch { canonical = resolved; }
+    try { canonical = realPathOf(resolved); } catch { canonical = resolved; }
     if (this.isBlocked(canonical)) return false;
     this.trustedFolders.add(canonical);
     this.save();
@@ -170,9 +191,10 @@ export class TrustFolderManager {
     const lexical = path.resolve(dirPath);
     const canonical = canonicalViaExistingAncestor(lexical);
     if (!canonical) return false;
+    const secrets = getHomeCredentialRoots().flatMap(secret => [secret, realForm(secret)]);
     for (const root of [lexical, canonical]) {
-      if (this.isBlocked(root) || getHomeCredentialRoots().some(secret =>
-        root === secret || root.startsWith(secret + path.sep) || secret.startsWith(root + path.sep))) return false;
+      if (this.isBlocked(root) ||
+        secrets.some(secret => isPathInside(root, secret) || isPathInside(secret, root))) return false;
     }
     this.sessionFolders.add(canonical);
     return true;
@@ -183,12 +205,13 @@ export class TrustFolderManager {
    */
   untrustFolder(dirPath: string): boolean {
     const resolved = path.resolve(dirPath);
-    let canonical = resolved;
-    try { canonical = fs.realpathSync(resolved); } catch { /* Allow removal of stale approvals. */ }
-    const removed = this.trustedFolders.delete(resolved);
-    const canonicalRemoved = this.trustedFolders.delete(canonical);
-    if (removed || canonicalRemoved) this.save();
-    return removed || canonicalRemoved;
+    // Stale approvals can be removed too. Resolving an entry is safe here: it only takes trust away.
+    const forms = [resolved, ...recordedForms(resolved)];
+    const removed = [...this.trustedFolders].filter(folder =>
+      forms.some(form => isSamePath(folder, form)) || isSamePath(realForm(folder), realForm(resolved)));
+    for (const folder of removed) this.trustedFolders.delete(folder);
+    if (removed.length > 0) this.save();
+    return removed.length > 0;
   }
 
   /**

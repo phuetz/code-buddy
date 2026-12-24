@@ -73,7 +73,14 @@ export class HarnessRegistry {
   /** Read paths may cross lots, but never the configured registry boundary. */
   private async readPath(directory: string, file: string): Promise<string> {
     const root = await fs.realpath(this.root);
-    return contained(root, path.relative(root, path.resolve(directory, file)));
+    const target = path.resolve(directory, file);
+    // A report may spell the registry as it was configured, including a
+    // junction or a Windows short name. Check its suffix from the real root.
+    const fromConfigured = path.relative(path.resolve(this.root), target);
+    if (fromConfigured && !path.isAbsolute(fromConfigured) && fromConfigured.split(path.sep)[0] !== '..') {
+      return contained(root, fromConfigured);
+    }
+    return contained(root, path.relative(root, target));
   }
   async directory(lot: string): Promise<string> {
     requireHarness();
