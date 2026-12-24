@@ -306,13 +306,25 @@ describe('tools that write after a wait of their own', () => {
   });
 
   it.each([['before its start', true], ['while it is awaited', false]])('app_server leaves no server: cancelled %s', async (_label, before) => {
-    const command = `"${process.execPath}" -e "setInterval(() => {}, 1000)"`;
+    // The server names itself: the tool only knows the shell that launched it.
+    const pidFile = path.join(dir, 'server.pid');
+    const command = `"${process.execPath}" -e "require('fs').writeFileSync('server.pid', String(process.pid)); setInterval(() => {}, 1000)"`;
+    const serverPid = () => (fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0);
     const tool = new AppServerTool();
     spawned.length = 0;
-    launch.on = line => { if (line.includes('setInterval')) setTimeout(() => controller.abort(), 100); };
-    const pending = inTurn(() => tool.start({ command, url: 'http://127.0.0.1:59871/', cwd: dir, timeoutMs: 5_000 }));
+    let started = Date.now();
+    launch.on = line => {
+      if (!line.includes('setInterval')) return;
+      const poll = setInterval(() => {
+        if (!serverPid()) return;
+        clearInterval(poll);
+        started = Date.now();
+        controller.abort();
+      }, 20);
+      poll.unref();
+    };
+    const pending = inTurn(() => tool.start({ command, url: 'http://127.0.0.1:59871/', cwd: dir, timeoutMs: 20_000 }));
     if (before) controller.abort();
-    const started = Date.now();
     try {
       const result = await pending;
       expect(result.success).toBe(false);
@@ -322,6 +334,9 @@ describe('tools that write after a wait of their own', () => {
       for (const pid of (tool as unknown as { servers: Map<number, unknown> }).servers.keys()) {
         expect(() => process.kill(pid, 0)).toThrow();
       }
+      const server = serverPid();
+      expect(server > 0).toBe(!before);
+      if (server) await vi.waitFor(() => expect(() => process.kill(server, 0)).toThrow(), { timeout: 3_000 });
     } finally { launch.on = null; }
   });
 

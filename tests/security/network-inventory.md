@@ -534,7 +534,7 @@ launch src/tasks/background-tasks.ts spawn
 launch src/templates/project-scaffolding.ts spawn
 launch src/testing/auto-lint.ts spawn
 launch src/testing/auto-test.ts spawn
-launch src/tools/app-server-tool.ts spawn spawn
+launch src/tools/app-server-tool.ts spawn spawn spawnSync
 launch src/tools/archive-tool.ts spawn spawn spawn spawn spawn spawn spawn spawn
 launch src/tools/auto-commit.ts execFileAsync
 launch src/tools/bash/bash-tool.ts spawn spawn spawn

@@ -252,7 +252,7 @@ src/tasks/background-tasks.ts b50c3bb11a7321e5 spawn=L-helper
 src/templates/project-scaffolding.ts 2d6b81cb60cb88b1 spawn=R-checkAutomaticNetwork
 src/testing/auto-lint.ts a23586430700fa59 spawn=P-project
 src/testing/auto-test.ts dfe3fe68e973b83e spawn=P-project
-src/tools/app-server-tool.ts df1d55ae807bc671 spawn=P-command spawn=R-checkAutomaticNetwork
+src/tools/app-server-tool.ts bfdb556d44dcce37 spawnSync=L-os spawn=P-command spawn=R-checkAutomaticNetwork
 src/tools/archive-tool.ts da1f9c0ade4f110b spawn=L-files spawn=L-files spawn=L-files spawn=L-files spawn=L-files spawn=L-files spawn=L-files spawn=L-files
 src/tools/auto-commit.ts 1a528301e983584f execFileAsync=L-git
 src/tools/bash/bash-tool.ts fafa30aeacefb5e6 spawn=P-command spawn=P-command spawn=L-files

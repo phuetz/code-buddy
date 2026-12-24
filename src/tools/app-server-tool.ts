@@ -21,8 +21,9 @@ import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import { sessionDirectory, sessionOutputPath } from '../workspace/workspace-isolation.js';
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import net from 'net';
+import path from 'path';
 import type { ToolResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { getProcessTool } from './process-tool.js';
@@ -60,6 +61,7 @@ interface AppServerRecord {
 const READINESS_POLL_MS = 250;
 const DEFAULT_TIMEOUT_MS = 45_000;
 const STOP_GRACE_MS = 3_000;
+const WINDOWS_TERMINATION_TIMEOUT_MS = 5_000;
 const TUNNEL_URL_TIMEOUT_MS = 20_000;
 const DEFAULT_TUNNEL_TTL_MS = 30 * 60_000;
 // cloudflared quick-tunnel banner, or the TUNNEL_URL= contract for custom bins.
@@ -109,6 +111,24 @@ function isProcessAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * End a process and everything it started. Windows has no process group: a
+ * signal ends the shell only, and the server it launched keeps running and
+ * holds its folder.
+ */
+function killTree(pid: number, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32') {
+    process.kill(-pid, signal);
+    return;
+  }
+  const windowsDirectory = process.env.SystemRoot || process.env.WINDIR;
+  const taskkill = windowsDirectory ? path.join(windowsDirectory, 'System32', 'taskkill.exe') : 'taskkill.exe';
+  const result = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], {
+    stdio: 'ignore', windowsHide: true, timeout: WINDOWS_TERMINATION_TIMEOUT_MS,
+  });
+  if (result.status !== 0) process.kill(pid, signal);
 }
 
 export class AppServerTool {
@@ -455,11 +475,7 @@ export class AppServerTool {
 
   private killGroup(pid: number, signal: NodeJS.Signals): void {
     try {
-      if (process.platform !== 'win32') {
-        process.kill(-pid, signal);
-      } else {
-        process.kill(pid, signal);
-      }
+      killTree(pid, signal);
     } catch {
       try {
         process.kill(pid, signal);
@@ -477,7 +493,7 @@ export class AppServerTool {
       for (const record of this.servers.values()) {
         if (record.running) {
           try {
-            process.kill(process.platform !== 'win32' ? -record.pid : record.pid, 'SIGKILL');
+            killTree(record.pid, 'SIGKILL');
           } catch {
             // Already gone.
           }
