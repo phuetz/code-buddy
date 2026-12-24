@@ -34,6 +34,10 @@ import {
   isTelemetryEnabled,
   resetTelemetryCache,
 } from '../../src/utils/telemetry-config';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 // Mock fs-extra to avoid real filesystem operations
 vi.mock('fs-extra', () => {

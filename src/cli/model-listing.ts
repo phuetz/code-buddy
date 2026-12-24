@@ -1,3 +1,6 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
+import { fallbackData } from '../config/model-fallbacks.js';
+
 export interface CliModelListItem {
   id: string;
   owned_by?: string;
@@ -26,7 +29,7 @@ export function shouldUseStaticChatGptModels(options: Pick<CliModelListOptions, 
 export function getStaticChatGptModels(defaultModel?: string): CliModelListItem[] {
   return [
     {
-      id: defaultModel || 'gpt-5.5',
+      id: defaultModel || fallbackData.chatgptOAuth.safeFallback,
       owned_by: 'chatgpt',
     },
   ];
@@ -45,7 +48,7 @@ export async function resolveCliModelList(options: CliModelListOptions): Promise
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const response = await fetchImpl(joinBaseUrl(options.baseURL, 'models'));
+  const response = await guardedModelFetch(fetchImpl)(joinBaseUrl(options.baseURL, 'models'));
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
   }

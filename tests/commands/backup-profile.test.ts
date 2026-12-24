@@ -340,26 +340,34 @@ describe('HOMEBACKUP1 - Profile Backup Features', () => {
       expect(result.response).toContain('scope=home');
     });
 
-    it.skip('should handle both scope backup', async () => {
-      // Skipped: requires complex multi-source mocking
+    it('should handle both scope backup', async () => {
+      const project = path.resolve('/home/testuser/test-project');
+      const homeContent = JSON.stringify({ source: 'home' });
+      const projectContent = JSON.stringify({ source: 'project' });
       createMockFileSystem({
-        '/home/testuser/.codebuddy/settings.json': { content: '{}', size: 100 },
-        '/home/testuser/.codebuddy/backups': { isDir: true },
-        '/home/testuser/test-project/.codebuddy/settings.json': { content: '{}', size: 100 },
+        '/home/testuser/.codebuddy/user-settings.json': { content: homeContent },
+        [path.join(project, '.codebuddy', 'settings.json')]: { content: projectContent },
       });
 
-      // Mock process.cwd to return our test project
-      const originalCwd = process.cwd;
-      process.cwd = vi.fn(() => '/home/testuser/test-project');
-
-      const result = await handleBackup('create --scope both --output /tmp/backup');
-      
-      process.cwd = originalCwd;
-      
-      expect(result.handled).toBe(true);
-      expect(result.exitCode).toBeUndefined();
-      expect(result.response).toContain('Backup created');
-      expect(result.response).toContain('scope=both');
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(project);
+      try {
+        const result = await handleBackup('create --home --scope both --output /tmp/backup');
+        expect(result.handled).toBe(true);
+        expect(result.exitCode).toBeUndefined();
+        expect(result.response).toContain('Backup created');
+        expect(result.response).toContain('scope=both');
+        expect(fs.writeFileSync).toHaveBeenCalledTimes(1);
+        const [, data] = vi.mocked(fs.writeFileSync).mock.calls[0]!;
+        const archive = JSON.parse(String(data));
+        expect(archive.manifest.scope).toBe('both');
+        expect(archive.fileCount).toBe(2);
+        expect(archive.files).toEqual(expect.arrayContaining([
+          { path: 'user-settings.json', content: Buffer.from(homeContent).toString('base64') },
+          { path: 'settings.json', content: Buffer.from(projectContent).toString('base64') },
+        ]));
+      } finally {
+        cwd.mockRestore();
+      }
     });
   });
 

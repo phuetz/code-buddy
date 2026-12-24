@@ -39,7 +39,7 @@ interface SessionTurnView {
   turn: number;
   startedAt: number;
   endedAt?: number;
-  state: 'running' | 'applied' | 'undone';
+  state: 'running' | 'applied' | 'undone' | 'recovery-required';
   files: string[];
   beforeCommit: string;
   afterCommit?: string;

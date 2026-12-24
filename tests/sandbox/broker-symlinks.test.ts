@@ -4,11 +4,13 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { OSSandbox } from '../../src/sandbox/os-sandbox.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 
 const supported = process.platform === 'linux' && process.arch === 'x64';
 
 describe.each(['bubblewrap', 'landlock', 'courtier direct'] as const)('liens finaux avec %s', (backend) => {
-  it.skipIf(!supported)('refuse les créations via un lien, y compris en chaîne, et conserve les ouvertures ordinaires', async () => {
+  it.skipIf(!supported)('refuse les créations via un lien, y compris en chaîne, et conserve les ouvertures ordinaires', async context => {
+    if (backend !== 'courtier direct') requireLinuxSandbox(context, backend);
     await fs.mkdir(path.resolve('_qa'), { recursive: true });
     const root = await fs.mkdtemp(path.resolve('_qa/broker-symlinks-'));
     try {

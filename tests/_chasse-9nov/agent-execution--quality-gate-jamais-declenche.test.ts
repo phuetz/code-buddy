@@ -155,4 +155,54 @@ describe('QualityGateMiddleware dans la boucle réelle (chasse 9/11)', () => {
     ).toHaveBeenCalled();
     expect(gate.getGateRunCount()).toBeGreaterThanOrEqual(1);
   });
+
+  it('sans aucun fichier modifié, la bonne réponse reste la réponse finale', async () => {
+    vi.restoreAllMocks();
+    const deps = createDeps();
+    const executor = new AgentExecutor(deps, createConfig(50));
+    const gate = new QualityGateMiddleware();
+    executor.setMiddlewarePipeline(new MiddlewarePipeline().use(gate));
+    const provider = scriptProvider(deps, (round) =>
+      round <= 4 ? [toolCall('view_file', { path: `src/f${round}.ts` }, round)] : [],
+    );
+    const question = 'Où est défini le port ?';
+    const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: question }];
+    for await (const _chunk of executor.processUserMessageStream(question, [], messages, null)) { /* vidé */ }
+    // Quatre lectures puis une réponse : pas de relance, pas de contrôle sur rien.
+    expect(provider.rounds()).toBe(5);
+    expect(gate.getGateRunCount()).toBe(0);
+    expect(JSON.stringify(messages)).not.toContain('Quality Gate');
+  });
+
+  it('lire ne déclenche rien, quoi que disent les fichiers lus ou le tour d’avant', async () => {
+    vi.restoreAllMocks();
+    const read = (round: number) => [
+      toolCall('view_file', { path: `src/f${round}.ts` }, round),
+      toolCall('str_replace_editor', { command: 'view', path: `src/g${round}.ts` }, round),
+    ];
+    const deps = createDeps();
+    (deps.toolHandler.executeTool as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (call: Call) => (
+      call.function.arguments.includes('perdu')
+        ? { success: false, error: 'old_str introuvable' }
+        : { success: true, output: '// updated src/server.ts\n// file: src/port.ts' }));
+    const executor = new AgentExecutor(deps, createConfig(50));
+    const gate = new QualityGateMiddleware();
+    executor.setMiddlewarePipeline(new MiddlewarePipeline().use(gate));
+    // Une modification d'un tour précédent, puis une modification refusée dans celui-ci.
+    const before = toolCall('create_file', { path: 'src/ancien.ts', content: 'x' }, 0);
+    const history = [
+      { type: 'user', content: 'Crée src/ancien.ts', timestamp: new Date() },
+      { type: 'assistant', content: '', timestamp: new Date(), toolCalls: [before] },
+      { type: 'tool_result', content: 'created src/ancien.ts', timestamp: new Date(), toolCall: before, toolResult: { success: true, output: 'ok' } },
+      { type: 'user', content: 'Où est défini le port ?', timestamp: new Date() },
+    ];
+    const provider = scriptProvider(deps, (round) => {
+      if (round > 4) return [];
+      return round === 2 ? [toolCall('str_replace_editor', { command: 'str_replace', path: 'src/perdu.ts', old_str: 'a', new_str: 'b' }, round)] : read(round);
+    });
+    const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'Où est défini le port ?' }];
+    for await (const _chunk of executor.processUserMessageStream('Où est défini le port ?', history as never, messages, null)) { /* vidé */ }
+    expect(provider.rounds()).toBe(5);
+    expect(gate.getGateRunCount()).toBe(0);
+  });
 });

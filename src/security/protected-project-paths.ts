@@ -6,15 +6,20 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { foldPathCase, isPathInside, isSamePath } from './path-comparison.js';
+import { foldPathCase, isPathInside, pathForPlatform } from './path-comparison.js';
 
-export function relativeInsideRoot(root: string, candidate: string): string | null {
-  const rootAbs = path.resolve(root);
-  const candAbs = path.resolve(candidate);
-  if (!isSamePath(candAbs, rootAbs) && !isPathInside(candAbs, rootAbs)) return null;
-  const rel = path.relative(rootAbs, candAbs);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return rel === '' ? '' : null;
-  return rel.split(path.sep).join('/');
+/**
+ * Posix path of `candidate` below `root`, '' for the root itself, null outside.
+ * Segments are counted, not compared: `path.relative` ignores that macOS folds
+ * case, and answered "outside" for `/Projet/.git` seen from `/projet`.
+ */
+export function relativeInsideRoot(root: string, candidate: string, platform: NodeJS.Platform = process.platform): string | null {
+  const paths = pathForPlatform(platform);
+  const rootAbs = paths.resolve(root);
+  const candAbs = paths.resolve(candidate);
+  if (!isPathInside(candAbs, rootAbs, platform)) return null;
+  const segments = (value: string): string[] => value.split(paths.sep).filter(Boolean);
+  return segments(candAbs).slice(segments(rootAbs).length).join('/');
 }
 
 /** True when a workspace-relative posix path is a protected project path. */

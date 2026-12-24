@@ -1,3 +1,4 @@
+import '../security/local-network.js';
 /**
  * Plugin Sandbox Worker
  *

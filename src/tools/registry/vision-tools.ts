@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/model-egress.js';
 /**
  * Vision and Image Tool Adapters
  *
@@ -900,7 +901,7 @@ export class CameraAnalyzeTool implements ITool {
     let response: Response;
     let text: string;
     try {
-      response = await fetchImpl(endpoint, {
+      response = await guardedModelFetch(fetchImpl)(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,

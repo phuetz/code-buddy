@@ -10,6 +10,7 @@
  * @module tools/video/youtube-storyboard
  */
 
+import { isLocalOnly } from '../../providers/model-egress.js';
 import { spawn as realSpawn } from 'child_process';
 import { mkdir, readFile } from 'fs/promises';
 import { join } from 'path';
@@ -135,6 +136,7 @@ function runProcess(
 
     let child: ReturnType<typeof realSpawn>;
     try {
+      if (isLocalOnly()) return finish({ code: null, stderr: 'Local-only mode refuses yt-dlp downloads' });
       child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (err) {
       finish({ code: null, stderr: err instanceof Error ? err.message : String(err) });
@@ -171,6 +173,7 @@ export async function sampleYoutubeStoryboardFrames(
   outDir: string,
   deps: StoryboardSampleDeps = {},
 ): Promise<StoryboardSampleResult> {
+  if (isLocalOnly() || isLocalOnly(deps.env)) return { error: 'Local-only mode refuses yt-dlp downloads' };
   const invocation = resolveYtdlp(deps);
   if (!invocation) return { error: 'yt-dlp introuvable pour le repli storyboard' };
 

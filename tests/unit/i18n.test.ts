@@ -63,11 +63,13 @@ describe('i18n System', () => {
     expect(t('common.yes')).toBe('Oui');
   });
 
-  it('should auto-detect locale from LANG env', () => {
+  it('ignores LANG and LC_ALL without an explicit locale', () => {
     delete process.env.CODEBUDDY_LOCALE;
     process.env.LANG = 'fr_FR.UTF-8';
+    process.env.LC_ALL = 'fr_FR.UTF-8';
     resetI18n();
-    expect(getLocale()).toBe('fr');
+    expect(getLocale()).toBe('en');
+    expect(t('common.yes')).toBe('Yes');
   });
 
   it('should return en for unsupported locale in env', () => {

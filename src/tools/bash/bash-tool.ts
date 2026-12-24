@@ -51,6 +51,7 @@ import {
   isSandboxBoundaryFailure,
 } from './execution-policy.js';
 import { getPermissionModeManager } from '../../security/permission-modes.js';
+import { currentTurnSignal } from '../../utils/turn-cancellation.js';
 import { resolveSessionDirectory } from './directory-boundary.js';
 import { confineSpawn } from '../../security/native-sandbox.js';
 import { describeSandboxAttempt, formatBoundaryTrailer, refusedUnconfinedEscalationResult, type SandboxAttemptSummary } from './unconfined-escalation.js';
@@ -97,9 +98,9 @@ export class BashTool implements Disposable {
    * 6. Protected paths - blocks access to sensitive directories
    * 7. Sandbox manager validation - additional runtime checks
    */
-  private validateCommand(command: string): { valid: boolean; reason?: string } {
+  private validateCommand(command: string, cwd: string): { valid: boolean; reason?: string } {
     // Run static validation checks
-    const staticValidation = validateCommand(command);
+    const staticValidation = validateCommand(command, undefined, { cwd });
     if (!staticValidation.valid) {
       return staticValidation;
     }
@@ -336,7 +337,7 @@ export class BashTool implements Disposable {
     timeout: number,
     cwd: string | undefined,
     allowSelfHealing: boolean,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined = currentTurnSignal(),
     options?: { refuseUnconfinedEscalation?: boolean },
   ): Promise<ToolResult> {
     try {
@@ -371,7 +372,7 @@ export class BashTool implements Disposable {
       }
 
       // Validate command before any execution (legacy validation)
-      const validation = this.validateCommand(command);
+      const validation = this.validateCommand(command, effectiveCwd);
       if (!validation.valid) {
         return {
           success: false,
@@ -431,7 +432,7 @@ export class BashTool implements Disposable {
       // RTK is a command transformer. Freeze its output before policy,
       // approval and sandboxing so the command the user sees is exactly the
       // command that will execute.
-      const executionCommand = await this.resolveRtkCommand(command);
+      const executionCommand = await this.resolveRtkCommand(command, effectiveCwd);
       if (signal?.aborted) {
         return { success: false, error: 'Command aborted by user' };
       }
@@ -472,6 +473,7 @@ export class BashTool implements Disposable {
         }
         const changedBeforeSandbox = pinChanged();
         if (changedBeforeSandbox) return changedBeforeSandbox;
+        if (signal?.aborted) return { success: false, error: 'Command aborted by user' };
         checkpointDestructiveTargets(executionCommand, effectiveCwd);
         const sandboxed = await executeInWorkspaceSandbox(
           executionCommand,
@@ -568,6 +570,8 @@ export class BashTool implements Disposable {
 
       const changedBeforeSpawn = pinChanged();
       if (changedBeforeSpawn) return changedBeforeSpawn;
+      // Last exit before the process exists: an approval may outlast the turn.
+      if (signal?.aborted) return { success: false, error: 'Command aborted by user' };
 
       // Checkpoint files targeted by destructive commands (rm, mv, etc.)
       // A sandbox attempt may already have modified files; keep its pre-state.
@@ -654,14 +658,14 @@ export class BashTool implements Disposable {
     }
   }
 
-  private async resolveRtkCommand(command: string): Promise<string> {
+  private async resolveRtkCommand(command: string, cwd: string): Promise<string> {
     const rewrite = await rewriteCommandWithRtk(command);
     if (!rewrite.rewritten) return command;
 
     const safetyValidation = validateCommandSafety(rewrite.command);
     if (!safetyValidation.valid) return command;
 
-    const validation = this.validateCommand(rewrite.command);
+    const validation = this.validateCommand(rewrite.command, cwd);
     if (!validation.valid) return command;
 
     return rewrite.command;

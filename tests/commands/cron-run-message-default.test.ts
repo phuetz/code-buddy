@@ -55,6 +55,7 @@ describe('buddy cron run message without CODEBUDDY_CRON_RELIABLE', () => {
     tempCronHome = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-cron-msg-'));
     process.env.CODEBUDDY_CRON_HOME = tempCronHome;
     delete process.env.CODEBUDDY_CRON_RELIABLE;
+    vi.stubEnv('GROK_API_KEY', 'cle-inventee'); // the job needs a provider, the agent is replaced
     logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.resetModules();
@@ -63,6 +64,7 @@ describe('buddy cron run message without CODEBUDDY_CRON_RELIABLE', () => {
   afterEach(async () => {
     const { resetCronScheduler } = await import('../../src/scheduler/cron-scheduler.js');
     await resetCronScheduler();
+    vi.unstubAllEnvs();
     logSpy.mockRestore();
     if (previousCronHome === undefined) delete process.env.CODEBUDDY_CRON_HOME;
     else process.env.CODEBUDDY_CRON_HOME = previousCronHome;

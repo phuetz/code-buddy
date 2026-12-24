@@ -225,10 +225,11 @@ function detecterMotifsInterdits(
     });
   }
   normalise = normalise.replace(/\\+/gu, '/');
-  const identite = ['pat', 'ri(?:ce)?'].join('');
+  const identite = ['pat', '(?:ri(?:ce)?)?'].join('');
   const nouveaux = [
     new RegExp(`(?:/(?:home|data|users|media)/|/mnt/[a-z]/users/|[a-z]:/users/)${identite}(?:/|\\b)`, 'u'),
     new RegExp(['cusers', 'patri'].join(''), 'u'),
+    new RegExp(['pat', 'rice', 'hu', 'etz\\.fr'].join(''), 'u'),
     new RegExp(['pat', 'rice', '\\.', 'huetz', '@', 'gmail\\.com'].join(''), 'u'),
     new RegExp(['videos', 'partage'].join('/'), 'u'),
     new RegExp(['z:/', 'partage'].join(''), 'u'),
@@ -437,6 +438,24 @@ const DETECTION_FIXTURES: DetectionFixture[] = [
     contenu: ['témoin : ~/DEV/', ['formation', '-exemple-', 'demo'].join('')].join(''),
     motif: ['formation', '-exemple-', 'demo'].join(''),
     interdits: [['formation', '-exemple-', 'demo'].join('')],
+  },
+  {
+    nom: 'chemin home diminutif auteur',
+    fichier: ['fixtures/', 'home-short-author', '.md'].join(''),
+    contenu: ['témoin : ', ['/', 'home', '/', 'pat', '/.config'].join('')].join(''),
+    motif: 'donnee-privee-normalisee',
+  },
+  {
+    nom: 'chemin Windows diminutif auteur',
+    fichier: ['fixtures/', 'win-short-author', '.md'].join(''),
+    contenu: ['témoin : ', ['C:', '\\', 'Users', '\\', 'Pat', '\\book'].join('')].join(''),
+    motif: 'donnee-privee-normalisee',
+  },
+  {
+    nom: 'domaine personnel auteur',
+    fichier: ['fixtures/', 'personal-domain', '.md'].join(''),
+    contenu: ['témoin : https://', ['pat', 'rice', 'hu', 'etz.fr'].join('')].join(''),
+    motif: 'donnee-privee-normalisee',
   },
   {
     nom: 'ancien nom du dépôt de passation',

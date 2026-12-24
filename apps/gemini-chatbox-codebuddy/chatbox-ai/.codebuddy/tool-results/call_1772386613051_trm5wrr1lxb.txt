@@ -1,1 +1,0 @@
-Syntax validation failed (javascript): Unclosed '(' at line 1

@@ -17,7 +17,7 @@ export { createA2AProtocolRoutes } from './a2a-protocol.js';
 export { createACPRoutes } from './acp.js';
 export { createDashboardRouter } from './dashboard.js';
 export { createCloudTaskRoutes } from './cloud-tasks.js';
-export { createWebhookRoutes } from './webhooks.js';
+export { createWebhookRoutes, createWebhookBodyParsers } from './webhooks.js';
 export { default as mobileRoutes } from './mobile.js';
 export { mobilePwaRouter, isMobilePwaEnabled } from '../mobile/index.js';
 export { createCognitionRoutes } from './cognition.js';

@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Client for heavyweight media/world-model workers (PanoWorld, LongCat).
  *
@@ -305,7 +306,7 @@ export class GpuMediaWorkerClient {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const basePath = this.baseUrl.pathname === '/' ? '' : this.baseUrl.pathname;
-      const response = await this.fetchFn(new URL(`${basePath}${pathname}`, this.baseUrl), {
+      const response = await guardedModelFetch(this.fetchFn)(new URL(`${basePath}${pathname}`, this.baseUrl), {
         ...init,
         headers: {
           accept: 'application/json',
@@ -399,7 +400,7 @@ export class GpuMediaWorkerClient {
     try {
       const basePath = this.baseUrl.pathname === '/' ? '' : this.baseUrl.pathname;
       const pathname = `${basePath}/v1/jobs/${encodeURIComponent(id)}/artifacts/avatar.mp4`;
-      const response = await this.fetchFn(new URL(pathname, this.baseUrl), {
+      const response = await guardedModelFetch(this.fetchFn)(new URL(pathname, this.baseUrl), {
         headers: {
           accept: 'video/mp4',
           ...(this.config.token ? { authorization: `Bearer ${this.config.token}` } : {}),

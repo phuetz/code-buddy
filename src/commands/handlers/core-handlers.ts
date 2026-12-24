@@ -5,6 +5,7 @@ import { getSkillManager } from "../../skills/skill-manager.js";
 import { getConversationExporter } from "../../utils/conversation-export.js";
 import { failureFlag } from '../slash-failure.js';
 import { fallbackData } from '../../config/model-fallbacks.js';
+import type { LlmEndpoint } from '../../providers/auxiliary-llm.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
@@ -488,17 +489,23 @@ Use the spawn_parallel_agents tool to launch them concurrently.`,
     
     // Lazy-load wide research
     const { runWideResearch } = await import('../../agent/wide-research.js');
-    const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-    
-    if (!apiKey) {
+    let endpoint: LlmEndpoint;
+    try {
+      const { requireAuxiliaryEndpoint } = await import('../../providers/auxiliary-llm.js');
+      endpoint = requireAuxiliaryEndpoint('research', { purpose: 'the research', ownRoleOnly: true });
+    } catch (error) {
+      const content = `❌ ${error instanceof Error ? error.message : String(error)}`;
       return {
         handled: true,
-...failureFlag('❌ API key missing for research.'),
-        entry: { type: 'assistant', content: '❌ API key missing for research.', timestamp: new Date() },
+...failureFlag(content),
+        entry: { type: 'assistant', content, timestamp: new Date() },
       };
     }
 
-    const result = await runWideResearch(topic, apiKey);
+    // A headless `/parallel research` has no agent to wire the workers.
+    const { ensureResearchWorkerFactory } = await import('../research/wire-research-worker.js');
+    await ensureResearchWorkerFactory();
+    const result = await runWideResearch(topic, endpoint.apiKey, undefined, { baseURL: endpoint.baseURL, model: endpoint.model });
     return {
       handled: true,
       entry: {
@@ -812,6 +819,7 @@ export async function handleToolAnalytics(args: string[]): Promise<CommandHandle
   // Lazy import to avoid circular dependencies
   const { getToolAnalytics } = await import('../../analytics/tool-analytics.js');
   const analytics = getToolAnalytics();
+  await analytics.ready();
   const action = args[0]?.toLowerCase();
 
   let content: string;

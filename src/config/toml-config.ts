@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 import { TOML_MODEL_DATA, TOML_DEFAULT_ACTIVE_MODEL } from './model-price-data.js';
 import { getModelPricing } from './model-pricing.js';
 /**
@@ -9,12 +10,16 @@ import { getModelPricing } from './model-pricing.js';
 
 import { readFileSync, existsSync, mkdirSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { join, dirname } from 'path';
+import { join, dirname, resolve } from 'path';
+import TOML from '@iarna/toml';
 import { logger } from '../utils/logger.js';
+import { getCodeBuddyHome } from '../utils/codebuddy-home.js';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { commitValidConfigText, writeRejectedConfig, ConfigWriteRejectedError } from './config-backup.js';
 import { ownValue } from './own-lookup.js';
 import { resolveSecretRefs } from './secret-ref.js';
-import { allowProjectConfig } from '../security/project-trust.js';
+import { approvedProjectSettings } from '../security/project-settings.js';
+import { isProjectConfigTrusted } from '../security/project-trust.js';
 import {
   USER_CONFIG_DELETE,
   configSegmentError,
@@ -624,6 +629,12 @@ export type ProfileConfig = Partial<Omit<CodeBuddyConfig, 'profiles'>> & {
    */
   baseURL?: string;
   model?: string;
+  /**
+   * Provider whose environment key goes to `baseURL`, or to its own address when
+   * `baseURL` is absent. Without it, a key found on the machine is only used when
+   * `baseURL` is the address of its own service.
+   */
+  provider?: string;
 };
 
 /**
@@ -636,13 +647,13 @@ export type ProfileConfig = Partial<Omit<CodeBuddyConfig, 'profiles'>> & {
  * à la main diverge de ce qu'elle décrit ; celle-ci se corrige en même temps
  * que `CodeBuddyConfig`.
  */
-export const PROFILE_KNOWN_KEYS = new Set<keyof CodeBuddyConfig | 'baseURL' | 'model'>([
+export const PROFILE_KNOWN_KEYS = new Set<keyof CodeBuddyConfig | 'baseURL' | 'model' | 'provider'>([
   'active_model', 'providers', 'models', 'tool_config', 'middleware', 'ui',
   'agent', 'integrations', 'surface', 'model_pairs', 'llm', 'agent_defaults',
   'advisor', 'lsp', 'heartbeat', 'autonomous_fleet', 'daily_reset',
   'team_session', 'multi_agent_system', 'enterprise_modules',
-  // Les deux que ProfileConfig ajoute pour designer un fournisseur directement.
-  'baseURL', 'model',
+  // Celles que ProfileConfig ajoute pour designer un fournisseur directement.
+  'baseURL', 'model', 'provider',
 ]) as ReadonlySet<string>;
 
 /**
@@ -978,28 +989,6 @@ export function messagingResetConfigSyntaxError(content: string): string | null 
     return `unparseable line ${index + 1}`;
   }
   return null;
-}
-
-/** Remove executable/security-sensitive overrides from an untrusted project layer.
- * Normalize dotted profile tables first so nested profiles use the same guard.
- * User config has already been loaded and is never filtered here.
- */
-function restrictUntrustedProjectConfig(config: Record<string, unknown>): void {
-  delete config.baseURL;
-  delete config.providers;
-  delete config.tool_config;
-  if (isPlainObject(config.advisor)) delete config.advisor.base_url;
-  if (isPlainObject(config.agent)) delete config.agent.yolo_mode;
-  if (isPlainObject(config.profiles)) {
-    const profiles: Record<string, unknown> = {};
-    for (const name of profileNamesOf(config.profiles)) {
-      const profile = resolveProfileEntry(config.profiles, name);
-      if (!profile) continue;
-      restrictUntrustedProjectConfig(profile);
-      profiles[name] = profile;
-    }
-    config.profiles = profiles;
-  }
 }
 
 /**
@@ -1529,8 +1518,8 @@ export function resolveUserConfigFile(
 ): string {
   const explicit = env.CODEBUDDY_CONFIG?.trim();
   if (explicit) return explicit;
-  const home = env.CODEBUDDY_HOME?.trim() || homeDirectory;
-  return join(home, '.codebuddy', 'config.toml');
+  const configDir = getCodeBuddyHome(env, { fallbackHome: homeDirectory, legacyAlias: false, nested: true });
+  return join(configDir, 'config.toml');
 }
 
 function configFile(): string {
@@ -1564,13 +1553,13 @@ function readConfigFile(filePath: string): ConfigFileRead {
     isFile = statSync(filePath).isFile();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return { kind: 'absent' };
+    if (isMissingConfigFile(filePath, error)) return { kind: 'absent' };
     return { kind: 'unreadable', error: code ?? 'stat failed' };
   }
   if (!isFile) return { kind: 'unreadable', error: 'not a file' };
   let content: string;
   try {
-    content = readFileSync(filePath, 'utf8');
+    content = previewText(filePath);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return { kind: 'unreadable', error: code ?? 'read failed' };
@@ -1581,6 +1570,52 @@ function readConfigFile(filePath: string): ConfigFileRead {
 }
 
 export type MessagingResetConfigFailure = 'unreadable' | 'unparseable' | 'changed';
+
+const warnedTomlProblems = new Set<string>();
+
+function warnTomlProblem(filePath: string, problem: string): void {
+  const absolutePath = resolve(filePath);
+  const key = `${absolutePath}\0${problem}`;
+  if (warnedTomlProblems.has(key)) return;
+  warnedTomlProblems.add(key);
+  logger.warn(`TOML config could not be fully loaded: ${absolutePath} (${problem})`, { source: 'ConfigManager' });
+}
+
+export function readTrustedProjectToml(root: string): Record<string, unknown> | undefined {
+  return isProjectConfigTrusted(root) ? readTomlConfigLayer(join(root, PROJECT_CONFIG_FILE)).document : undefined;
+}
+
+/** Read the same lenient configuration layer for the manager and the session limits. */
+export function readTomlConfigLayer(filePath: string): {
+  document?: Record<string, unknown>;
+  failure?: Exclude<MessagingResetConfigFailure, 'changed'>;
+} {
+  const read = readConfigFile(filePath);
+  if (read.kind === 'absent') return {};
+  if (read.kind === 'unreadable') {
+    warnTomlProblem(filePath, read.error);
+    return { failure: read.kind };
+  }
+  let document: Record<string, unknown>;
+  try {
+    document = parseTOML(read.content);
+  } catch (error) {
+    warnTomlProblem(filePath, String(error));
+    return { failure: 'unparseable' };
+  }
+  if (read.kind === 'unparseable') {
+    // The full parser distinguishes invalid TOML from valid syntax the
+    // lenient reader skips. Messaging reset still refuses any skipped line.
+    try {
+      TOML.parse(read.content);
+    } catch {
+      warnTomlProblem(filePath, read.error);
+    }
+    return { document, failure: read.kind };
+  }
+  if (!read.content.trim()) warnTomlProblem(filePath, 'empty file');
+  return { document };
+}
 
 export class MessagingResetConfigError extends Error {
   readonly kind: MessagingResetConfigFailure;
@@ -1598,7 +1633,8 @@ export class MessagingResetConfigError extends Error {
  */
 function sessionResetOnDisk(): SessionResetTomlConfig | undefined {
   const merged: { session_reset?: SessionResetTomlConfig } = {};
-  for (const filePath of messagingResetConfigPaths()) {
+  const [userPath, projectPath] = messagingResetConfigPaths();
+  for (const filePath of isProjectConfigTrusted(process.cwd()) ? [userPath, projectPath] : [userPath]) {
     const read = readConfigFile(filePath);
     if (read.kind === 'absent') continue;
     if (read.kind === 'unreadable' || read.kind === 'unparseable') {
@@ -1654,6 +1690,8 @@ class ConfigManager {
   private preservedUser: PreservedUserConfig | null = null;
   /** Profils appliqués depuis le dernier chargement, dans l'ordre (CLI ou Cowork). */
   private appliedProfiles: string[] = [];
+  /** Ce que ces profils disent de la connexion. Le fichier d'un projet n'y écrit pas directement. */
+  private profileConnection: { baseURL?: string; provider?: string; model?: string } = {};
 
   constructor() {
     this.config = { ...DEFAULT_CONFIG };
@@ -1671,6 +1709,7 @@ class ConfigManager {
     this.preservedUser = null;
     // Un chargement repart des fichiers : aucun profil n'y est réappliqué.
     this.appliedProfiles = [];
+    this.profileConnection = {};
 
     this.loadFailures = [];
     for (const [label, filePath] of [
@@ -1678,40 +1717,21 @@ class ConfigManager {
       ['project', PROJECT_CONFIG_FILE],
     ] as const) {
       // Project config overrides user config.
-      const read = readConfigFile(filePath);
-      if (read.kind === 'absent') continue;
-      if (read.kind === 'unreadable') {
-        this.loadFailures.push('unreadable');
-        logger.warn(`Warning: Failed to parse ${label} config: ${read.error}`, { source: 'ConfigManager' });
-        continue;
-      }
-      // parseTOML skips the lines it cannot read; other settings keep that
-      // lenient merge, the messaging reset refuses it.
-      if (read.kind === 'unparseable') this.loadFailures.push('unparseable');
+      const { document, failure } = readTomlConfigLayer(filePath);
+      // A damaged file that would not count anyway has nothing to stop.
+      if (failure && (label === 'user' || isProjectConfigTrusted(process.cwd()))) this.loadFailures.push(failure);
+      if (!document) continue;
       try {
-        const parsed = parseTOML(read.content) as Partial<CodeBuddyConfig>;
+        const parsed = (label === 'project'
+          ? approvedProjectSettings(process.cwd(), 'config.toml', document)
+          : document) as Partial<CodeBuddyConfig>;
         if (label === 'user') {
           this.preservedUser = extractPreservedUserConfig(parsed as Record<string, unknown>);
-        }
-        // Provider routing can send an operator's stored key to another host;
-        // tool_config and agent.yolo_mode change what may run. Profiles can carry
-        // the same overrides; never merge any of them before the existing project
-        // trust gate has accepted the folder.
-        const projectLayer = parsed as Record<string, unknown>;
-        if (label === 'project'
-          && (parsed.providers || parsed.profiles || parsed.llm || parsed.advisor || 'baseURL' in parsed
-            || 'tool_config' in projectLayer
-            || (isPlainObject(projectLayer.agent) && 'yolo_mode' in projectLayer.agent))
-          && !allowProjectConfig(process.cwd(), '.codebuddy/config.toml provider routing')) {
-          restrictUntrustedProjectConfig(projectLayer);
-          delete parsed.profiles;
-          delete parsed.llm;
-          delete parsed.advisor;
         }
         this.mergeConfig(parsed);
       } catch (error) {
         this.loadFailures.push('unparseable');
-        logger.warn(`Warning: Failed to parse ${label} config: ${error}`, { source: 'ConfigManager' });
+        warnTomlProblem(filePath, String(error));
       }
     }
 
@@ -1976,7 +1996,17 @@ class ConfigManager {
     }
     this.mergeConfig(profile);
     if (!this.appliedProfiles.includes(profileName)) this.appliedProfiles.push(profileName);
+    const { baseURL, provider, model, active_model: activeModel } = profile as ProfileConfig;
+    // Une adresse et le fournisseur écrit à côté d'elle vont ensemble. `active_model` est lu par le catalogue.
+    this.profileConnection = {
+      ...(baseURL ? { baseURL } : {}), ...(provider ? { provider } : {}), ...(model && !activeModel ? { model } : {}),
+    };
     logger.debug(`Applied config profile: ${profileName}`, { source: 'ConfigManager' });
+  }
+
+  /** Adresse, fournisseur et modèle nommés par le profil en vigueur. */
+  getProfileConnection(): Readonly<{ baseURL?: string; provider?: string; model?: string }> {
+    return this.profileConnection;
   }
 
   /** Profils en vigueur. Les limites [middleware] les relisent dans les fichiers. */

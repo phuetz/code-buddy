@@ -27,12 +27,13 @@ describe('Cowork — modèles Anthropic de la gamme 5.5', () => {
 
   it('le préréglage Anthropic propose opus, sonnet et haiku 5.5 et aucun modèle retiré', () => {
     const ids = API_PROVIDER_PRESETS.anthropic.models.map((model) => model.id);
-    expect(ids).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    // The default comes first: a new profile starts on it.
+    expect(ids).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']);
     for (const retired of RETIRED) expect(ids).not.toContain(retired);
   });
 
   it('la sélection dynamique pi-ai vise les mêmes modèles', () => {
-    expect(PI_AI_CURATED_PRESETS.anthropic?.pick).toEqual([...ANTHROPIC_MODELS]);
+    expect([...(PI_AI_CURATED_PRESETS.anthropic?.pick ?? [])].sort()).toEqual([...ANTHROPIC_MODELS].sort());
   });
 
   it('le modèle par défaut est claude-sonnet-5-5, remplaçable par ANTHROPIC_MODEL', () => {

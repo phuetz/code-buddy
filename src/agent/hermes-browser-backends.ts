@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Browser backend readiness for the native Hermes-inspired profile.
  *
@@ -653,6 +654,7 @@ async function runBrowserbaseSmoke(now: () => Date, env: NodeJS.ProcessEnv): Pro
   } | null = null;
 
   try {
+    checkAutomaticNetwork('Browserbase', env);
     const { Stagehand } = await importOptionalPeer(STAGEHAND_PEER, () => import('@browserbasehq/stagehand'));
     stagehand = new Stagehand({
       env: 'BROWSERBASE',
@@ -1069,6 +1071,11 @@ export async function runHermesBrowserBackendSmoke(
   }
 
   if (backend.id === 'browserbase') {
+    try {
+      checkAutomaticNetwork('Browserbase', env);
+    } catch (error) {
+      return blockedSmokeResult(backendId, 'blocked', errorMessage(error), { backend, now: timestamp });
+    }
     return runBrowserbaseSmoke(now, env);
   }
 

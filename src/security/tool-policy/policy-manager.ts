@@ -37,6 +37,7 @@ import { PolicyResolver } from './policy-resolver.js';
 import { getProfile, getProfileNames } from './profiles.js';
 import { getToolGroups, registerToolGroups } from './tool-groups.js';
 import { writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { logger } from '../../utils/logger.js';
 
 // ============================================================================
 // Policy Manager
@@ -386,23 +387,23 @@ export class PolicyManager extends EventEmitter {
    */
   private loadConfig(): PolicyConfig {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const content = fs.readFileSync(this.configPath, 'utf-8');
-        const loaded = JSON.parse(content) as Partial<PolicyConfig>;
+      if (!fs.lstatSync(this.configPath, { throwIfNoEntry: false })) return { ...DEFAULT_POLICY_CONFIG };
+      const content = fs.readFileSync(this.configPath, 'utf-8');
+      const loaded = JSON.parse(content) as Partial<PolicyConfig>;
 
-        // Validate and merge with defaults
-        return {
-          ...DEFAULT_POLICY_CONFIG,
-          ...loaded,
-          // Ensure arrays are not undefined
-          globalRules: loaded.globalRules || [],
-          agentRules: loaded.agentRules || {},
-          providerRules: loaded.providerRules || {},
-          toolOverrides: loaded.toolOverrides || {},
-        };
-      }
+      // Validate and merge with defaults
+      return {
+        ...DEFAULT_POLICY_CONFIG,
+        ...loaded,
+        // Ensure arrays are not undefined
+        globalRules: loaded.globalRules || [],
+        agentRules: loaded.agentRules || {},
+        providerRules: loaded.providerRules || {},
+        toolOverrides: loaded.toolOverrides || {},
+      };
     } catch (error) {
       this.emit('policy:error', { error: error as Error });
+      logger.warn(`Failed to load tool policy config: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     return { ...DEFAULT_POLICY_CONFIG };

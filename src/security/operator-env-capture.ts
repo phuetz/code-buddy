@@ -5,4 +5,6 @@
  */
 import { captureOperatorOnlyEnv } from './operator-env-snapshot.js';
 
+import './local-network.js';
+
 captureOperatorOnlyEnv();

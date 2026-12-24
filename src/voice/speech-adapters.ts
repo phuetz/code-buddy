@@ -8,6 +8,10 @@ import type { SpeechAdapters, SpeechContext, SpeechTranscript, SttEngine } from 
 import { filterWhisperSegments } from '../sensory/conversation-detectors.js';
 import { resolvePocketLanguage } from '../talk-mode/providers/pocket-tts.js';
 import { piperCommand, piperVoice, pocketCommand, speechPython } from './speech-availability.js';
+import {
+  cbWhisperCall, ensureSttGpuPlan, reportSttGpuStatus, sttGpuPythonLines, sttGpuRequested,
+  type SttGpuPlan, type SttGpuStatus,
+} from './stt-gpu.js';
 
 export async function runSpeechCommand(command: string, args: string[], ctx: SpeechContext, input?: string, cwd?: string): Promise<void> {
   ctx.signal.throwIfAborted();
@@ -30,13 +34,14 @@ export async function runSpeechCommand(command: string, args: string[], ctx: Spe
     child.stdin.end(input);
   });
 }
+const CPU_MODEL = "WhisperModel(model_path, device='cpu', compute_type='int8', cpu_threads=4, num_workers=1)";
 const WORKER = `
 import json, sys, wave
 import numpy as np
 engine, model_path, lang = sys.argv[1:4]
 if engine == 'faster-whisper':
     from faster_whisper import WhisperModel
-    model = WhisperModel(model_path, device='cpu', compute_type='int8', cpu_threads=4, num_workers=1)
+    model = ${CPU_MODEL}
     list(model.transcribe(np.zeros(16000, dtype=np.float32), language=lang or None, beam_size=1, vad_filter=False, condition_on_previous_text=False)[0])
 else:
     import sherpa_onnx
@@ -65,7 +70,17 @@ for line in sys.stdin:
     except Exception as exc:
         print(json.dumps({'error': str(exc)}), flush=True)
 `;
+/** Sans plan GPU, le script CPU historique inchangé. */
+export function speechWorkerScript(gpu: SttGpuPlan | null): string {
+  if (!gpu) return WORKER;
+  return WORKER
+    .replace("engine, model_path, lang = sys.argv[1:4]", line => [...sttGpuPythonLines(), line].join('\n'))
+    .replace(`    model = ${CPU_MODEL}`, () => `    model = ${cbWhisperCall(gpu, 'model_path', CPU_MODEL)}`)
+    .replace("print(json.dumps({'ready': True}), flush=True)", "print(json.dumps({'ready': True, **model.status()}), flush=True)")
+    .replace("if engine == 'faster-whisper' else 'multilingual'}), flush=True)", "if engine == 'faster-whisper' else 'multilingual', **model.status()}), flush=True)");
+}
 class SttWorker {
+  private generation = 0;
   private child?: ChildProcessWithoutNullStreams;
   private lines?: Interface;
   private ready?: Promise<void>;
@@ -74,7 +89,7 @@ class SttWorker {
   private key = '';
   private queue: Promise<unknown> = Promise.resolve();
   close(error = new Error('Speech worker closed')): void {
-    const child = this.child; this.child = undefined;
+    const child = this.child; this.child = undefined; this.generation++;
     this.rejectReady?.(error); this.pending?.reject(error);
     this.pending = undefined; this.ready = undefined; this.rejectReady = undefined;
     this.lines?.close(); this.lines = undefined;
@@ -91,31 +106,42 @@ class SttWorker {
     this.close(); this.key = key;
     this.ready = new Promise<void>((resolve, reject) => {
       this.rejectReady = reject;
-      const child = spawn(python, ['-u', '-c', WORKER, engine, model, language], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' } });
-      this.child = child; let stderr = ''; let buffered = 0;
-      this.lines = createInterface({ input: child.stdout });
-      child.stdout.on('data', data => { buffered += data.length; if (buffered > 4 * 1024 * 1024) this.close(new Error('Oversized speech response')); });
-      this.lines.on('line', line => {
-        if (this.child !== child) return;
-        buffered = 0;
-        try {
-          const result = JSON.parse(line) as { ready?: boolean; error?: string; segments?: unknown; language?: string };
-          if (result.ready === true) { resolve(); return; }
-          const pending = this.pending; if (!pending) return;
-          this.pending = undefined;
-          if (result.error) { pending.reject(new Error(String(result.error))); return; }
-          if (!Array.isArray(result.segments) || !result.segments.every((s: { text: unknown; startSeconds: unknown; endSeconds: unknown }) => typeof s.text === 'string' && Number.isFinite(s.startSeconds) && Number.isFinite(s.endSeconds))) {
-            pending.reject(new Error('Invalid speech response')); return;
-          }
-          const segments = result.segments as SpeechTranscript['segments'];
-          const filtered = segments.filter(s => filterWhisperSegments([s.text]));
-          pending.resolve({ text: filterWhisperSegments(filtered.map(s => s.text)), segments: filtered, language: result.language });
-        } catch { this.close(new Error('Invalid speech JSON')); }
-      });
-      child.stderr.on('data', data => { stderr = (stderr + String(data)).slice(-1500); });
-      child.stdin.on('error', error => { if (this.child === child) this.close(error); });
-      child.on('error', error => { if (this.child === child) this.close(error); });
-      child.on('close', code => { if (this.child === child) this.close(new Error(`Speech worker exited ${code}: ${stderr}`)); });
+      const launch = (gpu: SttGpuPlan | null): void => {
+        const child = spawn(gpu?.python ?? python, ['-u', '-c', speechWorkerScript(gpu), engine, model, language], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' } });
+        this.child = child; let stderr = ''; let buffered = 0;
+        this.lines = createInterface({ input: child.stdout });
+        child.stdout.on('data', data => { buffered += data.length; if (buffered > 4 * 1024 * 1024) this.close(new Error('Oversized speech response')); });
+        this.lines.on('line', line => {
+          if (this.child !== child) return;
+          buffered = 0;
+          try {
+            const result = JSON.parse(line) as SttGpuStatus & { ready?: boolean; error?: string; segments?: unknown; language?: string };
+            if (gpu) reportSttGpuStatus(result);
+            if (result.ready === true) { resolve(); return; }
+            const pending = this.pending; if (!pending) return;
+            this.pending = undefined;
+            if (result.error) { pending.reject(new Error(String(result.error))); return; }
+            if (!Array.isArray(result.segments) || !result.segments.every((s: { text: unknown; startSeconds: unknown; endSeconds: unknown }) => typeof s.text === 'string' && Number.isFinite(s.startSeconds) && Number.isFinite(s.endSeconds))) {
+              pending.reject(new Error('Invalid speech response')); return;
+            }
+            const segments = result.segments as SpeechTranscript['segments'];
+            const filtered = segments.filter(s => filterWhisperSegments([s.text]));
+            pending.resolve({ text: filterWhisperSegments(filtered.map(s => s.text)), segments: filtered, language: result.language });
+          } catch { this.close(new Error('Invalid speech JSON')); }
+        });
+        child.stderr.on('data', data => { stderr = (stderr + String(data)).slice(-1500); });
+        child.stdin.on('error', error => { if (this.child === child) this.close(error); });
+        child.on('error', error => { if (this.child === child) this.close(error); });
+        child.on('close', code => { if (this.child === child) this.close(new Error(`Speech worker exited ${code}: ${stderr}`)); });
+      };
+      if (engine !== 'faster-whisper' || !sttGpuRequested()) launch(null);
+      else {
+        // `close()` pendant l'admission change de génération : rien ne doit alors être lancé.
+        const generation = this.generation;
+        void ensureSttGpuPlan(python)
+          .then(gpu => { if (this.generation === generation) launch(gpu); })
+          .catch(reject);
+      }
     });
     return this.ready;
   }

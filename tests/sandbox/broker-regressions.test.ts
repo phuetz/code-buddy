@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { OSSandbox, protectedCreateBrokerSupported } from '../../src/sandbox/os-sandbox.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 
 function sandboxConfig(root: string, backend: 'bubblewrap' | 'landlock') {
   return {
@@ -34,7 +35,8 @@ it('le courtier seccomp ne s’arme que sur linux x64', () => {
 
 it.skipIf(!linux)(
   'git init crée un .git absent, et un .git déjà masqué reste en lecture seule',
-  async () => {
+  async context => {
+    requireLinuxSandbox(context);
     const root = await freshRoot('broker-git-');
     try {
       const created = await new OSSandbox(sandboxConfig(root, 'bubblewrap')).execShell(
@@ -75,12 +77,14 @@ it.skipIf(!linux)(
 
 it.skipIf(!linux)(
   'umask 077 du processus sandboxé s’applique aux fichiers créés',
-  async () => {
+  async context => {
+    requireLinuxSandbox(context);
     const root = await freshRoot('broker-umask-');
     try {
       const result = await new OSSandbox(sandboxConfig(root, 'bubblewrap')).execShell(
         'umask 077; echo secret > secret.txt; stat -c %a secret.txt',
       );
+      expect(result.exitCode, result.stderr).toBe(0);
       const mode = (await fs.stat(path.join(root, 'secret.txt'))).mode & 0o777;
       expect({
         exit: result.exitCode,
@@ -102,7 +106,8 @@ it.skipIf(!linux)(
 
 it.skipIf(!linux)(
   'openat2 RESOLVE_BENEATH ouvre et crée un chemin relatif',
-  async () => {
+  async context => {
+    requireLinuxSandbox(context);
     const root = await freshRoot('broker-openat2-');
     const probe = path.join(root, 'openat2-probe.py');
     await fs.writeFile(
@@ -158,7 +163,8 @@ it.skipIf(!linux)(
 
 it.skipIf(!linux)(
   'landlock refuse .codebuddy absent et laisse passer un fichier ordinaire',
-  async () => {
+  async context => {
+    requireLinuxSandbox(context, 'landlock');
     const root = await freshRoot('broker-landlock-');
     try {
       const result = await new OSSandbox(sandboxConfig(root, 'landlock')).execShell(

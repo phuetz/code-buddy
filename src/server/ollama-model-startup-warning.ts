@@ -39,7 +39,7 @@ export async function checkServerOllamaModel(input: OllamaStartupCheckInput): Pr
   });
   if (tags === null || isInstalled(input.model, tags)) return null;
   const env = input.env ?? process.env;
-  const explicit = Boolean(env.OLLAMA_MODEL?.trim() || env.GROK_MODEL?.trim());
+  const explicit = Boolean(env.OLLAMA_MODEL?.trim());
   const origin = input.origin ?? (explicit ? 'configured' : 'catalogue default, OLLAMA_MODEL is not set');
   const installed = tags.length > 0 ? tags.slice(0, 5).join(', ') : 'none';
   return [

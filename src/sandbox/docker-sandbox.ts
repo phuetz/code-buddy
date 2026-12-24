@@ -5,12 +5,13 @@
  * Provides filesystem isolation, network restrictions, and resource limits.
  */
 
-import { execSync, spawn, spawnSync } from 'child_process';
+import { execFile, execSync, spawn, spawnSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'node:string_decoder';
+import { logger } from '../utils/logger.js';
 import type { SandboxBackendInterface, SandboxExecOptions } from './sandbox-backend.js';
 import { BoundedOutput, truncateOutput } from '../utils/bounded-output.js';
 // Re-export SandboxExecResult to unify with the local SandboxResult shape
@@ -122,7 +123,7 @@ function resolveProbeTtlMs(options: DockerProbeOptions): number {
 
 /** Defer the synchronous compatibility probe so concurrent callers can join it. */
 function runSingleFlightProbe(probe: () => boolean): Promise<boolean> {
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     setImmediate(() => resolve(probe()));
   });
 }
@@ -142,44 +143,245 @@ function pruneImageProbeCache(now: number): void {
 // Docker Sandbox
 // ============================================================================
 
-/**
- * Module-level set of container names that need to be killed on process
- * exit. This is shared across DockerSandbox instances so a single
- * `process.on(...)` handler covers every sandbox in the runtime.
- *
- * Rationale (F22): the per-instance `activeContainers` Set is correctly
- * maintained on the async close/error handlers, but if the Node process
- * crashes, is killed with SIGKILL, or exits via an uncaught exception,
- * those handlers never fire and Docker containers stay up, silently
- * consuming RAM/CPU/ports until the user runs `docker rm -f` by hand.
- */
-const globalActiveContainers: Set<string> = new Set();
+interface ContainerIdentity {
+  name: string;
+  owner: string;
+  confirmedId?: string;
+}
+
+interface Container extends ContainerIdentity {
+  stop: () => Promise<boolean>;
+}
+
+const globalActiveContainers = new Set<Container>();
 let processCleanupInstalled = false;
+
+const cleanupOptions = {
+  encoding: 'utf8',
+  killSignal: 'SIGKILL',
+  maxBuffer: 16 * 1024,
+} as const;
+
+function inspectArgs(container: ContainerIdentity): string[] {
+  return [
+    'inspect',
+    '--type',
+    'container',
+    '--format',
+    '{{.Id}} {{index .Config.Labels "codebuddy.owner"}} {{.Name}}',
+    container.name,
+  ];
+}
+
+type CleanupResult =
+  | 'removed'
+  | 'absent'
+  | 'foreign'
+  | 'creation not confirmed'
+  | 'inspect failed'
+  | 'rm failed'
+  | 'timed out';
+
+function finishedCleanup(result: CleanupResult): boolean {
+  return result === 'removed' || result === 'absent' || result === 'foreign';
+}
+
+interface DockerReply {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+}
+
+function missing(stderr: string): boolean {
+  return /no such (container|object)\b/i.test(stderr);
+}
+
+// The same decision for every attempt, synchronous or not. A killed client
+// can leave a creation in flight. Once seen, never switch to a different id.
+function removalArgs(
+  container: ContainerIdentity,
+  info: DockerReply,
+  allowMissing: boolean
+): CleanupResult | string[] {
+  if (info.timedOut) return 'timed out';
+  if (!info.ok) {
+    if (!missing(info.stderr)) return 'inspect failed';
+    return container.confirmedId || allowMissing ? 'absent' : 'creation not confirmed';
+  }
+  const match = /^([a-f0-9]{64}) (.*) (\/\S+)$/.exec(info.stdout.trim());
+  if (!match) return 'inspect failed';
+  const [, id, owner, name] = match;
+  if (
+    !id ||
+    owner !== container.owner ||
+    name !== '/' + container.name ||
+    (container.confirmedId && id !== container.confirmedId)
+  )
+    return 'foreign';
+  container.confirmedId = id;
+  return ['rm', '-f', id];
+}
+
+function removalResult(result: DockerReply): CleanupResult {
+  if (result.timedOut) return 'timed out';
+  return result.ok ? 'removed' : missing(result.stderr) ? 'absent' : 'rm failed';
+}
+
+function warnCleanup(container: ContainerIdentity, reason: string): void {
+  logger.warn(`Docker cleanup failed for ${container.name}: ${reason}`);
+}
+
+const pollMs = 100;
+const maxRetries = 3;
+const maxPending = 100;
+
+interface PendingCleanup extends ContainerIdentity {
+  instance: symbol;
+  retries: number;
+  nextRetryAt: number;
+}
+
+// Keep identity data only, never the launcher, its buffers or the sandbox.
+const pendingCleanup = new Set<PendingCleanup>();
+
+function rememberCleanup({ name, owner, confirmedId }: ContainerIdentity, instance: symbol): void {
+  if (pendingCleanup.size >= maxPending) {
+    const oldest = pendingCleanup.values().next().value!;
+    const evicted = Array.from(pendingCleanup).find((e) => e.retries >= maxRetries) ?? oldest;
+    pendingCleanup.delete(evicted);
+    warnCleanup(evicted, 'pending cleanup limit reached, giving up');
+  }
+  pendingCleanup.add({ name, owner, confirmedId, instance, retries: 0, nextRetryAt: 0 });
+}
+
+async function attemptCleanup(
+  container: ContainerIdentity,
+  deadline: number,
+  allowMissing = false
+): Promise<CleanupResult> {
+  const run = (args: string[]) =>
+    new Promise<DockerReply>((resolve) => {
+      const timeout = deadline - Date.now();
+      if (timeout <= 0) return resolve({ ok: false, stdout: '', stderr: '', timedOut: true });
+      execFile('docker', args, { ...cleanupOptions, timeout }, (error, stdout, stderr) => {
+        resolve({ ok: !error, stdout, stderr, timedOut: error?.killed });
+      });
+    });
+  try {
+    const args = removalArgs(container, await run(inspectArgs(container)), allowMissing);
+    return Array.isArray(args) ? removalResult(await run(args)) : args;
+  } catch {
+    return 'timed out';
+  }
+}
+
+async function removeContainer(
+  container: ContainerIdentity,
+  interrupted: boolean
+): Promise<CleanupResult> {
+  const deadline = Date.now() + 2000;
+  let result: CleanupResult;
+  do {
+    result = await attemptCleanup(container, deadline, !interrupted);
+    if (finishedCleanup(result)) break;
+    const delay = Math.min(pollMs, deadline - Date.now());
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+  } while (Date.now() < deadline);
+  return result;
+}
+
+async function retryCleanup(instance?: symbol): Promise<number> {
+  let count = 0;
+  // One budget for the whole pass: a hung daemon must not hold Node open per entry.
+  const deadline = Date.now() + 2000;
+  for (const entry of pendingCleanup) {
+    if (Date.now() >= deadline) break;
+    if (
+      (instance && entry.instance !== instance) ||
+      entry.retries >= maxRetries ||
+      Date.now() < entry.nextRetryAt
+    )
+      continue;
+    entry.nextRetryAt = Infinity; // concurrent callers must not claim the same attempt
+    const result = await attemptCleanup(entry, deadline);
+    entry.retries++;
+    entry.nextRetryAt = Date.now() + 500;
+    if (result === 'removed') count++;
+    if (!finishedCleanup(result) || !pendingCleanup.delete(entry)) continue;
+    if (result === 'foreign') warnCleanup(entry, 'ownership not confirmed');
+  }
+  return count;
+}
+
+// Node cannot await promises on exit. Give each identity one turn per round.
+function cleanupOnExit(): void {
+  const deadline = Date.now() + 3000;
+  const waiting = new Map<ContainerIdentity, CleanupResult>();
+  for (const container of [...globalActiveContainers, ...pendingCleanup])
+    waiting.set(container, 'timed out');
+  for (const container of globalActiveContainers) void container.stop();
+  const run = (args: string[]): DockerReply => {
+    const timeout = Math.min(500, deadline - Date.now());
+    if (timeout <= 0) return { ok: false, stdout: '', stderr: '', timedOut: true };
+    try {
+      const result = spawnSync('docker', args, { ...cleanupOptions, timeout });
+      return {
+        ok: result.status === 0,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        timedOut: (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT',
+      };
+    } catch {
+      return { ok: false, stdout: '', stderr: '' };
+    }
+  };
+  while (waiting.size && Date.now() < deadline) {
+    for (const container of waiting.keys()) {
+      if (Date.now() >= deadline) break;
+      const args = removalArgs(container, run(inspectArgs(container)), false);
+      const result = Array.isArray(args) ? removalResult(run(args)) : args;
+      if (finishedCleanup(result)) {
+        waiting.delete(container);
+        if (result === 'foreign') warnCleanup(container, 'ownership not confirmed on exit');
+      } else if (result !== 'timed out' || Date.now() < deadline) {
+        // A truncated last turn must not hide a previous Docker diagnostic.
+        waiting.set(container, result);
+      }
+    }
+    const delay = Math.min(pollMs, deadline - Date.now());
+    if (waiting.size && delay > 0)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+  }
+  for (const [container, reason] of waiting) warnCleanup(container, reason + ' on exit');
+}
 
 function installProcessCleanup(): void {
   if (processCleanupInstalled) return;
   processCleanupInstalled = true;
-  const killAll = () => {
-    for (const name of globalActiveContainers) {
-      try {
-        spawnSync('docker', ['kill', name], { stdio: 'ignore', timeout: 3000 });
-      } catch {
-        // Best effort — the container may already be gone.
+  process.once('exit', cleanupOnExit);
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    const onSignal = () => {
+      if (process.listenerCount(signal) > 1) {
+        void retryCleanup();
+        for (const container of globalActiveContainers) void container.stop();
+        return;
       }
-    }
-    globalActiveContainers.clear();
-  };
-  // `exit` fires for normal termination, SIGINT/SIGTERM for Ctrl+C /
-  // supervisor kills. We use `.once` so a re-register doesn't stack.
-  process.once('exit', killAll);
-  process.once('SIGINT', killAll);
-  process.once('SIGTERM', killAll);
+      // Restore Node's default disposition only after synchronous cleanup.
+      cleanupOnExit();
+      process.off(signal, onSignal);
+      process.kill(process.pid, signal);
+    };
+    // Observe existing once listeners before Node removes them.
+    process.prependListener(signal, onSignal);
+  }
 }
 
 export class DockerSandbox extends EventEmitter implements SandboxBackendInterface {
   readonly name = 'docker';
   private config: SandboxConfig;
-  private activeContainers: Set<string> = new Set();
+  private activeContainers = new Map<string, Container>();
+  private readonly instance = Symbol();
 
   constructor(config?: Partial<SandboxConfig>) {
     super();
@@ -200,10 +402,17 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
    */
   static isAvailable(): boolean {
     try {
-      const output = execSync('docker info --format {{.OSType}}', { stdio: 'pipe', timeout: 10000 });
+      const output = execSync('docker info --format {{.OSType}}', {
+        stdio: 'pipe',
+        timeout: 10000,
+      });
       // Only an explicit Windows daemon degrades; an empty answer (older
       // daemons, partial output) keeps "daemon answered ⇒ available".
-      return String(output ?? '').trim().toLowerCase() !== 'windows';
+      return (
+        String(output ?? '')
+          .trim()
+          .toLowerCase() !== 'windows'
+      );
     } catch {
       // The format probe itself may be unsupported (a docker→podman shim
       // answers "can't evaluate field OSType", exit 125): fall back to the
@@ -238,7 +447,7 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
 
     const generation = probeCacheGeneration;
     const promise = runSingleFlightProbe(() => DockerSandbox.isAvailable())
-      .then(available => {
+      .then((available) => {
         if (available && ttlMs > 0 && generation === probeCacheGeneration) {
           availabilityProbeCache = { key, expiresAt: Date.now() + ttlMs };
         }
@@ -272,7 +481,7 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
   /** Cached, single-flight variant used by the workspace fallback selector. */
   static async hasLocalImageCached(
     image: string,
-    options: DockerProbeOptions = {},
+    options: DockerProbeOptions = {}
   ): Promise<boolean> {
     if (!image || image.includes('\0') || image.includes('\n') || image.includes('\r')) {
       return false;
@@ -289,7 +498,7 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
 
     const generation = probeCacheGeneration;
     const promise = runSingleFlightProbe(() => DockerSandbox.hasLocalImage(image))
-      .then(available => {
+      .then((available) => {
         if (available && ttlMs > 0 && generation === probeCacheGeneration) {
           imageProbeCache.delete(key);
           imageProbeCache.set(key, { expiresAt: Date.now() + ttlMs });
@@ -334,295 +543,186 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
     command: string,
     opts?: Partial<SandboxConfig> | SandboxExecOptions
   ): Promise<SandboxResult> {
-    const merged = { ...this.config, ...opts };
-    const signal = opts && 'signal' in opts ? opts.signal : undefined;
-    const containerName = `codebuddy-sandbox-${randomUUID().slice(0, 8)}`;
-    const startTime = Date.now();
+    return this.run(
+      command,
+      { ...this.config, ...opts },
+      opts && 'signal' in opts ? opts.signal : undefined
+    );
+  }
 
-    const args = this.buildDockerArgs(containerName, merged, command);
+  private run(
+    command: string,
+    config: SandboxConfig,
+    signal?: AbortSignal,
+    onData?: (data: Buffer) => void
+  ): Promise<SandboxResult> {
+    if (signal?.aborted) {
+      return Promise.resolve({
+        success: false,
+        output: '',
+        error: 'Command aborted by user',
+        exitCode: 130,
+        durationMs: 0,
+      });
+    }
+    void retryCleanup();
+    const name = `codebuddy-sandbox-${randomUUID()}`;
+    const owner = randomUUID();
+    const start = Date.now();
+    const args = this.buildDockerArgs(name, config, command, owner);
+    const stdout = new BoundedOutput(config.maxOutputSize);
+    const stderr = new BoundedOutput(config.maxOutputSize);
+    const proc = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    return new Promise((resolve) => {
+      let reason: 'timeout' | 'abort' | undefined;
+      let finished = false;
+      let complete!: (removed: boolean) => void;
+      const cleaned = new Promise<boolean>((done) => {
+        complete = done;
+      });
+      const stop = (cause: 'timeout' | 'abort' = 'abort') => {
+        if (!reason && !finished) {
+          reason = cause;
+          clearTimeout(timer);
+          proc.kill('SIGKILL');
+        }
+        return cleaned;
+      };
+      const container: Container = { name, owner, stop };
+      const timer = setTimeout(() => void stop('timeout'), config.timeout);
+      const onAbort = () => {
+        void stop();
+      };
 
-    return new Promise<SandboxResult>((resolve) => {
-      const stdout = new BoundedOutput(merged.maxOutputSize);
-      const stderr = new BoundedOutput(merged.maxOutputSize);
-      const proc = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-      let timedOut = false;
-      let aborted = false;
-
-      this.activeContainers.add(containerName);
-      globalActiveContainers.add(containerName);
-      this.emit('container:started', containerName);
+      const finish = async (code: number | null, error?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        const durationMs = Date.now() - start;
+        if (error || code === 125) DockerSandbox.invalidateProbeCache(config.image);
+        const interrupted = !!reason || code === null;
+        // Only the explicit pre-connection failure rules out creation. A bare
+        // 125 can also mean the daemon failed after creating the container.
+        const unreachable =
+          code === 125 &&
+          !interrupted &&
+          !stdout.retainedBytes &&
+          /^docker: Cannot connect to the Docker daemon at [^\r\n]+\. Is the docker daemon running\?$/.test(
+            stderr.text().trim()
+          );
+        const needsCleanup =
+          !unreachable &&
+          (!error || proc.pid !== undefined) &&
+          (interrupted || code === 125 || code === 126 || code === 127);
+        const outcome = needsCleanup ? await removeContainer(container, interrupted) : 'absent';
+        const removed = outcome === 'removed' || outcome === 'absent';
+        if (outcome === 'foreign') warnCleanup(container, 'ownership not confirmed');
+        else if (!removed) rememberCleanup(container, this.instance);
+        globalActiveContainers.delete(container);
+        this.activeContainers.delete(name);
+        complete(removed);
+        this.emit('container:stopped', name);
+        resolve({
+          success: !reason && !error && code === 0,
+          output: truncateOutput(stdout.text(), config.maxOutputSize),
+          error:
+            reason === 'abort'
+              ? 'Command aborted by user'
+              : reason === 'timeout'
+                ? `Command timed out after ${config.timeout}ms`
+                : error?.message ||
+                  truncateOutput(stderr.text(), config.maxOutputSize) ||
+                  undefined,
+          exitCode: reason === 'abort' ? 130 : (code ?? 1),
+          durationMs,
+          containerId: name,
+        });
+      };
 
       proc.stdout.on('data', (data: Buffer) => {
         stdout.append(data);
+        onData?.(data);
       });
-
-      proc.stderr.on('data', (data: Buffer) => {
-        stderr.append(data);
-      });
-
-      const timer = setTimeout(() => {
-        timedOut = true;
-        // Kill the container on timeout
-        try {
-          spawnSync('docker', ['kill', containerName], { stdio: 'pipe', timeout: 5000 });
-        } catch {
-          // Container may already be gone
-        }
-        proc.kill('SIGKILL');
-      }, merged.timeout);
-      const onAbort = (): void => {
-        aborted = true;
-        try {
-          spawnSync('docker', ['kill', containerName], { stdio: 'pipe', timeout: 5000 });
-        } catch {
-          // Container may not have reached its running state yet.
-        }
-        try { proc.kill('SIGTERM'); } catch { /* launcher already exited */ }
-      };
+      proc.stderr.on('data', (data: Buffer) => stderr.append(data));
+      proc.once('close', (code) => void finish(code));
+      proc.once('error', (error) => void finish(null, error));
+      this.activeContainers.set(name, container);
+      globalActiveContainers.add(container);
       signal?.addEventListener('abort', onAbort, { once: true });
+      this.emit('container:started', name);
       if (signal?.aborted) onAbort();
-
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
-        this.activeContainers.delete(containerName);
-        globalActiveContainers.delete(containerName);
-        this.emit('container:stopped', containerName);
-
-        const exitCode = code ?? 1;
-        if (exitCode === 125) DockerSandbox.invalidateProbeCache(merged.image);
-        const durationMs = Date.now() - startTime;
-        const capturedOutput = truncateOutput(stdout.text(), merged.maxOutputSize);
-        const capturedError = truncateOutput(stderr.text(), merged.maxOutputSize);
-
-        if (aborted) {
-          resolve({
-            success: false,
-            output: capturedOutput,
-            error: 'Command aborted by user',
-            exitCode: 130,
-            durationMs,
-            containerId: containerName,
-          });
-        } else if (timedOut) {
-          resolve({
-            success: false,
-            output: capturedOutput,
-            error: `Command timed out after ${merged.timeout}ms`,
-            exitCode: exitCode,
-            durationMs,
-            containerId: containerName,
-          });
-        } else {
-          resolve({
-            success: exitCode === 0,
-            output: capturedOutput,
-            error: capturedError || undefined,
-            exitCode,
-            durationMs,
-            containerId: containerName,
-          });
-        }
-      });
-
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
-        this.activeContainers.delete(containerName);
-        globalActiveContainers.delete(containerName);
-        this.emit('container:stopped', containerName);
-        DockerSandbox.invalidateProbeCache(merged.image);
-
-        resolve({
-          success: false,
-          output: '',
-          error: err.message,
-          exitCode: 1,
-          durationMs: Date.now() - startTime,
-          containerId: containerName,
-        });
-      });
     });
   }
 
-  /**
-   * Execute with streaming output. Yields stdout chunks as they arrive.
-   */
   async *executeStreaming(
     command: string,
-    opts?: Partial<SandboxConfig>
+    opts?: Partial<SandboxConfig> & Pick<SandboxExecOptions, 'signal'>
   ): AsyncGenerator<string, SandboxResult> {
-    const merged = { ...this.config, ...opts };
-    const containerName = `codebuddy-sandbox-${randomUUID().slice(0, 8)}`;
-    const startTime = Date.now();
-
-    const args = this.buildDockerArgs(containerName, merged, command);
-
-    const stdout = new BoundedOutput(merged.maxOutputSize);
-    const stderr = new BoundedOutput(merged.maxOutputSize);
+    const config = { ...this.config, ...opts };
     const decoder = new StringDecoder('utf8');
-    const proc = spawn('docker', args, { stdio: ['pipe', 'pipe', 'pipe'] });
-    let timedOut = false;
-    let streamedBytes = 0;
-
-    this.activeContainers.add(containerName);
-    globalActiveContainers.add(containerName);
-    this.emit('container:started', containerName);
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        spawnSync('docker', ['kill', containerName], { stdio: 'pipe', timeout: 5000 });
-      } catch {
-        // Container may already be gone
-      }
-      proc.kill('SIGKILL');
-    }, merged.timeout);
-
-    // Create async iterator from stdout
+    const controller = new AbortController();
+    const signal = opts?.signal
+      ? AbortSignal.any([controller.signal, opts.signal])
+      : controller.signal;
     const chunks: string[] = [];
-    let resolveChunk: (() => void) | null = null;
-    let streamDone = false;
-
-    const enqueue = (text: string): void => {
-      const remaining = merged.maxOutputSize - streamedBytes;
-      if (remaining > 0) {
+    let remaining = config.maxOutputSize;
+    let wake: (() => void) | undefined;
+    let done = false;
+    const enqueue = (text: string) => {
+      if (remaining > 0 && text) {
         const chunk = truncateOutput(text, remaining);
-        streamedBytes += Buffer.byteLength(chunk);
+        remaining -= Buffer.byteLength(chunk);
         if (chunk) chunks.push(chunk);
       }
-      if (resolveChunk) {
-        const r = resolveChunk;
-        resolveChunk = null;
-        r();
-      }
+      wake?.();
     };
-
-    proc.stdout.on('data', (data: Buffer) => {
-      stdout.append(data);
-      enqueue(decoder.write(data));
+    const result = this.run(command, config, signal, (data) =>
+      enqueue(decoder.write(data))
+    ).finally(() => {
+      done = true;
+      enqueue(decoder.end());
     });
-
-    proc.stderr.on('data', (data: Buffer) => {
-      stderr.append(data);
-    });
-
-    const exitPromise = new Promise<number>((resolve) => {
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        enqueue(decoder.end());
-        streamDone = true;
-        this.activeContainers.delete(containerName);
-        globalActiveContainers.delete(containerName);
-        this.emit('container:stopped', containerName);
-        if ((code ?? 1) === 125) DockerSandbox.invalidateProbeCache(merged.image);
-        if (resolveChunk) {
-          const r = resolveChunk;
-          resolveChunk = null;
-          r();
-        }
-        resolve(code ?? 1);
-      });
-
-      proc.on('error', () => {
-        clearTimeout(timer);
-        streamDone = true;
-        this.activeContainers.delete(containerName);
-        globalActiveContainers.delete(containerName);
-        this.emit('container:stopped', containerName);
-        DockerSandbox.invalidateProbeCache(merged.image);
-        if (resolveChunk) {
-          const r = resolveChunk;
-          resolveChunk = null;
-          r();
-        }
-        resolve(1);
-      });
-    });
-
-    // Yield chunks as they arrive
-    while (!streamDone || chunks.length > 0) {
-      if (chunks.length > 0) {
-        yield chunks.shift()!;
-      } else if (!streamDone) {
-        await new Promise<void>((r) => {
-          resolveChunk = r;
-        });
+    try {
+      while (!done || chunks.length) {
+        if (chunks.length) yield chunks.shift()!;
+        else
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+      }
+      return await result;
+    } finally {
+      if (!done) {
+        controller.abort();
+        await result;
       }
     }
-
-    const exitCode = await exitPromise;
-    const durationMs = Date.now() - startTime;
-
-    return {
-      success: timedOut ? false : exitCode === 0,
-      output: truncateOutput(stdout.text(), merged.maxOutputSize),
-      error: timedOut
-        ? `Command timed out after ${merged.timeout}ms`
-        : truncateOutput(stderr.text(), merged.maxOutputSize) || undefined,
-      exitCode,
-      durationMs,
-      containerId: containerName,
-    };
   }
 
-  /**
-   * Kill a running container by name/id.
-   */
   async kill(containerId: string): Promise<boolean> {
-    try {
-      spawnSync('docker', ['kill', containerId], { stdio: 'pipe', timeout: 10000 });
-      this.activeContainers.delete(containerId);
-      globalActiveContainers.delete(containerId);
-      return true;
-    } catch {
-      return false;
-    }
+    return this.activeContainers.get(containerId)?.stop() ?? false;
   }
 
-  /**
-   * Prune stopped sandbox containers (label-based).
-   * Returns the number of containers pruned.
-   */
+  /** Retry only this instance's failed cleanups. The shared label is not ownership. */
   async prune(): Promise<number> {
-    try {
-      const output = execSync('docker container prune -f --filter label=codebuddy-sandbox=true', {
-        stdio: 'pipe',
-        timeout: 30000,
-      }).toString();
-
-      const match = output.match(/Deleted Containers:\n([\s\S]*?)\n\n/);
-      if (match && match[1]) {
-        return match[1].split('\n').filter((l) => l.trim()).length;
-      }
-
-      // Alternative: count lines that look like container IDs
-      const idMatch = output.match(/Total reclaimed space:/);
-      if (idMatch) {
-        const lines = output.split('\n').filter((l) => /^[a-f0-9]{12,64}$/.test(l.trim()));
-        return lines.length;
-      }
-
-      return 0;
-    } catch {
-      return 0;
-    }
+    return retryCleanup(this.instance);
   }
 
   /**
    * Get list of active sandbox container names.
    */
   getActive(): string[] {
-    return Array.from(this.activeContainers);
+    return Array.from(this.activeContainers.keys());
   }
 
   /**
    * Cleanup all active containers.
    */
   async dispose(): Promise<void> {
-    const containers = Array.from(this.activeContainers);
+    const containers = Array.from(this.activeContainers.keys());
     await Promise.all(containers.map((c) => this.kill(c)));
-    this.activeContainers.clear();
+    void retryCleanup();
     this.removeAllListeners();
   }
 
@@ -636,7 +736,12 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
   /**
    * Build docker run arguments.
    */
-  private buildDockerArgs(containerName: string, config: SandboxConfig, command: string): string[] {
+  private buildDockerArgs(
+    containerName: string,
+    config: SandboxConfig,
+    command: string,
+    owner: string
+  ): string[] {
     const workspace = config.workspaceMount ? path.resolve(config.workspaceMount) : null;
     const containerWorkspace = workspace
       ? config.preserveWorkspacePath && process.platform !== 'win32'
@@ -650,6 +755,8 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
       containerName,
       '--label',
       'codebuddy-sandbox=true',
+      '--label',
+      `codebuddy.owner=${owner}`,
       '--init',
       '--cap-drop',
       'ALL',
@@ -733,11 +840,7 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
 
     for (const mountPoint of config.tmpfsMounts ?? []) {
       const target = mountPoint.replace(/\\/g, '/');
-      if (
-        !path.isAbsolute(target) ||
-        target.includes('\0') ||
-        target.split('/').includes('..')
-      ) {
+      if (!path.isAbsolute(target) || target.includes('\0') || target.split('/').includes('..')) {
         continue;
       }
       const ownership =
@@ -746,10 +849,7 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
         typeof process.getgid === 'function'
           ? `,uid=${process.getuid()},gid=${process.getgid()}`
           : '';
-      args.push(
-        '--tmpfs',
-        `${path.posix.normalize(target)}:rw,nosuid,nodev,size=64m${ownership}`,
-      );
+      args.push('--tmpfs', `${path.posix.normalize(target)}:rw,nosuid,nodev,size=64m${ownership}`);
     }
 
     // Inject CODEBUDDY_CLI env vars so child processes know they're inside Code Buddy

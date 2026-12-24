@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/address-key.js';
 /**
  * ElevenLabs TTS Provider
  *
@@ -83,7 +84,7 @@ export class ElevenLabsProvider implements ITTSProvider {
     if (!this.config) return;
 
     try {
-      const response = await fetch(`${ELEVENLABS_API_URL}/voices`, {
+      const response = await guardedModelFetch()(`${ELEVENLABS_API_URL}/voices`, {
         headers: {
           'xi-api-key': this.config.apiKey,
         },
@@ -234,7 +235,7 @@ export class ElevenLabsProvider implements ITTSProvider {
       formData.append('labels', JSON.stringify(labels));
     }
 
-    const response = await fetch(`${ELEVENLABS_API_URL}/voices/add`, {
+    const response = await guardedModelFetch()(`${ELEVENLABS_API_URL}/voices/add`, {
       method: 'POST',
       headers: {
         'xi-api-key': this.config.apiKey,
@@ -274,7 +275,7 @@ export class ElevenLabsProvider implements ITTSProvider {
 
     const id = this.extractVoiceId(voiceId) || voiceId;
 
-    const response = await fetch(`${ELEVENLABS_API_URL}/voices/${id}`, {
+    const response = await guardedModelFetch()(`${ELEVENLABS_API_URL}/voices/${id}`, {
       method: 'DELETE',
       headers: {
         'xi-api-key': this.config.apiKey,

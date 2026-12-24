@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Ollama Provider Plugin (Bundled)
  *
@@ -68,7 +69,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
   return {
     async auth() {
       try {
-        const response = await fetch(host, { signal: AbortSignal.timeout(5000) });
+        const response = await modelFetch(host, { signal: AbortSignal.timeout(5000) });
         if (response.ok) {
           return { valid: true };
         }
@@ -81,7 +82,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
 
     async 'discovery.run'() {
       const url = `${host}/api/tags`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      const response = await modelFetch(url, { signal: AbortSignal.timeout(10000) });
       if (!response.ok) {
         throw new Error(`Ollama /api/tags returned HTTP ${response.status}`);
       }
@@ -150,7 +151,7 @@ export function createOllamaProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      const response = await fetch(`${host}/api/chat`, {
+      const response = await modelFetch(`${host}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

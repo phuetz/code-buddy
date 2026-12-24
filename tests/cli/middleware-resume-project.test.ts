@@ -9,9 +9,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { trustProjectFixtures } from '../helpers/project-trust.js';
 import { StrategyStore } from '../../src/agent/self-improvement/strategy-store.js';
 import { BASELINE_STRATEGY } from '../../src/agent/self-improvement/strategy-types.js';
 
@@ -89,7 +91,7 @@ function run(
   hits.turns = 0;
   hits.flush = 0;
   const args = [
-    path.resolve('node_modules/tsx/dist/cli.mjs'),
+    '--import', pathToFileURL(path.resolve('node_modules/tsx/dist/loader.mjs')).href,
     path.resolve('src/index.ts'),
     ...extra,
     '--prompt',
@@ -113,6 +115,8 @@ function run(
       env: {
         ...cleanEnv(),
         HOME: home,
+        // Les plafonds d'un projet ne comptent que dans un dossier approuvé.
+        CODEBUDDY_TRUST_PROJECT: 'true',
         USERPROFILE: home,
         CODEBUDDY_SESSIONS_DIR: path.join(home, '.codebuddy', 'sessions'),
         CODEBUDDY_RUNS_DIR: path.join(home, '.codebuddy', 'runs'),
@@ -220,6 +224,7 @@ describe('--resume / --continue depuis un autre projet', () => {
 });
 
 describe('--continue depuis un autre projet : stratégie du projet de la session', () => {
+  trustProjectFixtures();
   it('la stratégie active de C (2 tours) s\'applique, pas les 8 tours du fichier de A', async () => {
     const home = path.join(homeDir, 'maison-strategie');
     const dirC = path.join(homeDir, 'projet-c');

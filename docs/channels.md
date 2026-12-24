@@ -62,8 +62,10 @@ the server does not matter. Synapse does not provide this age for events receive
 over federation, so this check applies to messages from the bot's homeserver.
 Within a running process, the bot also remembers the last 1,000 message IDs it
 passed on and does not pass them on again. When the SDK client itself resumes
-after a short network error (`RECONNECTING` then `SYNCING`), it continues from
-its sync token and messages received after the resume are processed.
+with its existing sync token after a network error, the first recovered batch
+can contain messages sent during the outage. The channel skips that batch's
+messages, including federated events without `unsigned.age`. It resumes
+delivering messages after the SDK reports `SYNCING`.
 
 When the bot joins a new room after that sync, including through `initialRooms`
 or an invitation accepted by `autoJoin`, it skips messages from before its own
@@ -114,7 +116,8 @@ For other channels, or when no native bot identity is available, mention gating
 is off by default rather than guessing an alias. Blocklists, group activation,
 rate limits and sender authentication remain independent of this choice.
 
-Persist the policy per channel in `.codebuddy/channels.json` and restart intake:
+Persist the policy per channel in `.codebuddy/channels.json` (run `buddy trust` once in
+a project folder; `~/.codebuddy/channels.json` needs nothing) and restart intake:
 
 ```json
 {

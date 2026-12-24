@@ -39,6 +39,9 @@ import {
   type StrategySpec,
 } from '../../../src/agent/self-improvement/strategy-types.js';
 import type { Experience } from '../../../src/agent/self-improvement/types.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 const FIX = path.join(__dirname, '..', '..', 'fixtures');
 const NOW = () => new Date('2026-10-20T12:00:00.000Z');

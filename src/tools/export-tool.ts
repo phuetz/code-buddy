@@ -1,7 +1,8 @@
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { ToolResult, getErrorMessage } from '../types/index.js';
-import { resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { resolveWorkspaceOutputPath, sessionOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 export type ExportFormat = 'json' | 'markdown' | 'html' | 'txt' | 'pdf';
 
@@ -56,7 +57,7 @@ export class ExportTool {
       const title = options.title || `conversation_${timestamp}`;
       const ext = options.format === 'markdown' ? 'md' : options.format;
       const filename = `${title}.${ext}`;
-      const requestedPath = options.outputPath || path.join(this.outputDir, filename);
+      const requestedPath = options.outputPath ? sessionOutputPath(options.outputPath) : path.join(this.outputDir, filename);
       // The output path comes from the model: same write gate as the file tools
       // (workspace, credential files, protected project paths).
       const checked = validateWorkspacePath(requestedPath, 'export', 'write');
@@ -64,6 +65,7 @@ export class ExportTool {
         return { success: false, error: `Export refused: ${checked.error ?? 'invalid output path'}` };
       }
       const outputPath = checked.resolved;
+      if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
       await this.vfs.ensureDir(path.dirname(outputPath));
 
       const conversation: ConversationExport = {
@@ -96,6 +98,7 @@ export class ExportTool {
           };
       }
 
+      if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
       await this.vfs.writeFile(outputPath, content, 'utf8');
 
       return {
@@ -418,6 +421,7 @@ export class ExportTool {
       ? `${outputPath.slice(0, -4)}.html`
       : `${outputPath}.html`;
 
+    if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
     await this.vfs.writeFile(htmlPath, htmlContent, 'utf8');
 
     // Try to use wkhtmltopdf or puppeteer
@@ -470,7 +474,7 @@ export class ExportTool {
 
       const timestamp = Date.now();
       const checked = validateWorkspacePath(
-        outputPath || path.join(this.outputDir, `export_${timestamp}.csv`),
+        outputPath ? sessionOutputPath(outputPath) : path.join(this.outputDir, `export_${timestamp}.csv`),
         'export',
         'write',
       );
@@ -478,6 +482,7 @@ export class ExportTool {
         return { success: false, error: `Export refused: ${checked.error ?? 'invalid output path'}` };
       }
       const filePath = checked.resolved;
+      if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
       await this.vfs.ensureDir(path.dirname(filePath));
 
       const firstRow = data[0];
@@ -504,6 +509,7 @@ export class ExportTool {
         lines.push(values.join(','));
       }
 
+      if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
       await this.vfs.writeFile(filePath, lines.join('\n'), 'utf8');
 
       return {
@@ -527,13 +533,14 @@ export class ExportTool {
     options: { language?: string; outputDir?: string } = {}
   ): Promise<ToolResult> {
     try {
-      const requestedDir = options.outputDir || path.join(this.outputDir, 'snippets');
+      const requestedDir = options.outputDir ? sessionOutputPath(options.outputDir) : path.join(this.outputDir, 'snippets');
       // The directory comes from the model: same write gate as the file tools.
       const checkedDir = validateWorkspacePath(requestedDir, 'export', 'write');
       if (!checkedDir.valid) {
         return { success: false, error: `Export refused: ${checkedDir.error ?? 'invalid output directory'}` };
       }
       const snippetDir = checkedDir.resolved;
+      if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
       await this.vfs.ensureDir(snippetDir);
 
       const codeBlockRegex = /```(\w+)?\n([\s\S]*?)```/g;
@@ -558,6 +565,7 @@ export class ExportTool {
             return { success: false, error: `Export refused: ${checkedFile.error ?? 'invalid output path'}` };
           }
 
+          if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
           await this.vfs.writeFile(filePath, code, 'utf8');
           snippets.push({ language, code, file: filePath });
         }

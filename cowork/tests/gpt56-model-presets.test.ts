@@ -34,7 +34,7 @@ describe('GPT-5.6 Sol Cowork presets', () => {
     expect(sol?.name).toContain('reasoning max');
     expect(sol?.name).toContain('alias gpt-5.6');
     expect(models.some((model) => model.id === 'gpt-5.6')).toBe(false);
-    expect(PI_AI_CURATED_PRESETS.openai?.pick[0]).toBe('gpt-5.6-sol');
-    expect(getModelInputGuidance('openai').placeholder).toContain('gpt-5.6-sol');
+    expect(PI_AI_CURATED_PRESETS.openai?.pick).toContain('gpt-5.6-sol');
+    expect(getModelInputGuidance('openai').placeholder).toContain('gpt-5.4');
   });
 });

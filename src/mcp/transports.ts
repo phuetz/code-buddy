@@ -1,3 +1,4 @@
+import { checkRequestAddress, isLoopbackHostOrAddress } from '../providers/model-egress.js';
 import { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { SSEClientTransport as SDKSSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -107,9 +108,11 @@ export class HttpTransport extends EventEmitter implements MCPTransport {
   }
 
   async connect(): Promise<Transport> {
+    checkRequestAddress(this.config.url!);
     this.client = axios.create({
       baseURL: this.config.url,
       maxRedirects: 0,
+      ...(isLoopbackHostOrAddress(new URL(this.config.url!).hostname) ? { proxy: false as const } : {}),
       headers: {
         'Content-Type': 'application/json',
         ...this.config.headers
@@ -144,6 +147,7 @@ export class SSETransport implements MCPTransport {
     if (!config.url) throw new Error('URL is required for SSE MCP transport');
   }
   async connect(): Promise<Transport> {
+    checkRequestAddress(this.config.url!);
     this.transport = new SDKSSEClientTransport(new URL(this.config.url!), {
       requestInit: { headers: this.config.headers, redirect: 'error' },
       eventSourceInit: { fetch: (url, init) => {
@@ -203,6 +207,7 @@ export class StreamableHttpTransport extends EventEmitter implements MCPTranspor
   }
 
   async connect(): Promise<Transport> {
+    checkRequestAddress(this.config.url!);
     const url = new URL(this.config.url!);
     if (!['http:', 'https:'].includes(url.protocol)) {
       throw new Error('Streamable HTTP MCP requires an HTTP(S) URL');

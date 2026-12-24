@@ -26,6 +26,10 @@
  * allowed, then one opportunity to react to the warning. Error text may vary.
  * `same_tool_failure` stays off (0), so changing arguments remains possible.
  * Explicit 0 disables either exact-failure threshold.
+ * A successful write in between (editor or shell) starts that count again: fix,
+ * run the same test, fix, run it again is normal work. When the same error comes
+ * back across the writes, `idempotent_no_progress` bounds the retries: one
+ * warning, then the stop. Clocks and durations do not make another error.
  * `0` does not disable `idempotent_no_progress`: an explicit 0 keeps the
  * default, and the value cannot fall below 2. `same_tool_failure` adds every
  * failure of that tool in the turn, even when the arguments change, so a low
@@ -44,6 +48,7 @@ import { TOOL_METADATA } from '../../tools/metadata.js';
 import { getCodeBuddyPath } from '../../utils/codebuddy-home.js';
 import { logger } from '../../utils/logger.js';
 
+import { isWriteCall } from './stagnation-detector.js';
 import { LOOP_GUARD_STOP_PREFIX } from './loop-guard-stop.js';
 
 export type ToolLoopKind =
@@ -192,6 +197,36 @@ function signatureOf(observation: ToolLoopObservation): string {
     .digest('hex');
 }
 
+/** A call that really changed something; the editor also has a command that only reads. */
+function isSuccessfulWrite({ name, argumentsJson, result }: ToolLoopObservation): boolean {
+  if (result?.success !== true || !isWriteCall(name, argumentsJson)) return false;
+  try {
+    return (JSON.parse(argumentsJson || '{}') as { command?: unknown } | null)?.command !== 'view';
+  } catch {
+    return false;
+  }
+}
+
+/** Failures of one signature. */
+interface ExactFailures {
+  /** Since the last successful write. */
+  count: number;
+  /** Number of successful writes seen at the last failure. */
+  writes: number;
+  /** Times each error came back, whatever was written in between. */
+  errors: Map<string, number>;
+}
+
+/** Fingerprint of an error without what changes at each run: dates, clocks, durations. */
+function errorFingerprint(error: string): string {
+  const stable = error
+    .replace(/\b\d{4}-\d{2}-\d{2}(?=\D|$)/g, '#')
+    .replace(/\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?/g, '#')
+    .replace(/(duration_ms\W{0,3})\d+(?:\.\d+)?/g, '$1#')
+    .replace(/\b\d+(?:[.,]\d+)?\s?(?:ms|µs|us|ns|s|secs?|seconds?|m|min|minutes?)\b/g, '#');
+  return createHash('sha256').update(stable).digest('hex');
+}
+
 interface Entry {
   signature: string;
   name: string;
@@ -207,9 +242,12 @@ export class ToolLoopGuard {
   private history: Entry[] = [];
   private warned = false;
   private stopped = false;
-  private readonly exactCounts = new Map<string, number>();
+  private readonly exactFailures = new Map<string, ExactFailures>();
+  private writes = 0;
   private readonly sameCounts = new Map<string, number>();
   private readonly exactWarned = new Set<string>();
+  private readonly sameErrorWarned = new Set<string>();
+  private failureWarned = false;
   private readonly sameWarned = new Set<string>();
 
   constructor(options: ToolLoopGuardOptions = {}) {
@@ -235,7 +273,7 @@ export class ToolLoopGuard {
 
   /** True after any warning this task, including exact_failure and same_tool_failure. */
   get hasWarned(): boolean {
-    return this.warned || this.exactWarned.size > 0 || this.sameWarned.size > 0;
+    return this.warned || this.failureWarned;
   }
 
   get hasStopped(): boolean {
@@ -284,7 +322,7 @@ export class ToolLoopGuard {
 
   /**
    * Hermes-shaped counters. A success of the same signature clears
-   * `exact_failure`; any success of the tool clears `same_tool_failure`.
+   * `exact_failure`, a successful write restarts it; any success of the tool clears `same_tool_failure`.
    * Both stay idle while their thresholds are 0.
    */
   private noteFailureModes(observation: ToolLoopObservation): ToolLoopDecision | null {
@@ -296,25 +334,38 @@ export class ToolLoopGuard {
     const sameOn = this.guardrails.warnAfter.same_tool_failure > 0
       || (this.guardrails.hardStopEnabled && this.guardrails.hardStopAfter.same_tool_failure > 0);
     if (!failed) {
-      if (exactOn) this.exactCounts.delete(exactKey);
+      if (exactOn) {
+        // A success ends the series: a later one is warned again before it stops.
+        for (const error of this.exactFailures.get(exactKey)?.errors.keys() ?? []) this.sameErrorWarned.delete(`${exactKey}\u0000${error}`);
+        this.exactFailures.delete(exactKey);
+        this.exactWarned.delete(exactKey);
+      }
+      if (isSuccessfulWrite(observation)) this.writes++;
       if (sameOn) this.sameCounts.delete(observation.name);
       return null;
     }
 
-    const exactCount = exactOn ? (this.exactCounts.get(exactKey) ?? 0) + 1 : 0;
+    const previous = exactOn ? this.exactFailures.get(exactKey) : undefined;
+    const written = previous !== undefined && previous.writes !== this.writes;
+    if (written) this.exactWarned.delete(exactKey);
+    const exactCount = exactOn ? (previous && !written ? previous.count : 0) + 1 : 0;
+    const fingerprint = exactOn ? errorFingerprint(observation.result?.error ?? '') : '';
+    const errors = previous?.errors ?? new Map<string, number>();
+    const sameError = exactOn ? (errors.get(fingerprint) ?? 0) + 1 : 0;
     const sameCount = sameOn ? (this.sameCounts.get(observation.name) ?? 0) + 1 : 0;
-    if (exactOn) this.exactCounts.set(exactKey, exactCount);
+    if (exactOn) this.exactFailures.set(exactKey, { count: exactCount, writes: this.writes, errors: errors.set(fingerprint, sameError) });
     if (sameOn) this.sameCounts.set(observation.name, sameCount);
 
     const exactStop = this.guardrails.hardStopEnabled
       && this.guardrails.hardStopAfter.exact_failure > 0
-      && exactCount >= this.guardrails.hardStopAfter.exact_failure;
+      && (exactCount >= this.guardrails.hardStopAfter.exact_failure
+        || sameError >= Math.max(this.idempotentHard, this.guardrails.hardStopAfter.exact_failure));
     const sameStop = this.guardrails.hardStopEnabled
       && this.guardrails.hardStopAfter.same_tool_failure > 0
       && sameCount >= this.guardrails.hardStopAfter.same_tool_failure;
     if (exactStop || sameStop) {
       const kind: ToolLoopKind = exactStop ? 'exact_failure' : 'same_tool_failure';
-      const repetitions = exactStop ? exactCount : sameCount;
+      const repetitions = exactStop ? Math.max(exactCount, sameError) : sameCount;
       return {
         action: 'stop',
         kind,
@@ -331,6 +382,7 @@ export class ToolLoopGuard {
       && !this.exactWarned.has(exactKey)
     ) {
       this.exactWarned.add(exactKey);
+      this.failureWarned = true;
       return {
         action: 'warn',
         kind: 'exact_failure',
@@ -339,12 +391,30 @@ export class ToolLoopGuard {
         message: `${observation.name} failed ${exactCount} times with the same arguments. Inspect the error and change arguments or approach instead of retrying it unchanged.`,
       };
     }
+    const sameErrorKey = `${exactKey}\u0000${fingerprint}`;
+    if (
+      written
+      && this.guardrails.warnAfter.exact_failure > 0
+      && sameError >= this.threshold
+      && !this.sameErrorWarned.has(sameErrorKey)
+    ) {
+      this.sameErrorWarned.add(sameErrorKey);
+      this.failureWarned = true;
+      return {
+        action: 'warn',
+        kind: 'exact_failure',
+        toolNames: [observation.name],
+        repetitions: sameError,
+        message: `${observation.name} failed ${sameError} times with the same error although files changed in between. Those changes do not reach the cause: read the error again and change approach.`,
+      };
+    }
     if (
       this.guardrails.warnAfter.same_tool_failure > 0
       && sameCount >= this.guardrails.warnAfter.same_tool_failure
       && !this.sameWarned.has(observation.name)
     ) {
       this.sameWarned.add(observation.name);
+      this.failureWarned = true;
       return {
         action: 'warn',
         kind: 'same_tool_failure',

@@ -103,3 +103,119 @@ describe('Ghost snapshots preserve the user Git state', () => {
     expect(readFileSync(path.join(root, '.git', 'index'))).toEqual(index);
   });
 });
+
+it('undo and redo preserve actual bytes even when Git would normalize the working tree', async () => {
+  const root = fixture();
+  git(root, 'config', 'core.autocrlf', 'true');
+  writeFileSync(path.join(root, '.gitattributes'), '*.txt text eol=crlf ident filter=fixture\n');
+  git(root, 'config', 'filter.fixture.clean', 'git version');
+  git(root, 'config', 'filter.fixture.smudge', 'git version');
+  const file = path.join(root, 'tracked.txt');
+  const before = Buffer.from('one\n$Id$\r\n');
+  const after = Buffer.from('one\r\n$Id$\n');
+  writeFileSync(file, before);
+  const manager = new GhostSnapshotManager(root);
+  const snap = await manager.createSnapshot('bytes', { sessionId: 'bytes' });
+  await manager.completeTurn(snap!.id);
+  const change = await manager.createSnapshot('change', { sessionId: 'bytes' });
+  writeFileSync(file, after);
+  await manager.completeTurn(change!.id);
+  await manager.undoSessionTurn('bytes');
+  expect(readFileSync(file)).toEqual(before);
+  await manager.redoSessionTurn('bytes');
+  expect(readFileSync(file)).toEqual(after);
+});
+
+it('refreshes HEAD and info/exclude for each snapshot with one metadata query', async () => {
+  const root = fixture();
+  const manager = new GhostSnapshotManager(root);
+  await manager.initialize();
+  const commands = vi.spyOn(manager as unknown as { git(args: string[]): Promise<string> }, 'git');
+  const first = await manager.createSnapshot();
+  expect(first).not.toBeNull();
+  const exclude = path.join(root, '.git', 'info', 'exclude');
+  writeFileSync(exclude, 'ephemeral.txt\n');
+  writeFileSync(path.join(root, 'ephemeral.txt'), 'ignored');
+  writeFileSync(path.join(root, 'tracked.txt'), 'new HEAD\n');
+  git(root, 'commit', '-am', 'change');
+  const second = await manager.createSnapshot();
+  expect(git(root, 'rev-parse', second!.commitHash + '^')).toBe(git(root, 'rev-parse', 'HEAD'));
+  expect(git(root, 'ls-tree', '-r', '--name-only', second!.commitHash)).toBe('tracked.txt\n');
+  writeFileSync(exclude, '');
+  const third = await manager.createSnapshot();
+  expect(git(root, 'ls-tree', '-r', '--name-only', third!.commitHash)).toContain('ephemeral.txt');
+  expect(commands.mock.calls.filter(([args]) => args[0] === 'rev-parse')).toHaveLength(3);
+});
+
+it.each([true, false])('undo and redo file/directory changes (file first = %s)', async fileFirst => {
+  const root = fixture();
+  const file = path.join(root, 'morph');
+  const nested = path.join(file, 'nested', 'a.txt');
+  const other = path.join(file, 'b.txt');
+  function create(asFile: boolean) {
+    if (asFile) writeFileSync(file, 'single\n');
+    else {
+      mkdirSync(path.dirname(nested), { recursive: true });
+      writeFileSync(nested, 'inside\r\n');
+      writeFileSync(other, 'second');
+    }
+  }
+  function check(asFile: boolean) {
+    if (asFile) expect(readFileSync(file, 'utf8')).toBe('single\n');
+    else {
+      expect(readFileSync(nested, 'utf8')).toBe('inside\r\n');
+      expect(readFileSync(other, 'utf8')).toBe('second');
+    }
+  }
+  create(fileFirst);
+  const manager = new GhostSnapshotManager(root);
+  const snap = await manager.createSnapshot('morph', { sessionId: 's' });
+  const { renameSync } = await import('node:fs');
+  renameSync(file, path.join(root, '.git', 'original'));
+  create(!fileFirst);
+  await manager.completeTurn(snap!.id);
+  expect(await manager.undoSessionTurn('s')).toMatchObject({ ok: true, turn: { state: 'undone' } });
+  check(fileFirst);
+  expect(await manager.redoSessionTurn('s')).toMatchObject({ ok: true, turn: { state: 'applied' } });
+  check(!fileFirst);
+});
+
+it('rolls back earlier writes when an ignored child prevents replacing a directory', async () => {
+  const root = fixture();
+  const dir = path.join(root, 'morph');
+  const first = path.join(root, 'a.txt');
+  const hidden = path.join(dir, 'keep.local');
+  const visible = path.join(dir, 'normal');
+  writeFileSync(path.join(root, '.git', 'info', 'exclude'), '*.local\n');
+  writeFileSync(first, 'before');
+  writeFileSync(dir, 'old');
+  const manager = new GhostSnapshotManager(root);
+  const snap = await manager.createSnapshot('blocked', { sessionId: 's' });
+  const { renameSync } = await import('node:fs');
+  renameSync(dir, path.join(root, '.git', 'original'));
+  mkdirSync(dir);
+  writeFileSync(first, 'after');
+  writeFileSync(hidden, 'private');
+  writeFileSync(visible, 'keep');
+  await manager.completeTurn(snap!.id);
+  expect(await manager.undoSessionTurn('s')).toMatchObject({ ok: false });
+  expect(readFileSync(first, 'utf8')).toBe('after');
+  expect(readFileSync(hidden, 'utf8')).toBe('private');
+  expect(readFileSync(visible, 'utf8')).toBe('keep');
+  expect(manager.getSessionTimeline('s').undoTarget?.state).toBe('applied');
+  renameSync(hidden, path.join(root, '.git', 'private'));
+  expect(await manager.undoSessionTurn('s')).toMatchObject({ ok: true });
+});
+
+it('restoreSnapshot bypasses checkout conversions on a raw snapshot', async () => {
+  const root = fixture();
+  git(root, 'config', 'core.autocrlf', 'true');
+  const file = path.join(root, 'tracked.txt');
+  const bytes = Buffer.from('one\ntwo\n');
+  writeFileSync(file, bytes);
+  const manager = new GhostSnapshotManager(root);
+  const snap = await manager.createSnapshot();
+  writeFileSync(file, 'changed\r\n');
+  expect(await manager.restoreSnapshot(snap!.id)).toBe(true);
+  expect(readFileSync(file)).toEqual(bytes);
+});

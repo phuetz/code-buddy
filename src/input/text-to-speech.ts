@@ -1,3 +1,4 @@
+import { guardedModelFetch, assertAddressAllowed } from '../providers/address-key.js';
 import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
@@ -154,7 +155,7 @@ export class TextToSpeechManager extends EventEmitter {
     // AudioReader uses HTTP API, not a CLI binary
     if (this.config.provider === 'audioreader') {
       try {
-        const res = await fetch(`${this.audioreaderBaseURL}/api/v2/health`, {
+        const res = await guardedModelFetch()(`${this.audioreaderBaseURL}/api/v2/health`, {
           signal: AbortSignal.timeout(3000),
         });
         return { available: res.ok };
@@ -320,6 +321,7 @@ export class TextToSpeechManager extends EventEmitter {
       const audioFile = path.join(this.tempDir, `tts_${Date.now()}.mp3`);
 
       // Generate audio with edge-tts
+      assertAddressAllowed(undefined, undefined, 'Edge TTS');
       const edgeTTS = spawn('edge-tts', [
         '--voice', voice,
         '--rate', this.config.rate || '+0%',
@@ -442,7 +444,7 @@ export class TextToSpeechManager extends EventEmitter {
     const format = this.config.format === 'ogg' || this.config.format === 'mp3'
       ? this.config.format
       : 'wav';
-    const response = await fetch(`${this.audioreaderBaseURL}/v1/audio/speech`, {
+    const response = await guardedModelFetch()(`${this.audioreaderBaseURL}/v1/audio/speech`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -585,6 +587,7 @@ export class TextToSpeechManager extends EventEmitter {
    */
   async listVoices(): Promise<string[]> {
     return new Promise((resolve) => {
+      assertAddressAllowed(undefined, undefined, 'Edge TTS');
       const edgeTTS = spawn('edge-tts', ['--list-voices']);
       let output = '';
 

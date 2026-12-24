@@ -65,22 +65,22 @@ describe('TestRunnerTool', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
-  it.each([
-    ['spec', 'ℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\n'],
-    ['tap', 'TAP version 13\n1..3\n# tests 3\n# suites 0\n# pass 3\n# fail 0\n# cancelled 0\n'],
-  ])('parses the node:test %s reporter summary', async (_reporter, summary) => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'test-runner-node-sim-'));
-    await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: { test: 'node --test sim.js' } }));
-    await fs.writeFile(path.join(root, 'sim.js'), `process.stdout.write(${JSON.stringify(summary)});\n`);
+  it.each(['spec', 'tap'])('parses the node:test %s reporter summary', async reporter => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'test-runner-node-reporter-'));
+    try {
+      await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({
+        type: 'module', scripts: { test: `node --test --test-reporter=${reporter} suite.test.js` },
+      }));
+      await fs.writeFile(path.join(root, 'suite.test.js'),
+        "import { test } from 'node:test';\n" +
+        "test('un', () => {});\ntest('deux', () => {});\ntest('trois', () => {});\n");
 
-    const result = await new TestRunnerTool().execute({ root, timeoutMs: 10_000 });
-
-    const data = result.data as { runner: string; passed: number; failed: number };
-    expect(data.runner).toBe('node');
-    expect(data.passed).toBe(3);
-    expect(data.failed).toBe(0);
-    expect(result.success).toBe(true);
-    await fs.rm(root, { recursive: true, force: true });
+      const result = await new TestRunnerTool().execute({ root, timeoutMs: 10_000 });
+      expect(result.data).toMatchObject({ runner: 'node', passed: 3, failed: 0 });
+      expect(result.success).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('does not present unrecognised output as "0 passed, 0 failed"', async () => {

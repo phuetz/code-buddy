@@ -8,6 +8,8 @@
 import type { SlashCommand } from './types.js';
 import { promptCommands } from './prompt-commands.js';
 
+const modeHelp = 'quality, balanced, fast, plan, ask, custom, or code (alias for balanced)';
+
 // ============================================================================
 // Core Commands
 // ============================================================================
@@ -179,12 +181,12 @@ const modeCommands: SlashCommand[] = [
   },
   {
     name: 'mode',
-    description: 'Change agent mode (plan/code/ask)',
+    description: `Change agent mode: ${modeHelp}`,
     prompt: '__CHANGE_MODE__',
     filePath: '',
     isBuiltin: true,
     arguments: [
-      { name: 'mode', description: 'Mode to switch to: plan, code, or ask', required: true }
+      { name: 'mode', description: `Mode to switch to: ${modeHelp}`, required: true }
     ]
   },
   {

@@ -206,7 +206,7 @@ describe('E8 — contrat IPC : un identifiant de session exact, sinon une erreur
 describe('E8 — câblage : runner réel → moteur réel → IPC, tours A/B intercalés', () => {
   const FILES = ['app.txt', 'src/neuf.txt'];
 
-  it('undo(B) puis redo(B) par l’IPC : seuls les fichiers de B changent, A reste identique', async () => {
+  it('undo(B) puis redo(B) par l’IPC : seuls les fichiers de B changent, A reste identique', { timeout: process.platform === 'win32' ? 12_000 : undefined }, async () => {
     const rootA = repo('A', { 'app.txt': 'A v0\n' });
     const rootB = repo('B', { 'app.txt': 'B v0\n' });
     const sA = session('session-A', rootA);
@@ -395,7 +395,8 @@ describe('E8 reprise 2 — runner + IPC : dépôt enfant dans un dépôt parent,
   it('dossier de session « lien/.. » : le tour est enregistré dans le dépôt que le système désigne, puis annulé', async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'e8-ipc-lien-pp-')));
     roots.push(base);
-    const real = join(base, 'real');
+    // Windows resolves .. lexically before following a junction.
+    const real = process.platform === 'win32' ? base : join(base, 'real');
     mkdirSync(join(real, 'sub'), { recursive: true });
     git(real, 'init', '-q');
     git(real, 'config', 'user.email', 'e8@example.invalid');
@@ -405,7 +406,7 @@ describe('E8 reprise 2 — runner + IPC : dépôt enfant dans un dépôt parent,
     git(real, 'add', '-A');
     git(real, 'commit', '-q', '-m', 'real');
     const alias = join(base, 'alias');
-    symlinkSync(join(real, 'sub'), alias);
+    symlinkSync(join(real, 'sub'), alias, process.platform === 'win32' ? 'junction' : 'dir');
     const s = session('session-B', `${alias}/..`);
     const events: ServerEvent[] = [];
     const runner = makeRunner(events, new Map([['session-B', () => write(real, 'f.txt', 'B changed\n')]]));

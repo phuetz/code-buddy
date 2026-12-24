@@ -1,3 +1,4 @@
+import { requireKeyForAddress } from '../providers/address-key.js';
 /**
  * Vision reaction — on a `vision/motion` event from the nervous-system daemon
  * (buddy-sense), describe the daemon's keyframe with a LOCAL vision model
@@ -12,6 +13,7 @@
  * @module sensory/vision-reaction
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 import { getGlobalEventBus } from '../events/event-bus.js';
 import { logger } from '../utils/logger.js';
@@ -134,8 +136,9 @@ async function defaultAnalyze(prompt: string, imagePath?: string): Promise<Visio
       const { CodeBuddyClient } = await import('../codebuddy/client.js');
       const img = await loadImageFromFile(imagePath);
       const content = buildMultimodalContent(prompt, [img]);
-      const model = process.env.CODEBUDDY_VISION_MODEL || 'moondream';
-      const client = new CodeBuddyClient(process.env.OLLAMA_API_KEY || 'ollama', model, baseURL);
+      const model = process.env.CODEBUDDY_VISION_MODEL || fallbackData.roleModels.vision;
+      const client = new CodeBuddyClient(requireKeyForAddress(baseURL, 'vision', 'CODEBUDDY_VISION_API_KEY',
+        { explicit: process.env.CODEBUDDY_VISION_API_KEY }), model, baseURL, { enableFallbacks: false });
       const resp = await client.chat([{ role: 'user', content } as never], []);
       const desc = (resp?.choices?.[0]?.message?.content ?? '').trim();
       return { success: Boolean(desc), description: desc, imagePath };

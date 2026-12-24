@@ -59,7 +59,7 @@ export async function* executeStreaming(
   const refusal = await trackedSecretShellRefusal(cwd);
   if (refusal) return { success: false, error: refusal };
   // Validate command (static checks)
-  const validation = validateCommand(command);
+  const validation = validateCommand(command, undefined, { cwd });
   if (!validation.valid) {
     return { success: false, error: `Command blocked: ${validation.reason}` };
   }
@@ -78,7 +78,7 @@ export async function* executeStreaming(
   const rewrite = await rewriteCommandWithRtk(command);
   let executionCommand = command;
   if (rewrite.rewritten) {
-    const rewrittenValidation = validateCommand(rewrite.command);
+    const rewrittenValidation = validateCommand(rewrite.command, undefined, { cwd });
     const rewrittenSandboxValidation = deps.getSandboxManager().validateCommand(rewrite.command);
     const rewrittenSafetyValidation = validateCommandSafety(rewrite.command);
     if (
@@ -130,6 +130,7 @@ export async function* executeStreaming(
     }
     const changedBeforeSandbox = pinChanged();
     if (changedBeforeSandbox) return changedBeforeSandbox;
+    if (signal?.aborted) return { success: false, error: 'Command aborted by user' };
     checkpointDestructiveTargets(executionCommand, cwd);
     const sandboxed = await executeInWorkspaceSandbox(executionCommand, cwd, timeout, signal);
     if (signal?.aborted) {
@@ -229,6 +230,8 @@ export async function* executeStreaming(
   if (!confined.ok) {
     return { success: false, error: confined.error };
   }
+  // Last exit before the process exists: an approval may outlast the turn.
+  if (signal?.aborted) return { success: false, error: 'Command aborted by user' };
   // Do not replace the pre-state captured before a sandbox attempt.
   if (policy.action !== 'sandbox') checkpointDestructiveTargets(executionCommand, cwd);
   const proc = spawn(confined.file, confined.args, {

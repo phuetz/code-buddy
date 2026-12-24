@@ -1,11 +1,12 @@
-# Versions exactes du venv speech-to-speech 327a8c19 du banc du 9/11/2026 (uv pip freeze).
+# Versions du venv speech-to-speech 327a8c19 du banc du 9/11/2026.
+# PyAV 18.1.1 corrige la double libération qui a fait retirer la 18.1.0.
 # Usage : uv pip install -c scripts/reachy/s2s-contraintes.lock ... (torch depuis l'index CPU PyTorch).
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
 audioread==3.1.0
-av==18.1.0
+av==18.1.1
 certifi==2026.10.23
 cffi==2.1.1
 charset-normalizer==3.5.2

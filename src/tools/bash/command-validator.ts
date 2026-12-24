@@ -24,6 +24,7 @@ import { parseShellCommand } from '../../security/bash-parser.js';
 import { auditLogger } from '../../security/audit-logger.js';
 import { checkUserDenyRules } from '../../security/bash-allowlist/deny-guard.js';
 import { hasUnsafeOctalEscape } from '../../security/octal-command-escapes.js';
+import { getConfiguredCodeBuddyHome } from '../../utils/codebuddy-home.js';
 
 /**
  * Commands whose purpose is inherently host-wide and catastrophic.  Useful
@@ -153,7 +154,7 @@ export function hasShellBypassFeatures(command: string): { bypass: boolean; reas
  * Note: Sandbox manager validation is performed separately by the caller
  * since it requires instance state.
  */
-export function validateCommand(command: string, shell?: string, options: { allowEnvironmentInspection?: boolean } = {}): { valid: boolean; reason?: string } {
+export function validateCommand(command: string, shell?: string, options: { allowEnvironmentInspection?: boolean; cwd?: string } = {}): { valid: boolean; reason?: string } {
   // User-defined deny rules from exec-approvals.json are a HARD stop in
   // every mode — YOLO skips confirmations, never validation. Checked first so
   // a user rule wins even over commands the static checks would tolerate.
@@ -250,7 +251,7 @@ export function validateCommand(command: string, shell?: string, options: { allo
   // file tools (src/security/secret-files.ts). Best-effort on the command
   // text: a path assembled at runtime by the interpreter is out of reach of
   // this static filter. In particular, this does not protect Git objects.
-  const secretToken = findCredentialPathInCommand(command);
+  const secretToken = findCredentialPathInCommand(command, process.platform, options.cwd);
   if (secretToken) {
     auditLogger.logCommandValidation({ command, valid: false, reason: `Credential path: ${secretToken}`, source: 'command-validator' });
     return {
@@ -379,9 +380,13 @@ export function getFilteredEnv(): Record<string, string> {
  * Only the forms a shell would expand to the home directory are handled.
  */
 export function expandHomeReferences(command: string, platform: NodeJS.Platform = process.platform): string {
+  const profile = getConfiguredCodeBuddyHome();
+  const expanded = profile
+    ? command.replace(/\$\{CODEBUDDY_HOME\}|\$CODEBUDDY_HOME(?![A-Za-z0-9_])/g, () => pathForPlatform(platform).resolve(profile))
+    : command;
   const home = getHomeDirectories(platform)[0];
-  if (!home) return command;
-  return command
+  if (!home) return expanded;
+  return expanded
     .replace(/\$\{HOME\}/g, home)
     .replace(/\$HOME(?![A-Za-z0-9_])/g, home)
     .replace(/(^|[\s'"=:(])~(?=[\\/]|$|[\s'";|&)])/g, (_m, lead: string) => `${lead}${home}`);
@@ -434,9 +439,14 @@ const RECURSIVE_READERS = new Set([
 
 /**
  * Return the first token of `command` that designates a credential file (or a
- * glob / recursive read over a credential root), or null.
+ * glob / recursive read over a credential root), or null. Relative names are
+ * those of `cwd`, the directory the command will run in.
  */
-export function findCredentialPathInCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
+export function findCredentialPathInCommand(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  cwd: string = process.cwd(),
+): string | null {
   if (typeof command !== 'string' || !command) return null;
   // Both POSIX-style escapes (`codex-auth\.json`) and Windows separators
   // (`C:\Users\...`) can occur on Windows. Check both interpretations before
@@ -453,7 +463,7 @@ export function findCredentialPathInCommand(command: string, platform: NodeJS.Pl
   }
   const roots = getHomeCredentialRoots({ platform });
   for (const expanded of new Set(variants)) {
-    const found = findCredentialPathInExpandedCommand(expanded, platform, roots);
+    const found = findCredentialPathInExpandedCommand(expanded, platform, roots, cwd);
     if (found) return found;
   }
   return null;
@@ -463,6 +473,7 @@ function findCredentialPathInExpandedCommand(
   expanded: string,
   platform: NodeJS.Platform,
   roots: readonly string[],
+  cwd: string,
 ): string | null {
   const paths = pathForPlatform(platform);
   const fold = (value: string): string => foldPathCase(value, platform);
@@ -489,7 +500,7 @@ function findCredentialPathInExpandedCommand(
 
   // `cd <credential root>` then a RELATIVE name: resolve relative tokens
   // against the last `cd` target seen in the command text.
-  let cdTarget = platform === process.platform ? process.cwd() : getHomeDirectories(platform)[0] ?? paths.sep;
+  let cdTarget = platform === process.platform ? cwd : getHomeDirectories(platform)[0] ?? paths.sep;
   let commandStart = 0;
   let scannedThrough = 0;
   for (let i = 0; i < tokens.length; i += 1) {

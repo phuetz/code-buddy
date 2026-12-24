@@ -26,18 +26,14 @@ function extractPath(input: Record<string, unknown>): string | undefined {
  * Cowork: an App Studio generation scoped to /tmp/e2e-meteo3 wrote
  * `index.html` into the Electron launch dir and overwrote cowork's own entry.
  */
-function resolveAgainstCwd(p: string, context?: IToolExecutionContext): string {
+export function resolveAgainstCwd(p: string, context?: IToolExecutionContext): string {
   if (!p || path.isAbsolute(p) || !context?.cwd) return p;
   return path.resolve(context.cwd, p);
 }
 
-async function inToolWorkspace(requested: string | undefined, context: IToolExecutionContext | undefined, run: () => Promise<ToolResult>): Promise<ToolResult> {
-  if (!requested || path.isAbsolute(requested) || !context?.cwd) return run();
-  try {
-    return await getWorkspaceIsolation().withWorkspaceRootAsync(context.cwd, run);
-  } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
-  }
+/** For callers that hold the adapter itself; the registry already opens this scope. */
+export function inToolWorkspace(context: IToolExecutionContext | undefined, run: () => Promise<ToolResult>): Promise<ToolResult> {
+  return context?.cwd ? getWorkspaceIsolation().sessionScope(undefined, context.cwd)(run) : run();
 }
 
 // ============================================================================
@@ -85,7 +81,7 @@ export class ViewFileTool implements ITool {
         ? [startLine, endLine]
         : undefined;
 
-    return await inToolWorkspace(extractPath(input), context, () => getTextEditor().view(path, range));
+    return await inToolWorkspace(context, () => getTextEditor().view(path, range));
   }
 
   getSchema(): ToolSchema {
@@ -180,7 +176,7 @@ export class CreateFileTool implements ITool {
     const path = resolveAgainstCwd(extractPath(input) as string, context);
     const content = input.content as string;
 
-    return await inToolWorkspace(extractPath(input), context, () => getTextEditor().create(path, content));
+    return await inToolWorkspace(context, () => getTextEditor().create(path, content));
   }
 
   getSchema(): ToolSchema {
@@ -266,7 +262,7 @@ export class StrReplaceEditorTool implements ITool {
     const newStr = (input.new_str ?? input.new_text ?? input.new_content ?? input.replace ?? input.new_string) as string;
     const replaceAll = (input.replace_all as boolean) ?? false;
 
-    return await inToolWorkspace(extractPath(input), context, () => getTextEditor().strReplace(path, oldStr, newStr, replaceAll));
+    return await inToolWorkspace(context, () => getTextEditor().strReplace(path, oldStr, newStr, replaceAll));
   }
 
   getSchema(): ToolSchema {

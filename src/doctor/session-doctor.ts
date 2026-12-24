@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * `/doctor` dans la session interactive : rapport court, une ligne par
  * point, chacune OK / Attention / Erreur avec la correction proposée.
@@ -302,7 +303,7 @@ function readPackageVersion(): string {
 
 async function probeOllama(baseUrl: string, timeoutMs: number, fetchImpl: typeof fetch): Promise<SessionDoctorInputs['ollama']> {
   try {
-    const response = await fetchImpl(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
+    const response = await guardedModelFetch(fetchImpl)(`${baseUrl}/api/tags`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) return { baseUrl, reachable: false, models: [], error: `HTTP ${response.status}` };
     const body = await response.json() as { models?: Array<{ name?: string; model?: string }> };
     const models = (body.models ?? []).map((m) => m.name ?? m.model ?? '').filter(Boolean);

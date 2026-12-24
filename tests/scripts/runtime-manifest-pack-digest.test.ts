@@ -5,9 +5,8 @@
  * bf9a255e165 avait retiré de l'archive les tests historiques compilés (`*.test.js`,
  * `*.test.d.ts`), mais `prepack` les laissait dans dist/ au moment de calculer l'empreinte.
  *
- * Ce test rejoue la vraie chaîne : les scripts que `prepack` lance entre le build et
- * l'écriture du manifeste, sur un dist/ factice, puis l'empreinte, puis les exclusions de
- * `files` (ce que npm n'emporte pas). L'empreinte attestée doit être celle du dist installé.
+ * Le build doit attester le même dist/ que l'archive, y compris lorsque npm pack
+ * est lancé avec --ignore-scripts après la compilation.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,20 +27,6 @@ const packageJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json
   scripts: Record<string, string>;
 };
 
-/** `node scripts/x.mjs` lancés par prepack après `npm run build` et avant le premier manifeste. */
-function prepackStepsBeforeManifest(): string[] {
-  const steps = (packageJson.scripts.prepack ?? '').split('&&').map((step) => step.trim());
-  const build = steps.indexOf('npm run build');
-  const manifest = steps.findIndex((step) => step.includes('scripts/write-runtime-manifest.mjs'));
-  expect(build, 'prepack doit construire').toBeGreaterThanOrEqual(0);
-  expect(manifest, 'prepack doit écrire le manifeste').toBeGreaterThan(build);
-  return steps.slice(build + 1, manifest).map((step) => {
-    const match = /^node (scripts\/[\w.-]+\.mjs)$/.exec(step);
-    expect(match, `étape de prepack inattendue : ${step}`).not.toBeNull();
-    return match?.[1] ?? '';
-  });
-}
-
 /** Les exclusions `!dist/**\/*.<suffixe>` de `files`, comme npm les applique. */
 function packExcludedSuffixes(): string[] {
   return packageJson.files
@@ -61,7 +46,7 @@ function write(file: string, content: string): void {
   fs.writeFileSync(file, content);
 }
 
-describe('prepack : empreinte du manifeste = dist réellement livré', () => {
+describe('build : empreinte du manifeste = dist réellement livré', () => {
   let scratch: string | undefined;
 
   afterEach(() => {
@@ -82,25 +67,33 @@ describe('prepack : empreinte du manifeste = dist réellement livré', () => {
     write(path.join(dist, 'memory', 'memory-reviver.test.js'), 'export {};\n');
     write(path.join(dist, 'memory', 'memory-reviver.test.d.ts'), 'export {};\n');
     write(path.join(dist, 'memory', 'memory-reviver.d.ts'), 'export declare const a: number;\n');
-    // Les scripts de prepack lisent le package.json voisin de scripts/.
     fs.copyFileSync(path.join(repoRoot, 'package.json'), path.join(scratch, 'package.json'));
 
-    for (const script of prepackStepsBeforeManifest()) {
-      const copy = path.join(scratch, script);
-      fs.mkdirSync(path.dirname(copy), { recursive: true });
-      fs.copyFileSync(path.join(repoRoot, script), copy);
-      const run = spawnSync(process.execPath, [copy], { cwd: scratch, encoding: 'utf8' });
-      expect(run.status, `${script}\n${run.stdout}\n${run.stderr}`).toBe(0);
+    const script = 'scripts/strip-pack-excluded.mjs';
+    for (const command of ['build', 'build:bun']) {
+      const steps = (packageJson.scripts[command] ?? '').split('&&').map((step) => step.trim());
+      expect(steps.indexOf(`node ${script}`)).toBeGreaterThanOrEqual(0);
+      expect(steps.indexOf('node scripts/write-runtime-manifest.mjs')).toBeGreaterThan(steps.indexOf(`node ${script}`));
     }
+    const copy = path.join(scratch, script);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(repoRoot, script), copy);
+    const run = spawnSync(process.execPath, [copy], { cwd: scratch, encoding: 'utf8' });
+    expect(run.status, `${script}\n${run.stdout}\n${run.stderr}`).toBe(0);
+    expect(listFiles(path.join(scratch, 'tmp')).map((file) => path.basename(file)).sort())
+      .toEqual(['memory-reviver.test.d.ts', 'memory-reviver.test.js']);
+    expect(fs.existsSync(path.join(dist, 'memory', 'memory-reviver.js.map'))).toBe(true);
 
     const attested = computeDistDigest(scratch);
 
-    // Ce que npm n'emporte pas n'existe pas dans l'installation.
     const excluded = packExcludedSuffixes();
+    const installedRoot = path.join(scratch, 'installed');
     for (const file of listFiles(dist)) {
-      if (excluded.some((suffix) => file.endsWith(suffix))) fs.unlinkSync(file);
+      if (!excluded.some((suffix) => file.endsWith(suffix))) {
+        write(path.join(installedRoot, 'dist', path.relative(dist, file)), fs.readFileSync(file, 'utf8'));
+      }
     }
-    const installed = computeDistDigest(scratch);
+    const installed = computeDistDigest(installedRoot);
 
     expect(installed.fileCount).toBe(attested.fileCount);
     expect(installed.value).toBe(attested.value);

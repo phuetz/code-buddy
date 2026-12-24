@@ -5,17 +5,14 @@ const chatMock = vi.fn();
 const codeBuddyClientMock = vi.fn(class MockCodeBuddyClient {
   chat = chatMock;
 });
-const resolveActiveProviderApiKeyMock = vi.fn();
 
 vi.mock('../../src/codebuddy/client.js', () => ({
   CodeBuddyClient: codeBuddyClientMock,
 }));
-vi.mock('../../src/config/env-schema.js', async () => ({
-  ...(await vi.importActual<typeof import('../../src/config/env-schema.js')>('../../src/config/env-schema.js')),
-  resolveActiveProviderApiKey: (...args: unknown[]) => resolveActiveProviderApiKeyMock(...args),
-}));
 
 import { IDEExtensionsServer } from '../../src/integrations/ide/server.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
+import { setSessionLlmRoute } from '../../src/providers/session-llm-route.js';
 
 function createConnection(): IDEConnection {
   return {
@@ -44,20 +41,14 @@ async function invoke(
 }
 
 describe('IDEExtensionsServer', () => {
-  const originalModel = process.env.GROK_MODEL;
-
   beforeEach(() => {
     vi.clearAllMocks();
-    resolveActiveProviderApiKeyMock.mockReturnValue('test-key');
-    process.env.GROK_MODEL = 'grok-code-fast-1';
+    setSessionLlmRoute({ apiKey: 'test-key', model: 'grok-code-fast-1', baseURL: 'https://api.x.ai/v1' });
   });
 
   afterEach(() => {
-    if (originalModel === undefined) {
-      delete process.env.GROK_MODEL;
-    } else {
-      process.env.GROK_MODEL = originalModel;
-    }
+    vi.unstubAllEnvs();
+    setSessionLlmRoute(null);
   });
 
   it('returns AI-backed completions and caches repeated requests', async () => {
@@ -124,7 +115,8 @@ describe('IDEExtensionsServer', () => {
   });
 
   it('falls back to lexical completions when no API key is configured', async () => {
-    resolveActiveProviderApiKeyMock.mockReturnValue(undefined);
+    setSessionLlmRoute(null);
+    stubAllProviderApiKeys();
 
     const server = new IDEExtensionsServer();
     const response = await invoke(server, 'completion', {

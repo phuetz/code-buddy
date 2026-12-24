@@ -65,6 +65,11 @@ NOT grant `peer:invoke`** — it only grants `chat/tools/sessions/memory`. So a 
 event bus and the autonomous queue, but **not** cross-machine `peer.chat`. For collaboration, run
 the servers **auth-enabled with a shared `JWT_SECRET`** and mint a scoped token.
 
+`CODEBUDDY_OWNER_USER_ID` closes the server to other users, not to the fleet: a token holding
+`peer:invoke` can still call `peer.chat` (the model and quota of this host) and the read-only
+tools of `CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT`. Give that scope to machines you trust.
+The active mission stays private unless `CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1`.
+
 ```bash
 # On each worker machine (B, C, …): a Code Buddy server, auth on, its own local model.
 JWT_SECRET=<shared-secret> CODEBUDDY_PEER_MODEL=qwen3.6:27b \
@@ -586,8 +591,10 @@ resolve:
 2. **LM Studio** when `LMSTUDIO_HOST` / `LM_STUDIO_HOST` (or the
    matching `*_BASE_URL`) is set, or when LM Studio is the saved
    onboarded provider. Default model `local-model`.
-3. **ChatGPT OAuth** credentials from `/login chatgpt`
-   (`~/.codebuddy/codex-auth.json`, or `CODEBUDDY_CODEX_AUTH_PATH`) →
+3. **ChatGPT OAuth** credentials from `/login chatgpt` in the selected Code Buddy
+   profile (`$CODEBUDDY_HOME/codex-auth.json`, defaulting to
+   `~/.codebuddy/codex-auth.json`, with the existing detection override
+   `CODEBUDDY_CODEX_AUTH_PATH`) →
    ChatGPT Codex Responses backend. Default model `gpt-5.5`; override
    with `CHATGPT_MODEL` or `CODEBUDDY_PEER_MODEL`. Marginal cost is
    treated as zero because it uses the user's subscription, but privacy

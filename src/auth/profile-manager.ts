@@ -9,10 +9,10 @@
 
 import { EventEmitter } from 'events';
 import fs from 'fs';
-import path from 'path';
-import os from 'os';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
+import { withFileLockSync } from '../utils/file-lock.js';
 
 // ============================================================================
 // Types
@@ -95,7 +95,7 @@ export const DEFAULT_AUTH_PROFILE_MANAGER_CONFIG: AuthProfileManagerConfig = {
   cooldownMs: 60_000,          // 1 minute
   billingCooldownMs: 18_000_000, // 5 hours
   maxCooldownMs: 86_400_000,   // 24 hours
-  get persistPath() { return path.join(os.homedir(), '.codebuddy', 'auth-profiles.json'); },
+  get persistPath() { return getCodeBuddyProfilePath('auth-profiles.json'); },
 };
 
 // ============================================================================
@@ -126,6 +126,8 @@ interface ProfileCooldownState {
  * Persisted state shape
  */
 interface PersistedState {
+  schemaVersion?: 1;
+  profiles?: AuthProfile[];
   cooldowns: Record<string, {
     cooldownUntil: number;
     failureCount: number;
@@ -134,6 +136,32 @@ interface PersistedState {
     lastFailureAt?: number;
   }>;
   savedAt: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isStoredProfile(value: unknown): value is AuthProfile {
+  return isRecord(value)
+    && typeof value.id === 'string' && value.id.trim().length > 0
+    && typeof value.provider === 'string' && value.provider.trim().length > 0
+    && (value.type === 'api-key' || value.type === 'oauth')
+    && Number.isSafeInteger(value.priority)
+    && isRecord(value.credentials)
+    && Object.values(value.credentials).every(field => field === undefined || typeof field === 'string')
+    && isRecord(value.metadata)
+    && Object.values(value.metadata).every(field => field === undefined || typeof field === 'string');
+}
+
+function isPersistedState(value: unknown): value is PersistedState {
+  return isRecord(value) && (value.schemaVersion === undefined || value.schemaVersion === 1)
+    && (value.profiles === undefined || (Array.isArray(value.profiles) && value.profiles.every(isStoredProfile)))
+    && isRecord(value.cooldowns) && Object.values(value.cooldowns).every(cooldown =>
+      isRecord(cooldown) && Number.isFinite(cooldown.cooldownUntil) && Number.isSafeInteger(cooldown.failureCount)
+      && typeof cooldown.lastFailureWasBilling === 'boolean'
+      && (cooldown.lastError === undefined || typeof cooldown.lastError === 'string')
+      && (cooldown.lastFailureAt === undefined || Number.isFinite(cooldown.lastFailureAt)));
 }
 
 // ============================================================================
@@ -167,14 +195,7 @@ export class AuthProfileManager extends EventEmitter {
 
     // Register provided profiles
     for (const profile of this.config.profiles) {
-      this.profiles.set(profile.id, profile);
-      this.cooldownStates.set(profile.id, {
-        profileId: profile.id,
-        inCooldown: false,
-        cooldownUntil: 0,
-        failureCount: 0,
-        lastFailureWasBilling: false,
-      });
+      this.registerProfile(profile);
     }
 
     // Load persisted state
@@ -189,6 +210,15 @@ export class AuthProfileManager extends EventEmitter {
    * Add a profile
    */
   addProfile(profile: AuthProfile): void {
+    if (!isStoredProfile(profile)) throw new Error('Invalid auth profile.');
+    this.updateStore((state) => {
+      state.profiles = [...(state.profiles ?? []).filter(saved => saved.id !== profile.id), profile];
+      return true;
+    });
+    this.registerProfile(profile);
+  }
+
+  private registerProfile(profile: AuthProfile): void {
     this.profiles.set(profile.id, profile);
     if (!this.cooldownStates.has(profile.id)) {
       this.cooldownStates.set(profile.id, {
@@ -205,6 +235,15 @@ export class AuthProfileManager extends EventEmitter {
    * Remove a profile
    */
   removeProfile(profileId: string): boolean {
+    let removed = this.profiles.has(profileId);
+    this.updateStore((state) => {
+      const profiles = state.profiles ?? [];
+      removed ||= profiles.some(profile => profile.id === profileId);
+      if (!removed) return false;
+      state.profiles = profiles.filter(profile => profile.id !== profileId);
+      delete state.cooldowns[profileId];
+      return true;
+    });
     const timer = this.recoveryTimers.get(profileId);
     if (timer) {
       clearTimeout(timer);
@@ -219,7 +258,8 @@ export class AuthProfileManager extends EventEmitter {
       }
     }
 
-    return this.profiles.delete(profileId);
+    this.profiles.delete(profileId);
+    return removed;
   }
 
   /**
@@ -353,7 +393,7 @@ export class AuthProfileManager extends EventEmitter {
     }
 
     state.failureCount++;
-    state.lastError = error;
+    state.lastError = this.redactError(profileId, error);
     state.lastFailureAt = Date.now();
     state.lastFailureWasBilling = isBilling;
 
@@ -384,7 +424,7 @@ export class AuthProfileManager extends EventEmitter {
     this.scheduleRecovery(profileId, cooldownMs);
 
     // Persist state
-    this.saveState();
+    this.saveCooldown(state);
   }
 
   /**
@@ -408,7 +448,7 @@ export class AuthProfileManager extends EventEmitter {
     }
 
     // Persist state
-    this.saveState();
+    this.saveCooldown(state);
   }
 
   /**
@@ -501,7 +541,7 @@ export class AuthProfileManager extends EventEmitter {
     this.emit('profile:recovered', profileId);
     logger.info(`Auth profile ${profileId} recovered from cooldown`);
 
-    this.saveState();
+    this.saveCooldown(state);
   }
 
   /**
@@ -531,35 +571,63 @@ export class AuthProfileManager extends EventEmitter {
   // Persistence
   // ============================================================================
 
-  /**
-   * Save cooldown states to disk
-   */
-  private saveState(): void {
-    try {
-      const persistDir = path.dirname(this.config.persistPath);
-      if (!fs.existsSync(persistDir)) {
-        fs.mkdirSync(persistDir, { recursive: true });
-      }
+  private redactError(profileId: string, message: string): string {
+    for (const value of Object.values(this.profiles.get(profileId)?.credentials ?? {})) {
+      if (value) message = message.replaceAll(value, '[redacted]');
+    }
+    return message;
+  }
 
+  private readStore(): PersistedState | null {
+    const file = this.config.persistPath;
+    const stats = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stats) return null;
+    if (!stats.isFile() || stats.nlink !== 1 ||
+        (process.platform !== 'win32' && ((stats.mode & 0o077) !== 0 || stats.uid !== process.getuid?.()))) {
+      throw new Error('Auth profile store must be a private regular file owned by the current user.');
+    }
+    return readJsonAtomicSync<PersistedState | null>(file, null, { isValid: isPersistedState, mode: 0o600 });
+  }
+
+  private updateStore(update: (state: PersistedState) => boolean): void {
+    const file = this.config.persistPath;
+    withFileLockSync(file, () => {
+      const previous = this.readStore();
       const state: PersistedState = {
-        cooldowns: {},
+        schemaVersion: 1,
+        profiles: previous?.profiles ?? [],
+        cooldowns: Object.assign(Object.create(null), previous?.cooldowns),
         savedAt: Date.now(),
       };
+      if (!update(state)) return;
+      writeJsonAtomicSync(file, state, { mode: 0o600 });
+    }, 'Auth profile store is locked. Retry after the other writer finishes.');
+  }
 
-      for (const [id, cooldownState] of this.cooldownStates.entries()) {
-        state.cooldowns[id] = {
-          cooldownUntil: cooldownState.cooldownUntil,
-          failureCount: cooldownState.failureCount,
-          lastFailureWasBilling: cooldownState.lastFailureWasBilling,
-          lastError: cooldownState.lastError,
-          lastFailureAt: cooldownState.lastFailureAt,
-        };
-      }
-
-      writeJsonAtomicSync(this.config.persistPath, state, { mode: 0o600 });
-    } catch (err) {
-      logger.warn(`Failed to save auth profile state: ${err}`);
+  private saveCooldown(cooldown: ProfileCooldownState): void {
+    try {
+      this.updateStore((state) => {
+        const { profileId, inCooldown: _inCooldown, ...saved } = cooldown;
+        if (!state.profiles?.some(profile => profile.id === profileId) &&
+            !this.config.profiles.some(profile => profile.id === profileId)) return false;
+        state.cooldowns[profileId] = saved;
+        return true;
+      });
+    } catch {
+      logger.warn('Failed to save auth profile cooldown.');
     }
+  }
+
+  clearCooldowns(): void {
+    this.updateStore((state) => {
+      state.cooldowns = {};
+      return true;
+    });
+    for (const timer of this.recoveryTimers.values()) clearTimeout(timer);
+    this.recoveryTimers.clear();
+    this.cooldownStates.clear();
+    this.sessionBindings.clear();
+    for (const profile of this.profiles.values()) this.registerProfile(profile);
   }
 
   /**
@@ -567,22 +635,12 @@ export class AuthProfileManager extends EventEmitter {
    */
   private loadState(): void {
     try {
-      if (!fs.existsSync(this.config.persistPath)) {
-        return;
-      }
-
-      const state = readJsonAtomicSync<PersistedState | null>(this.config.persistPath, null, {
-        mode: 0o600,
-        isValid: (value): value is PersistedState => Boolean(
-          value && typeof value === 'object' && !Array.isArray(value) &&
-          typeof (value as PersistedState).cooldowns === 'object',
-        ),
-      });
-
+      const state = this.readStore();
       if (!state) {
         return;
       }
 
+      for (const profile of state.profiles ?? []) this.registerProfile(profile);
       const now = Date.now();
 
       for (const [id, saved] of Object.entries(state.cooldowns)) {
@@ -591,7 +649,7 @@ export class AuthProfileManager extends EventEmitter {
 
         existing.failureCount = saved.failureCount;
         existing.lastFailureWasBilling = saved.lastFailureWasBilling;
-        existing.lastError = saved.lastError;
+        existing.lastError = saved.lastError === undefined ? undefined : this.redactError(id, saved.lastError);
         existing.lastFailureAt = saved.lastFailureAt;
 
         if (saved.cooldownUntil > now) {
@@ -607,8 +665,8 @@ export class AuthProfileManager extends EventEmitter {
       }
 
       logger.debug('Auth profile state loaded from disk');
-    } catch (err) {
-      logger.warn(`Failed to load auth profile state: ${err}`);
+    } catch {
+      logger.warn('Failed to load auth profile state from private storage.');
     }
   }
 
@@ -657,7 +715,6 @@ export class AuthProfileManager extends EventEmitter {
     }
     this.recoveryTimers.clear();
     this.sessionBindings.clear();
-    this.saveState();
   }
 }
 

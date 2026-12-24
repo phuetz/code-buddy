@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * vLLM Provider Plugin (Bundled)
  *
@@ -46,7 +47,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
   return {
     async auth() {
       try {
-        const response = await fetch(`${baseUrl}/v1/models`, {
+        const response = await modelFetch(`${baseUrl}/v1/models`, {
           signal: AbortSignal.timeout(5000),
         });
         if (response.ok) {
@@ -61,7 +62,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
 
     async 'discovery.run'() {
       const url = `${baseUrl}/v1/models`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      const response = await modelFetch(url, { signal: AbortSignal.timeout(10000) });
       if (!response.ok) {
         throw new Error(`vLLM /v1/models returned HTTP ${response.status}`);
       }
@@ -121,7 +122,7 @@ export function createVllmProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      const response = await modelFetch(`${baseUrl}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

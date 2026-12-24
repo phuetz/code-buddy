@@ -27,11 +27,13 @@ jest.mock('../../src/utils/command-exists.js', () => ({
 
 const mockGetDiagnostics = jest.fn();
 const mockEnsureServerForFile = jest.fn();
+const mockGetServerStartupError = jest.fn();
 const mockDetectLanguage = jest.fn();
 const mockStopAll = jest.fn();
 const mockClient = {
   getDiagnostics: mockGetDiagnostics,
   ensureServerForFile: mockEnsureServerForFile,
+  getServerStartupError: mockGetServerStartupError,
   detectLanguage: mockDetectLanguage,
   stopAll: mockStopAll,
 };
@@ -167,7 +169,7 @@ describe('buddy lsp CLI', () => {
       expect(out).toContain('1 found');
       expect(out).toContain('ERROR');
       expect(out).toContain("Cannot find name 'bar'.");
-      expect(mockGetDiagnostics).toHaveBeenCalledWith('foo.ts');
+      expect(mockGetDiagnostics).toHaveBeenCalledWith('foo.ts', { requireServer: true });
       expect(mockStopAll).toHaveBeenCalled();
       expect(processExitSpy).not.toHaveBeenCalled();
     });
@@ -195,14 +197,17 @@ describe('buddy lsp CLI', () => {
       expect(processExitSpy).not.toHaveBeenCalled();
     });
 
-    it('does not report a clean file when an installed server fails to start', async () => {
+    it('reports the initialize failure when an installed server fails to start', async () => {
       mockCommandExists.mockResolvedValue(true);
       mockEnsureServerForFile.mockResolvedValue(false);
+      mockGetServerStartupError.mockReturnValueOnce('Could not find a valid TypeScript installation');
       mockGetDiagnostics.mockResolvedValue([]);
 
       await createProgram().parseAsync(['node', 'test', 'lsp', 'diagnostics', 'foo.ts', '--json']);
 
-      expect(JSON.parse(getLogOutput())).toMatchObject({ error: 'server_start_failed' });
+      expect(JSON.parse(getLogOutput())).toMatchObject({
+        error: 'server_start_failed', detail: 'Could not find a valid TypeScript installation',
+      });
       expect(processExitSpy).toHaveBeenCalledWith(1);
       expect(mockGetDiagnostics).not.toHaveBeenCalled();
     });

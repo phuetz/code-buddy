@@ -1,0 +1,7 @@
+{
+  "computeType": "int8_float16",
+  "minFreeVramMb": 1200,
+  "model": null,
+  "python": null,
+  "probeTimeoutMs": 20000
+}

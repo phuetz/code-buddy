@@ -14,7 +14,8 @@ describe('gatesForComplexity exhaustiveness (P3)', () => {
     expect(g.includeUserModelDirective).toBe(false);
     expect(g.includeExecutionDiscipline).toBe(false);
     expect(g.includeBootstrap).toBe(false);
-    expect(g.includeWritingRules).toBe(true); // the one thing trivial keeps
+    expect(g.includeWritingRules).toBe(true);
+    expect(g.includeIdentity).toBe(true);
   });
 
   it('simple disables execution-discipline and user-model (cheap tier)', () => {

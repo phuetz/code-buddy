@@ -24,10 +24,15 @@ vi.mock('os', async () => {
 
 beforeEach(() => {
   tmpHome = makeTmpDir('cb-chasse-codex-cli-');
+  // Le repli vers ~/.codex ne sert que le profil par défaut (~/.codebuddy), pas un CODEBUDDY_HOME distinct.
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('CODEBUDDY_HOME', undefined);
   vi.resetModules();
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   removeTestDir(tmpHome);
 });

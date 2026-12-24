@@ -60,6 +60,13 @@ vi.mock('fs', () => ({
   },
 }));
 
+// `fs` is a stub without real links here; the boundary itself is tested on real
+// files in tests/agent/session-workspace-boundary.test.ts.
+vi.mock('../../src/workspace/workspace-isolation.js', () => ({
+  sessionDirectory: () => process.cwd(),
+  validateWorkspacePath: (file: string) => ({ valid: true, resolved: file }),
+}));
+
 import {
   executeLspRename,
   applyTextEdit,

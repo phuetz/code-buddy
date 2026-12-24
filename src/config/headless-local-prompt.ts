@@ -160,6 +160,33 @@ export function isLocalRequestUrl(url: string | undefined, env: NodeJS.ProcessEn
   return false;
 }
 
+/** Private, link-local or carrier-grade (Tailscale) IPv4 address. */
+export function isPrivateIPv4Host(host: string | undefined): boolean {
+  const parts = (host ?? '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+  const [a, b = 0] = parts;
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+}
+
+/** Name or IPv6 address that only exists on a private network. */
+function isPrivateNetworkHost(host: string | undefined): boolean {
+  if (!host) return false;
+  // `fc00::/7` (unique local) and `fe80::/10` (link-local).
+  if (host.includes(':')) return /^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
+  return isPrivateIPv4Host(host) || /\.(?:local|lan)$/.test(host);
+}
+
+/**
+ * True when the request goes to a machine of the user: this one, a declared
+ * runtime, or any port of a private address (vLLM, llama.cpp, Lemonade…). The
+ * provider name does not count: these servers often speak the `openai` protocol.
+ * A proxy to a hosted model answers here too, so this says nothing of the model.
+ */
+export function isSelfHostedRequestUrl(url: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isLocalRequestUrl(url, env) || isPrivateNetworkHost(hostnameOf(url));
+}
+
 export function isLocalLlmProvider(env: NodeJS.ProcessEnv = process.env): boolean {
   const provider = env.CODEBUDDY_PROVIDER?.trim().toLowerCase();
   if (provider && LOCAL_PROVIDERS.has(provider)) return true;

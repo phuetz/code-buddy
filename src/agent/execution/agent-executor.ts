@@ -1,3 +1,6 @@
+import { BeforeSendError } from '../../providers/model-egress.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
+import { newToolCallId } from '../../utils/tool-call-id.js';
 import { CLIENT_RUNTIME as clientRuntime } from '../../config/client-runtime.js';
 import { getAdvisorSettings } from '../../config/advisor-config.js';
 import { traceVoiceLatency } from '../../sensory/voice-latency.js';
@@ -22,7 +25,6 @@ import {
   ARTIFACT_REPAIR_TOOLS, requestedArtifacts, incompleteArtifacts, artifactRepairMessage, artifactNotProducedNotice, cancelledDelay,
   PERSISTENT_MEMORY_WRITE_TOOLS, isConversationOnlyMemory,
 } from './artifact-completion.js';
-import { getOperatingModeManager } from '../operating-modes.js';
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyToolCall } from "../../codebuddy/client.js";
 import { resolveFirstTokenStallTimeoutMs, resolveInterChunkStallTimeoutMs, withStallGuard } from "../../utils/stream-stall-guard.js";
 import { startHeadlessPromptProgress } from "../../cli/headless-prompt-progress.js";
@@ -41,6 +43,7 @@ import { appendDesktopObservation, desktopScreenshot } from './desktop-observati
 import { ToolHandler, normalizeHallucinatedLocalToolCall } from "../tool-handler.js";
 import { ToolSelectionStrategy, mergeAlwaysInclude, requiredToolsForQuery } from "./tool-selection-strategy.js";
 import { StreamingHandler, RawStreamingChunk } from "../streaming/index.js";
+import { steeringMessage } from '../../context/turn-boundary.js';
 import { ContextCompactionError, ContextManagerV2 } from "../../context/context-manager-v2.js";
 import { TokenCounter } from "../../utils/token-counter.js";
 import { logger } from "../../utils/logger.js";
@@ -86,7 +89,8 @@ import type { MiddlewarePipeline, MiddlewareContext } from "../middleware/index.
 import { extractEditedFilesFromHistory } from "../middleware/changed-files.js";
 import type { MessageQueue } from "../message-queue.js";
 import { semanticTruncate } from "../../utils/head-tail-truncation.js";
-import { optimizeToolObservation } from '../../context/tool-observation-optimizer.js';
+import { isToolOfferedInCurrentMode } from './mode-tool-filter.js';
+import { optimizeToolObservation, outputTokenLimit } from '../../context/tool-observation-optimizer.js';
 import { detectExitCode, ensureFailureVisible, exitLabelFromText } from '../../context/failure-view.js';
 import { isLmResizerEnabled } from '../../context/lm-resizer-compressor.js';
 import { getCurrentProvider } from '../../tools/hooks/default-hooks.js';
@@ -143,8 +147,7 @@ import {
 } from '../../context/tool-output-masking.js';
 import { IncrementalMessageTokenCounter } from './incremental-token-counter.js';
 import {
-  createOrderedToolBatches,
-  executeBoundedInOrder,
+  createOrderedToolBatches, executeBoundedInOrder,
 } from './ordered-tool-executor.js';
 
 export interface TimelineTurnData {
@@ -201,12 +204,31 @@ interface ToolExecutionOutcome {
   streamChunks: string[];
 }
 
+const OPERATION_CANCELLED = '[Operation cancelled by user]';
+
 function abortedToolResult(startedAt: number): ToolResult {
   const elapsedSeconds = Math.max(0, Date.now() - startedAt) / 1000;
   return {
     success: false,
     error: `aborted by user after ${elapsedSeconds.toFixed(1)}s`,
   };
+}
+
+const STREAMING_TOOLS = new Set(['bash', 'reason', 'generate_document', 'code_exec']);
+/**
+ * `bash` kills its process group and `reason` changes nothing. `code_exec`
+ * stops its script, but a tool that script already called may still finish.
+ */
+const TOOLS_STOPPED_BY_ABORT = new Set(['bash', 'reason']);
+
+/** A launched action is reported as stopped only when the tool really stops. */
+function abortedRunningToolResult(toolName: string, startedAt: number): ToolResult {
+  const aborted = abortedToolResult(startedAt);
+  if (TOOLS_STOPPED_BY_ABORT.has(toolName) || catalogMetadataFor(toolName)?.effect === 'read') return aborted;
+  const reason = toolName.startsWith('mcp__')
+    ? 'cancellation was requested from the MCP server, but the action may have completed or may still be running'
+    : 'the action may have completed or may still be running';
+  return { ...aborted, error: `${aborted.error}; ${reason}. Check its effects before retrying` };
 }
 
 function configuredSensoryRuntime(
@@ -728,7 +750,8 @@ export class AgentExecutor {
     history: ChatEntry[],
     messages: CodeBuddyMessage[],
     isStreaming: boolean,
-    abortController?: AbortController | null
+    abortController: AbortController | null,
+    turnStart: number,
   ): MiddlewareContext {
     return {
       toolRound,
@@ -744,6 +767,7 @@ export class AgentExecutor {
       // Authoritative edit set from editor tool CALLS — editors emit diffs in
       // their RESULTS, which the quality gate's text scrape can't parse (V3).
       changedFiles: extractEditedFilesFromHistory(history),
+      turnChangedFiles: extractEditedFilesFromHistory(history.slice(turnStart)),
     };
   }
 
@@ -817,10 +841,10 @@ export class AgentExecutor {
       ? { ...(executionExtra ?? {}), abortSignal: signal }
       : executionExtra;
 
+    let generator: AsyncGenerator<string, ToolResult, undefined> | undefined;
     const execute = async (): Promise<{ result: ToolResult; streamChunks: string[] }> => {
-      const streamingTools = new Set(['bash', 'reason', 'generate_document', 'code_exec']);
-      if (streamingTools.has(toolCall.function.name)) {
-        const generator = this.deps.toolHandler.executeToolStreaming(toolCall, extraWithSignal);
+      if (STREAMING_TOOLS.has(toolCall.function.name)) {
+        generator = this.deps.toolHandler.executeToolStreaming(toolCall, extraWithSignal);
         let generated = await generator.next();
         while (!generated.done) {
           appendStreamChunk(generated.value);
@@ -865,19 +889,27 @@ export class AgentExecutor {
         if (settled) return;
         settled = true;
         signal.removeEventListener('abort', onAbort);
+        if (!signal.aborted) signal.removeEventListener('abort', closeGenerator);
         resolve(value);
       };
+      let launched = false;
       const onAbort = (): void => finish({
-        result: abortedToolResult(startedAt),
+        result: launched
+          ? abortedRunningToolResult(toolCall.function.name, startedAt)
+          : abortedToolResult(startedAt),
         streamChunks,
       });
+      // Nobody reads the tool any more: stop it at its next step.
+      const closeGenerator = (): void => { void generator?.return(undefined as never).catch(() => undefined); };
 
       signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', closeGenerator, { once: true });
       if (signal.aborted) {
         onAbort();
         return;
       }
 
+      launched = true;
       void execute().then(
         finish,
         (error: unknown) => finish({
@@ -1076,7 +1108,7 @@ export class AgentExecutor {
      * progressive replies). It cannot change the entries; a throwing observer
      * is logged and ignored.
      */
-    onEvent?: (event: StreamingChunk) => void,
+    onEvent?: (event: StreamingChunk) => void | Promise<void>,
     signal?: AbortSignal,
     maxTokens?: number,
   ): Promise<ChatEntry[]> {
@@ -1101,7 +1133,12 @@ export class AgentExecutor {
       )) {
         if (onEvent) {
           try {
-            onEvent(event);
+            const pending = onEvent(event);
+            // Legacy observers remain fire-and-forget unless the live CLI
+            // contract explicitly opts into stdout backpressure.
+            if (pending && surface === 'cli' && process.env.CODEBUDDY_HEADLESS_LIVE_EVENTS === 'true') {
+              await pending;
+            }
           } catch (error) {
             logger.debug('Sequential turn observer failed; ignored', {
               error: error instanceof Error ? error.message : String(error),
@@ -1276,8 +1313,21 @@ export class AgentExecutor {
     locationContext?: string,
     maxTokens?: number,
   ): AsyncGenerator<ExecutorEvent, void, unknown> {
+    const beforeTurn = messages.slice();
+    const turnStart = history.length;
     const includeSessionHandoff = !this.sessionHandoffTurnSeen;
     this.sessionHandoffTurnSeen = true;
+    // An id names one call for the whole session. Local servers restart at
+    // `call_0` on every round: a reused id would take the result of the earlier
+    // call. History keeps the ids that compaction removed from `messages`.
+    const usedToolCallIds = new Set([
+      ...messages.flatMap(message =>
+        message.role === 'assistant' && Array.isArray(message.tool_calls)
+          ? message.tool_calls.map(call => call?.id)
+          // A result can outlive the assistant message that announced it.
+          : message.role === 'tool' ? [message.tool_call_id] : []),
+      ...history.flatMap(entry => [entry.toolCall?.id, ...(entry.toolCalls?.map(call => call?.id) ?? [])]),
+    ]);
     await this.deps.checkpointSession?.(history);
     const timelineEnabled =
       process.env[clientRuntime.agentEnv.codebuddyTimeline] === 'true' && this.deps.recordTimelineTurn !== undefined;
@@ -1370,7 +1420,7 @@ export class AgentExecutor {
           readEvolutionNotes,
         } = await import('../../self-model/evolution-notes.js');
         const since = introspectionTextForTurn.match(/\b20\d{2}-\d{2}-\d{2}\b/)?.[0];
-        const notes = queryEvolutionNotes(await readEvolutionNotes({ workDir: turnCwd }), {
+        const notes = queryEvolutionNotes(await readEvolutionNotes(), {
           ...(since ? { since } : {}),
           limit: clientRuntime.diagnostics.retrievalLimit,
         });
@@ -1470,12 +1520,39 @@ export class AgentExecutor {
     const { injection: ctxLevel, complexity: queryComplexity } = classifyQuery(turnQueryText);
     logger.debug(`Query classified as '${queryComplexity}' — context injection level: ${JSON.stringify(ctxLevel)}`);
 
+    const countBatch = (batch: CodeBuddyMessage[]): number => batch.length === 0
+      ? 0
+      : this.deps.tokenCounter.countMessageTokens(batch as Parameters<TokenCounter['countMessageTokens']>[0]);
     const incrementalTokenCounter = new IncrementalMessageTokenCounter(
       (batch) => this.deps.tokenCounter.countMessageTokens(
         batch as Parameters<TokenCounter['countMessageTokens']>[0],
       ),
     );
+    // Tokens of the request really sent: prepared transcript, context blocks and
+    // tool schemas. `messages` alone misses the last two, which can fill most of
+    // a small local window.
     let inputTokens = incrementalTokenCounter.count(messages);
+    // What a request carries besides `messages`, from the latest one sent.
+    let requestOverheadTokens = 0;
+    let sentTokens = inputTokens;
+    let sentMessageCount = messages.length;
+    const schemaTokenCache = new WeakMap<object, number>();
+    const countSchemaTokens = (schemas: readonly object[]): number => schemas.reduce((total, schema) => {
+      let tokens = schemaTokenCache.get(schema);
+      if (tokens === undefined) {
+        tokens = this.deps.tokenCounter.countTokens(JSON.stringify(schema));
+        schemaTokenCache.set(schema, tokens);
+      }
+      return total + tokens;
+    }, 0);
+    /** Size of the next request: the last one plus what the round has added. */
+    const projectedInputTokens = (): number => sentTokens + countBatch(messages.slice(sentMessageCount));
+    /** Restart the projection after `messages` was rewritten in place. */
+    const rebaseInputTokens = (): number => {
+      sentTokens = incrementalTokenCounter.count(messages) + requestOverheadTokens;
+      sentMessageCount = messages.length;
+      return sentTokens;
+    };
     yield {
       type: "token_count",
       tokenCount: inputTokens,
@@ -1490,6 +1567,59 @@ export class AgentExecutor {
 
     const maxToolRounds = this.config.maxToolRounds;
     let toolRounds = 0;
+    // A `content` event alone is lost by the sequential collector, which reads
+    // history. Every early return records its reason in both transcripts, and
+    // `turnError` tells headless, cron and dev-loop that the task did not finish.
+    const recordEarlyStop = (reason: string): void => {
+      const content = reason.trim();
+      if (!content) return;
+      history.push({ type: 'assistant', content, turnError: content, timestamp: new Date() });
+      messages.push({ role: 'assistant', content });
+    };
+    // Calls of the latest assistant message. Any exit from the round closes the
+    // ones still without a result, in both transcripts: an unanswered call looks
+    // pending in the UI and is refused by providers on the next request.
+    let openToolCalls: CodeBuddyToolCall[] = [];
+    const toolCallProgress = new Map<string, 'started' | 'succeeded' | 'failed'>();
+    /** Results already sent to the reader; history alone does not reach the UI. */
+    const emittedToolResultIds = new Set<string>();
+    const settleOpenToolCalls = (cause: string, wording?: string): StreamingChunk[] => {
+      const calls = openToolCalls;
+      openToolCalls = [];
+      const events: StreamingChunk[] = [];
+      for (const call of calls) {
+        let entry = history.findLast(item => item.type === 'tool_result' && item.toolCall?.id === call.id);
+        let modelText = entry?.content;
+        if (!entry) {
+          const progress = toolCallProgress.get(call.id);
+          const failure: ToolResult = {
+            success: false,
+            error: wording ?? (progress === undefined
+              ? `Not executed: ${cause}.`
+              : progress === 'started'
+                ? `The tool was started, but its result was not recorded: ${cause}.`
+                : `The tool ran and ${progress}, but its output was not recorded: ${cause}.`),
+          };
+          modelText = failure.error;
+          const toolResult = relationshipSafety ? relationshipSafeToolResultForDisplay(failure) : failure;
+          const toolCall = relationshipSafety ? relationshipSafeToolCallsForDisplay([call])[0]! : call;
+          entry = { type: 'tool_result', content: toolResult.error!, timestamp: new Date(), toolCall, toolResult };
+          history.push(entry);
+        }
+        if (!emittedToolResultIds.has(call.id) && entry.toolCall && entry.toolResult) {
+          emittedToolResultIds.add(call.id);
+          events.push({ type: 'tool_result', toolCall: entry.toolCall, toolResult: entry.toolResult });
+        }
+        const answered = messages.some(item => item.role === 'tool' && item.tool_call_id === call.id);
+        const announced = messages.some(item => item.role === 'assistant' && item.tool_calls?.some(tc => tc.id === call.id));
+        if (announced && !answered) {
+          messages.push({
+            role: 'tool', content: modelText ?? entry.content, tool_call_id: call.id, name: call.function.name,
+          } as CodeBuddyMessage);
+        }
+      }
+      return events;
+    };
     const promotedTools = new Set<string>();
     // One guard per task: warnings/stops never leak into the next user turn.
     const loopGuard = new ToolLoopGuard(loadToolLoopGuardOptions());
@@ -1586,12 +1716,14 @@ export class AgentExecutor {
       pipeline?.resetForNewTask?.();
 
       let terminateDetectedStreaming = false;
+      let closingMessage = '';
       while (toolRounds < maxToolRounds) {
         if (artifactRepairPending && (await incompleteArtifacts(artifacts, turnCwd)).length === 0) {
           artifactRepairPending = false;
         }
         if (abortController?.signal.aborted) {
-          yield { type: "content", content: "\n\n[Operation cancelled by user]" };
+          recordEarlyStop(OPERATION_CANCELLED);
+          yield { type: "content", content: `\n\n${OPERATION_CANCELLED}` };
           yield { type: "done" };
           return;
         }
@@ -1600,12 +1732,15 @@ export class AgentExecutor {
         let autoThinkingLevel: 'high' | 'xhigh' | undefined;
         if (pipeline) {
           const ctx = this.buildMiddlewareContext(
-            toolRounds, inputTokens, totalOutputTokens, history, messages, true, abortController
+            toolRounds, inputTokens, totalOutputTokens, history, messages, true, abortController, turnStart
           );
           const mwResult = await pipeline.runBeforeTurn(ctx);
           autoThinkingLevel = ctx.autoThinkingLevel;
           if (mwResult.action === 'stop') {
-            if (mwResult.message) yield { type: "content", content: `\n\n${mwResult.message}` };
+            if (mwResult.message) {
+              recordEarlyStop(mwResult.message);
+              yield { type: "content", content: `\n\n${mwResult.message}` };
+            }
             yield { type: "done" };
             return;
           }
@@ -1614,8 +1749,12 @@ export class AgentExecutor {
             // and its discarded return made this action a silent no-op.
             const compacted = compactTurnMessagesInPlace(this.deps.contextManager, messages, {
               isolatedSharedHost,
+              reservedTokens: requestOverheadTokens,
             });
-            if (compacted) incrementalTokenCounter.invalidate();
+            if (compacted) {
+              incrementalTokenCounter.invalidate();
+              inputTokens = rebaseInputTokens();
+            }
             // S7: record a fork run at the compaction boundary for lineage.
             // No-op unless this session is linked to an observability run.
             const forkId = recordCompactionFork(
@@ -1762,7 +1901,7 @@ export class AgentExecutor {
         ]);
 
         const nativeChronology = this.deps.client.isAnthropicNative?.() === true &&
-          getAnthropicCapabilities(activeModelName).midConversationSystem;
+          getAnthropicCapabilities(activeModelName, this.deps.client.getBaseURL?.()).midConversationSystem;
         // Compatible snapshots accumulate system context, which current
         // compactors pin. Keep prospective chronology opt-in until their
         // retention at a compaction boundary is bounded (native is unchanged).
@@ -1827,26 +1966,12 @@ export class AgentExecutor {
         // Gate the provider surface, not just execution: advertising forbidden
         // schemas invites repeated denials (and wastes entire planning rounds).
         // Re-evaluate each round, including cached/expanded tool selections.
-        const { getPermissionModeManager } = await import('../../security/permission-modes.js');
-        // getOperatingModeManager comes from the static import (target side); a second
-        // destructured binding here would shadow it and hit the TDZ earlier in this block.
-        const { OPERATING_PLAN_INTERACTION_TOOLS } = await import('../operating-modes.js');
-        const permissions = getPermissionModeManager();
         // Keep the selected catalogue in the cache. Permission/mode restrictions
         // apply to each request, not to later requests after /code or approval.
         const cacheCandidate = tools;
         // Operating-mode allowlist (ask/plan) gates this request only, after the cache
         // candidate is taken, so /code restores the full selected catalogue.
-        tools = tools.filter(tool => getOperatingModeManager().isToolAllowed(tool.function.name));
-        // Same predicate as checkPlan. isReadOnlyTool alone would hide the
-        // closed posture list and would also auto-approve those tools in
-        // default mode if the list were added there.
-        if (permissions.getMode() === 'plan') {
-          tools = tools.filter(tool => permissions.isPlanCatalogueTool(tool.function.name));
-        } else if (getOperatingModeManager().getMode() === 'plan') {
-          tools = tools.filter(tool => permissions.isPlanCatalogueTool(tool.function.name)
-            || OPERATING_PLAN_INTERACTION_TOOLS.has(tool.function.name));
-        }
+        tools = tools.filter(tool => isToolOfferedInCurrentMode(tool.function.name));
         let forcedChatOnlyToolRunModel: string | null = null;
         if (toolRounds === 0) {
           this.deps.toolSelectionStrategy.cacheTools(cacheCandidate, activeModelName);
@@ -1880,33 +2005,16 @@ export class AgentExecutor {
             }
           : undefined;
 
-        let preparedMessages: CodeBuddyMessage[];
-        try {
-          preparedMessages = prepareTurnMessages(this.deps.contextManager, messages, {
-            isolatedSharedHost,
-          });
-        } catch (error) {
-          if (error instanceof ContextCompactionError) {
-            logger.error('Context compaction refused the provider call', {
-              code: error.code,
-              tokens: error.tokens,
-              limit: error.limit,
-            });
-            yield { type: 'content', content: `\n\n${error.message}` };
-            yield { type: 'done' };
-            return;
-          }
-          throw error;
-        }
-        const appendedContextStart = preparedMessages.length;
-        preparedMessages.push(...contextBlocks);
+        // Everything the request carries besides the transcript, built first: its
+        // size decides how much room the transcript has.
+        const requestBlocks: CodeBuddyMessage[] = [...contextBlocks];
         if (codeResearch) {
-          preparedMessages.push({ role: 'system', content:
+          requestBlocks.push({ role: 'system', content:
             'Research your actual implementation using self_describe: operation=list/read/search, relative src/ paths (source checkout) or dist/ paths (installed package). Search literal symbols, read relevant code, and cite paths and line numbers. Only this confined read-only tool is exposed for this turn. Do not mistake the user project for your implementation. Do not claim a code graph is available without evidence.' });
         }
         if (surface === 'cli') {
           const { formatRuntimeSettingsContext } = await import('../../services/runtime-settings-context.js');
-          preparedMessages.push({ role: 'system', content: formatRuntimeSettingsContext({
+          requestBlocks.push({ role: 'system', content: formatRuntimeSettingsContext({
             surface, model: activeModelName, provider: providerName, maxToolRounds,
           }) });
         } else {
@@ -1915,32 +2023,22 @@ export class AgentExecutor {
           const { resolveCodeExecPolicy, CODE_EXEC_PREFER_HINT, CODE_EXEC_OFF_NOTICE } = await import('../../config/code-exec-policy.js');
           const codeExecPolicy = resolveCodeExecPolicy(activeModelName ?? undefined);
           if (codeExecPolicy.policy !== 'offer') {
-            preparedMessages.push({
+            requestBlocks.push({
               role: 'system',
               content: `<code_exec_policy policy="${codeExecPolicy.policy}" source="${codeExecPolicy.source}">\n${codeExecPolicy.policy === 'prefer' ? CODE_EXEC_PREFER_HINT : CODE_EXEC_OFF_NOTICE}\n</code_exec_policy>`,
             });
           }
         }
-        if (stableChronology && !nativeChronology) {
-          // Native runtime context is request-only, never session history.
-          // Persist compatible opt-in chronology exactly as sent; later rounds append new state.
-          // Done BEFORE the turn-scoped blocks are added below: @file contents,
-          // the companion current-turn context and the position block are
-          // re-added to every round and must not outlive the turn.
-          const turnScoped = new Set<CodeBuddyMessage>(fileMentionContextBlocks);
-          messages.push(...structuredClone(
-            preparedMessages.slice(appendedContextStart).filter((m) => !turnScoped.has(m)),
-          ));
-          incrementalTokenCounter.invalidate();
-        }
+        // Re-added to every round, never persisted in the session.
+        const turnBlocks: CodeBuddyMessage[] = [];
         if (emotionalPresenceContext) {
-          preparedMessages.push({
+          turnBlocks.push({
             role: 'system',
             content: `<interaction_context ephemeral="true">\n${emotionalPresenceContext}\n</interaction_context>`,
           });
         }
         if (currentTurnContext) {
-          preparedMessages.push({
+          turnBlocks.push({
             role: 'system',
             content: `<companion_current_turn_context ephemeral="true">\n${currentTurnContext}\n</companion_current_turn_context>`,
           });
@@ -1949,11 +2047,29 @@ export class AgentExecutor {
           // Already a complete, rounded <location_context> block built by the
           // WS layer; per-request only, never pushed into messages/history. It
           // is re-added to every round of the turn, after the persisted slice.
-          preparedMessages.push({ role: 'system', content: turnLocationContext });
+          turnBlocks.push({ role: 'system', content: turnLocationContext });
         }
-        inputTokens = incrementalTokenCounter.count(messages);
-        totalInputTokensForCost += inputTokens;
-
+        const schemaTokens = countSchemaTokens(tools);
+        const turnBlockTokens = countBatch(turnBlocks);
+        const requestBlockTokens = countBatch(requestBlocks);
+        let preparedMessages = prepareTurnMessages(this.deps.contextManager, messages, {
+          isolatedSharedHost,
+          reservedTokens: requestBlockTokens + turnBlockTokens + schemaTokens,
+        });
+        preparedMessages.push(...requestBlocks);
+        if (stableChronology && !nativeChronology) {
+          // Native runtime context is request-only, never session history.
+          // Persist compatible opt-in chronology exactly as sent; later rounds append new state.
+          // Done BEFORE the turn-scoped blocks are added below: @file contents,
+          // the companion current-turn context and the position block are
+          // re-added to every round and must not outlive the turn.
+          const turnScoped = new Set<CodeBuddyMessage>(fileMentionContextBlocks);
+          messages.push(...structuredClone(
+            requestBlocks.filter((m) => !turnScoped.has(m)),
+          ));
+          incrementalTokenCounter.invalidate();
+        }
+        preparedMessages.push(...turnBlocks);
         // Context warning — always check regardless of pipeline state
         {
           const contextWarning = this.deps.contextManager.shouldWarn(preparedMessages);
@@ -1989,6 +2105,23 @@ export class AgentExecutor {
         let steeringRequestedDuringText = false;
         let streamObservedToolCalls = false;
         let streamEmittedVisibleDelta = false;
+        // The stream and final assistant message use the same slot order.
+        // Keep the ID chosen for each slot even as its arguments accumulate.
+        const roundToolCallIds = new Map<number, string>();
+        const assignToolCallIds = (calls: CodeBuddyToolCall[]): CodeBuddyToolCall[] => calls.map((call, index) => {
+          let id = roundToolCallIds.get(index);
+          if (id === undefined) {
+            id = call.id;
+            if (typeof id !== 'string' || !id.trim() || usedToolCallIds.has(id)) {
+              do {
+                id = newToolCallId('tool');
+              } while (usedToolCallIds.has(id));
+            }
+            roundToolCallIds.set(index, id);
+            usedToolCallIds.add(id);
+          }
+          return call.id === id ? call : { ...call, id };
+        });
         let providerDeltaObserved = false;
         const voiceProvenance = surface === 'voice' && process.env[clientRuntime.agentEnv.codebuddyVoiceActShort] === 'true'
           ? { origin: 'provider' as const } : {};
@@ -2004,6 +2137,24 @@ export class AgentExecutor {
           // the sealed prefix across Gemini --continue / --resume invocations.
           if (this.deps.client.isGemini?.() && messages[0]?.role === 'system') messages[0].anthropic_stable = true;
         }
+        // Counted last: sealing above may still rewrite the outbound transcript.
+        const transcriptTokens = incrementalTokenCounter.count(messages);
+        const sentTranscriptTokens = preparedMessages === messages
+          ? transcriptTokens
+          : messages.every((item, index) => preparedMessages[index] === item)
+            ? transcriptTokens + countBatch(preparedMessages.slice(messages.length))
+            : countBatch(preparedMessages);
+        // What stays outside `messages`. Not a difference with the transcript:
+        // the outbound copy may be lighter once old results are slimmed.
+        requestOverheadTokens = schemaTokens + (legacyAppendOnly
+          ? Math.max(0, sentTranscriptTokens - transcriptTokens)
+          : turnBlockTokens + (stableChronology && !nativeChronology
+            ? countBatch(fileMentionContextBlocks)
+            : requestBlockTokens));
+        sentTokens = sentTranscriptTokens + schemaTokens;
+        sentMessageCount = messages.length;
+        inputTokens = sentTokens;
+        const priorInput = totalInputTokensForCost;
         const targetIsLocal = this.deps.client.isEffectiveTargetLocal?.() ?? isLocalLlmProvider();
         if (targetIsLocal) yield { type: 'prompt_progress', promptProgress: { inputTokens } };
         const progress = startHeadlessPromptProgress({ inputTokens, targetIsLocal });
@@ -2048,6 +2199,8 @@ export class AgentExecutor {
             }
           })();
         };
+        let streamStarted = false;
+        totalInputTokensForCost += inputTokens;
         let economizerUsage: EconomizerUsage | undefined;
         try {
         for await (const streamEvent of withLlmStreamRetry(streamFactory, {
@@ -2055,6 +2208,7 @@ export class AgentExecutor {
           baseDelayMs: clientRuntime.agentDefaults.streamRetryDelayMs,
           ...(abortController?.signal ? { signal: abortController.signal } : {}),
         })) {
+          streamStarted = true; // A chunk or a retry means there was an earlier attempt.
           if (streamEvent.type === 'retry') {
             // A retry after bytes were already shown would concatenate the
             // abandoned fragment with the new attempt (hybrid answer). Align
@@ -2083,7 +2237,8 @@ export class AgentExecutor {
             if (surface === 'voice') traceVoiceLatency('act_provider_first_delta');
           }
           if (abortController?.signal.aborted) {
-            yield { type: "content", content: "\n\n[Operation cancelled by user]" };
+            recordEarlyStop(OPERATION_CANCELLED);
+            yield { type: "content", content: `\n\n${OPERATION_CANCELLED}` };
             yield { type: "done" };
             return;
           }
@@ -2098,11 +2253,12 @@ export class AgentExecutor {
           if (result.hasNewToolCalls && result.toolCalls) {
             streamObservedToolCalls = true;
             streamEmittedVisibleDelta = true;
+            const announcedCalls = assignToolCallIds(result.toolCalls);
             yield {
               type: "tool_calls",
               toolCalls: relationshipSafety
-                ? relationshipSafeToolCallsForDisplay(result.toolCalls)
-                : result.toolCalls,
+                ? relationshipSafeToolCallsForDisplay(announcedCalls)
+                : announcedCalls,
             };
           }
 
@@ -2126,8 +2282,25 @@ export class AgentExecutor {
             break;
           }
         }
+        } catch (error) {
+          if (!streamStarted && error instanceof BeforeSendError) totalInputTokensForCost = priorInput;
+          throw error;
         } finally {
           progress.stop();
+        }
+
+        // Before the flush: a recognised call must not be shown as text.
+        if (tools.length > 0 && !this.deps.streamingHandler.hasYieldedToolCalls()) {
+          const extracted = this.deps.streamingHandler.extractToolCalls(tools.map(tool => tool.function.name));
+          if (extracted.toolCalls.length > 0) {
+            const announcedCalls = assignToolCallIds(extracted.toolCalls);
+            yield {
+              type: "tool_calls",
+              toolCalls: relationshipSafety
+                ? relationshipSafeToolCallsForDisplay(announcedCalls)
+                : announcedCalls,
+            };
+          }
         }
 
         const trailingDisplayContent = this.deps.streamingHandler.flushDisplayContent?.() ?? '';
@@ -2139,23 +2312,11 @@ export class AgentExecutor {
           yield { type: 'content', content: trailingDisplayContent, ...voiceProvenance };
         }
 
-        if (tools.length > 0 && !this.deps.streamingHandler.hasYieldedToolCalls()) {
-          const extracted = this.deps.streamingHandler.extractToolCalls();
-          if (extracted.toolCalls.length > 0) {
-            yield {
-              type: "tool_calls",
-              toolCalls: relationshipSafety
-                ? relationshipSafeToolCallsForDisplay(extracted.toolCalls)
-                : extracted.toolCalls,
-            };
-          }
-        }
-
         const accumulatedMessage = this.deps.streamingHandler.getAccumulatedMessage();
         // Sanitize streamed assistant content: strip model control tokens and invisible chars
         let toolCalls = accumulatedMessage.tool_calls;
         if (Array.isArray(toolCalls) && toolCalls.length > 0) {
-          const filteredToolCalls = toolCalls.filter((toolCall) => !isIgnorableControlToolCall(toolCall));
+          const filteredToolCalls = assignToolCallIds(toolCalls).filter((toolCall) => !isIgnorableControlToolCall(toolCall));
           if (filteredToolCalls.length !== toolCalls.length) {
             logger.debug('[agent-executor] dropped hallucinated control tool calls', {
               dropped: toolCalls.length - filteredToolCalls.length,
@@ -2165,7 +2326,15 @@ export class AgentExecutor {
           toolCalls = filteredToolCalls.length > 0 ? filteredToolCalls : undefined;
         }
         if (codeResearch && toolCalls?.some(call => call.function.name !== 'self_describe')) {
-          yield { type: 'content', content: 'Code inspection is read-only; the requested tool is not available in this inspection turn.' };
+          const refusal = 'Code inspection is read-only; the requested tool is not available in this inspection turn.';
+          recordEarlyStop(refusal);
+          // The stream already showed these calls to the reader.
+          if (streamObservedToolCalls) {
+            for (const toolCall of toolCalls) {
+              yield { type: 'tool_result', toolCall, toolResult: { success: false, error: refusal } };
+            }
+          }
+          yield { type: 'content', content: refusal };
           yield { type: 'done' };
           return;
         }
@@ -2182,7 +2351,7 @@ export class AgentExecutor {
           rawStreamedContent =
             `Blocked: ${forcedChatOnlyToolRunModel} is configured as a chat-only local model and ` +
             'returned no structured tool call even with GROK_FORCE_TOOLS=true. ' +
-            'Use a tool-capable model such as qwen3.5-ctx32k or gpt-5.6-sol for goals that need shell/tools.';
+            `Use a tool-capable model such as ${fallbackData.autonomyDefaults.toolCapableExample} for goals that need shell/tools.`;
           if (!relationshipSafety && !guardGenerativeSelfInspection) {
             yield { type: "content", content: `${rawStreamedContent}\n`, ...voiceProvenance };
           }
@@ -2219,7 +2388,7 @@ export class AgentExecutor {
             totalOutputTokens += this.deps.streamingHandler.getTokenCount() || 0;
             allRoundCostsReported = false;
             yield { type: 'steer', steer: { content: steering.content, source: steering.source } };
-            messages.push({ role: 'user', content: steering.content });
+            messages.push(steeringMessage(steering.content));
             history.push({ type: 'user', content: steering.content, timestamp: steering.timestamp });
             continue;
           }
@@ -2269,12 +2438,19 @@ export class AgentExecutor {
           toolCalls: toolCalls,
         };
         history.push(assistantEntry);
+        // Native Anthropic messages replay their tool_use blocks directly.
+        let nativeToolIndex = 0;
+        const anthropicContent = accumulatedMessage.anthropic_content?.map(block => {
+          if (block.type !== 'tool_use') return block;
+          const id = roundToolCallIds.get(nativeToolIndex++);
+          return id !== undefined && id !== block.id ? { ...block, id } : block;
+        });
         messages.push({
           role: 'assistant',
           content: persistedAssistantContent,
           tool_calls: toolCalls,
           ...(accumulatedMessage.anthropic_advisor_state ? { anthropic_advisor_state: accumulatedMessage.anthropic_advisor_state } : {}),
-          ...(accumulatedMessage.anthropic_content ? { anthropic_content: accumulatedMessage.anthropic_content } : {}),
+          ...(anthropicContent ? { anthropic_content: anthropicContent } : {}),
         });
 
         const currentOutputTokens = this.deps.streamingHandler.getTokenCount() || 0;
@@ -2322,7 +2498,7 @@ export class AgentExecutor {
           const steering = this.deps.messageQueue?.consumeSteeringMessage();
           if (steering) {
             yield { type: 'steer', steer: { content: steering.content, source: steering.source } };
-            messages.push({ role: 'user', content: steering.content });
+            messages.push(steeringMessage(steering.content));
             history.push({
               type: 'user',
               content: steering.content,
@@ -2333,6 +2509,7 @@ export class AgentExecutor {
         }
 
         if (toolCalls && toolCalls.length > 0) {
+          openToolCalls = [...toolCalls];
           await this.deps.checkpointSession?.(history);
           toolRounds++;
           // Progress is measured in tool ROUNDS — the same unit as the
@@ -2346,30 +2523,24 @@ export class AgentExecutor {
 
           // Pre-check cost limit before executing tools (estimate only — no side effects).
           // Input is the turn cumulative (every round already billed), like the output.
-          if (this.config.estimateSessionCostLimitReached(totalInputTokensForCost, totalOutputTokens)) {
+          const costLimitReached = this.config.estimateSessionCostLimitReached(totalInputTokensForCost, totalOutputTokens);
+          const streamToolCallsToExecute = this.config.singleToolMode
+            ? toolCalls.slice(0, 1)
+            : toolCalls;
+
+          // The earlier tool_calls chunk may contain incomplete streamed JSON.
+          // Mark the response boundary even when the budget rejects all calls.
+          if (surface === 'cli' && process.env.CODEBUDDY_HEADLESS_LIVE_EVENTS === 'true') {
+            yield { type: 'tool_calls_ready', toolCalls: costLimitReached ? toolCalls : streamToolCallsToExecute };
+          }
+
+          if (costLimitReached) {
             const sessionCost = this.config.getSessionCost();
             const sessionCostLimit = this.config.getSessionCostLimit();
-            for (const toolCall of toolCalls) {
-              const toolResult: ToolResult = {
-                success: false,
-                error: 'Skipped because the session cost limit was reached before tool execution.',
-              };
-              history.push({
-                type: 'tool_result',
-                content: toolResult.error ?? 'Tool skipped',
-                timestamp: new Date(),
-                toolCall,
-                toolResult,
-              });
-              messages.push({
-                role: 'tool',
-                content: toolResult.error ?? 'Tool skipped',
-                tool_call_id: toolCall.id,
-                name: toolCall.function.name,
-              } as CodeBuddyMessage);
-              yield { type: 'tool_result', toolCall, toolResult };
-            }
-            yield { type: "content", content: `\n\nSession cost limit reached ($${sessionCost.toFixed(2)} / $${sessionCostLimit.toFixed(2)}). Stopping before tool execution.` };
+            yield* settleOpenToolCalls('cost limit', 'Skipped because the session cost limit was reached before tool execution.');
+            const costStop = `Session cost limit reached ($${sessionCost.toFixed(2)} / $${sessionCostLimit.toFixed(2)}). Stopping before tool execution.`;
+            recordEarlyStop(costStop);
+            yield { type: "content", content: `\n\n${costStop}` };
             yield { type: "done" };
             return;
           }
@@ -2377,9 +2548,6 @@ export class AgentExecutor {
           // Single-tool mode executes only the first call. The remaining calls
           // still receive synthetic results below so the provider transcript
           // never contains an unresolved assistant tool call.
-          const streamToolCallsToExecute = this.config.singleToolMode
-            ? toolCalls.slice(0, 1)
-            : toolCalls;
           const deferredToolCalls = this.config.singleToolMode
             ? toolCalls.slice(1)
             : [];
@@ -2403,7 +2571,10 @@ export class AgentExecutor {
           );
 
           let latestDesktopScreenshot: string | undefined;
+          // One attempt that frees nothing will free nothing for the next call.
+          let compactionExhausted = false;
           toolExecution: for (const batch of executionBatches) {
+            inputTokens = projectedInputTokens();
             // Compaction mutates shared transcript state, so keep this preflight
             // ordered even when the calls themselves are safe to run together.
             for (const toolCall of batch) {
@@ -2413,7 +2584,7 @@ export class AgentExecutor {
                 const modelName = this.deps.client.getCurrentModel();
                 const modelConfig = getModelToolConfig(modelName);
                 const contextWindow = modelConfig.contextWindow ?? clientRuntime.agentDefaults.fallbackContextTokens;
-                if (shouldCompactBeforeToolExec(inputTokens, estimatedTokens, contextWindow)) {
+                if (!compactionExhausted && shouldCompactBeforeToolExec(inputTokens, estimatedTokens, contextWindow)) {
                   logger.debug('Proactive compaction (stream): compacting before tool execution', {
                     toolName: toolCall.function.name,
                     inputTokens,
@@ -2426,12 +2597,15 @@ export class AgentExecutor {
                 // the real output.
                 const compacted = compactTurnMessagesInPlace(this.deps.contextManager, messages, {
                   isolatedSharedHost,
+                  reservedTokens: requestOverheadTokens,
                   pendingToolCallIds: toolCalls
                     .map((call) => call.id)
                     .filter((id): id is string => typeof id === 'string' && id.length > 0),
                 });
-                if (compacted) incrementalTokenCounter.invalidate();
-                inputTokens = incrementalTokenCounter.count(messages);
+                if (compacted) {
+                  incrementalTokenCounter.invalidate();
+                  inputTokens = rebaseInputTokens();
+                } else compactionExhausted = true;
                 }
               } catch { /* proactive compaction is non-critical */ }
             }
@@ -2497,6 +2671,7 @@ export class AgentExecutor {
                   };
                 }
                 emitFleetToolStarted(toolCall);
+                toolCallProgress.set(toolCall.id, 'started');
                 const execution = await this.executeToolForBatch(
                   toolCall,
                   toolCall.function.name === 'weather'
@@ -2505,6 +2680,7 @@ export class AgentExecutor {
                   abortController?.signal,
                   startedAt,
                 );
+                toolCallProgress.set(toolCall.id, execution.result.success ? 'succeeded' : 'failed');
                 return { ...execution, startedAt };
               },
               (error) => ({
@@ -2542,8 +2718,20 @@ export class AgentExecutor {
                 pushBlockedToolMessage(messages, toolCall, outcome.blockedContent);
                 // Keep the visible tool call paired with a failed result, so
                 // interfaces do not leave a refused action looking unresolved.
-                // Relationship-safe turns retain their existing redacted path.
-                if (!relationshipSafety) {
+                // Relationship-safe turns show neither the arguments nor the reason.
+                if (relationshipSafety) {
+                  const redactedCall = relationshipSafeToolCallsForDisplay([toolCall])[0]!;
+                  const toolResult = relationshipSafeToolResultForDisplay({ success: false });
+                  history.push({
+                    type: 'tool_result',
+                    content: toolResult.error!,
+                    timestamp: new Date(),
+                    toolCall: redactedCall,
+                    toolResult,
+                  });
+                  emittedToolResultIds.add(toolCall.id);
+                  yield { type: 'tool_result', toolCall: redactedCall, toolResult };
+                } else {
                   hadVisibleHookRefusal = true;
                   const toolResult: ToolResult = { success: false, error: outcome.blockedContent };
                   history.push({
@@ -2553,6 +2741,7 @@ export class AgentExecutor {
                     toolCall,
                     toolResult,
                   });
+                  emittedToolResultIds.add(toolCall.id);
                   yield { type: 'tool_result', toolCall, toolResult };
                 }
                 continue;
@@ -2745,9 +2934,12 @@ export class AgentExecutor {
 
             const activeObservationModel = this.deps.client.getCurrentModel() ?? '';
             const activeObservationConfig = getModelToolConfig(activeObservationModel);
+            const observationWindow = activeObservationConfig.contextWindow ?? clientRuntime.agentDefaults.fallbackContextTokens;
+            // Earlier results of this round already use part of the window.
+            inputTokens = projectedInputTokens();
             const optimization = await optimizeToolObservation({
               toolName: toolCall.function.name,
-              toolCallId: toolCall.id || `tool_${Date.now()}`,
+              toolCallId: toolCall.id,
               content: modelObservation,
               success: result?.success,
               exitCode: result?.success ? 0 : (detectExitCode(modelObservation) ?? 1),
@@ -2755,7 +2947,7 @@ export class AgentExecutor {
               command: logicalCommand,
               query: message ?? '',
               workspaceRoot: toolWorkspace,
-              contextWindow: activeObservationConfig.contextWindow ?? clientRuntime.agentDefaults.fallbackContextTokens,
+              contextWindow: observationWindow,
               currentInputTokens: inputTokens,
               signal: abortController?.signal,
             });
@@ -2767,11 +2959,23 @@ export class AgentExecutor {
             // the exact observation remains available through restore_context.
             if (toolCall.function.name !== 'restore_context') {
               const budgetTokens = optimization.tokenBudget ?? clientRuntime.agentDefaults.toolOutputTokenBudget;
-              const hardLimitChars = Math.min(clientRuntime.agentDefaults.maxToolOutputChars, Math.max(clientRuntime.agentDefaults.minToolOutputChars, budgetTokens * clientRuntime.agentDefaults.charsPerToken));
-              if (
-                modelStreamContent.length > hardLimitChars ||
-                this.deps.tokenCounter.countTokens(modelStreamContent) > budgetTokens
-              ) {
+              const { charsPerToken, minToolOutputChars, maxToolOutputChars } = clientRuntime.agentDefaults;
+              // The budget is a fraction of the SOURCE size, so a floor keeps
+              // ordinary outputs whole. That floor must itself fit the room left:
+              // 8 000 characters are more than an almost full 8k window can take.
+              const limitTokens = outputTokenLimit(
+                { contextWindow: observationWindow, currentInputTokens: inputTokens },
+                budgetTokens,
+                minToolOutputChars / charsPerToken,
+              );
+              const contentTokens = this.deps.tokenCounter.countTokens(modelStreamContent);
+              let hardLimitChars = Math.min(maxToolOutputChars, limitTokens * charsPerToken);
+              // Dense text (accents, code, digits) holds fewer characters per
+              // token than the average: on a tight window, use its real density.
+              if (limitTokens * charsPerToken < minToolOutputChars && contentTokens > limitTokens) {
+                hardLimitChars = Math.min(hardLimitChars, Math.floor(modelStreamContent.length * limitTokens / contentTokens));
+              }
+              if (modelStreamContent.length > hardLimitChars || contentTokens > limitTokens) {
                 const truncated = semanticTruncate(modelStreamContent, { maxChars: hardLimitChars });
                 if (truncated.truncated) {
                   observationShortened = true;
@@ -2818,7 +3022,7 @@ export class AgentExecutor {
             let displayResult = result;
             if (isLmResizerEnabled() && result?.output) {
               const capped = sanitizeResultForProvider(getCurrentProvider(), {
-                toolCallId: toolCall.id || '',
+                toolCallId: toolCall.id,
                 toolName: toolCall.function.name,
                 success: result.success,
                 output: result.output,
@@ -2855,16 +3059,18 @@ export class AgentExecutor {
             };
             history.push(toolResultEntry);
             if (result?.success && FILE_CHANGING_TOOLS.has(toolCall.function.name)) turnFileWrites++;
-            await this.deps.checkpointSession?.(history);
-            yield { type: "tool_result", toolCall, toolResult: visibleToolResult };
-
+            // Both transcripts first: the checkpoint may fail and the reader may
+            // leave at the yield. The model must never get the display text.
             // Note: 'name' is required for Gemini API to match functionResponse with functionCall
             messages.push({
               role: "tool",
               content: variedStreamContent,
-              tool_call_id: toolCall.id || `tool_${Date.now()}`,
+              tool_call_id: toolCall.id,
               name: toolCall.function.name,
             } as CodeBuddyMessage);
+            await this.deps.checkpointSession?.(history);
+            emittedToolResultIds.add(toolCall.id);
+            yield { type: "tool_result", toolCall, toolResult: visibleToolResult };
 
             // --- Auto-commit after file-modifying tools (streaming path) ---
             if (result?.success) {
@@ -2891,7 +3097,14 @@ export class AgentExecutor {
             // --- Terminate signal detection (OpenManus #5, streaming path) ---
             const streamTerminateMsg = extractTerminateMessage(rawStreamContent);
             if (streamTerminateMsg !== null) {
-              yield { type: "content", content: `\n\n${streamTerminateMsg}` };
+              yield* settleOpenToolCalls('the turn ended before this call');
+              // The tool asked for this closing message: without it the turn has
+              // no final answer in the transcript the sequential caller reads.
+              const closing = relationshipSafety
+                ? guardRelationshipReply(streamTerminateMsg).response
+                : streamTerminateMsg;
+              if (closing.trim()) closingMessage = closing;
+              yield { type: "content", content: `\n\n${closing}` };
               terminateDetectedStreaming = true;
               break toolExecution;
             }
@@ -2906,6 +3119,8 @@ export class AgentExecutor {
                   if (typeof args.initial_command === 'string') initialCommand = args.initial_command;
                 } catch { /* invalid arguments were handled by tool validation */ }
               }
+              // Before the question: it becomes the last message of the turn.
+              yield* settleOpenToolCalls('the turn is waiting for the user');
               yield { type: "content", content: `\n\n⚠️ **INTERACTIVE SHELL HANDOFF REQUESTED**\n\n${shellRequestMsg}` };
               yield {
                 type: "ask_user",
@@ -2922,6 +3137,7 @@ export class AgentExecutor {
             // --- Plan Approval detection (streaming path) ---
             const planMsg = extractSignalMessage(rawStreamContent, PLAN_APPROVAL_SIGNAL);
             if (planMsg !== null) {
+              yield* settleOpenToolCalls('the turn is waiting for the user');
               yield { type: "content", content: `\n\n⚠️ **PLAN APPROVAL REQUIRED**\n\n${planMsg}` };
               yield {
                 type: "ask_user",
@@ -2943,31 +3159,18 @@ export class AgentExecutor {
           }
           }
 
-          for (const toolCall of deferredToolCalls) {
-            const toolResult: ToolResult = {
-              success: false,
-              error: 'Skipped because single-tool mode executes one call per round.',
-            };
-            history.push({
-              type: 'tool_result',
-              content: toolResult.error ?? 'Tool skipped',
-              timestamp: new Date(),
-              toolCall,
-              toolResult,
-            });
-            messages.push({
-              role: 'tool',
-              content: toolResult.error ?? 'Tool skipped',
-              tool_call_id: toolCall.id,
-              name: toolCall.function.name,
-            } as CodeBuddyMessage);
-            yield { type: 'tool_result', toolCall, toolResult };
+          yield* settleOpenToolCalls('no result was returned', deferredToolCalls.length > 0
+            ? 'Skipped because single-tool mode executes one call per round.'
+            : undefined);
+          if (closingMessage) {
+            history.push({ type: 'assistant', content: closingMessage, timestamp: new Date() });
+            messages.push({ role: 'assistant', content: closingMessage });
           }
-
           if (terminateDetectedStreaming) break;
 
           if (abortController?.signal.aborted) {
-            yield { type: "content", content: "\n\n[Operation cancelled by user]" };
+            recordEarlyStop(OPERATION_CANCELLED);
+            yield { type: "content", content: `\n\n${OPERATION_CANCELLED}` };
             yield { type: "done" };
             return;
           }
@@ -3075,7 +3278,7 @@ export class AgentExecutor {
               type: 'steer',
               steer: { content: deferredSteering.content, source: deferredSteering.source },
             };
-            messages.push({ role: 'user', content: deferredSteering.content });
+            messages.push(steeringMessage(deferredSteering.content));
             history.push({
               type: 'user',
               content: deferredSteering.content,
@@ -3084,17 +3287,20 @@ export class AgentExecutor {
             continue;
           }
 
-          inputTokens = incrementalTokenCounter.count(messages);
+          inputTokens = projectedInputTokens();
           yield { type: "token_count", tokenCount: inputTokens + totalOutputTokens };
 
           // Run after_turn middleware (handles cost recording + limit)
           if (pipeline) {
             const ctx = this.buildMiddlewareContext(
-              toolRounds, inputTokens, totalOutputTokens, history, messages, true, abortController
+              toolRounds, inputTokens, totalOutputTokens, history, messages, true, abortController, turnStart
             );
             const mwResult = await pipeline.runAfterTurn(ctx);
             if (mwResult.action === 'stop') {
-              if (mwResult.message) yield { type: "content", content: `\n\n${mwResult.message}` };
+              if (mwResult.message) {
+                recordEarlyStop(mwResult.message);
+                yield { type: "content", content: `\n\n${mwResult.message}` };
+              }
               yield { type: "done" };
               return;
             }
@@ -3176,11 +3382,14 @@ export class AgentExecutor {
           // Optional call: partial pipeline doubles in tests may lack it.
           if (pipeline && typeof pipeline.runBeforeFinish === 'function' && !abortController?.signal.aborted) {
             const finishCtx = this.buildMiddlewareContext(
-              toolRounds, inputTokens, totalOutputTokens, history, messages, true, abortController
+              toolRounds, inputTokens, totalOutputTokens, history, messages, true, abortController, turnStart
             );
             const finishResult = await pipeline.runBeforeFinish(finishCtx);
             if (finishResult.action === 'stop') {
-              if (finishResult.message) yield { type: "content", content: `\n\n${finishResult.message}` };
+              if (finishResult.message) {
+                recordEarlyStop(finishResult.message);
+                yield { type: "content", content: `\n\n${finishResult.message}` };
+              }
               yield { type: "done" };
               return;
             }
@@ -3357,9 +3566,23 @@ export class AgentExecutor {
 
       yield { type: "done" };
     } catch (error) {
+      yield* settleOpenToolCalls(abortController?.signal.aborted ? 'the turn was cancelled' : 'the turn stopped on an error');
       if (abortController?.signal.aborted) {
-        yield { type: "content", content: "\n\n[Operation cancelled by user]" };
+        recordEarlyStop(OPERATION_CANCELLED);
+        yield { type: "content", content: `\n\n${OPERATION_CANCELLED}` };
         yield { type: "done" };
+        return;
+      }
+
+      if (error instanceof ContextCompactionError) {
+        // A refused tool round must not poison the next request.
+        messages.splice(0, messages.length, ...beforeTurn);
+        if (surface === 'http') throw error;
+        history.push({
+          type: 'assistant', content: error.message, turnError: error.message, timestamp: new Date(),
+        });
+        yield { type: 'content', content: error.message };
+        yield { type: 'done' };
         return;
       }
 
@@ -3385,6 +3608,8 @@ export class AgentExecutor {
       yield { type: "content", content: errorEntry.content };
       yield { type: "done" };
     } finally {
+      // The consumer may stop reading mid-round (closed stream).
+      settleOpenToolCalls('the turn was interrupted');
       recordTurnCost();
       await economizer?.finish(digest => analyzeEconomizerSessions(economizer, digest));
       if (timelineEnabled) {

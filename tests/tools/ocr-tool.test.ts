@@ -2,7 +2,6 @@ import { spawn as defaultSpawn, execSync as defaultExecSync, execFileSync as def
 import { EventEmitter } from 'events';
 import { OCRTool } from '../../src/tools/ocr-tool.js';
 import { UnifiedVfsRouter } from '../../src/services/vfs/unified-vfs-router.js';
-import * as providerEnv from '../../src/config/env-schema.js';
 
 // Define mocks inside the factory
 jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
@@ -158,9 +157,8 @@ describe('OCRTool', () => {
     });
 
     it('should fallback when Tesseract is missing', async () => {
-      // The provider catalogue contains more keys than Grok/OpenAI. This
-      // scenario has no cloud fallback, regardless of the caller's providers.
-      const providerKey = vi.spyOn(providerEnv, 'resolveActiveProviderApiKey').mockReturnValue(undefined);
+      // Only the OpenAI key opens the cloud fallback: this scenario has none.
+      vi.stubEnv('OPENAI_API_KEY', '');
 
       try {
         mockVfs.exists.mockResolvedValue(true);
@@ -180,7 +178,7 @@ describe('OCRTool', () => {
         // Tesseract-CLI-only wording.
         expect(result.error).toContain('All OCR engines failed');
       } finally {
-        providerKey.mockRestore();
+        vi.unstubAllEnvs();
       }
     });
   });

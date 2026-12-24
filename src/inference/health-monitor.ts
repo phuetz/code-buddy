@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Inference Infrastructure Health Monitor
  *
@@ -59,7 +60,7 @@ export async function checkOllama(endpoint: string): Promise<OllamaHealth> {
 
   try {
     // GET /api/tags — lists available models (proves the server is up)
-    const tagsRes = await fetch(`${base}/api/tags`, {
+    const tagsRes = await modelFetch(`${base}/api/tags`, {
       signal: AbortSignal.timeout(5000),
     });
 
@@ -73,7 +74,7 @@ export async function checkOllama(endpoint: string): Promise<OllamaHealth> {
     // GET /api/ps — lists running models (optional, non-fatal)
     let loadedModels: string[] = [];
     try {
-      const psRes = await fetch(`${base}/api/ps`, {
+      const psRes = await modelFetch(`${base}/api/ps`, {
         signal: AbortSignal.timeout(3000),
       });
       if (psRes.ok) {
@@ -158,7 +159,7 @@ export async function checkVllm(endpoint: string): Promise<VllmHealth> {
 
   try {
     // GET /health — basic liveness probe
-    const healthRes = await fetch(`${base}/health`, {
+    const healthRes = await modelFetch(`${base}/health`, {
       signal: AbortSignal.timeout(5000),
     });
 
@@ -170,7 +171,7 @@ export async function checkVllm(endpoint: string): Promise<VllmHealth> {
     let loadedModel = '';
     let turboQuantEnabled = false;
     try {
-      const modelsRes = await fetch(`${base}/v1/models`, {
+      const modelsRes = await modelFetch(`${base}/v1/models`, {
         signal: AbortSignal.timeout(3000),
       });
       if (modelsRes.ok) {
@@ -190,7 +191,7 @@ export async function checkVllm(endpoint: string): Promise<VllmHealth> {
     let tokensPerSecond = 0;
     let freeVramGB = 0;
     try {
-      const metricsRes = await fetch(`${base}/metrics`, {
+      const metricsRes = await modelFetch(`${base}/metrics`, {
         signal: AbortSignal.timeout(3000),
       });
       if (metricsRes.ok) {
@@ -249,7 +250,7 @@ async function checkCloudProvider(
   url: string,
 ): Promise<'available' | 'rate_limited' | 'error'> {
   try {
-    const res = await fetch(url, {
+    const res = await modelFetch(url, {
       signal: AbortSignal.timeout(8000),
     });
 

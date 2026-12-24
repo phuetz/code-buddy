@@ -9,7 +9,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { readProjectFile } from '../../security/project-file.js';
+import { writeJsonAtomicSync } from '../../utils/atomic-write.js';
 
 import type { AuthoredToolSpec } from './authored-tool-runtime.js';
 
@@ -25,41 +26,35 @@ export interface AuthoredToolStoreOptions {
 }
 
 export class AuthoredToolStore {
-  private readonly filePath: string;
+  private readonly root: string;
 
   constructor(options: AuthoredToolStoreOptions = {}) {
-    const root = options.workDir ?? process.cwd();
-    this.filePath = path.join(root, '.codebuddy', 'self-improvement', 'authored-tools.json');
+    this.root = options.workDir ?? process.cwd();
   }
 
   get path(): string {
-    return this.filePath;
+    return path.join(this.root, '.codebuddy', 'self-improvement', 'authored-tools.json');
   }
 
-  private read(): StoreFile {
-    try {
-      const parsed = readJsonAtomicSync<Partial<StoreFile>>(this.filePath, {}, { mode: 0o600 });
-      if (Array.isArray(parsed.tools)) {
-        return { schemaVersion: AUTHORED_TOOL_STORE_SCHEMA_VERSION, tools: parsed.tools };
-      }
-    } catch {
-      /* no store yet */
-    }
-    return { schemaVersion: AUTHORED_TOOL_STORE_SCHEMA_VERSION, tools: [] };
+  private read(): StoreFile | undefined {
+    const parsed = readProjectFile<Partial<StoreFile>>(this.root, 'self-improvement/authored-tools.json');
+    if (!parsed && fs.existsSync(this.path)) return;
+    return { schemaVersion: AUTHORED_TOOL_STORE_SCHEMA_VERSION, tools: Array.isArray(parsed?.tools) ? parsed.tools : [] };
   }
 
   private write(file: StoreFile): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    writeJsonAtomicSync(this.filePath, file, { mode: 0o600 });
+    fs.mkdirSync(path.dirname(this.path), { recursive: true });
+    writeJsonAtomicSync(this.path, file, { mode: 0o600 });
   }
 
   list(): AuthoredToolSpec[] {
-    return this.read().tools;
+    return this.read()?.tools ?? [];
   }
 
   /** Upsert a spec by name (a re-authored tool replaces the prior version). */
   add(spec: AuthoredToolSpec): void {
     const file = this.read();
+    if (!file) return;
     file.tools = file.tools.filter((t) => t.name !== spec.name);
     file.tools.push(spec);
     this.write(file);
@@ -67,6 +62,7 @@ export class AuthoredToolStore {
 
   remove(name: string): boolean {
     const file = this.read();
+    if (!file) return false;
     const before = file.tools.length;
     file.tools = file.tools.filter((t) => t.name !== name);
     if (file.tools.length === before) return false;

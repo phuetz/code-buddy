@@ -378,6 +378,7 @@ export function registerImproveCommands(program: Command): void {
         `Autonomy: ${result.autonomy}`,
         `Coverage: ${result.scoreBefore.covered}/${result.scoreBefore.total} → ${result.scoreAfter.covered}/${result.scoreAfter.total}`,
         verdict,
+        result.lesson ? `Proposed lesson (${result.lesson.category}): ${result.lesson.content}` : '',
         committed ? `Versioned in learning store: ${committed}` : '',
       ]
         .filter(Boolean)

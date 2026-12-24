@@ -2,7 +2,7 @@ import { CLIENT_RUNTIME as clientRuntime } from '../config/client-runtime.js';
 import { rememberRuntimeSecret } from '../security/runtime-secrets.js';
 import { registerCronAgentFactory } from '../daemon/cron-agent-factory.js';
 import { CodeBuddyClient, CodeBuddyToolCall } from "../codebuddy/client.js";
-import type { CodeBuddyMessage, CodeBuddyTool } from "../codebuddy/client.js";
+import type { CodeBuddyMessage, CodeBuddyResponse, CodeBuddyTool } from "../codebuddy/client.js";
 import { ToolSelectionResult } from "../codebuddy/tools.js";
 import { ToolResult } from "../types/index.js";
 import { createTokenCounter } from "../utils/token-counter.js";
@@ -18,6 +18,7 @@ import { PromptBuilder } from "../services/prompt-builder.js";
 import { StreamingHandler } from "./streaming/index.js";
 import { AgentExecutor, setDecisionContextProvider, setICMBridgeProvider, setCodeGraphContextProvider, setDocsContextProvider } from "./execution/agent-executor.js";
 import { ToolHandler } from "./tool-handler.js";
+import type { SubagentClient, SubagentRecoveryReporter } from '../tools/registry/subagent-isolation.js';
 import { BaseAgent } from "./base-agent.js";
 import { createAgentInfrastructureSync, AgentInfrastructure } from "./infrastructure/index.js";
 import type { CheckpointManager } from "../checkpoints/checkpoint-manager.js";
@@ -35,7 +36,8 @@ import { initializeMemory, getMemoryManager } from "../memory/persistent-memory.
 import { restoreSessionHistory } from '../persistence/session-history.js';
 import { getUserHooksManager } from "../hooks/user-hooks.js";
 import { isFeatureEnabled } from "../config/feature-flags.js";
-import { clearSessionLlmRouteIfMatches, setSessionLlmRoute } from "../providers/session-llm-route.js";
+import { refreshModelChoices } from "../config/model-choices.js";
+import { publishSessionLlmRoute, releaseSessionLlmRoute, runDetached, runInSession, streamInSession } from "../providers/session-llm-route.js";
 import { getActiveRunStore } from "../observability/run-store.js";
 import { recordSkillActivity } from "../skills/skill-usage-store.js";
 import { resetIdentityManager } from "../identity/identity-manager.js";
@@ -66,7 +68,8 @@ import { resetPersonaManager } from "../personas/persona-manager.js";
 import { resetEnhancedMemory } from "../memory/enhanced-memory.js";
 import { resetPluginMarketplace } from "../plugins/marketplace.js";
 import { classifyLisaIntrospection } from '../identity/lisa-introspection.js';
-import { primeLocalRuntimeModelConfig } from '../config/local-runtime-context.js';
+import { isSelfHostedRequestUrl } from '../config/headless-local-prompt.js';
+import { isLocalRuntimeURL, primeLocalRuntimeModelConfig } from '../config/local-runtime-context.js';
 import { getAnthropicCapabilities, getModelToolConfig } from '../config/model-tools.js';
 import { inferCostProvider } from '../analytics/cost-report.js';
 import path from 'node:path';
@@ -112,8 +115,29 @@ export interface McpAgentToolContext {
 export interface CodeBuddyAgentLaunchOptions {
   mcpToolContext?: McpAgentToolContext;
   modelClient?: AgentModelClient;
+  reportSubagentRecovery?: SubagentRecoveryReporter;
   /** True when the caller explicitly requested the model (e.g. CLI `-m` / `--model`). */
   explicitModel?: boolean;
+  enableFallbacks?: boolean;
+  /** `false` keeps the stored memories out of the system prompt (agent shared by several users). */
+  promptMemory?: false;
+}
+
+/**
+ * Small models served locally may write tool calls as text. The name alone
+ * proves nothing: `deepseek-chat` or `openai/gpt-…:free` are hosted models with
+ * native calls, and their text may repeat an untrusted page. The address alone
+ * does not either: a local proxy can serve them.
+ */
+export function writesToolCallsAsText(model: string, localTarget: boolean): boolean {
+  if (!localTarget) return false;
+  const full = model.toLowerCase();
+  // `mlx-community/Qwen3-8B-4bit`, `meta-llama/Llama-3.1-8B-Instruct`
+  const name = full.slice(full.lastIndexOf('/') + 1);
+  const { smallModelPrefixes, hostedModelPatterns } = clientRuntime.agentDefaults;
+  if (hostedModelPatterns.some(pattern => new RegExp(pattern).test(name))) return false;
+  return smallModelPrefixes.some(prefix => full.startsWith(prefix) || name.startsWith(prefix)) ||
+    name.includes(':') /* Ollama tag form like `qwen2.5-coder:7b` */;
 }
 
 /**
@@ -313,9 +337,9 @@ export class CodeBuddyAgent extends BaseAgent {
           apiKey,
           modelToUse,
           baseURL,
-          launchOptions?.explicitModel ? { explicitModel: true } : undefined,
+          launchOptions && { explicitModel: launchOptions.explicitModel, enableFallbacks: launchOptions.enableFallbacks },
         );
-    this.publishSessionLlmRoute();
+    this.publishSessionRoute();
 
     // Apply thinkingLevel from settings if configured
     try {
@@ -352,15 +376,17 @@ export class CodeBuddyAgent extends BaseAgent {
     //
     // Heuristic: enable only for local/small models that can't emit
     // structured tool_calls. Everything else uses the native API path.
-    const lower = modelToUse.toLowerCase();
-    const isLocalOrSmall =
-      clientRuntime.agentDefaults.smallModelPrefixes.some(prefix => lower.startsWith(prefix)) ||
-      lower.includes(':') /* Ollama tag form like `qwen2.5-coder:7b` */;
     this.streamingHandler = new StreamingHandler({
       model: modelToUse,
       trackTokens: true,
       sanitizeOutput: true,
-      extractToolCalls: isLocalOrSmall,
+      // Read when the answer starts: routing or a failover may have changed the
+      // target since the last one.
+      extractToolCalls: () => writesToolCallsAsText(
+        this.codebuddyClient.getServingModel?.() ?? this.codebuddyClient.getCurrentModel() ?? modelToUse,
+        (this.codebuddyClient.isEffectiveTargetLocal?.() ?? false)
+          || isSelfHostedRequestUrl(this.codebuddyClient.getCurrentBaseUrl?.()),
+      ),
     });
 
     // Initialize ToolHandler
@@ -369,6 +395,12 @@ export class CodeBuddyAgent extends BaseAgent {
       hooksManager: this.hooksManager,
       marketplace: this.marketplace,
       repairCoordinator: this.repairCoordinator,
+      subagentClient: {
+        chat: (...args) => this.chatForSubagent(...args),
+        getCurrentModel: () => this.codebuddyClient.getCurrentModel(),
+      },
+      reportSubagentRecovery: launchOptions?.reportSubagentRecovery,
+      isSubagentCostLimitReached: () => this.isSessionCostLimitReached(),
       sessionIdProvider: () => this.sessionStore.getCurrentSessionId() ?? undefined,
       contextZoomSessionIdProvider: () => this.contextManager.getSessionId(),
     });
@@ -385,13 +417,15 @@ export class CodeBuddyAgent extends BaseAgent {
     // Lu à chaque tour : /yolo, un changement de projet ou le routage pair
     // changent le plafond après la construction de l'exécuteur.
     const readMaxToolRounds = (): number => this.maxToolRounds;
+    const readTokenCounter = () => this.tokenCounter;
     this.executor = new AgentExecutor({
       client: this.codebuddyClient,
       toolHandler: this.toolHandler,
       toolSelectionStrategy: this.toolSelectionStrategy,
       streamingHandler: this.streamingHandler,
       contextManager: this.contextManager,
-      tokenCounter: this.tokenCounter,
+      // Read on each use: setModel() disposes the counter and builds another.
+      get tokenCounter() { return readTokenCounter(); },
       laneQueue: getLaneQueue(),
       laneId: 'agent-tools',
       messageQueue: this.messageQueue,
@@ -453,7 +487,7 @@ export class CodeBuddyAgent extends BaseAgent {
           }
           if (!this.promptBuilder) return null;
           const customInstructions = loadCustomInstructions();
-          if (this.codebuddyClient.isAnthropicNative?.() && getAnthropicCapabilities(this.getCurrentModel()).midConversationSystem) {
+          if (this.codebuddyClient.isAnthropicNative?.() && getAnthropicCapabilities(this.getCurrentModel(), this.codebuddyClient.getBaseURL?.()).midConversationSystem) {
             const split = await this.promptBuilder.buildNativeForQuery(msg, systemPromptId, this.getCurrentModel(), customInstructions);
             return { ...split, dynamicSuffix: this.applyRuntimeSystemPromptAppend(split.dynamicSuffix) };
           }
@@ -611,7 +645,7 @@ export class CodeBuddyAgent extends BaseAgent {
     // Initialize PromptBuilder with Moltbot hooks for intro injection
     this.promptBuilder = new PromptBuilder({
       yoloMode: this.yoloMode,
-      memoryEnabled: this.memoryEnabled,
+      memoryEnabled: this.memoryEnabled && launchOptions?.promptMemory !== false,
       morphEditorEnabled: !!this.toolHandler.morphEditor,
       cwd: initialWorkingDirectory,
     }, this.promptCacheManager, this.memory, this.infrastructure.moltbotHooksManager, getMemoryManager(undefined, undefined, initialWorkingDirectory));
@@ -664,13 +698,13 @@ export class CodeBuddyAgent extends BaseAgent {
     const customInstructions = loadCustomInstructions();
 
     // Initialize system prompt (async operation) — track readiness
-    this.systemPromptReady = this.initializeAgentSystemPrompt(
+    this.systemPromptReady = runInSession(this, () => this.initializeAgentSystemPrompt(
       systemPromptId,
       modelToUse,
       customInstructions,
-      baseURL,
+      baseURL ?? this.codebuddyClient.getBaseURL?.(),
       apiKey,
-    );
+    ));
 
     // Fire SessionStart user hook (non-blocking)
     getUserHooksManager(initialWorkingDirectory).executeHooks('SessionStart', {}).catch(
@@ -754,7 +788,7 @@ export class CodeBuddyAgent extends BaseAgent {
       tools: (await getAllCodeBuddyTools()).length,
       skills: getSkillRegistry().list().filter(skill => skill.enabled !== false).length,
       mcp: getMCPManager().getServers().length,
-      contextWindow: getModelToolConfig(this.getCurrentModel()).contextWindow ?? this.getContextStats().maxTokens,
+      contextWindow: getModelToolConfig(this.getCurrentModel(), undefined, this.codebuddyClient.getBaseURL?.()).contextWindow ?? this.getContextStats().maxTokens,
     };
   }
 
@@ -858,38 +892,45 @@ export class CodeBuddyAgent extends BaseAgent {
     this.messages.unshift(primary);
   }
 
+  /** Discovery and personal settings can change between turns, even without a switch. */
+  private syncContextWindow(): void {
+    const modelName = this.codebuddyClient.getCurrentModel();
+    const baseURL = this.codebuddyClient.getBaseURL?.();
+    const contextWindow = getModelToolConfig(modelName, undefined, baseURL).contextWindow;
+    if (!contextWindow || this.contextManager.getConfig().maxContextTokens === contextWindow) return;
+    const contextPatch: {
+      maxContextTokens: number;
+      responseReserveTokens: number;
+      autoCompactThreshold?: number;
+    } = {
+      maxContextTokens: contextWindow,
+      responseReserveTokens: Math.floor(contextWindow * clientRuntime.agentDefaults.responseReserveRatio),
+    };
+    if (this.explicitAutoCompactTokens === undefined) {
+      contextPatch.autoCompactThreshold = Math.min(clientRuntime.agentDefaults.autoCompactTokens, contextWindow);
+    }
+    this.contextManager.updateConfig(contextPatch);
+  }
+
   private async primeLocalRuntimeContext(
     modelName: string,
     baseURL: string | undefined,
     apiKey: string | undefined,
+    refresh = false,
   ): Promise<void> {
     try {
-      const runtime = await primeLocalRuntimeModelConfig({
+      await primeLocalRuntimeModelConfig({
+        refresh: refresh && isLocalRuntimeURL(baseURL),
         model: modelName,
         baseURL,
         apiKey,
       });
-      if (!runtime) return;
-
-      // CODEBUDDY_MAX_CONTEXT is an explicit user override and therefore wins
-      // over discovery. Otherwise, refresh the manager built synchronously in
-      // the constructor before the first prompt/turn consumes its limits.
-      const envMaxContext = Number(process.env[clientRuntime.agentEnv.codebuddyMaxContext]);
-      if (Number.isFinite(envMaxContext) && envMaxContext > 0) return;
-      const contextWindow = getModelToolConfig(modelName).contextWindow;
-      if (!contextWindow) return;
-      const contextPatch: {
-        maxContextTokens: number;
-        responseReserveTokens: number;
-        autoCompactThreshold?: number;
-      } = {
-        maxContextTokens: contextWindow,
-        responseReserveTokens: Math.floor(contextWindow * clientRuntime.agentDefaults.responseReserveRatio),
-      };
-      if (this.explicitAutoCompactTokens === undefined) {
-        contextPatch.autoCompactThreshold = Math.min(clientRuntime.agentDefaults.autoCompactTokens, contextWindow);
-      }
-      this.contextManager.updateConfig(contextPatch);
+      if (this.codebuddyClient.getCurrentModel() !== modelName) return;
+      // The output limit may have changed even without a context figure.
+      this.codebuddyClient.refreshModelLimits?.();
+      // The models installed on a local server: a default is then chosen among them.
+      if (isLocalRuntimeURL(baseURL)) void runInSession(this, () => refreshModelChoices()).catch(() => undefined);
+      this.syncContextWindow();
     } catch (error) {
       // Discovery must never turn an offline local workstation into a startup
       // failure. Keep the context manager and config cache exactly as built.
@@ -1028,7 +1069,7 @@ export class CodeBuddyAgent extends BaseAgent {
     // fires. Idempotent (last-writer-wins).
     import('./research-worker-provider.js').then(({ setResearchWorkerFactory }) => {
       setResearchWorkerFactory(({ apiKey, baseURL, model, maxRounds }) =>
-        new CodeBuddyAgent(apiKey, baseURL, model, maxRounds));
+        runDetached(() => new CodeBuddyAgent(apiKey, baseURL, model, maxRounds)));
     }).catch((e) => { logger.debug('Research-worker factory wire failed (optional)', { error: String(e) }); });
 
     // Phase (d).21 ship 3 — wake NotificationManager via default sink.
@@ -1146,24 +1187,21 @@ export class CodeBuddyAgent extends BaseAgent {
     // enabled=true. The /agents slash command can also instantiate it manually
     // at runtime. Wired via audit OpenClaw heritage findings (2026-05-02 — top 4).
     // V0.1: only instantiates the singleton (boot does NOT auto-run a workflow).
-    // Requires any configured provider API key; logs a warning and skips if absent.
+    // Uses the endpoint of this session; logs a warning and skips without one.
     import('../config/toml-config.js').then(async ({ getConfigManager }) => {
       const masCfg = getConfigManager().getConfig().multi_agent_system;
       if (!masCfg?.enabled) return;
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
-        logger.warn('MultiAgentSystem boot skipped: no API key set');
-        return;
-      }
       try {
+        const { requireAuxiliaryEndpoint } = await import('../providers/auxiliary-llm.js');
         const { getMultiAgentSystem } = await import('../agent/multi-agent/multi-agent-system.js');
-        getMultiAgentSystem(apiKey, process.env[clientRuntime.agentEnv.grokBaseUrl]);
+        const { apiKey, baseURL, model } = runInSession(this, () =>
+          requireAuxiliaryEndpoint('agents', { purpose: 'the multi-agent system', ownRoleOnly: true }));
+        getMultiAgentSystem(apiKey, baseURL, undefined, model);
         logger.info('MultiAgentSystem auto-instantiated from TOML config', {
           default_strategy: masCfg.default_strategy ?? 'hierarchical',
         });
       } catch (e) {
-        logger.debug('MultiAgentSystem module load failed (optional)', { error: String(e) });
+        logger.warn(`MultiAgentSystem boot skipped: ${e instanceof Error ? e.message : String(e)}`);
       }
     }).catch((e) => { logger.debug('Multi-agent system config check failed (optional)', { error: String(e) }); });
 
@@ -1258,7 +1296,8 @@ export class CodeBuddyAgent extends BaseAgent {
         }).catch(err => logger.debug('Optional init failed', { error: String(err) }));
         // Wire graph into plan tool and fault localizer
         import('../tools/registry/plan-tools.js').then(({ wirePlanToolGraph }) => {
-          wirePlanToolGraph(graph);
+          // The shared graph describes the directory of the process.
+          wirePlanToolGraph(graph, process.cwd());
         }).catch(err => logger.debug('Optional init failed', { error: String(err) }));
         if (this.repairCoordinator) {
           try {
@@ -1413,10 +1452,29 @@ export class CodeBuddyAgent extends BaseAgent {
       /** Per-request provider output ceiling. */
       maxTokens?: number;
       /** Read-only observer of the turn's streamed events (channel progressive replies). */
-      onEvent?: (event: StreamingChunk) => void;
+      onEvent?: (event: StreamingChunk) => void | Promise<void>;
       /** Transport-owned cancellation; never inferred from model output. */
       signal?: AbortSignal;
     } = {},
+  ): Promise<ChatEntry[]> {
+    // Published before the first await: abortCurrentOperation() (cron timeout,
+    // channel /stop, delegation) must reach a turn that is still preparing.
+    const controller = new AbortController();
+    this.abortController = controller;
+    try {
+      return await runInSession(this, () => this.runSequentialTurn(message, options, options.signal
+        ? AbortSignal.any([options.signal, controller.signal])
+        : controller.signal));
+    } finally {
+      // A newer overlapping turn keeps its own controller.
+      if (this.abortController === controller) this.abortController = null;
+    }
+  }
+
+  private async runSequentialTurn(
+    message: string,
+    options: NonNullable<Parameters<CodeBuddyAgent['processUserMessage']>[1]>,
+    signal: AbortSignal,
   ): Promise<ChatEntry[]> {
     const turnStartedAt = Date.now();
     const introspectionIntent = classifyLisaIntrospection(
@@ -1427,7 +1485,8 @@ export class CodeBuddyAgent extends BaseAgent {
     // See processUserMessageStream — the system prompt builds async and a
     // first turn must not race it (embedded hosts don't await it themselves).
     await this.systemPromptReady;
-    options.signal?.throwIfAborted();
+    this.syncContextWindow();
+    signal.throwIfAborted();
 
     if (!readOnlySelfInspection) {
       // These global/context services are irrelevant to the deterministic,
@@ -1465,15 +1524,9 @@ export class CodeBuddyAgent extends BaseAgent {
         options.introspectionText,
         options.locationContext,
       ] as const;
-      // The observer is appended only when given, so existing callers keep the
-      // exact nine-argument call.
       newEntries = options.maxTokens !== undefined
-        ? await this.executor.processUserMessage(...executorArgs, options.onEvent, options.signal, options.maxTokens)
-        : options.signal
-        ? await this.executor.processUserMessage(...executorArgs, options.onEvent, options.signal)
-        : options.onEvent
-        ? await this.executor.processUserMessage(...executorArgs, options.onEvent)
-        : await this.executor.processUserMessage(...executorArgs);
+        ? await this.executor.processUserMessage(...executorArgs, options.onEvent, signal, options.maxTokens)
+        : await this.executor.processUserMessage(...executorArgs, options.onEvent, signal);
     } finally {
       this.finishTurnRouting(routing);
     }
@@ -1548,7 +1601,10 @@ export class CodeBuddyAgent extends BaseAgent {
     const current = this.codebuddyClient.getCurrentModel();
     const decision = this.routingFacade.routeForTurn(message, context, current);
     const originalModel = decision.recommendedModel !== current ? current : null;
-    if (originalModel) this.codebuddyClient.setModel(decision.recommendedModel);
+    if (originalModel) {
+      this.codebuddyClient.setModel(decision.recommendedModel, false);
+      this.streamingHandler.setModel(decision.recommendedModel);
+    }
     return { originalModel, decision };
   }
 
@@ -1556,10 +1612,11 @@ export class CodeBuddyAgent extends BaseAgent {
     const { originalModel, decision } = routing;
     if (!decision) return;
     if (originalModel && this.codebuddyClient.getCurrentModel() === decision.recommendedModel) {
-      this.codebuddyClient.setModel(originalModel);
+      this.codebuddyClient.setModel(originalModel, false);
     }
     const inputTokens = this.tokenCounter.countMessageTokens(this.messages as Parameters<typeof this.tokenCounter.countMessageTokens>[0]);
     this.modelRouter.recordUsage(decision.recommendedModel, inputTokens + (this.streamingHandler.getTokenCount() || 0), decision.estimatedCost);
+    if (originalModel) this.streamingHandler.setModel(this.codebuddyClient.getCurrentModel());
   }
 
   async *processUserMessageStream(
@@ -1576,6 +1633,22 @@ export class CodeBuddyAgent extends BaseAgent {
       maxTokens?: number;
     } = {},
   ): AsyncGenerator<StreamingChunk, void, unknown> {
+    // Published before the first await, as in processUserMessage().
+    const controller = new AbortController();
+    this.abortController = controller;
+    try {
+      yield* streamInSession(this, this.runStreamingTurn(message, options, controller));
+    } finally {
+      // A newer overlapping turn keeps its own controller.
+      if (this.abortController === controller) this.abortController = null;
+    }
+  }
+
+  private async *runStreamingTurn(
+    message: string,
+    options: NonNullable<Parameters<CodeBuddyAgent['processUserMessageStream']>[1]>,
+    controller: AbortController,
+  ): AsyncGenerator<StreamingChunk, void, unknown> {
     const turnStartedAt = Date.now();
     const introspectionIntent = classifyLisaIntrospection(
       options.introspectionText ?? message,
@@ -1589,14 +1662,17 @@ export class CodeBuddyAgent extends BaseAgent {
     // (observed live: 23-77 input tokens, "je ne peux pas générer d'image").
     // Await here so every host is covered; resolved-promise cost is ~zero.
     await this.systemPromptReady;
+    this.syncContextWindow();
+    if (controller.signal.aborted) {
+      yield { type: 'content', content: '\n\n[Operation cancelled by user]' };
+      yield { type: 'done' };
+      return;
+    }
 
     if (!readOnlySelfInspection) {
       // Keep mutable decision/tool context out of deterministic self-reports.
       this.ensureDecisionMemoryProvider();
     }
-
-    // Create new abort controller for this request
-    this.abortController = new AbortController();
 
     if (!readOnlySelfInspection) this.toolSelectionStrategy.clearCache();
 
@@ -1651,7 +1727,7 @@ export class CodeBuddyAgent extends BaseAgent {
         message,
         this.chatHistory,
         this.messages,
-        this.abortController,
+        controller,
         turnStartedAt,
         options.transientContext,
         options.relationshipSafety === true,
@@ -1662,9 +1738,6 @@ export class CodeBuddyAgent extends BaseAgent {
       );
     } finally {
       this.finishTurnRouting(routing);
-
-      // Clean up abort controller
-      this.abortController = null;
     }
 
     // Fire-and-forget Hermes-style post-session learning review (interactive only).
@@ -1704,6 +1777,7 @@ export class CodeBuddyAgent extends BaseAgent {
     routingSessionCost: number;
     contextManagerState: import('../context/context-manager-v2.js').ContextManagerConversationState;
     workingDirectory: string;
+    workspaceRoot: string;
   } {
     return structuredClone({
       messages: this.historyManager.getMessages(),
@@ -1712,6 +1786,7 @@ export class CodeBuddyAgent extends BaseAgent {
       routingSessionCost: this.routingFacade.getSessionCost(),
       contextManagerState: this.contextManager.exportConversationState(),
       workingDirectory: this.toolHandler.getWorkingDirectory(),
+      workspaceRoot: this.toolHandler.getSessionWorkspaceRoot(),
     });
   }
 
@@ -1723,6 +1798,7 @@ export class CodeBuddyAgent extends BaseAgent {
     routingSessionCost: number;
     contextManagerState: import('../context/context-manager-v2.js').ContextManagerConversationState;
     workingDirectory: string;
+    workspaceRoot?: string;
   }): void {
     ConfirmationService.getInstance().beginNewConversation();
     const cloned = structuredClone(state);
@@ -1731,7 +1807,7 @@ export class CodeBuddyAgent extends BaseAgent {
     this.sessionCost = cloned.sessionCost;
     this.routingFacade.setSessionCost(cloned.routingSessionCost);
     this.contextManager.importConversationState(cloned.contextManagerState);
-    this.toolHandler.restoreWorkingDirectory(cloned.workingDirectory);
+    this.toolHandler.restoreWorkingDirectory(cloned.workingDirectory, cloned.workspaceRoot);
     this.rebindProjectLimits(cloned.workingDirectory);
     this.promptBuilder.updateConfig({ cwd: cloned.workingDirectory });
     this.promptBuilder.setPersistentMemory(getMemoryManager(undefined, this.memoryBotId, cloned.workingDirectory));
@@ -1835,14 +1911,14 @@ export class CodeBuddyAgent extends BaseAgent {
     parameters: Record<string, unknown> = {},
     executionExtra?: Record<string, unknown>,
   ): Promise<ToolResult> {
-    return await this.toolHandler.executeTool({
+    return runInSession(this, () => this.toolHandler.executeTool({
       id: `server_tool_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       type: 'function',
       function: {
         name,
         arguments: JSON.stringify(parameters),
       },
-    }, executionExtra);
+    }, executionExtra));
   }
 
   getCurrentModel(): string {
@@ -1946,8 +2022,8 @@ export class CodeBuddyAgent extends BaseAgent {
       const firstUser = history.find((entry) => entry.type === 'user');
       if (!firstUser) return;
       if (!store.getCurrentSessionId()) {
-        const { generateConversationTitle } = await import('../utils/conversation-title.js');
-        await store.createSession(generateConversationTitle(firstUser.content), this.getCurrentModel());
+        const { generateSessionTitle } = await import('../utils/conversation-title.js');
+        await store.createSession(await generateSessionTitle(firstUser.content), this.getCurrentModel());
       }
       await this.saveCurrentSession();
     }).catch((error: unknown) => {
@@ -1964,32 +2040,23 @@ export class CodeBuddyAgent extends BaseAgent {
     return this.codebuddyClient;
   }
 
-  /** Publie la route réelle du client pour les tâches auxiliaires du processus. */
-  private publishSessionLlmRoute(): void {
+  /** Déclare la route réelle du client pour les fonctions annexes de cette session. */
+  private publishSessionRoute(): void {
     const client = this.codebuddyClient;
     if (!client?.getApiKey || !client.getBaseURL || !client.getCurrentModel) return;
-    const apiKey = client.getApiKey();
-    const baseURL = client.getBaseURL();
-    const model = client.getCurrentModel();
-    if (!apiKey || !baseURL || !model) return;
-    setSessionLlmRoute({ apiKey, model, baseURL });
+    publishSessionLlmRoute(this, () => ({
+      apiKey: client.getApiKey(),
+      baseURL: client.getBaseURL(),
+      model: client.getCurrentModel(),
+    }));
   }
 
-  private clearSessionLlmRoute(): void {
-    const client = this.codebuddyClient;
-    if (!client?.getApiKey || !client.getBaseURL) return;
-    const apiKey = client.getApiKey();
-    const baseURL = client.getBaseURL();
-    if (!apiKey || !baseURL) return;
-    clearSessionLlmRouteIfMatches(baseURL, apiKey);
-  }
-
-  setModel(model: string): void {
+  setModel(model: string): Promise<void> {
     this.codebuddyClient.setModel(model);
-    this.publishSessionLlmRoute();
     // Update token counter for new model
     this.tokenCounter.dispose();
     this.tokenCounter = createTokenCounter(model);
+    this.streamingHandler.setModel(model);
     // A model change refreshes the window. An explicit file threshold stays:
     // updateConfig would otherwise replace it with min(200000, window).
     const contextPatch: { model: string; autoCompactThreshold?: number } = { model };
@@ -1997,6 +2064,10 @@ export class CodeBuddyAgent extends BaseAgent {
       contextPatch.autoCompactThreshold = this.explicitAutoCompactTokens;
     }
     this.contextManager.updateConfig(contextPatch);
+    const client = this.codebuddyClient;
+    const pending = this.primeLocalRuntimeContext(model, client.getBaseURL?.(), client.getApiKey?.(), true);
+    this.systemPromptReady = Promise.all([this.systemPromptReady, pending]).then(() => undefined);
+    return pending;
   }
 
   /**
@@ -2417,6 +2488,32 @@ export class CodeBuddyAgent extends BaseAgent {
     return row.cost;
   }
 
+  private async chatForSubagent(...args: Parameters<SubagentClient['chat']>): Promise<CodeBuddyResponse> {
+    if (this.isSessionCostLimitReached()) {
+      throw new Error('Session cost limit reached before the next subagent request.');
+    }
+
+    const response = await this.codebuddyClient.chat(...args);
+    const usage = response.usage;
+    if (usage) {
+      this.recordSessionCost(usage.prompt_tokens, usage.completion_tokens, {
+        promptTokens: usage.prompt_tokens,
+        completionTokens: usage.completion_tokens,
+        cachedTokens: usage.prompt_tokens_details?.cached_tokens ?? usage.cached_tokens ?? usage.cache_read_input_tokens,
+        reportedCostUsd: usage.cost,
+        costParts: usage.costParts,
+      });
+    } else {
+      const input = this.tokenCounter.countMessageTokens(
+        args[0].map(message => ({ ...message, content: message.content ?? null })),
+      );
+      const output = response.choices.reduce((tokens, choice) =>
+        tokens + this.tokenCounter.countTokens(JSON.stringify(choice.message)), 0);
+      this.recordSessionCost(input, output);
+    }
+    return response;
+  }
+
   private recordSessionCost(
     inputTokens: number,
     outputTokens: number,
@@ -2484,7 +2581,12 @@ export class CodeBuddyAgent extends BaseAgent {
       : `$${this.sessionCostLimit.toFixed(2)}`;
     const modeStr = this.yoloMode ? "🔥 YOLO" : "🛡️ Safe";
 
-    return `${modeStr} | Session: $${this.sessionCost.toFixed(4)} / ${limitStr} | Rounds: ${this.maxToolRounds} max`;
+    const unpriced = this.costTracker.modelsWithoutPrice?.() ?? [];
+    const session = unpriced.length > 0
+      ? `price of ${unpriced.join(', ')} unknown, $${this.sessionCost.toFixed(4)} counted`
+      : `$${this.sessionCost.toFixed(4)}`;
+
+    return `${modeStr} | Session: ${session} / ${limitStr} | Rounds: ${this.maxToolRounds} max`;
   }
 
   // =========================================================================
@@ -2721,6 +2823,7 @@ export class CodeBuddyAgent extends BaseAgent {
   releaseInstanceResources(): void {
     this.detachInstanceListeners();
     this.contextManager.stopPeriodicSnapshot?.();
+    releaseSessionLlmRoute(this);
   }
 
   /**
@@ -2786,7 +2889,7 @@ export class CodeBuddyAgent extends BaseAgent {
     });
     this.contextManager.stopPeriodicSnapshot?.();
     this.peerRoutingConfig = null;
-    this.clearSessionLlmRoute();
+    releaseSessionLlmRoute(this);
     super.dispose();
     if (headlessProcess) {
       cleanupHeadlessSingletonWatchers();
@@ -2795,7 +2898,8 @@ export class CodeBuddyAgent extends BaseAgent {
 }
 
 registerCronAgentFactory((apiKey, baseURL, model, maxToolRounds, useRag) =>
-  new CodeBuddyAgent(apiKey, baseURL, model, maxToolRounds, useRag),
+  runDetached(() => new CodeBuddyAgent(apiKey, baseURL, model, maxToolRounds, useRag,
+    undefined, undefined, undefined, undefined, { enableFallbacks: false })),
 );
 
 function cleanupHeadlessSingletonWatchers(): void {

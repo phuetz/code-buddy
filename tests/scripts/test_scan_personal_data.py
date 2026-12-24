@@ -134,6 +134,15 @@ class RetiredSecretTests(unittest.TestCase):
         ip = '.'.join(['100', '73', '222', '64'])
         self.assertIn('reseau', SCAN.detect('note.md', f'http://{ip}:11434'.encode()))
 
+    def test_short_author_paths_and_personal_domain_are_detected(self):
+        short_linux = '/home/' + 'pat' + '/.config/app'
+        short_win = 'C:\\Users\\' + 'Pat' + '\\book\\a.png'
+        personal_domain = 'Pour `' + 'pat' + 'rice' + 'hu' + 'etz.fr`.'
+        self.assertIn('chemin-prive', SCAN.detect('a.test.ts', short_linux.encode()))
+        self.assertIn('chemin-prive', SCAN.detect('b.test.ts', short_win.encode()))
+        self.assertIn('domaine-prive', SCAN.detect('plan.md', personal_domain.encode()))
+        self.assertNotIn('chemin-prive', SCAN.detect('c.test.ts', b'/home/pattern/file'))
+
 
 if __name__ == '__main__':
     unittest.main()

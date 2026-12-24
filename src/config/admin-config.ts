@@ -64,10 +64,11 @@ const MANAGED_CONFIG_FILE = 'managed_config.toml';
  */
 function parseTOMLFile(filePath: string): Record<string, unknown> | null {
   try {
-    if (!fs.existsSync(filePath)) {
+    if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
       return null;
     }
     const content = fs.readFileSync(filePath, 'utf-8');
+    if (!content.trim()) throw new Error('Empty TOML document');
     return TOML.parse(content) as Record<string, unknown>;
   } catch (error) {
     logger.warn(`Failed to parse admin config: ${filePath}`, { error: String(error) });

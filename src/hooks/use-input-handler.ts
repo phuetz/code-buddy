@@ -13,7 +13,7 @@ import { useEnhancedInput, Key } from "./use-enhanced-input.js";
 import { getErrorMessage } from "../types/index.js";
 
 import { filterCommandSuggestions } from "../ui/components/CommandSuggestions.js";
-import { isModelCompatibleWithProvider } from "../providers/model-provider-compat.js";
+import { knownModelChoices, menuModels, refreshModelChoices } from "../config/model-choices.js";
 import { loadModelConfig } from "../utils/model-config.js";
 
 // Import enhanced features
@@ -647,12 +647,30 @@ export function useInputHandler({
   // Load models from configuration with fallback to defaults
   const current = agent.getCurrentModel?.();
   const provider = agent.getClient?.().getCurrentProvider?.();
-  const availableModels: ModelOption[] = useMemo(() => {
-    const models = [...(current ? [{ model: current }] : []), ...loadModelConfig()];
-    return models.filter((option, index) =>
-      models.findIndex(other => other.model === option.model) === index &&
-      isModelCompatibleWithProvider(option.model, provider));
-  }, [current, provider]);
+  const [modelList, setModelList] = useState<{ revision: number; notice?: string }>({ revision: 0 });
+  // Read again after a refresh.
+  const availableModels: ModelOption[] = useMemo(() => menuModels(current, knownModelChoices(), loadModelConfig(), provider),
+    [current, provider, modelList.revision]);
+
+  // The menu opens at once on the known list; the provider completes it.
+  useEffect(() => {
+    if (!showModelSelection) return;
+    let closed = false;
+    void refreshModelChoices().then(({ notice }) => {
+      if (closed) return;
+      setModelList((previous) => ({ revision: previous.revision + 1, ...(notice ? { notice } : {}) }));
+    }).catch(() => undefined);
+    return () => { closed = true; };
+  }, [showModelSelection]);
+  // A longer list must not move the choice the user is on.
+  const selectedName = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    selectedName.current = availableModels[selectedModelIndex]?.model;
+  }, [selectedModelIndex]);
+  useEffect(() => {
+    const index = availableModels.findIndex((option) => option.model === selectedName.current);
+    if (showModelSelection && index >= 0) setSelectedModelIndex(index);
+  }, [modelList.revision]);
 
   const handleDirectCommand = async (input: string): Promise<boolean> => {
     const context: ClientCommandContext = {
@@ -980,6 +998,7 @@ export function useInputHandler({
     fileSuggestions,
     commandSuggestions,
     availableModels,
+    modelListNotice: modelList.notice,
     agent,
     autoEditEnabled,
     queuedMessageCount,

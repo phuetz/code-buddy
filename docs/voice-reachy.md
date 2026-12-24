@@ -1,6 +1,6 @@
 # Lisa avec l'application Reachy voisine
 
-Cette intégration Linux reste expérimentale et opt-in. Elle lance l'application Python amont ; aucune boucle vocale n'a été portée en TypeScript. Deux chemins sont validés sur banc virtuel : un Realtime **simulé**, et depuis le 9/11 le **moteur local réel** `speech-to-speech` (ASR faster-whisper, LLM Ollama, TTS Pocket français), sans robot et sans audio hors de la machine. Aucune activation en production.
+Cette intégration Linux lance l'application Python de Reachy en processus voisin. Le banc du 9 novembre a exercé un serveur Realtime simulé et le moteur local `speech-to-speech` avec faster-whisper, Ollama et Pocket TTS.
 
 `CODEBUDDY_VOICE_REACHY=true` sur `buddy server` active le lanceur. Sans cette valeur exacte, aucun import Python, processus ou profil Reachy n'est créé. Le serveur doit écouter sur `127.0.0.1`. `SIGTERM`, `SIGINT` via l'arrêt normal de Code Buddy, et `stopServer()` arrêtent l'enfant et retirent son profil temporaire. Le JSON utilisateur reste intact.
 
@@ -16,7 +16,12 @@ env HOME="$REACHY_HOME" TMPDIR="$REACHY_TMP" UV_CACHE_DIR="$REACHY_CACHE" \
   --no-install-package reachy-mini-motor-controller --no-python-downloads
 ```
 
-Le verrou amont est conservé octet pour octet. `--no-config` permet à uv 0.11.19 de consommer ce verrou sans reprendre l'exigence d'outil uv 0.13.4 du projet. Toutes les versions installées proviennent du verrou. Python 3.11, GObject Introspection et Cairo sont requis par le SDK même sans robot. Sur le banc, les en-têtes Ubuntu manquants ont été extraits sous `_qa`, puis PyGObject 3.46.0 compilé dans le venv ; aucun paquet système n'a été installé. L'installation ne télécharge aucun modèle.
+Le verrou amont est conservé octet pour octet. `--no-config` permet à uv 0.11.19 de consommer ce verrou sans reprendre l'exigence d'outil uv 0.13.4 du projet. Toutes les versions installées proviennent du verrou. Utiliser Python 3.11 ou 3.12 et les en-têtes de GObject Introspection et Cairo pour construire PyGObject. L'installation ne télécharge aucun modèle. Vérifier les imports avant de renseigner le chemin du Python dans le profil.
+
+```sh
+env HOME="$REACHY_HOME" TMPDIR="$REACHY_TMP" REACHY_MINI_SKIP_DOTENV=true \
+  "$REACHY_VENV/bin/python" -B -c 'from reachy_mini_conversation_app.main import run'
+```
 
 ## Configuration
 
@@ -24,8 +29,10 @@ Le verrou amont est conservé octet pour octet. `--no-config` permet à uv 0.11.
 
 ```json
 {
-  "python": "/opt/codebuddy-voice/venv/bin/python",
-  "stateDir": "/var/lib/codebuddy-voice",
+  "python": "/data/<dossier>/reachy-venv/bin/python",
+  "stateDir": "/data/<dossier>/etat",
+  "engine": "local",
+  "audioMode": "virtual",
   "realtimeUrl": "ws://127.0.0.1:8765/v1/realtime",
   "inputNode": "cb-voice-bench-abcd-mic",
   "outputNode": "cb-voice-bench-abcd-out",
@@ -34,7 +41,21 @@ Le verrou amont est conservé octet pour octet. `--no-config` permet à uv 0.11.
 }
 ```
 
-Conserver le chemin du Python **dans le venv**, sans résoudre son lien symbolique vers l'interpréteur système. `CODEBUDDY_VOICE_REACHY_URL` surcharge `realtimeUrl`, avec la même validation. Le mode hébergé `deployed`, les URL hors `ws://127.0.0.1`, la caméra, les danses et les émotions sont bloqués. Les cibles audio sont actuellement limitées aux nœuds virtuels `cb-voice-bench-*` : pas d'accès au matériel dans ce lot.
+Conserver le chemin du Python **dans le venv**, sans résoudre son lien symbolique vers l'interpréteur système. `CODEBUDDY_VOICE_REACHY_URL` surcharge `realtimeUrl`. Le moteur local exige une URL `ws://127.0.0.1`. En mode audio `virtual`, renseigner deux nœuds `cb-voice-bench-*`. Les réglages Reachy `CODEBUDDY_VOICE_REACHY*` passent dans l'environnement du lanceur.
+
+## Essayer la voix
+
+Installer le venv Reachy et démarrer le moteur local comme indiqué ci-dessous. Remplacer `<dossier>` par le dossier choisi sous `/data` et faire correspondre le port de l'URL du profil à celui du moteur. Enregistrer le profil, affecter `REACHY_CONFIG` à son chemin absolu, choisir `"audioMode": "devices"` et renseigner les noms PipeWire de la source et de la sortie dans `inputNode` et `outputNode`. La commande `wpctl status -n` affiche les noms. Pour un premier échange, mettre un casque et poser une question simple à Lisa. Ajouter par exemple `list_directory` à `tools` pour lui demander de lister les fichiers du dossier où vous lancez Buddy. L'API d'outils authentifiée utilise le jeton dédié `CODEBUDDY_VOICE_REACHY_TOKEN` lorsqu'il est nécessaire.
+
+```sh
+CODEBUDDY_VOICE_REACHY=true CODEBUDDY_VOICE_REACHY_CONFIG="$REACHY_CONFIG" buddy server --host 127.0.0.1 --port 5799
+```
+
+Choisir un autre port libre si 5799 est occupé. Arrêter avec Ctrl+C. Depuis le dépôt, remplacer `buddy` par `node dist/index.js` après compilation.
+
+### Choisir le moteur hébergé
+
+Le mode `hosted` envoie l'audio, les instructions de conversation et les résultats des outils sélectionnés au service utilisé par la démo Reachy. Pour l'activer, définir `"engine": "hosted"` dans le profil ou ajouter `CODEBUDDY_VOICE_REACHY_ENGINE=hosted` à la commande. Fournir au préalable le jeton Hugging Face dédié dans l'environnement sous `CODEBUDDY_VOICE_REACHY_HF_TOKEN`. L'application demande une session au répartiteur de la démo, puis utilise sa destination Realtime sous TLS. Le moteur local reste le choix par défaut et peut être imposé avec `CODEBUDDY_VOICE_REACHY_ENGINE=local`.
 
 Le profil `lisa` est construit à chaque lancement avec le `spokenPrompt` existant du gestionnaire de personnalités. La langue de session vient de `transcriptionLanguage` (`fr` par défaut ; `auto` existe pour un moteur qui refuserait toute langue explicite, mais Whisper détecte alors mal les phrases courtes : à éviter). Aucun clonage de voix. Le lanceur transmet seulement les variables système nécessaires, un HOME temporaire et, si fourni, `CODEBUDDY_VOICE_REACHY_TOKEN` (jeton dédié pour un serveur authentifié).
 
@@ -44,7 +65,21 @@ Le fichier d'outils mince `scripts/reachy/tools/code_buddy.py` expose **un outil
 
 `speech-to-speech` révision `327a8c19` (Apache-2.0) tourne dans **son propre venv**, sur `127.0.0.1`, lancé par `scripts/reachy/s2s_local.py` (`serve` seulement, hôte imposé à `127.0.0.1`). Ce lanceur ne modifie aucun fichier du moteur ; il corrige à l'exécution un seul point : avec Pocket TTS, le service amont refuse toute langue de session explicite, donc la mise à jour de session de l'application (instructions de Lisa **et outils**) était rejetée en entier. Il autorise exactement la langue du modèle chargé, comme l'amont le fait pour Phonon.
 
-Le dépôt amont n'a pas de `uv.lock` : les dépendances sont installées à la main (torch 2.11.0+cpu, faster-whisper, pocket-tts ; ni Parakeet ni Qwen3-TTS, inutiles ici) et figées dans `scripts/reachy/s2s-contraintes.lock` (à passer en `-c` à `uv pip install`). Commande du banc :
+Le dépôt amont n'a pas de `uv.lock`. Préparer un Python 3.12 séparé et synchroniser les versions de `scripts/reachy/s2s-contraintes.lock`. Affecter `S2S_SOURCE` à la copie locale de l'amont et vérifier sa révision. Les poids restent dans leurs caches locaux.
+
+```sh
+test "$(git -C "$S2S_SOURCE" rev-parse HEAD)" = 327a8c190d4126f8f7e06287b1086078835a5a4a
+env HOME="$S2S_HOME" TMPDIR="$REACHY_TMP" UV_CACHE_DIR="$REACHY_CACHE" \
+  uv --no-config venv --python /usr/bin/python3.12 "$S2S_VENV"
+env HOME="$S2S_HOME" TMPDIR="$REACHY_TMP" UV_CACHE_DIR="$REACHY_CACHE" \
+  uv --no-config pip sync --python "$S2S_VENV/bin/python" \
+  --extra-index-url https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match \
+  scripts/reachy/s2s-contraintes.lock
+"$S2S_VENV/bin/python" -I -c \
+  'from pathlib import Path; import sys, sysconfig; Path(sysconfig.get_path("purelib"), "codebuddy-s2s.pth").write_text(str(Path(sys.argv[1]).resolve() / "src") + "\n")' "$S2S_SOURCE"
+```
+
+Commande du banc historique :
 
 ```sh
 env HOME="$S2S_HOME" HF_HOME="$S2S_HOME/.cache/huggingface" TORCH_HOME="$S2S_HOME/.cache/torch" \
@@ -58,6 +93,14 @@ env HOME="$S2S_HOME" HF_HOME="$S2S_HOME/.cache/huggingface" TORCH_HOME="$S2S_HOM
 ```
 
 Poids utilisés (environ 1,2 Go en tout, sous le budget de 2 Go) : faster-whisper small (MIT, 464 Mo, copié d'un cache local), Pocket TTS `french_24l` (CC-BY-4.0, 672 Mo) et la voix `estelle` (30 Mo), Silero VAD par `torch.hub` (MIT, 36 Mo avec le dépôt), données NLTK (22 Mo). Après le premier démarrage, `HF_HUB_OFFLINE=1` suffit. `qwen2.5:3b-instruct` n'appelle pas les outils et prétend avoir agi : utiliser `qwen3:4b-instruct` au minimum. Sur le même WAV répété, Whisper `small` a mal transcrit 3 essais sur 6 sur la machine de banc chargée ; `large-v3-turbo` (MIT, 1,6 Go, cache local) a transcrit 3 sur 3 mais avec 19 à 32 s de délai sous une charge moyenne de 51 : ni l'un ni l'autre n'est qualifié pour l'usage réel sur cette machine partagée. Smart Turn est coupé (pas de poids supplémentaire). Le VAD et le barge-in locaux de l'application restent désactivés : le VAD du moteur décide des tours.
+
+Quand le cache Torch Hub ne contient pas le Silero historique, `CODEBUDDY_VOICE_REACHY_CACHED_VAD=true` demande au lanceur d'utiliser le modèle Silero ONNX fourni par faster-whisper, sans accès à Torch Hub. Fixer `HF_HUB_OFFLINE=1` et utiliser un chemin absolu de snapshot pour Whisper afin que l'essai utilise les poids présents localement.
+
+Le lanceur conserve la valeur de `TORCHINDUCTOR_CACHE_DIR` fournie au démarrage ou utilise le sous-dossier `codebuddy-torchinductor` de `TMPDIR`. L'arbre source speech-to-speech peut ainsi rester en lecture seule.
+
+### Essai sur une RTX
+
+Dans la commande du moteur local, indiquer dans `--faster_whisper_stt_model_name` le chemin absolu du snapshot déjà en cache de `faster-whisper-large-v3-turbo`, remplacer `--faster_whisper_stt_device cpu` par `--faster_whisper_stt_device cuda` et choisir `--faster_whisper_stt_compute_type int8_float16`. CTranslate2 doit pouvoir charger cuBLAS 12 et cuDNN 9. Le synthétiseur Pocket reste sur CPU. Affecter `CUDA_VISIBLE_DEVICES` à l’UUID de la RTX et utiliser pour Ollama l’instance CUDA dédiée du harnais (`http://127.0.0.1:11500/v1`) avec un modèle qui figure déjà dans son inventaire. Cette configuration est à mesurer sur la carte.
 
 ## Recette reproductible
 

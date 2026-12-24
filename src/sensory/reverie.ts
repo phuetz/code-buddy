@@ -12,6 +12,7 @@
  * @module sensory/reverie
  */
 
+import { getSessionLlmRoute } from '../providers/session-llm-route.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { resolveModelRole, type ModelRole } from '../config/model-role-resolver.js';
@@ -746,14 +747,23 @@ async function defaultReverieLlmProvider(
     const { resolveCommandProvider } = await import(
       '../commands/llm-provider-resolution.js'
     );
-    const resolved = resolveCommandProvider({ explicitModel: req.model });
-    if (!resolved) return null;
+    const route = getSessionLlmRoute();
+    const active = route ?? (await import('../utils/configured-provider.js')).detectConfiguredProvider();
+    // A route may name no provider: its address then says which one it is.
+    const activeProvider = route
+      ? (await import('../providers/auxiliary-llm.js')).sessionRouteAsRuntime(route).provider
+      : active?.provider;
+    const resolved = active && activeProvider === req.provider
+      ? { ...active, model: req.model }
+      : resolveCommandProvider({ explicitModel: req.model });
+    if (!resolved || ('providerLabel' in resolved && resolved.providerLabel !== req.provider)) return null;
     const { CodeBuddyClient } = await import('../codebuddy/client.js');
     const { getModelPricing } = await import('../config/model-pricing.js');
     const client = new CodeBuddyClient(
       resolved.apiKey,
       resolved.model ?? req.model,
       resolved.baseURL,
+      { enableFallbacks: false },
     );
     const completion = await client.chat([
       {
@@ -842,7 +852,14 @@ export async function runReveriePass(options: ReverieOptions = {}): Promise<Reve
       if (spentCostUsd >= maxCostUsd) {
         break;
       }
-      const roleDecision = resolveModelRole(requestedRole, { env });
+      const route = getSessionLlmRoute();
+      const roleDecision = requestedRole === 'fast'
+        ? (await import('../config/session-model.js')).fastSessionModel({ env }, route
+          ? { provider: (await import('../providers/auxiliary-llm.js')).sessionRouteAsRuntime(route).provider,
+            model: route.model, baseURL: route.baseURL, source: 'session' }
+          : undefined)
+        : resolveModelRole(requestedRole, { env });
+      if (!roleDecision.model) break;
       usedModel = roleDecision.model;
       usedProvider = roleDecision.provider;
       usedRole = requestedRole;

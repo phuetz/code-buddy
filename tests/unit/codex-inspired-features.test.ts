@@ -260,22 +260,30 @@ describe('Ghost Snapshot Manager', () => {
     expect(typeof mod.resetGhostSnapshotManager).toBe('function');
   });
 
-  it('skips git add when the workspace is already clean', async () => {
-    const mgr = new GhostSnapshotManager('/tmp/test');
-    const git = vi.fn(async (args: string[]) => {
-      const command = args.join(' ');
-      if (command === 'rev-parse --git-dir') return '.git\n';
-      // 58c81cc1f10 : le contrôle « propre » compte aussi les non-suivis préexistants.
-      if (command === 'status --porcelain --untracked-files=normal') return '';
-      if (command === 'rev-parse HEAD') return 'abc123\n';
-      throw new Error(`Unexpected git command: ${command}`);
-    });
-    (mgr as unknown as { git: typeof git }).git = git;
-
-    const snapshot = await mgr.createSnapshot('clean turn');
-
-    expect(snapshot?.commitHash).toBe('abc123');
-    expect(git).not.toHaveBeenCalledWith(['add', '-A']);
+  it('captures raw bytes even on a clean tree without adding to the user index', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { readFileSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { makeTmpDir, removeTestDir } = await import('../helpers/tmp.js');
+    const cwd = makeTmpDir('clean-turn-');
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+      git('init', '-q');
+      git('config', 'core.autocrlf', 'true');
+      const raw = Buffer.from('clean\r\n');
+      writeFileSync(join(cwd, 'file.txt'), raw);
+      git('add', 'file.txt');
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'init');
+      expect(git('status', '--porcelain').length).toBe(0);
+      expect(git('show', 'HEAD:file.txt')).toEqual(Buffer.from('clean\n'));
+      const index = join(cwd, '.git', 'index');
+      const before = readFileSync(index);
+      const mgr = new GhostSnapshotManager(cwd);
+      const snapshot = await mgr.createSnapshot('clean turn');
+      expect(snapshot?.rawBytes).toBe(true);
+      expect(git('show', snapshot!.commitHash + ':file.txt')).toEqual(raw);
+      expect(readFileSync(index)).toEqual(before);
+    } finally { removeTestDir(cwd); }
   });
 
   it('keeps independent managers for different Cowork workspaces', async () => {

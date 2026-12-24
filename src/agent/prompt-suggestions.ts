@@ -159,14 +159,8 @@ export class PromptSuggestionEngine {
       return this.client;
     }
 
-    const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-    const apiKey = resolveActiveProviderApiKey();
-    if (!apiKey) {
-      return null;
-    }
-
-    const { CodeBuddyClient } = await import('../codebuddy/client.js');
-    this.client = new CodeBuddyClient(apiKey, process.env.GROK_MODEL || 'grok-code-fast-1') as SuggestionClient;
+    const { createAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+    this.client = createAuxiliaryClient('suggestions') as SuggestionClient | null;
     return this.client;
   }
 

@@ -1,10 +1,72 @@
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { logger } from '../utils/logger.js';
 import bundled from './data/fallbacks.json' with { type: 'json' };
+import shippedProviderModels from './data/provider-models.json' with { type: 'json' };
+import { loadProviderModelData, overlayStamp, type ProviderModelData } from './provider-model-data.js';
 
-type FallbackData = typeof bundled;
+/**
+ * The default model of a provider is written once, in `provider-models.json`
+ * (user overlay included). The names below are views of it, kept because the
+ * code reads them and because an overlay of `fallbacks.json` may still set them.
+ *
+ * `fallbacks.json` only holds the functions whose default has always been another
+ * model. A default the user sets for the provider comes before them.
+ */
+function providerDefaults(env: NodeJS.ProcessEnv) {
+  const models = loadProviderModelData(env);
+  const of = (provider: keyof ProviderModelData, own?: string): string => {
+    const current = models[provider].defaultModel;
+    return own !== undefined && current === shippedProviderModels[provider].defaultModel ? own : current;
+  };
+  const { defaults, onboarding, peerChatDefaults: peers, serverModels, ollamaPluginDefault } = bundled;
+  return {
+    defaults: {
+      xai: of('grok'),
+      openai: of('openai'),
+      anthropic: of('anthropic'),
+      google: of('gemini'),
+      ollama: of('ollama', defaults.ollama),
+      lmstudio: of('lmstudio'),
+      deepseek: of('deepseek'),
+      mistral: of('mistral', defaults.mistral),
+    },
+    ollamaPluginDefault: of('ollama', ollamaPluginDefault),
+    onboarding: {
+      grok: of('grok', onboarding.grok),
+      gemini: of('gemini'),
+      openrouter: of('openrouter', onboarding.openrouter),
+    },
+    serverModels: { ...serverModels, ollama: of('ollama', serverModels.ollama) },
+    additionalProviderModels: {
+      mistral: { defaultModel: models.mistral.defaultModel, models: models.mistral.models },
+      ...bundled.additionalProviderModels,
+    },
+    peerChatDefaults: {
+      ollama: of('ollama', peers.ollama),
+      lmstudio: of('lmstudio'),
+      'chatgpt-oauth': of('chatgpt', peers['chatgpt-oauth']),
+      // The Gemini CLI is not a provider of the catalogue: its default stays here.
+      'gemini-cli': peers['gemini-cli'],
+      'agy-cli': of('agy-cli'),
+      lemonade: of('lemonade'),
+      openrouter: of('openrouter'),
+      grok: of('grok', peers.grok),
+      mistral: of('mistral', peers.mistral),
+      gemini: of('gemini'),
+      openai: of('openai'),
+    },
+  };
+}
+
+type FallbackData = Omit<typeof bundled, keyof ReturnType<typeof providerDefaults>> & ReturnType<typeof providerDefaults>
+  & Pick<typeof bundled, 'additionalProviderModels'>;
+
+function shippedData(env: NodeJS.ProcessEnv): FallbackData {
+  return { ...structuredClone(bundled), ...providerDefaults(env) };
+}
 
 function merge(base: unknown, update: unknown, key: string): unknown {
   if (typeof base === 'string') {
@@ -110,14 +172,8 @@ export function liveView<T extends object>(read: () => T): T {
 export function loadFallbackData(env: NodeJS.ProcessEnv = process.env): FallbackData {
   const home = env.CODEBUDDY_HOME?.trim() || env.HOME?.trim() || homedir();
   const path = join(home, '.codebuddy', 'models', 'fallbacks.json');
-  let stamp = 'absent';
-  try {
-    const stat = statSync(path);
-    stamp = `${stat.mtimeMs}:${stat.size}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') stamp = 'unreadable';
-  }
-  const key = `${home}\0${stamp}`;
+  const providerModels = join(home, '.codebuddy', 'models', 'provider-models.json');
+  const key = `${home}\0${overlayStamp(path)}\0${overlayStamp(providerModels)}`;
   if (fallbackCache?.key === key) return structuredClone(fallbackCache.data);
 
   try {
@@ -125,21 +181,21 @@ export function loadFallbackData(env: NodeJS.ProcessEnv = process.env): Fallback
     try {
       content = readFileSync(path, 'utf8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        const data = structuredClone(bundled);
+      if (isMissingConfigFile(path, error)) {
+        const data = shippedData(env);
         fallbackCache = { key, data, warned: false };
         return structuredClone(data);
       }
       throw error;
     }
-    const data = structuredClone(merge(bundled, JSON.parse(content), 'fallbacks')) as FallbackData;
+    const data = structuredClone(merge(shippedData(env), JSON.parse(content), 'fallbacks')) as FallbackData;
     fallbackCache = { key, data, warned: false };
     return structuredClone(data);
   } catch (error) {
     if (fallbackCache?.key !== key || !fallbackCache.warned) {
       logger.warn(`Model fallbacks overlay ignored: ${path} (${(error as Error).message})`);
     }
-    const data = structuredClone(bundled);
+    const data = shippedData(env);
     fallbackCache = { key, data, warned: true };
     return structuredClone(data);
   }

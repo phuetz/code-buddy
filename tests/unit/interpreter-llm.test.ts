@@ -34,7 +34,7 @@ jest.mock('fs', async () => {
   return {
     ...actual,
     existsSync: jest.fn().mockReturnValue(false),
-    readFileSync: jest.fn(),
+    readFileSync: jest.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
     writeFileSync: jest.fn(),
     mkdirSync: jest.fn(),
     readdirSync: jest.fn().mockReturnValue([]),
@@ -287,7 +287,7 @@ describe('InterpreterService LLM Integration', () => {
 
       // The CodeBuddyClient constructor should be called exactly once
       expect(CodeBuddyClient).toHaveBeenCalledTimes(1);
-      expect(CodeBuddyClient).toHaveBeenCalledWith('test-key-123');
+      expect(CodeBuddyClient).toHaveBeenCalledWith('test-key-123', expect.any(String), 'https://api.x.ai/v1', { enableFallbacks: false });
 
       // But chat should be called three times
       expect(mockChat).toHaveBeenCalledTimes(3);

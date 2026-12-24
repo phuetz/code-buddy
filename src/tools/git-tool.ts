@@ -1,5 +1,6 @@
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
-import { gitNullDevice, withGitSafety } from '../utils/git-safety.js';
+import { checkGitNetwork, gitNullDevice, withGitSafety } from '../utils/git-safety.js';
 import { getPermissionModeManager } from '../security/permission-modes.js';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { classifySecretPath } from '../security/secret-files.js';
@@ -57,6 +58,7 @@ async function execGitRaw(args: string[], cwd: string): Promise<{ stdout: string
   const refusal = await trackedSecretShellRefusal(cwd);
   if (refusal) throw new Error(refusal);
   const verb = args[0] === '--literal-pathspecs' ? args[1] : args[0];
+  checkGitNetwork(verb);
   if (getPermissionModeManager().getMode() === 'dontAsk' &&
     !['status', 'diff', 'log', 'rev-parse', 'blame', 'add', 'commit'].includes(verb ?? '')) {
     throw new Error('Git operation requires explicit approval outside dontAsk mode.');
@@ -70,6 +72,9 @@ async function execGitRaw(args: string[], cwd: string): Promise<{ stdout: string
       return match?.[1] ? [match[1]] : [];
     }))];
   }
+  // Checked before each command, never during one: killing git halfway can
+  // leave a lock or a partial index behind.
+  if (isTurnCancelled()) throw new Error(TURN_CANCELLED_FEEDBACK);
   return spawnGit(args, cwd, filters);
 }
 

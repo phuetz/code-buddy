@@ -135,6 +135,7 @@ export function createAuthMiddleware(config: ServerConfig, dashboardSession?: (r
       userId: payload.sub,
       scopes: payload.scopes || ['chat'],
       type: payload.type || 'user',
+      ...(payload.identity === 'owner' ? { identity: payload.identity } : {}),
     };
 
     return next();
@@ -174,10 +175,16 @@ export function hasProxyForwardingHeaders(headers: IncomingHttpHeaders): boolean
 export function isDirectLoopbackRequest(
   remoteAddress: string | undefined,
   headers: IncomingHttpHeaders,
+  localOrigins: string[] = [],
 ): boolean {
   return isLoopbackRemoteAddress(remoteAddress)
     && !hasProxyForwardingHeaders(headers)
-    && browserRequestRefusal(headers) === null;
+    && browserRequestRefusal(headers, { corsOrigins: localOrigins }) === null;
+}
+
+/** The same for an HTTP request, with the local pages that the operator named (`namedLocalOrigins`). */
+export function isLocalOperatorRequest(req: Request): boolean {
+  return isDirectLoopbackRequest(req.socket?.remoteAddress, req.headers ?? {}, req.app?.get?.('localOrigins'));
 }
 
 /**
@@ -191,7 +198,7 @@ export function requireLocalAnonymousAccess(req: Request, res: Response, next: N
   // In anonymous-admin mode, do not trust *any* proxy assertion. A public
   // client can spoof a loopback X-Forwarded-For when a proxy appends/preserves
   // headers. Operators behind a reverse proxy must enable authentication.
-  if (!isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)) {
+  if (!isLocalOperatorRequest(req)) {
     return res.status(403).json({
       ...API_ERRORS.FORBIDDEN,
       message:
@@ -261,6 +268,7 @@ export function optionalAuth(config: ServerConfig) {
         userId: payload.sub,
         scopes: payload.scopes || ['chat'],
         type: payload.type || 'user',
+        ...(payload.identity === 'owner' ? { identity: payload.identity } : {}),
       };
     }
 

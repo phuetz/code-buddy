@@ -16,6 +16,7 @@
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { generateToken } from '../../src/server/auth/jwt.js';
 
 interface Reply { status: number; body: string }
 
@@ -63,11 +64,12 @@ describe('serveur authentifié — rebinding DNS sur les routes accordées au bo
     vi.unstubAllEnvs();
   });
 
-  it('témoin : le client local (Host de bouclage) garde l’accès à l’album', async () => {
-    const reply = await request(port, {
-      path: '/__codebuddy__/mobile/album',
-      headers: { host: `127.0.0.1:${port}` },
-    });
+  it('témoin : le client local (Host de bouclage) garde l’accès à l’album avec un jeton, et seulement ainsi', async () => {
+    const host = `127.0.0.1:${port}`;
+    const album = { path: '/__codebuddy__/mobile/album' };
+    expect((await request(port, { ...album, headers: { host } })).status).toBe(401);
+    const token = generateToken({ sub: 'local', scopes: ['chat'], type: 'user' }, 'f'.repeat(40), '1h');
+    const reply = await request(port, { ...album, headers: { host, authorization: `Bearer ${token}` } });
     expect(reply.status).toBe(200);
     expect(reply.body).toContain('entries');
   });

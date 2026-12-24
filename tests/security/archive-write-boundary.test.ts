@@ -76,10 +76,18 @@ describe('archive write boundaries', () => {
     expect((await new ArchiveTool().extract('input.tar', { outputDir: work, preservePaths: false })).success).toBe(false);
     expect(fs.existsSync('.git/hooks/probe')).toBe(false);
   });
-  it('allows normal ZIP creation and extraction', async () => {
+  it('creates a missing ZIP parent and allows extraction', async () => {
     const tool = new ArchiveTool();
-    expect((await tool.create(['source.txt'], { outputPath: 'safe.zip' })).success).toBe(true);
-    expect((await tool.extract('safe.zip', { outputDir: path.join(work, 'out') })).success).toBe(true);
+    const output = path.join('archives', 'new', 'safe.zip');
+    expect((await tool.create(['source.txt'], { outputPath: output })).success).toBe(true);
+    expect((await tool.extract(output, { outputDir: path.join(work, 'out') })).success).toBe(true);
+    expect(fs.readFileSync('out/source.txt', 'utf8')).toBe('safe');
+  });
+  it.skipIf(process.platform === 'win32')('creates a missing TAR parent and allows extraction', async () => {
+    const tool = new ArchiveTool();
+    const output = path.join('archives', 'new', 'safe.tar.gz');
+    expect((await tool.create(['source.txt'], { format: 'tar.gz', outputPath: output })).success).toBe(true);
+    expect((await tool.extract(output, { outputDir: path.join(work, 'out') })).success).toBe(true);
     expect(fs.readFileSync('out/source.txt', 'utf8')).toBe('safe');
   });
 });

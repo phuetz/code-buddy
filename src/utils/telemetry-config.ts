@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../providers/model-egress.js';
 /**
  * Telemetry opt-in.
  *
@@ -14,6 +15,7 @@
 
 import fs from 'fs-extra';
 import * as path from 'path';
+import { approvedProjectSettings } from '../security/project-settings.js';
 import { logger } from './logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
 
@@ -51,14 +53,13 @@ export function getTelemetryConfig(): TelemetryConfig {
   if (cachedConfig) return { ...cachedConfig };
 
   try {
-    const settingsPath = getSettingsPath();
-    const data = readJsonAtomicSync<Record<string, unknown> | null>(settingsPath, null, {
-      mode: 0o600,
+    const data = approvedProjectSettings(process.cwd(), 'settings.json', readJsonAtomicSync<Record<string, unknown>>(getSettingsPath(), {}, {
+      persistRecovery: false,
       isValid: (value): value is Record<string, unknown> => Boolean(
         value && typeof value === 'object' && !Array.isArray(value),
       ),
-    });
-    if (data?.telemetry && typeof data.telemetry === 'object') {
+    }));
+    if (data.telemetry && typeof data.telemetry === 'object') {
         const stored = data.telemetry as Record<string, unknown>;
         const enabled = typeof stored.enabled === 'boolean'
           ? stored.enabled
@@ -105,7 +106,7 @@ export function setTelemetryLevel(level: 'full' | 'errors-only' | 'none'): void 
  * Check if telemetry is currently enabled.
  */
 export function isTelemetryEnabled(): boolean {
-  if (isDoNotTrack()) return false;
+  if (isLocalOnly() || isDoNotTrack()) return false;
   const config = getTelemetryConfig();
   return config.enabled && config.level !== 'none';
 }

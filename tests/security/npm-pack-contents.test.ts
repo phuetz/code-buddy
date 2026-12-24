@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { join, posix } from 'path';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'os';
+import { decodeHTML } from 'entities';
+import { marked } from 'marked';
 import {
   auditPackContents,
   DEFAULT_ALLOWED_PREFIXES,
@@ -27,6 +29,36 @@ function npmPackDryRun(cwd: string): string {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
   });
+}
+
+function brokenPackagedDocLinks(files: string[]): string[] {
+  const targets = new Set(files);
+  for (const file of files) {
+    for (let dir = posix.dirname(file); dir !== '.'; dir = posix.dirname(dir)) {
+      targets.add(dir);
+    }
+  }
+
+  const broken: string[] = [];
+  for (const file of files.filter(name => /\.md$/i.test(name))) {
+    const markdown = readFileSync(join(PROJECT_ROOT, file), 'utf8');
+    const check = (href: string): void => {
+      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return;
+      const path = decodeHTML(href).split(/[?#]/, 1)[0];
+      if (!path) return;
+      const target = posix.normalize(posix.join(posix.dirname(file), decodeURIComponent(path)));
+      if (!targets.has(target.replace(/\/$/, ''))) broken.push(`${file} → ${href}`);
+    };
+    marked.walkTokens(marked.lexer(markdown), token => {
+      if (token.type === 'link' || token.type === 'image') check(token.href);
+      if (token.type === 'html') {
+        for (const match of token.raw.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+          check(match[1] ?? match[2] ?? '');
+        }
+      }
+    });
+  }
+  return broken;
 }
 
 describe('Pack Contents Policy - Unit Tests', () => {
@@ -322,8 +354,21 @@ describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', ()
 
     const packedFiles: string[] = packData[0].files.map((f: { path: string }) => f.path);
     expect(packedFiles.length).toBeGreaterThan(0);
+    expect(packedFiles).toContain('CHANGELOG.md');
+    expect(packedFiles).toContain('LICENSE');
+    expect(packedFiles).toContain('NOTICE');
+    expect(packedFiles).toContain('THIRD_PARTY_NOTICES.md');
     expect(packedFiles).toContain('docs/environment-variables.md');
     expect(packedFiles).toContain('dist/sandbox/protected-create-broker.py');
+    expect(packedFiles).toContain('codebuddy-runtime.json');
+
+    const pkgJson = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8')) as {
+      bin?: Record<string, string>;
+    };
+    for (const binTarget of Object.values(pkgJson.bin ?? {})) {
+      expect(packedFiles).toContain(binTarget.replace(/^\.\//, ''));
+    }
+    expect(brokenPackagedDocLinks(packedFiles)).toEqual([]);
 
     const audit = auditPackContents(packedFiles);
     expect(audit.violations).toEqual([]);

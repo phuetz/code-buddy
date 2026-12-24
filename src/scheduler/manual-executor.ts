@@ -4,14 +4,12 @@ import type { CronScheduler } from './cron-scheduler.js';
 export async function ensureManualCronExecutor(scheduler: CronScheduler): Promise<void> {
   // Keep the host's executor (including its provider and observability settings).
   if (scheduler.hasTaskExecutor()) return;
-  const [{ CronAgentBridge }, { detectProviderFromEnv }] = await Promise.all([
-    import('../daemon/cron-agent-bridge.js'), import('../utils/provider-detector.js'),
+  const [{ CronAgentBridge }, { findCronEndpoint }] = await Promise.all([
+    import('../daemon/cron-agent-bridge.js'), import('../daemon/cron-endpoint.js'),
   ]);
-  const provider = detectProviderFromEnv();
   const bridge = new CronAgentBridge({
-    apiKey: provider?.apiKey ?? '',
-    baseURL: provider?.baseURL,
-    model: process.env.GROK_MODEL || provider?.defaultModel,
+    apiKey: '',
+    resolveProvider: findCronEndpoint,
     maxToolRounds: 20,
     jobTimeoutMs: 300_000,
     notepadDir: scheduler.notepadDir,

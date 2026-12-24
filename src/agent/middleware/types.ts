@@ -53,8 +53,10 @@ export interface MiddlewareContext {
   isStreaming: boolean;
   /** Abort controller for cancellation (streaming only) */
   abortController?: AbortController | null;
-  /** Files changed during this session (for quality gates) */
+  /** Files changed during this session */
   changedFiles?: string[];
+  /** Files changed since the user's last request (for quality gates) */
+  turnChangedFiles?: string[];
   /** Recent tool execution results (for auto-repair) */
   lastToolResults?: Array<{ toolName: string; success: boolean; output: string }>;
   /** Available tools (for tool-filter middleware) */

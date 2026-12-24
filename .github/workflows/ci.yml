@@ -109,6 +109,23 @@ jobs:
         bash scripts/ci/gitleaks.sh
         npm run check:personal-data
 
+    - name: Prepare native sandbox and voice bench on Ubuntu
+      if: matrix.os == 'ubuntu-24.04'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bubblewrap apparmor-profiles python3 build-essential espeak-ng ffmpeg
+        probe_bwrap() {
+          bwrap --unshare-user --unshare-pid --unshare-net --die-with-parent \
+            --ro-bind / / --proc /proc --dev /dev -- /usr/bin/true
+        }
+        if ! probe_bwrap; then
+          # Load Ubuntu's profile for /usr/bin/bwrap. Its child profile denies
+          # capabilities, and the runner-wide user namespace policy stays on.
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          probe_bwrap
+        fi
+
     - name: Run tests
       if: runner.os != 'Windows' && runner.os != 'macOS'
       run: npm test

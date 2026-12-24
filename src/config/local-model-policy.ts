@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import bundled from './data/local-model-policy.json' with { type: 'json' };
 import { logger } from '../utils/logger.js';
 
@@ -45,6 +46,17 @@ const hardwareModelSpec = z.object({
   defaultContext: z.number().int().positive(),
   maxContext: z.number().int().positive(),
 }).strict();
+export const robotGpuClientSchema = z.enum(['voice', 'eyes', 'vlm', 'fleet']);
+const positiveInt = z.number().int().positive();
+const robotGpuAdmission = z.object({
+  managedLimitMiB: positiveInt.max(bundled.robotGpuAdmission.managedLimitMiB),
+  minimumFreeMiB: positiveInt.min(bundled.robotGpuAdmission.minimumFreeMiB),
+  reachyReservationMiB: positiveInt,
+  probeTimeoutMs: positiveInt,
+  priority: z.array(robotGpuClientSchema).length(robotGpuClientSchema.options.length)
+    .refine(order => new Set(order).size === robotGpuClientSchema.options.length),
+}).strict().refine(policy => policy.reachyReservationMiB <= policy.managedLimitMiB);
+export type RobotGpuPolicy = z.infer<typeof robotGpuAdmission>;
 const fields = sizePreferences.extend({
   recommendedModels: z.array(recommendation).nonempty()
     .refine(models => new Set(models.map(model => model.id)).size === models.length),
@@ -52,6 +64,7 @@ const fields = sizePreferences.extend({
   webLlmModels: z.array(nonEmptyText).nonempty(),
   speculativeDecoding,
   knownModelSpecs: z.record(nonEmptyText, hardwareModelSpec),
+  robotGpuAdmission,
 });
 const schema = fields.refine(value => value.recommendedMinParamsB <= value.recommendedMaxParamsB);
 
@@ -62,7 +75,7 @@ export function loadLocalModelCatalogue(env: NodeJS.ProcessEnv = process.env): z
   try {
     return schema.parse({ ...defaults, ...fields.partial().parse(JSON.parse(readFileSync(filename, 'utf8'))) });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') logger.warn(`Local model policy overlay ignored: ${filename}`);
+    if (!isMissingConfigFile(filename, error)) logger.warn(`Local model policy overlay ignored: ${filename}`);
     return defaults;
   }
 }

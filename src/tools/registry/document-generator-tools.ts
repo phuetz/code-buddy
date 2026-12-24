@@ -6,8 +6,9 @@
  */
 
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { executeGenerateDocument } from '../document-generator.js';
+import { inToolWorkspace, resolveAgainstCwd } from './text-editor-tools.js';
 
 function expectedOutputExtension(type: string): string {
   return `.${type.toLowerCase()}`;
@@ -16,6 +17,11 @@ function expectedOutputExtension(type: string): string {
 // ============================================================================
 // GenerateDocumentExecuteTool
 // ============================================================================
+
+/** `output_path` is accepted too, as on the streaming path. */
+function requestedOutput(input: Record<string, unknown>): unknown {
+  return input.outputPath ?? input.output_path;
+}
 
 /**
  * GenerateDocumentExecuteTool — ITool adapter for the generate_document tool.
@@ -26,14 +32,15 @@ export class GenerateDocumentExecuteTool implements ITool {
   readonly description =
     'Generate professional documents: PowerPoint (PPTX), Word (DOCX), Excel (XLSX), or PDF from markdown content. DOCX supports tables and local image references with aspect-ratio fitting and visible captions. Output paths must use the matching extension.';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
-    return await executeGenerateDocument({
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const requested = requestedOutput(input) as string;
+    return await inToolWorkspace(context, () => executeGenerateDocument({
       type: input.type as 'pptx' | 'docx' | 'xlsx' | 'pdf',
       title: input.title as string,
       content: input.content as string,
-      outputPath: input.outputPath as string,
+      outputPath: resolveAgainstCwd(requested, context),
       theme: input.theme as 'professional' | 'minimal' | 'dark' | undefined,
-    });
+    }));
   }
 
   getSchema(): ToolSchema {
@@ -83,6 +90,7 @@ export class GenerateDocumentExecuteTool implements ITool {
     }
 
     const data = input as Record<string, unknown>;
+    const outputPath = requestedOutput(data);
     const errors: string[] = [];
 
     if (!['pptx', 'docx', 'xlsx', 'pdf'].includes(data.type as string)) {
@@ -97,16 +105,16 @@ export class GenerateDocumentExecuteTool implements ITool {
       errors.push('content must be a non-empty string');
     }
 
-    if (typeof data.outputPath !== 'string' || data.outputPath.trim() === '') {
+    if (typeof outputPath !== 'string' || outputPath.trim() === '') {
       errors.push('outputPath must be a non-empty string');
     }
 
     if (
       typeof data.type === 'string'
       && ['pptx', 'docx', 'xlsx', 'pdf'].includes(data.type)
-      && typeof data.outputPath === 'string'
-      && data.outputPath.trim() !== ''
-      && !data.outputPath.trim().toLowerCase().endsWith(expectedOutputExtension(data.type))
+      && typeof outputPath === 'string'
+      && outputPath.trim() !== ''
+      && !outputPath.trim().toLowerCase().endsWith(expectedOutputExtension(data.type))
     ) {
       errors.push(`outputPath must end with ${expectedOutputExtension(data.type)} when type is ${data.type}`);
     }

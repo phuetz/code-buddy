@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { withGitSafety } from '../utils/git-safety.js';
 /**
  * /delegate Command - Automated PR Creation (GitHub Copilot CLI inspired)
@@ -39,6 +40,7 @@ function normalizeCommandResult(result: unknown): CommandResult {
 }
 
 async function runCommand(file: string, args: string[]): Promise<CommandResult> {
+  if (file === 'gh' && args[0] !== '--version') checkAutomaticNetwork('GitHub publishing');
   const result = await execFileAsync(file, args, { windowsHide: true });
   return normalizeCommandResult(result);
 }
@@ -201,6 +203,7 @@ export async function commitChanges(message: string): Promise<void> {
  */
 export async function pushBranch(branchName: string): Promise<void> {
   assertSafeBranchName(branchName);
+  checkAutomaticNetwork('GitHub publishing');
   await runCommand('git', withGitSafety(['push', '-u', 'origin', branchName]));
 }
 
@@ -254,6 +257,7 @@ export async function createPullRequest(
     args.push('--reviewer', reviewers.join(','));
   }
 
+  checkAutomaticNetwork('GitHub publishing');
   const { stdout } = await runCommand('gh', args);
 
   // Parse PR URL and number from output

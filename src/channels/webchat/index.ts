@@ -10,7 +10,7 @@
  */
 
 import http from 'http';
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import type {
   ChannelConfig,
   ChannelUser,
@@ -61,6 +61,8 @@ export interface WebChatConfig extends ChannelConfig {
  */
 interface WebChatClient {
   id: string;
+  /** Secret chosen by the page (one per tab): its history, and nobody else's. */
+  conversation: string;
   ws: import('ws').WebSocket;
   user: ChannelUser;
   connectedAt: Date;
@@ -82,6 +84,23 @@ interface WsMessage {
   messages?: Array<{ id: string; content: string; user: Partial<ChannelUser>; timestamp: string }>;
 }
 
+interface HistoryEntry {
+  id: string;
+  content: string;
+  user: Partial<ChannelUser>;
+  timestamp: string;
+  replyTo?: string;
+  /** Owner of the exchange; absent for a broadcast, which everyone may read. */
+  conversation?: string;
+}
+
+const MAX_CLOSED_CONVERSATIONS = 200;
+
+/** `?conversation=<hex>` of a page or an API caller; undefined when absent or malformed. */
+function conversationOf(url: string | undefined): string | undefined {
+  return /[?&]conversation=([0-9a-f]{32,64})(?:&|$)/.exec(url ?? '')?.[1];
+}
+
 // ============================================================================
 // Channel Implementation
 // ============================================================================
@@ -93,14 +112,12 @@ export class WebChatChannel extends BaseChannel {
   private server: http.Server | null = null;
   private wss: import('ws').WebSocketServer | null = null;
   private clients = new Map<string, WebChatClient>();
-  private messageHistory: Array<{
-    id: string;
-    content: string;
-    user: Partial<ChannelUser>;
-    timestamp: string;
-    replyTo?: string;
-  }> = [];
+  private messageHistory: HistoryEntry[] = [];
+  /** Kept messages per conversation, then for all conversations together. */
   private maxHistory = 100;
+  private maxTotalHistory = 2000;
+  /** Conversation of the last closed connections: an answer may still be on its way. */
+  private closedConversations = new Map<string, string>();
 
   constructor(config: WebChatConfig) {
     super('webchat', config);
@@ -234,6 +251,7 @@ export class WebChatChannel extends BaseChannel {
       }
     }
     this.clients.clear();
+    this.closedConversations.clear();
 
     // Close WebSocket server
     if (this.wss) {
@@ -274,18 +292,25 @@ export class WebChatChannel extends BaseChannel {
       replyTo: message.replyTo,
     };
 
-    // Store in history
-    this.addToHistory({
-      id: msgId,
-      content: message.content,
-      user: wsMsg.user!,
-      timestamp: now.toISOString(),
-      replyTo: message.replyTo,
-    });
+    const broadcast = message.channelId === '*' || message.channelId === 'broadcast';
+    const conversation = this.clients.get(message.channelId)?.conversation
+      ?? this.closedConversations.get(message.channelId);
+
+    // Store in history. A reply belongs to the conversation it answers.
+    if (broadcast || conversation) {
+      this.addToHistory({
+        id: msgId,
+        content: message.content,
+        user: wsMsg.user!,
+        timestamp: now.toISOString(),
+        replyTo: message.replyTo,
+        ...(broadcast ? {} : { conversation }),
+      });
+    }
 
     const payload = JSON.stringify(wsMsg);
 
-    if (message.channelId === '*' || message.channelId === 'broadcast') {
+    if (broadcast) {
       // Broadcast to all connected clients
       let sent = 0;
       for (const [, client] of this.clients) {
@@ -306,7 +331,9 @@ export class WebChatChannel extends BaseChannel {
     }
 
     // Send to specific client
-    const client = this.clients.get(message.channelId);
+    // After a reload, the same page is there under another connection.
+    const client = this.clients.get(message.channelId)
+      ?? [...this.clients.values()].find((item) => conversation && item.conversation === conversation);
     if (!client) {
       return {
         success: false,
@@ -420,14 +447,14 @@ export class WebChatChannel extends BaseChannel {
       return;
     }
 
-    if (url === '/api/history') {
+    if (url === '/api/history' || url.startsWith('/api/history?')) {
       if (!this.historyAuthorized(req)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Authentication required' }));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ messages: this.messageHistory }));
+      res.end(JSON.stringify({ messages: this.historyFor(conversationOf(url)) }));
       return;
     }
 
@@ -451,8 +478,12 @@ export class WebChatChannel extends BaseChannel {
     const header = Array.isArray(raw) ? raw[0] : raw;
     if (!header) return false;
     const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
-    const provided = match?.[1];
-    if (!provided) return false;
+    return this.tokenMatches(match?.[1]);
+  }
+
+  private tokenMatches(provided: unknown): boolean {
+    const expected = this.webChatConfig.authToken;
+    if (!expected || typeof provided !== 'string' || !provided) return false;
     const given = Buffer.from(provided);
     const want = Buffer.from(expected);
     if (given.length !== want.length) return false;
@@ -472,6 +503,7 @@ export class WebChatChannel extends BaseChannel {
 
     const client: WebChatClient = {
       id: clientId,
+      conversation: conversationOf(req.url) ?? randomBytes(16).toString('hex'),
       ws,
       user: {
         id: clientId,
@@ -484,8 +516,12 @@ export class WebChatChannel extends BaseChannel {
     };
 
     if (!needsAuth) {
-      this.clients.set(clientId, client);
-      this.sendWelcome(client);
+      if (this.isSenderAllowed(client)) {
+        this.clients.set(clientId, client);
+        this.sendWelcome(client);
+      } else {
+        this.sendNotAllowed(client);
+      }
     }
 
     ws.on('message', async (data) => {
@@ -495,20 +531,28 @@ export class WebChatChannel extends BaseChannel {
 
         // Handle auth
         if (msg.type === 'auth') {
-          if (needsAuth && msg.token !== this.webChatConfig.authToken) {
+          if (needsAuth && !this.tokenMatches(msg.token)) {
             ws.send(JSON.stringify({ type: 'system', content: 'Authentication failed' }));
             ws.close(4001, 'Unauthorized');
             return;
           }
-          authenticated = true;
-          // Update user info from auth message
+          // Update user info from auth message. Without a token the frame proves
+          // nothing: it may choose a display name, never a sender id.
           if (msg.user) {
             client.user = {
               ...client.user,
               ...msg.user,
-              id: msg.user.id ?? clientId,
+              id: (needsAuth ? msg.user.id : undefined) ?? clientId,
             };
           }
+          if (!this.isSenderAllowed(client)) {
+            // Refused before the welcome, the history and the broadcasts.
+            authenticated = false;
+            this.clients.delete(clientId);
+            this.sendNotAllowed(client);
+            return;
+          }
+          authenticated = true;
           this.clients.set(clientId, client);
           this.sendWelcome(client);
           return;
@@ -516,6 +560,11 @@ export class WebChatChannel extends BaseChannel {
 
         if (!authenticated) {
           ws.send(JSON.stringify({ type: 'system', content: 'Please authenticate first' }));
+          return;
+        }
+
+        if (!this.isSenderAllowed(client)) {
+          this.sendNotAllowed(client);
           return;
         }
 
@@ -544,7 +593,7 @@ export class WebChatChannel extends BaseChannel {
         if (msg.type === 'history') {
           ws.send(JSON.stringify({
             type: 'history',
-            messages: this.messageHistory,
+            messages: this.historyFor(client.conversation),
           }));
           return;
         }
@@ -557,7 +606,12 @@ export class WebChatChannel extends BaseChannel {
     });
 
     ws.on('close', () => {
-      this.clients.delete(clientId);
+      // Never welcomed: nobody was told that it came.
+      if (!this.clients.delete(clientId)) return;
+      this.closedConversations.set(clientId, client.conversation);
+      if (this.closedConversations.size > MAX_CLOSED_CONVERSATIONS) {
+        this.closedConversations.delete(this.closedConversations.keys().next().value!);
+      }
       logger.debug('WebChat: client disconnected', { clientId });
       // Notify other clients
       this.broadcastExcept(clientId, JSON.stringify({
@@ -602,10 +656,7 @@ export class WebChatChannel extends BaseChannel {
     if (!this.isSenderAllowed(client)) {
       // Say why instead of dropping silently: the page asks for a user name
       // when allowedUsers is set (2026-10-22 review of finding 7).
-      client.ws.send(JSON.stringify({
-        type: 'system',
-        content: 'This user is not allowed on this WebChat (allowedUsers). Reload and enter an allowed user name.',
-      }));
+      this.sendNotAllowed(client);
       return;
     }
 
@@ -619,17 +670,8 @@ export class WebChatChannel extends BaseChannel {
       user: client.user,
       timestamp: now.toISOString(),
       replyTo: msg.replyTo,
+      conversation: client.conversation,
     });
-
-    // Broadcast the message to all other clients (echo)
-    this.broadcastExcept(client.id, JSON.stringify({
-      type: 'message',
-      id: msgId,
-      content,
-      user: client.user,
-      timestamp: now.toISOString(),
-      replyTo: msg.replyTo,
-    }));
 
     // Build InboundMessage
     const inbound: InboundMessage = {
@@ -689,6 +731,20 @@ export class WebChatChannel extends BaseChannel {
     return this.isUserAllowed(client.user.id);
   }
 
+  private sendNotAllowed(client: WebChatClient): void {
+    client.ws.send(JSON.stringify({
+      type: 'system',
+      content: 'This user is not allowed on this WebChat (allowedUsers). Reload and enter an allowed user name.',
+    }));
+  }
+
+  /** Broadcasts, plus the messages of this conversation only. */
+  private historyFor(conversation: string | undefined): Array<Omit<HistoryEntry, 'conversation'>> {
+    return this.messageHistory
+      .filter((entry) => entry.conversation === undefined || entry.conversation === conversation)
+      .map(({ conversation: _owner, ...entry }) => entry);
+  }
+
   /**
    * Send welcome message and history to a newly connected client
    */
@@ -701,10 +757,11 @@ export class WebChatChannel extends BaseChannel {
     }));
 
     // Send recent history
-    if (this.messageHistory.length > 0) {
+    const messages = this.historyFor(client.conversation);
+    if (messages.length > 0) {
       client.ws.send(JSON.stringify({
         type: 'history',
-        messages: this.messageHistory,
+        messages,
       }));
     }
 
@@ -735,17 +792,13 @@ export class WebChatChannel extends BaseChannel {
   /**
    * Add a message to the history ring buffer
    */
-  private addToHistory(msg: {
-    id: string;
-    content: string;
-    user: Partial<ChannelUser>;
-    timestamp: string;
-    replyTo?: string;
-  }): void {
+  private addToHistory(msg: HistoryEntry): void {
     this.messageHistory.push(msg);
-    if (this.messageHistory.length > this.maxHistory) {
-      this.messageHistory.shift();
+    const same = (entry: HistoryEntry) => entry.conversation === msg.conversation;
+    if (this.messageHistory.filter(same).length > this.maxHistory) {
+      this.messageHistory.splice(this.messageHistory.findIndex(same), 1);
     }
+    if (this.messageHistory.length > this.maxTotalHistory) this.messageHistory.shift();
   }
 
   /**
@@ -834,6 +887,19 @@ export class WebChatChannel extends BaseChannel {
     if (history && history.replaceState) history.replaceState(null, '', location.pathname + location.search);
   }
 
+  // One secret per tab: a reload finds its own exchange again, and only its own.
+  function conversationSecret() {
+    try {
+      const kept = sessionStorage.getItem('codebuddy-conversation');
+      if (kept) return kept;
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const secret = Array.from(bytes, function(b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      sessionStorage.setItem('codebuddy-conversation', secret);
+      return secret;
+    } catch (e) { return ''; }
+  }
+  const conversation = conversationSecret();
+
   function enableChat() {
     authenticated = true;
     inputEl.disabled = false;
@@ -869,7 +935,7 @@ export class WebChatChannel extends BaseChannel {
 
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(proto + '://' + location.host);
+    ws = new WebSocket(proto + '://' + location.host + (conversation ? '/?conversation=' + conversation : ''));
 
     ws.onopen = function() {
       if (!authRequired) {

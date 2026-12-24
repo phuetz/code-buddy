@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Shared xAI subscription login used by `buddy login xai` and `/login xai`.
  * The browser step and the token exchange live in `src/providers/xai-oauth.ts`.
@@ -64,7 +65,7 @@ export async function probeXaiInference(io: XaiLoginIo): Promise<void> {
   }
   const probeModel = io.probeModel?.trim() || process.env.GROK_MODEL?.trim() || MODEL_DEFAULTS.xai;
   try {
-    const res = await fetch(`${XAI_OAUTH_BASE_URL}/chat/completions`, {
+    const res = await modelFetch(`${XAI_OAUTH_BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({

@@ -76,6 +76,16 @@ export class ProFeatures {
     return this._scopedAuth;
   }
 
+  /**
+   * Manager handed to the features that check scopes. Present from the first
+   * call as soon as the channel configures admins or scopes, or once a caller has
+   * opened it to grant some; without any of these, the channel's sender rules are the only control.
+   */
+  private get scopeGuard(): ScopedAuthManager | undefined {
+    return this._scopedAuth
+      ?? (this.config.adminUsers?.length || this.config.scopedAuth ? this.scopedAuth : undefined);
+  }
+
   /** Lazy getter for DiffFirstManager */
   get diffFirst(): DiffFirstManager {
     if (!this._diffFirst) {
@@ -95,7 +105,7 @@ export class ProFeatures {
   /** Lazy getter for RunCommands */
   get runCommands(): RunCommands {
     if (!this._runCommands) {
-      this._runCommands = new RunCommands(this.runTracker, this._scopedAuth);
+      this._runCommands = new RunCommands(this.runTracker, this.scopeGuard);
     }
     return this._runCommands;
   }
@@ -103,7 +113,7 @@ export class ProFeatures {
   /** Lazy getter for EnhancedCommands */
   get enhancedCommands(): EnhancedCommands {
     if (!this._enhancedCommands) {
-      this._enhancedCommands = new EnhancedCommands(this._scopedAuth);
+      this._enhancedCommands = new EnhancedCommands(this.scopeGuard);
     }
     return this._enhancedCommands;
   }
@@ -113,7 +123,7 @@ export class ProFeatures {
     if (!this._ciWatcher) {
       this._ciWatcher = new CIWatcher(
         this.config.ciWatch ? { ...this.config.ciWatch, mutedPatterns: this.config.ciWatch.mutedPatterns || [] } as CIWatchConfig : undefined,
-        this._scopedAuth
+        this.scopeGuard
       );
     }
     return this._ciWatcher;

@@ -10,7 +10,8 @@
  * Inspired by Lisa's AFlowCore optimizer, adapted for Lobster DAG format.
  */
 
-import { getAnthropicModel } from '../config/model-defaults.js';
+import { findRuntimeProvider } from '../providers/provider-catalog.js';
+import { detectConfiguredProvider } from '../utils/configured-provider.js';
 import { logger } from '../utils/logger.js';
 import type { LobsterWorkflow, LobsterStep, StepResult } from './lobster-engine.js';
 
@@ -77,19 +78,32 @@ const DEFAULT_OPTIMIZATION_CONFIG: OptimizationConfig = {
   iterations: 50,
   explorationConstant: 1.414,
   maxParallelism: 4,
-  availableModels: ['grok-3', 'grok-3-mini', getAnthropicModel()],
+  availableModels: [],
 };
 
 // ============================================================================
 // AFlow Optimizer
 // ============================================================================
 
+/**
+ * Only models the configured provider serves: a suggested variant must be able to
+ * run. A local server is only known to have the current model.
+ */
+function modelsOfConfiguredProvider(): string[] {
+  const configured = detectConfiguredProvider();
+  if (!configured) return [];
+  const offered = configured.authMode === 'local' || configured.provider === 'unknown'
+    ? []
+    : findRuntimeProvider(configured.provider)?.models ?? [];
+  return [...new Set([configured.defaultModel, ...offered])].slice(0, 3);
+}
+
 export class AFlowOptimizer {
   private static instance: AFlowOptimizer | null = null;
   private config: OptimizationConfig;
 
   constructor(config?: Partial<OptimizationConfig>) {
-    this.config = { ...DEFAULT_OPTIMIZATION_CONFIG, ...config };
+    this.config = { ...DEFAULT_OPTIMIZATION_CONFIG, availableModels: modelsOfConfiguredProvider(), ...config };
   }
 
   static getInstance(): AFlowOptimizer {

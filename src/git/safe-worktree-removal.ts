@@ -24,6 +24,7 @@ export function removeWorktreeSafely(repoRoot: string, targetPath: string): void
   const git = (args: string[], directory = root): string => execFileSync('git', withGitSafety(args, directory), {
     cwd: directory, encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 4 * 1024 * 1024,
   });
   const listed = git(['worktree', 'list', '--porcelain', '-z']);

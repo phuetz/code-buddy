@@ -1,0 +1,9 @@
+{
+  "anthropic": ["sk-ant-"],
+  "gemini": ["AIza"],
+  "grok": ["xai-"],
+  "groq": ["gsk_"],
+  "nvidia": ["nvapi-"],
+  "openai": ["sk-proj-", "sk-svcacct-"],
+  "openrouter": ["sk-or-"]
+}

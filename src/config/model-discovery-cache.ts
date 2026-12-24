@@ -1,13 +1,18 @@
+import { t } from '../i18n/index.js';
+import { canonicalModelProvider } from './model-provider-key.js';
+export { canonicalModelProvider } from './model-provider-key.js';
 /** Snapshot → disk → explicit network refresh. Consumers never perform network I/O. */
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
-import { isModelIdentifier, normalizeDiscoveryURL, type ModelDiscoveryTarget } from '../providers/model-discovery.js';
+import {
+  discoverProviderModelDetails, isModelIdentifier, MAX_CATALOGUE_MODELS, normalizeDiscoveryURL, type ModelDiscoveryTarget,
+} from '../providers/model-discovery.js';
 import { getModelRegistry } from './model-registry.js';
 import { findModelToolConfig } from './model-tools.js';
 import { logger } from '../utils/logger.js';
+import { modelsCacheDirectory, rememberModelFacts, type ModelFacts } from './model-facts.js';
 
 export const MODELS_CACHE_TTL_MS = 60 * 60 * 1000;
 const staleWarnings = new Map<string, string>();
@@ -19,6 +24,8 @@ export interface DiscoveredModel {
   reasoning?: boolean;
   tools?: boolean;
   fast?: boolean;
+  /** Limits and price the provider announces; read back by `model-facts.ts`. */
+  facts?: ModelFacts;
 }
 export interface ModelsCache {
   version: 1;
@@ -33,14 +40,10 @@ export interface ModelsRefreshResult extends ModelsCache {
   warning?: string;
 }
 
-export function canonicalModelProvider(provider: string): string {
-  return ({ xai: 'grok', google: 'gemini', claude: 'anthropic', 'lm-studio': 'lmstudio', 'chatgpt-oauth': 'chatgpt' } as Record<string, string>)[provider] ?? provider;
-}
-
 export function modelsCachePath(provider: string, baseURL: string, env: NodeJS.ProcessEnv = process.env): string {
   const identity = `${canonicalModelProvider(provider)}\n${normalizeDiscoveryURL(baseURL)}`;
   const key = createHash('sha256').update(identity).digest('hex');
-  return join(env.CODEBUDDY_HOME?.trim() || env.HOME?.trim() || homedir(), '.codebuddy', 'models-cache', `${key}.json`);
+  return join(modelsCacheDirectory(env), `${key}.json`);
 }
 
 export function readModelsCache(provider: string, baseURL: string, env: NodeJS.ProcessEnv = process.env, options: {
@@ -54,7 +57,7 @@ export function readModelsCache(provider: string, baseURL: string, env: NodeJS.P
     const data = JSON.parse(readFileSync(path, 'utf8')) as ModelsCache;
     if (data.version !== 1 || data.provider !== canonicalModelProvider(provider)
       || data.baseURL !== normalizeDiscoveryURL(baseURL) || data.ttlMs !== MODELS_CACHE_TTL_MS
-      || !Number.isFinite(Date.parse(data.updatedAt)) || !Array.isArray(data.models)
+      || !Number.isFinite(Date.parse(data.updatedAt)) || !Array.isArray(data.models) || data.models.length > MAX_CATALOGUE_MODELS
       || !data.models.every(m => m && isModelIdentifier(m.id)
         && (m.capabilities === undefined || (Array.isArray(m.capabilities) && m.capabilities.length <= 64 && m.capabilities.every(isModelIdentifier)))
         && [m.chat, m.vision, m.reasoning, m.tools, m.fast].every(v => v === undefined || typeof v === 'boolean'))) return null;
@@ -64,7 +67,7 @@ export function readModelsCache(provider: string, baseURL: string, env: NodeJS.P
         if (staleWarnings.get(path) !== data.updatedAt) {
           staleWarnings.set(path, data.updatedAt);
           if (staleWarnings.size > 128) staleWarnings.delete(staleWarnings.keys().next().value!);
-          (options.warn ?? (message => logger.warn(message)))(`Cache modèles périmé (${data.provider}, ${data.updatedAt}) ; choix conservés sans réseau. Lancez buddy models refresh ${data.provider}.`);
+          (options.warn ?? (message => logger.warn(message)))(t('models.stale', { provider: data.provider, date: data.updatedAt }));
         }
       } else staleWarnings.delete(path);
     }
@@ -112,7 +115,6 @@ export function describeDiscoveredModel(id: string, capabilities?: string[]): Di
 }
 
 export async function refreshModels(options: ModelDiscoveryTarget & {
-  env?: NodeJS.ProcessEnv;
   force?: boolean;
   now?: number;
 }): Promise<ModelsRefreshResult> {
@@ -128,20 +130,22 @@ export async function refreshModels(options: ModelDiscoveryTarget & {
   const age = cached ? now - Date.parse(cached.updatedAt) : Infinity;
   if (!options.force && cached && age >= 0 && age < MODELS_CACHE_TTL_MS) return { ...cached, source: 'cache' };
   try {
-    // Same inventory service as `buddy provider models`. Lazy to keep role reads lightweight.
-    const { buildModelInventory } = await import('../fleet/model-inventory.js');
-    const inventory = await buildModelInventory({ discoveryTarget: { ...options, provider, baseURL } });
+    const discovered = await discoverProviderModelDetails({ ...options, provider, baseURL });
     const fresh: ModelsCache = {
       version: 1, provider, baseURL, updatedAt: new Date(now).toISOString(), ttlMs: MODELS_CACHE_TTL_MS,
-      models: inventory.entries.map(entry => describeDiscoveredModel(entry.model, entry.capabilities)),
+      models: discovered.map(entry => ({
+        ...describeDiscoveredModel(entry.id, entry.capabilities),
+        ...(entry.facts ? { facts: entry.facts } : {}),
+      })),
     };
+    rememberModelFacts(provider, baseURL, fresh.models);
     try {
       writeJsonAtomicSync(modelsCachePath(provider, baseURL, env), fresh, { mode: 0o600 });
     } catch {
-      return { ...fresh, source: 'network', warning: 'Catalogue découvert, cache non écrit.' };
+      return { ...fresh, source: 'network', warning: t('models.notWritten') };
     }
     return { ...fresh, source: 'network' };
   } catch {
-    return { ...baseline, source: cached ? 'stale-cache' : 'snapshot', warning: 'Découverte indisponible ; catalogue conservé.' };
+    return { ...baseline, source: cached ? 'stale-cache' : 'snapshot', warning: t('models.offline') };
   }
 }

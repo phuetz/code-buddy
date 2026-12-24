@@ -302,6 +302,40 @@ describe('BMP 1.0 conversation contract', () => {
     expect(c.frames.at(-1)?.type).toBe('bmp.sync.reset_required');
     expect(account.conversations[conversationId]!.events).toHaveLength(512);
   });
+  it('keeps acceptance order for integer-like client ids, in the prompt and when reopening', async () => {
+    const prompts: string[][] = [];
+    const c = client(identity(), async function* (messages) {
+      prompts.push(messages.filter((m) => m.role === 'user').map((m) => String(m.content)));
+      yield 'ok';
+    });
+    c.hello();
+    const conversationId = c.open();
+    // Stored by an earlier build, without a rank: it stays first.
+    const store = new BmpStore(root);
+    const account = store.load(identity());
+    account.conversations[conversationId]!.messages['9'] = {
+      hash: 'abc',
+      messageId: 'old',
+      responseId: 'old-response',
+      text: 'zero',
+      answer: 'ok',
+      status: 'completed',
+    };
+    store.save(identity(), account);
+    for (const [clientMessageId, text] of [
+      ['30', 'one'],
+      ['2', 'two'],
+      ['1', 'three'],
+    ] as const) {
+      c.message(conversationId, { clientMessageId, parts: [{ type: 'text', text }] });
+      await vi.waitFor(() => expect(c.frames.at(-1)?.type).toBe('bmp.response.completed'));
+    }
+    expect(prompts.at(-1)).toEqual(['zero', 'one', 'two', 'three']);
+    c.send('bmp.conversation.open', { ...base, conversationId });
+    const reopened = c.frames.at(-1)?.payload.messages as Array<Record<string, unknown>>;
+    expect(reopened.map((m) => m.text)).toEqual(['zero', 'one', 'two', 'three']);
+    expect(reopened.every((m) => !('order' in m))).toBe(true);
+  });
   it('returns a terminal failure, persists interruption recovery, and rejects live revocation', async () => {
     const c = client(identity(), async function* () {
       yield '';

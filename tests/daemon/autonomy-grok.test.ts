@@ -41,15 +41,20 @@ describe('Grok cron lifecycle regressions', () => {
     expect(JSON.stringify(disk)).toContain('"runCount":1');
   });
 
-  it.each([false, true])('contains a failed persistence and reschedules every, overdue=%s', async (overdue) => {
+  it.each([false, true, 'elapsed'] as const)('contains a failed persistence and reschedules every, overdue=%s', async (overdue) => {
     vi.useFakeTimers();
-    const cron = makeScheduler();
+    let cron = makeScheduler();
     await cron.addJob(spec);
-    if (overdue) {
+    if (overdue === 'elapsed') {
+      // The same registry owns the live job. Make it overdue on its own clock.
+      await vi.advanceTimersByTimeAsync(2000);
+    } else if (overdue) {
       const file = path.join(root, 'jobs.json');
       const jobs = JSON.parse(fs.readFileSync(file, 'utf8'));
       jobs[0].lastRunAt = new Date(Date.now() - 2000).toISOString();
       fs.writeFileSync(file, JSON.stringify(jobs));
+      // A daemon taking over an externally edited file starts a fresh registry.
+      cron = makeScheduler();
     }
     const errors: unknown[] = [];
     cron.on('error', (error) => errors.push(error));
@@ -60,6 +65,8 @@ describe('Grok cron lifecycle regressions', () => {
     // Let real fs persistence complete while fake time is held still.
     await vi.advanceTimersByTimeAsync(overdue ? 0 : 1000);
     await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(errors[0]).toMatchObject({ message: 'history refused' });
+    expect(execute).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
   });

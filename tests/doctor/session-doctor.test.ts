@@ -160,6 +160,13 @@ describe('runSessionDoctor', () => {
     expect(narrow.text.split('\n').filter((l) => !l.startsWith('Bilan')).every((l) => [...l].length <= width)).toBe(true);
   });
 
+  it('distingue une redirection Ollama refusée d’une panne réseau', async () => {
+    const fetchImpl = vi.fn(async () => Response.redirect('https://outside.invalid', 308));
+    const { lines } = await runSessionDoctor({ env: {}, currentProvider: 'ollama', currentModel: 'qwen3:4b', fetchImpl, config });
+    expect(byLabel(lines, 'Ollama')).toMatchObject({ status: 'error', detail: expect.stringContaining('HTTP 308') });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('dit « connexion refusée » quand Ollama ne répond pas', async () => {
     const fetchImpl = vi.fn(async () => { throw new TypeError('fetch failed'); });
     const { lines } = await runSessionDoctor({ env: {}, currentProvider: 'ollama', currentModel: 'qwen3:4b', fetchImpl: fetchImpl as unknown as typeof fetch, config });

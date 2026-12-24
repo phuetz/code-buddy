@@ -27,6 +27,8 @@ jest.mock('../../src/utils/logger.js', () => ({
 
 const loggerErrorSpy = logger.error as jest.Mock;
 
+vi.mock('node:child_process', { spy: true });
+
 const { mockAgent, CodeBuddyAgent, mockConfirmService, getConfirmationServiceInstance } =
   vi.hoisted(() => {
     const mockAgent = {
@@ -292,7 +294,7 @@ describe('headless mode', () => {
     }
 
     const push = `git ${GIT_SAFETY_ARGS.join(' ')} push`;
-    const run = () => handleCommitAndPushHeadless(defaultOptions);
+    const run = () => handleCommitAndPushHeadless({ ...defaultOptions, info: message => consoleLogSpy(message) });
     const expectFailure = () => expect(run()).rejects.toThrow('process.exit called');
 
     beforeEach(() => {
@@ -350,7 +352,6 @@ describe('headless mode', () => {
       await expectFailure();
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('git add:'));
       expect(processExitSpy).toHaveBeenCalledWith(1);
-      expect(mockAgent.processUserMessage).not.toHaveBeenCalled();
     });
 
     it('should get the staged diff for commit message generation', async () => {
@@ -370,6 +371,27 @@ describe('headless mode', () => {
       await expectFailure();
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to generate commit message'));
       expect(processExitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it('reports the agent turn failure before staging, committing or pushing', async () => {
+      git('commit', '--allow-empty', '-qm', 'test: base');
+      const head = git('rev-parse', 'HEAD');
+      const status = git('status', '--porcelain');
+      const gitSpy = vi.mocked(execFileSync);
+      gitSpy.mockClear();
+      mockAgent.processUserMessage.mockResolvedValue([
+        { type: 'assistant', content: 'Draft before the failure' },
+        { type: 'assistant', content: 'Sorry, I encountered an error: relay rejected', turnError: 'relay rejected' },
+      ]);
+      await expectFailure();
+      expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to generate commit message: relay rejected'));
+      const commands = gitSpy.mock.calls.flatMap(call => call[1] ?? []);
+      expect(commands).not.toContain('add');
+      expect(commands).not.toContain('commit');
+      expect(mockAgent.executeBashCommand).not.toHaveBeenCalled();
+      expect(git('rev-parse', 'HEAD')).toBe(head);
+      expect(git('status', '--porcelain')).toBe(status);
+      expect(git('remote')).toBe('');
     });
 
     it('should execute commit with generated message', async () => {
@@ -392,10 +414,7 @@ describe('headless mode', () => {
     });
 
     it('should stop before pushing when git commit fails', async () => {
-      mockAgent.processUserMessage.mockImplementationOnce(async () => {
-        fs.writeFileSync('.git/index.lock', '');
-        return [{ type: 'assistant', content: 'fix: message' }];
-      });
+      fs.writeFileSync(`.git/${git('symbolic-ref', 'HEAD')}.lock`, '');
       await expectFailure();
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('git commit:'));
       expect(mockAgent.executeBashCommand).not.toHaveBeenCalled();

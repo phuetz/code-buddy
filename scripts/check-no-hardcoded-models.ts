@@ -1,9 +1,17 @@
 /**
- * Ratchet guard for model identifiers written in source strings.
+ * Ratchet guard for model settings written in the code, in `src/` and
+ * `cowork/src/` (TypeScript, TSX and JavaScript). Four measures, each with its
+ * own ceilings:
  *
- * Detects known model identifier families in the string literals of `src/`
- * (TypeScript, TSX and JavaScript). Tests, documentation and the JSON data
- * files are outside the scanned tree; code in `src/config/data/` is scanned.
+ * - `src` and `cowork`: model identifiers in string literals;
+ * - `fallbacks`: a fallback to a fixed provider (`GROK_MODEL || …`, the xAI
+ *   default as a last resort, a key taken alone, a client built from a key only).
+ *   An auxiliary function must use `src/providers/auxiliary-llm.ts`;
+ * - `numbers`: a context window, an output limit or a price written as a number.
+ *   They belong to `src/config/data/`, where the user can override them.
+ *
+ * Tests, documentation and the JSON data files are outside the scanned trees;
+ * code in `src/config/data/` is scanned.
  *
  * The goal is zero, reached in slices. Until then a versioned per-file ceiling
  * (`scripts/no-hardcoded-models.baseline.json`) makes the count unable to grow:
@@ -53,7 +61,7 @@ export const BASELINE_PATH = join('scripts', 'no-hardcoded-models.baseline.json'
 
 // Families use a version, a model variant, or a size so provider names alone
 // (for example "openai", "grok", "gemini") do not trigger the guard.
-const MODEL_ID = /\b(?:gpt-(?:\d|oss)[\w.*:-]*|grok-(?:\d|code|beta)[\w.*:-]*|claude-(?:\d|opus|sonnet|haiku)[\w.*:-]*|gemini-\d[\w.*:-]*|(?:qwen|llama|gemma|phi|mixtral)\d[\w.*:-]*|(?:deepseek|mistral|devstral)-(?:[\w.*:-]+)|command-(?:r(?:-plus|\d+b)?(?:-v[\w.*:-]+|-\d[\w.*:-]*)?|a(?:-reasoning(?:-[\w.*:-]+)?|-vision(?:-\d[\w.*:-]*)?|-\d[\w.*:-]*))(?![\w-])|o[134](?:-[\w.*:-]+)?|(?:kimi-(?:k\d|latest)|minimax-(?:[hm]?\d)|glm-[\w.*:-]+|nemotron-[\w.*:-]+)[\w.*:-]*|qwen-(?:max|plus|turbo)[\w.*:-]*|moondream(?::[\w.-]+)?)(?![\w])/gi;
+const MODEL_ID = /\b(?:gpt-(?:\d|oss)[\w.*:-]*|grok-(?:\d|code|beta)[\w.*:-]*|claude-(?:\d|opus|sonnet|haiku)[\w.*:-]*|gemini-\d[\w.*:-]*|(?:qwen|llama|gemma|phi|mixtral|qwq)-?\d[\w.*:-]*|(?:deepseek|mistral|devstral|codestral)-(?:[\w.*:-]+)|command-(?:r(?:-plus|\d+b)?(?:-v[\w.*:-]+|-\d[\w.*:-]*)?|a(?:-reasoning(?:-[\w.*:-]+)?|-vision(?:-\d[\w.*:-]*)?|-\d[\w.*:-]*))(?![\w-])|o[134](?:-[\w.*:-]+)?|(?:kimi-(?:k\d|latest)|minimax-(?:[hm]?\d)|glm-[\w.*:-]+|nemotron-[\w.*:-]+)[\w.*:-]*|qwen-(?:max|plus|turbo)[\w.*:-]*|moondream(?::[\w.-]+)?)(?![\w])/gi;
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs'];
 
@@ -81,8 +89,85 @@ export function findModelLiterals(file: string, source: string): ModelLiteral[] 
   return results;
 }
 
-/** Source files below `<root>/src`, as sorted POSIX paths relative to `root`. */
-export function listSourceFiles(root: string): string[] {
+// The default of any fixed provider, whatever its name: a function that falls back to it ignores the session.
+const FIXED_DEFAULT = /^(?:MODEL_DEFAULTS\.\w+|FALLBACK_MODEL|FALLBACK_PROVIDER|clientRuntime\.models\.default|(?:fallbackData\.)?(?:offlineGrokDefault|roles\.\w+\.xai|defaults\.xai|peerChatDefaults\.grok|onboarding\.grok)|fallbackData\.(?:ollamaPluginDefault|(?:roles\.\w+|defaults|peerChatDefaults|onboarding|serverModels|roleModels)[.[][\w'\]-]+))$/;
+const PROVIDER_NAMES = new Set(['grok', 'xai', 'openai', 'anthropic', 'gemini', 'google', 'chatgpt', 'ollama']);
+
+function isFallback(node: ts.Node): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node)
+    && (node.operatorToken.kind === ts.SyntaxKind.BarBarToken || node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken);
+}
+
+/** Fallbacks to a fixed provider: each one sends a user of another provider to the wrong place. */
+export function findFixedProviderFallbacks(file: string, source: string): ModelLiteral[] {
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const results: ModelLiteral[] = [];
+  const add = (node: ts.Node, value: string): void => {
+    results.push({ file, line: parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1, value });
+  };
+  const emptyValue = (node: ts.Node): boolean => ts.isStringLiteral(node) && ['', 'unknown'].includes(node.text)
+    || node.kind === ts.SyntaxKind.NullKeyword || node.getText(parsed) === 'undefined';
+  function visit(node: ts.Node): void {
+    if (isFallback(node)) {
+      let right = node.right;
+      while (ts.isParenthesizedExpression(right)) right = right.expression;
+      const readsGrokModel = /\bGROK_MODEL\b/.test(node.left.getText(parsed));
+      if (readsGrokModel && !emptyValue(right)) add(node, 'GROK_MODEL || …');
+      else if (FIXED_DEFAULT.test(right.getText(parsed)) && !isFallback(right)) add(right, right.getText(parsed));
+      else if (ts.isStringLiteral(right) && PROVIDER_NAMES.has(right.text)
+        && /provider/i.test(node.left.getText(parsed))) add(right, `|| '${right.text}'`);
+    }
+    if (ts.isCallExpression(node) && node.expression.getText(parsed) === 'resolveActiveProviderApiKey') add(node, 'resolveActiveProviderApiKey()');
+    if (ts.isNewExpression(node) && node.expression.getText(parsed) === 'CodeBuddyClient' && (node.arguments?.length ?? 0) < 3) {
+      // Without an address, the key goes to GROK_BASE_URL or to xAI.
+      add(node, 'new CodeBuddyClient without an address');
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(parsed);
+  return results;
+}
+
+/** Names whose number is a setting of a model. `maxTokens` alone is a request choice, not a capability. */
+const CAPABILITY_NUMBER = /^(?:contextWindow|maxContextWindow|contextLength|context_length|maxOutputTokens|max_output_tokens|maxInputTokens|(?:default|fallback)\w*(?:ContextWindow|OutputTokens)|\w*_CONTEXT_WINDOW(?:_TOKENS)?|\w*_CONTEXT_TOKENS|(?:input|output|prompt|completion|cacheRead|cacheWrite|cachedInput)(?:Price|Cost|CostPer\w+|Per(?:1?M|1?K|Million|Thousand))\w*)$/;
+
+function numberOf(node: ts.Expression | undefined): number | undefined {
+  if (!node) return undefined;
+  if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll('_', ''));
+  if (isFallback(node)) return numberOf(node.right);
+  if (ts.isConditionalExpression(node)) return numberOf(node.whenTrue) ?? numberOf(node.whenFalse);
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) return numberOf(node.expression);
+  return undefined;
+}
+
+/** Context windows, output limits and prices written as numbers (0 is « none », not a setting). */
+export function findCapabilityNumbers(file: string, source: string): ModelLiteral[] {
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const results: ModelLiteral[] = [];
+  const check = (name: string, node: ts.Node, value: number | undefined): void => {
+    if (!value || !CAPABILITY_NUMBER.test(name)) return;
+    results.push({ file, line: parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1, value: `${name}: ${value}` });
+  };
+  function visit(node: ts.Node): void {
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) {
+      check(node.name.text, node, numberOf(node.initializer));
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      check(node.name.text, node, numberOf(node.initializer));
+    } else if (isFallback(node) && ts.isNumericLiteral(node.right)) {
+      // `cfg.contextWindow ?? 32768` outside a property of the same name.
+      const left = node.left;
+      const owner = node.parent;
+      const counted = (ts.isPropertyAssignment(owner) || ts.isVariableDeclaration(owner)) && CAPABILITY_NUMBER.test(owner.name.getText(parsed));
+      if (ts.isPropertyAccessExpression(left) && !counted) check(left.name.text, node, numberOf(node.right));
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(parsed);
+  return results;
+}
+
+/** Source files below `<root>/<tree>`, as sorted POSIX paths relative to `root`. */
+export function listSourceFiles(root: string, tree = 'src'): string[] {
   function walk(directory: string): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
       const path = join(directory, entry.name);
@@ -90,7 +175,7 @@ export function listSourceFiles(root: string): string[] {
       return entry.isFile() && SOURCE_EXTENSIONS.some(extension => path.endsWith(extension)) ? [path] : [];
     });
   }
-  return walk(join(root, 'src')).map(path => relative(root, path).split(sep).join('/')).sort();
+  return walk(join(root, tree)).map(path => relative(root, path).split(sep).join('/')).sort();
 }
 
 export function countByFile(findings: readonly ModelLiteral[]): Record<string, number> {
@@ -127,12 +212,28 @@ export function tightenBaseline(counts: Record<string, number>, baseline: Baseli
 }
 
 export function parseBaseline(text: string): Baseline {
-  const value: unknown = JSON.parse(text);
+  return parseCeilings(JSON.parse(text), ['src/']);
+}
+
+const TREES = ['src/', 'cowork/src/'];
+
+/** The four measures of the file: `total`/`files` are the historical one, for `src`. */
+export function parseBaselines(text: string): Record<Measure, Baseline> {
+  const value = JSON.parse(text) as Record<string, unknown>;
+  return {
+    src: parseCeilings(value, ['src/']),
+    cowork: parseCeilings(value.cowork, ['cowork/src/']),
+    fallbacks: parseCeilings(value.fallbacks, TREES),
+    numbers: parseCeilings(value.numbers, TREES),
+  };
+}
+
+function parseCeilings(value: unknown, trees: readonly string[]): Baseline {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Plafond invalide : objet attendu');
   const { total, files } = value as { total?: unknown; files?: unknown };
   if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('Plafond invalide : « files » attendu');
   for (const [file, count] of Object.entries(files)) {
-    if (!file.startsWith('src/') || file.includes('\\')) throw new Error(`Plafond invalide : chemin ${file}`);
+    if (!trees.some(tree => file.startsWith(tree)) || file.includes('\\')) throw new Error(`Plafond invalide : chemin ${file}`);
     if (!Number.isSafeInteger(count) || (count as number) <= 0) throw new Error(`Plafond invalide : ${file} = ${String(count)}`);
   }
   const parsed = { total, files } as Baseline;
@@ -140,42 +241,65 @@ export function parseBaseline(text: string): Baseline {
   return parsed;
 }
 
-function formatBaseline(baseline: Baseline): string {
-  return `${JSON.stringify(baseline, null, 2)}\n`;
+export type Measure = 'src' | 'cowork' | 'fallbacks' | 'numbers';
+
+const LABELS: Record<Measure, { name: string; advice: string }> = {
+  src: { name: 'Identifiants détectés dans src', advice: 'déplacer ces identifiants vers src/config/data/ ou la résolution par rôle' },
+  cowork: { name: 'Identifiants détectés dans cowork/src', advice: 'déplacer ces identifiants vers src/config/data/ (cowork/src/shared/model-data.ts les lit)' },
+  fallbacks: { name: 'Replis vers un fournisseur fixe', advice: 'passer par src/providers/auxiliary-llm.ts : modèle, adresse et clé de la session, ensemble' },
+  numbers: { name: 'Contextes, sorties et prix écrits en nombres', advice: 'déplacer ces nombres vers src/config/data/, où l’utilisateur peut les changer' },
+};
+
+/** What each measure finds in a source tree. */
+export function measure(root: string): Record<Measure, ModelLiteral[]> {
+  const read = (file: string): string => readFileSync(join(root, file), 'utf8');
+  const core = listSourceFiles(root);
+  const cowork = listSourceFiles(root, join('cowork', 'src')).filter(file => !/\.(?:test|spec)\./.test(file));
+  const code = [...core, ...cowork].filter(file => !/\.(?:test|spec)\./.test(file)).map(file => [file, read(file)] as const);
+  return {
+    src: core.flatMap(file => findModelLiterals(file, read(file))),
+    cowork: cowork.flatMap(file => findModelLiterals(file, read(file))),
+    fallbacks: code.flatMap(([file, text]) => findFixedProviderFallbacks(file, text)),
+    numbers: code.flatMap(([file, text]) => findCapabilityNumbers(file, text)),
+  };
 }
 
 function main(argv: readonly string[]): void {
   const root = process.cwd();
-  const findings = listSourceFiles(root).flatMap(file => findModelLiterals(file, readFileSync(join(root, file), 'utf8')));
-  const counts = countByFile(findings);
   const baselinePath = join(root, BASELINE_PATH);
-  const baseline = parseBaseline(readFileSync(baselinePath, 'utf8'));
+  const baselines = parseBaselines(readFileSync(baselinePath, 'utf8'));
+  const found = measure(root);
   const out = (line: string) => process.stdout.write(`${line}\n`);
+  const names = Object.keys(LABELS) as Measure[];
 
-  if (argv.includes('--list')) for (const item of findings) out(`${item.file}:${item.line}: ${item.value}`);
+  if (argv.includes('--list')) {
+    for (const name of names) for (const item of found[name]) out(`${name === 'src' ? '' : `[${name}] `}${item.file}:${item.line}: ${item.value}`);
+  }
 
   if (argv.includes('--update')) {
-    const next = tightenBaseline(counts, baseline);
-    writeFileSync(baselinePath, formatBaseline(next));
-    out(`Plafond : ${baseline.total} → ${next.total} (${Object.keys(next.files).length} fichiers)`);
+    const next = Object.fromEntries(names.map(name => [name, tightenBaseline(countByFile(found[name]), baselines[name])])) as Record<Measure, Baseline>;
+    const { src, ...others } = next;
+    writeFileSync(baselinePath, `${JSON.stringify({ ...src, ...others }, null, 2)}\n`);
+    for (const name of names) out(`${LABELS[name].name} — plafond : ${baselines[name].total} → ${next[name].total} (${Object.keys(next[name].files).length} fichiers)`);
     return;
   }
 
-  const result = compareWithBaseline(counts, baseline);
-  for (const entry of result.exceeded) {
-    out(`DÉPASSÉ ${entry.file} : ${entry.count} identifiant(s), plafond ${entry.ceiling}`);
-    for (const item of findings.filter(finding => finding.file === entry.file)) out(`  ${item.file}:${item.line}: ${item.value}`);
-  }
-  for (const entry of result.stale) {
-    out(`PLAFOND À BAISSER ${entry.file} : ${entry.count} identifiant(s), plafond ${entry.ceiling}`);
-  }
-  out(`Identifiants détectés : ${result.total} (plafond ${result.ceiling}, ${Object.keys(counts).length} fichiers)`);
-  if (result.exceeded.length) {
-    out('Échec : déplacer ces identifiants vers src/config/data/ ou la résolution par rôle.');
-    process.exitCode = 1;
-  } else if (result.stale.length) {
-    out('Échec : plafond à baisser — lancer `npm run check:no-hardcoded-models -- --update` et commiter le JSON.');
-    process.exitCode = 1;
+  for (const name of names) {
+    const counts = countByFile(found[name]);
+    const result = compareWithBaseline(counts, baselines[name]);
+    for (const entry of result.exceeded) {
+      out(`DÉPASSÉ ${entry.file} : ${entry.count}, plafond ${entry.ceiling}`);
+      for (const item of found[name].filter(finding => finding.file === entry.file)) out(`  ${item.file}:${item.line}: ${item.value}`);
+    }
+    for (const entry of result.stale) out(`PLAFOND À BAISSER ${entry.file} : ${entry.count}, plafond ${entry.ceiling}`);
+    out(`${LABELS[name].name} : ${result.total} (plafond ${result.ceiling}, ${Object.keys(counts).length} fichiers)`);
+    if (result.exceeded.length) {
+      out(`Échec : ${LABELS[name].advice}.`);
+      process.exitCode = 1;
+    } else if (result.stale.length) {
+      out('Échec : plafond à baisser — lancer `npm run check:no-hardcoded-models -- --update` et commiter le JSON.');
+      process.exitCode = 1;
+    }
   }
 }
 

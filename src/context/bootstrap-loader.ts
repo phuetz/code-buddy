@@ -13,6 +13,7 @@ import * as path from 'path';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
+import { readProjectFile } from '../security/project-file.js';
 import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 // ============================================================================
@@ -133,23 +134,19 @@ export class BootstrapLoader {
     // 3. Auto-generated project knowledge (from /docs generate --with-llm)
     if (totalChars < this.config.maxChars) {
       const knowledgePath = path.join(cwd, '.codebuddy', 'PROJECT_KNOWLEDGE.md');
-      try {
-        if (existsSync(knowledgePath)) {
-          const knowledgeText = await fs.readFile(knowledgePath, 'utf-8');
-          if (knowledgeText.trim() && !this.containsDangerousPatterns(knowledgeText)) {
-            const remaining = this.config.maxChars - totalChars;
-            let text = knowledgeText;
-            if (text.length > remaining) {
-              text = text.slice(0, remaining) + '\n\n... (truncated)';
-              truncated = true;
-            }
-            sections.push(`## Project Knowledge (auto-generated)\n\n${text}`);
-            sources.push(knowledgePath);
-            totalChars += text.length;
-            logger.debug('Bootstrap: loaded PROJECT_KNOWLEDGE.md');
-          }
+      const knowledgeText = readProjectFile(cwd, 'PROJECT_KNOWLEDGE.md');
+      if (knowledgeText?.trim() && !this.containsDangerousPatterns(knowledgeText)) {
+        const remaining = this.config.maxChars - totalChars;
+        let text = knowledgeText;
+        if (text.length > remaining) {
+          text = text.slice(0, remaining) + '\n\n... (truncated)';
+          truncated = true;
         }
-      } catch { /* optional */ }
+        sections.push(`## Project Knowledge (auto-generated)\n\n${text}`);
+        sources.push(knowledgePath);
+        totalChars += text.length;
+        logger.debug('Bootstrap: loaded PROJECT_KNOWLEDGE.md');
+      }
     }
 
     const combinedContent = sections.join('\n\n---\n\n');

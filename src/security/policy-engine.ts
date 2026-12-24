@@ -1,4 +1,30 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { isPlainReader, plainSegments } from './plain-command.js';
 import { classifySecretPath } from './secret-files.js';
+
+const SHOWS_FILES = new Set(['cat', 'head', 'tail', 'wc']);
+
+/**
+ * The words that count in a command. When it is nothing but plain reads, a file
+ * that `view_file` shows as well is left out: `cat config/production.json`
+ * deploys nothing. Any other command, and any other word, is judged in full.
+ */
+function withoutReadableFiles(command: string, cwd: string): string {
+  const segments = cwd ? plainSegments(command) : null;
+  if (!segments?.every(isPlainReader)) return command;
+  return segments.map(([reader = '', ...words]) => [reader, ...words.filter((word) => {
+    if (!SHOWS_FILES.has(reader)) return true;
+    const file = path.resolve(cwd, word);
+    try {
+      return !(fs.statSync(file).isFile() && validateWorkspacePath(file, 'bash', 'read').valid);
+    } catch {
+      return true; // Absent or unreadable: its name counts.
+    }
+  })].join(' ')).join('\n');
+}
+
 export type Capability =
   | 'fs:read'
   | 'fs:write:scoped'
@@ -182,7 +208,7 @@ export class PolicyEngine {
     // read: a directory named token-ws must not flag every command.
     const workspace = String(detail.cwd || '');
     const pathStr = rawPath.toLowerCase().replace(/^\/private(?=\/|$)/, '');
-    let cmdStr = String(detail.command || '').toLowerCase();
+    let cmdStr = withoutReadableFiles(String(detail.command || ''), workspace).toLowerCase();
     const strip = rawPath || workspace;
     if (strip) {
       cmdStr = cmdStr.split(strip.toLowerCase()).join('');

@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * OAuth Manager
  *
@@ -176,7 +177,7 @@ export class OAuthManager extends EventEmitter {
       body.set('code_verifier', authState.pkce.codeVerifier);
     }
 
-    const response = await fetch(config.tokenUrl, {
+    const response = await modelFetch(config.tokenUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -255,7 +256,7 @@ export class OAuthManager extends EventEmitter {
       body.set('client_secret', config.clientSecret);
     }
 
-    const response = await fetch(config.tokenUrl, {
+    const response = await modelFetch(config.tokenUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -528,7 +529,7 @@ export class OAuthManager extends EventEmitter {
    * Fetch user info from provider
    */
   private async fetchUserInfo(userInfoUrl: string, accessToken: string): Promise<OAuthUserInfo> {
-    const response = await fetch(userInfoUrl, {
+    const response = await modelFetch(userInfoUrl, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
         Accept: 'application/json',

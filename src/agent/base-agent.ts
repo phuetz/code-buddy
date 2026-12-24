@@ -225,8 +225,10 @@ export abstract class BaseAgent extends EventEmitter implements Agent {
    */
   protected initializeFacades(): void {
     // Context facade
+    const readTokenCounter = () => this.tokenCounter;
     this.contextFacade = new AgentContextFacade({
-      tokenCounter: this.tokenCounter,
+      // Read on each use: a model change replaces the counter.
+      get tokenCounter() { return readTokenCounter(); },
       contextManager: this.contextManager,
       getSessionId: () => this.sessionStore?.getCurrentSessionId() ?? undefined,
     });

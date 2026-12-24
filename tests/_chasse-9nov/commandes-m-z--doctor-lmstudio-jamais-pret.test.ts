@@ -100,7 +100,8 @@ describe('doctor — un utilisateur onboardé sur LM Studio est prêt', () => {
     removeTestDir(tmpDir);
   });
 
-  it('déclare « AI provider ready » = ok quand LM Studio sert le modèle enregistré', async () => {
+  it.each(['lmstudio', 'lm-studio'])('déclare « AI provider ready » = ok quand LM Studio sert le modèle enregistré (%s)', async (provider) => {
+    mockReadUserSettingsIfPresent.mockReturnValue({ ...mockReadUserSettingsIfPresent(), provider });
     const checks = await runDoctorChecks(tmpDir, { noSubprocess: true });
     const readiness = checks.find((c) => c.name === 'AI provider ready');
 

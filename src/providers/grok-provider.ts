@@ -1,3 +1,4 @@
+import { modelFetch } from './model-egress.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { getPricingPer1M } from '../config/model-pricing.js';
 
@@ -41,6 +42,7 @@ export class GrokProvider extends BaseProvider {
     // Dynamic import to avoid bundling OpenAI if not used
     const { default: OpenAI } = await import('openai');
     this.client = new OpenAI({
+      fetch: modelFetch,
       apiKey: config.apiKey,
       baseURL: config.baseUrl || 'https://api.x.ai/v1',
       timeout: config.timeout || 120000,

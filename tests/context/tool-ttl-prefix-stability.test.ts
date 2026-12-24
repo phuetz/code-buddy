@@ -18,6 +18,7 @@ function simulate(turns: number, step: number): { breaks: number[]; messages: Co
   let before: string[] = messages.map(hash);
   const breaks: number[] = []; // tours ou le prefixe de la requete precedente a ete reecrit
   for (let t = 1; t <= turns; t++) {
+    messages.push({ role: "user", content: "suite" });
     messages.push({ role: 'assistant', content: `tour ${t}` } as CodeBuddyMessage);
     messages.push({ role: 'tool', tool_call_id: `c${t}`, content: `resultat ${t}\n` + `ligne utile ${t} `.repeat(150) } as CodeBuddyMessage);
     expireOldToolResults(messages, t, 20, step);

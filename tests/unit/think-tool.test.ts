@@ -63,7 +63,7 @@ describe('ExtendedThinkingEngine', () => {
     });
 
     it('should accept custom base URL', () => {
-      const customEngine = new ExtendedThinkingEngine('key', 'https://custom.api.com');
+      const customEngine = new ExtendedThinkingEngine('key', 'https://custom.api.com', { model: 'm' });
       expect(customEngine).toBeInstanceOf(ExtendedThinkingEngine);
     });
 
@@ -355,7 +355,7 @@ describe('ExtendedThinkingEngine', () => {
 
   describe('factory functions', () => {
     it('should create engine with createExtendedThinkingEngine', () => {
-      const created = createExtendedThinkingEngine('api-key', 'https://api.com', { depth: 'extended' });
+      const created = createExtendedThinkingEngine('api-key', 'https://api.com', { model: 'm', depth: 'extended' });
       expect(created).toBeInstanceOf(ExtendedThinkingEngine);
       expect(created.getConfig().depth).toBe('extended');
     });

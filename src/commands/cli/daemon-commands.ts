@@ -127,6 +127,7 @@ async function runForegroundDaemon(options: { port: string }): Promise<void> {
       // remote clients must use `buddy server` with authentication.
       host: '127.0.0.1',
       authEnabled: false,
+      daemonHeartbeatControl: true,
     });
   } catch (error) {
     console.error('Daemon server failed:', error instanceof Error ? error.message : error);
@@ -179,6 +180,17 @@ async function runForegroundDaemon(options: { port: string }): Promise<void> {
   signalDetachedReady();
 }
 
+/** The `--port` value as a number; exits with a message before anything is touched. */
+async function requireDaemonPort(value: string): Promise<number> {
+  const { isValidDaemonPort, invalidDaemonPortMessage } = await import('../../daemon/daemon-manager.js');
+  const port = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!isValidDaemonPort(port)) {
+    console.error(invalidDaemonPortMessage(value));
+    process.exit(1);
+  }
+  return port;
+}
+
 /**
  * Register daemon subcommands on the given program
  */
@@ -195,9 +207,10 @@ export function registerDaemonCommands(program: Command): void {
     .option("--foreground", "run in foreground (for service managers)")
     .option("--install-daemon", "install as system service (launchd/systemd/Task Scheduler)")
     .action(async (options) => {
+      const port = await requireDaemonPort(options.port);
       if (options.installDaemon) {
         const { getServiceInstaller } = await import("../../daemon/service-installer.js");
-        const installer = getServiceInstaller({ port: parseInt(options.port) });
+        const installer = getServiceInstaller({ port });
         const result = await installer.install();
         for (const warning of result.warnings ?? []) console.warn(`Warning: ${warning}`);
         if (result.success) {
@@ -217,7 +230,7 @@ export function registerDaemonCommands(program: Command): void {
       }
 
       const { getDaemonManager } = await import("../../daemon/index.js");
-      const manager = getDaemonManager({ port: parseInt(options.port) });
+      const manager = getDaemonManager({ port });
       try {
         await manager.start(options.foreground ? false : options.detach);
         const status = await manager.status();
@@ -247,11 +260,13 @@ export function registerDaemonCommands(program: Command): void {
   daemonCommand
     .command("restart")
     .description("Restart the daemon")
-    .action(async () => {
+    .option("--port <port>", "server port (default: the running daemon's port)")
+    .action(async (options: { port?: string }) => {
+      const port = options.port === undefined ? undefined : await requireDaemonPort(options.port);
       const { getDaemonManager } = await import("../../daemon/index.js");
       const manager = getDaemonManager();
       try {
-        await manager.restart();
+        await manager.restart(port === undefined ? {} : { port });
         console.log("Daemon restarted");
       } catch (error) {
         console.error(`Failed to restart daemon: ${error instanceof Error ? error.message : error}`);
@@ -365,17 +380,16 @@ async function wireDaemonCron(): Promise<{ stop: () => Promise<void> } | undefin
 
   // Wire CronAgentBridge so cron jobs execute through the AI agent
   try {
-    const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-    if (apiKey && !reliableCron) {
+    const { findCronEndpoint } = await import('../../daemon/cron-endpoint.js');
+    if (!reliableCron && findCronEndpoint()) {
       await import('../../daemon/register-cron-agent.js');
       const { getCronAgentBridge } = await import('../../daemon/cron-agent-bridge.js');
       const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
       const { RunStore } = await import('../../observability/run-store.js');
       const scheduler = getCronScheduler();
       const bridge = getCronAgentBridge({
-        apiKey,
-        baseURL: process.env.GROK_BASE_URL,
-        model: process.env.GROK_MODEL || 'grok-3-latest',
+        apiKey: '',
+        resolveProvider: findCronEndpoint,
         maxToolRounds: 20,
         jobTimeoutMs: 300000,
         notepadDir: scheduler.notepadDir,
@@ -401,10 +415,10 @@ async function wireDaemonCron(): Promise<{ stop: () => Promise<void> } | undefin
         await import('../../daemon/register-cron-agent.js');
         const { getCronAgentBridge } = await import('../../daemon/cron-agent-bridge.js');
         const { RunStore } = await import('../../observability/run-store.js');
+        const { findCronEndpoint } = await import('../../daemon/cron-endpoint.js');
         const bridge = getCronAgentBridge({
-          apiKey: process.env.GROK_API_KEY || process.env.XAI_API_KEY || '',
-          baseURL: process.env.GROK_BASE_URL,
-          model: process.env.GROK_MODEL || 'grok-3-latest',
+          apiKey: '',
+          resolveProvider: findCronEndpoint,
           maxToolRounds: 20,
           jobTimeoutMs: 600000,
           notepadDir: scheduler.notepadDir,
@@ -459,9 +473,10 @@ export function registerTriggerCommands(program: Command): void {
       await registry.load();
       const triggers = manager.listTriggers();
       if (triggers.length === 0) {
-        console.log("No triggers configured.");
-        console.log("Use 'codebuddy trigger add' to create one.");
+        console.log("No event triggers saved.");
+        console.log("Use 'buddy trigger add-webhook' and 'buddy trigger list-webhooks' for HTTP events.");
       } else {
+        console.log("Saved event triggers (not run: no Code Buddy process evaluates them):");
         for (const t of triggers) {
           const status = t.enabled ? "+" : "-";
           console.log(`  ${status} [${t.id.slice(0, 8)}] ${t.name} (${t.type}: ${t.condition})`);
@@ -469,29 +484,16 @@ export function registerTriggerCommands(program: Command): void {
       }
     });
 
+  // Kept so that existing scripts get an explanation: the event triggers this
+  // created were saved, and no Code Buddy process ever evaluated them.
   triggerCommand
     .command("add <spec>")
-    .description("Add a trigger (format: type:condition action:target)")
-    .action(async (spec: string) => {
-      const { getEventTriggerManager } = await import("../../agent/observer/index.js");
-      const { TriggerRegistry } = await import("../../agent/observer/trigger-registry.js");
-      const manager = getEventTriggerManager();
-      const registry = new TriggerRegistry(manager);
-      await registry.load();
-
-      const parts = spec.split(/\s+/);
-      const [typeCondition, actionTarget] = parts;
-      const [type, ...condParts] = (typeCondition || '').split(':');
-      const condition = condParts.join(':') || '*';
-      const [actionType, target] = (actionTarget || 'notify:cli').split(':');
-
-      const trigger = await registry.create({
-        name: `${type} trigger`,
-        type: type as 'file_change' | 'screen_change' | 'time' | 'webhook',
-        condition,
-        action: { type: (actionType || 'notify') as 'notify' | 'execute' | 'agent_message', target: target || 'cli' },
-      });
-      console.log(`Trigger created: ${trigger.id.slice(0, 8)} (${trigger.type}: ${trigger.condition})`);
+    .description("Unavailable: event triggers are not run (use add-webhook)")
+    .action(() => {
+      console.error('Not created: no Code Buddy process runs event triggers (file_change, screen_change, time, webhook).');
+      console.error("For HTTP events handled by 'buddy server' or 'buddy daemon', use 'buddy trigger add-webhook'.");
+      console.error("Triggers saved by an earlier version: 'buddy trigger list' and 'buddy trigger remove <id>'.");
+      process.exit(1);
     });
 
   triggerCommand
@@ -509,10 +511,21 @@ export function registerTriggerCommands(program: Command): void {
       if (match) {
         await registry.delete(match.id);
         console.log(`Trigger removed: ${match.id.slice(0, 8)}`);
-      } else {
-        console.error(`Trigger not found: ${id}`);
-        process.exit(1);
+        return;
       }
+
+      const { getWebhookTriggerManager } = await import("../../triggers/webhook-trigger.js");
+      const webhooks = getWebhookTriggerManager();
+      await webhooks.load();
+      const webhook = webhooks.listTriggers().find(t => t.id.startsWith(id));
+      if (webhook) {
+        webhooks.removeTrigger(webhook.id);
+        await webhooks.save();
+        console.log(`Webhook trigger removed: ${webhook.id.slice(0, 8)}`);
+        return;
+      }
+      console.error(`Trigger not found: ${id}`);
+      process.exit(1);
     });
 
   // Webhook trigger subcommands

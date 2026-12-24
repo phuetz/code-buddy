@@ -81,6 +81,18 @@ function jestCompatTransform() {
 // (e.g. locally with the services up, or on a real-environment runner).
 const RUN_REAL_TESTS = process.env.RUN_REAL_TESTS === '1' || process.env.RUN_REAL_TESTS === 'true';
 
+// These in-process tests use real implementations but no live services.
+// Keep the default opt-in for other integrations, including new ones.
+const hermeticRealTests = new Set([
+  'tests/desktop/goal-judge-failure-footer.real.test.ts',
+  'tests/prompts/variation-injector.real.test.ts',
+  'tests/agent/middleware/verification-enforcement-wiring.real.test.ts',
+]);
+const liveTests = RUN_REAL_TESTS ? [] : fs.globSync(
+  ['tests/**/*real*.test.ts', 'src/**/*real*.test.ts', 'packages/*/tests/**/*real*.test.ts'],
+  { cwd: configDir },
+).map(file => file.split(path.sep).join('/')).filter(file => !hermeticRealTests.has(file));
+
 export default defineConfig({
   plugins: [jestCompatTransform()],
   test: {
@@ -146,7 +158,7 @@ export default defineConfig({
       'tests/_archived/**',
       'tests/e2e/**', // Playwright has its own runner.
       // Skip the slow, env-dependent real-integration tests unless opted in.
-      ...(RUN_REAL_TESTS ? [] : ['**/*real*.test.ts']),
+      ...liveTests,
     ],
     pool: 'forks',
     // Vitest 4 uses test.execArgv (formerly poolOptions.forks.execArgv).

@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/address-key.js';
 /**
  * Text-to-speech → Telegram-ready voice note. Pocket is the unchanged local
  * default; ElevenLabs is an explicit, budget-guarded opt-in.
@@ -131,7 +132,7 @@ function isLoopbackHost(hostname: string): boolean {
 
 async function pocketServerHealthy(serverUrl: string): Promise<boolean> {
   try {
-    const response = await fetch(new URL('/health', serverUrl), {
+    const response = await guardedModelFetch()(new URL('/health', serverUrl), {
       signal: AbortSignal.timeout(750),
     });
     if (!response.ok) return false;
@@ -298,7 +299,7 @@ export async function openPocketAudioStream(
     if (!(await ensurePocketServer(env))) {
       return pocketStreamUnavailable(`resident server unreachable at ${serverUrl}`);
     }
-    const response = await fetch(new URL('/tts', serverUrl), {
+    const response = await guardedModelFetch()(new URL('/tts', serverUrl), {
       method: 'POST',
       body: buildPocketRequestBody(text, env),
       signal: pocketRequestSignal(options.timeoutMs ?? 180_000, options.signal),

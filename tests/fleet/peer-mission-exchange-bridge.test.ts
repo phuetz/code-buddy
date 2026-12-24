@@ -43,17 +43,21 @@ describe('peer Mission Exchange bridge', () => {
     depth: 0,
   };
 
-  it('describes only the contract metadata and fails closed for inbound bids', async () => {
+  it('says nothing of the mission by default, then only the contract metadata', async () => {
     const manager = getGoalManager();
     manager.set('Secret mission objective');
     manager.addSubgoal('criterion one');
     const describe = getPeerMethodHandler('peer.mission-exchange.describe')!;
-    const payload = await describe({}, context) as Record<string, unknown>;
-    expect(payload).toMatchObject({ active: true, acceptsBids: false });
-    expect(JSON.stringify(payload)).not.toContain('Secret mission objective');
-
+    const rank = getPeerMethodHandler('peer.mission-exchange.rank')!;
+    expect(await describe({}, context)).toEqual({ active: false, acceptsBids: false });
+    expect(await rank({}, context)).toEqual([]);
     const offer = getPeerMethodHandler('peer.mission-exchange.offer')!;
     await expect(offer({}, context)).rejects.toThrow(/FLEET_BIDS_DISABLED/);
+
+    process.env.CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS = '1';
+    const payload = await describe({}, context) as Record<string, unknown>;
+    expect(payload).toMatchObject({ active: true, acceptsBids: true });
+    expect(JSON.stringify(payload)).not.toContain('Secret mission objective');
   });
 
   it('accepts an exact-revision offer when the explicit fleet switch is enabled', async () => {
@@ -86,9 +90,13 @@ describe('peer Mission Exchange bridge', () => {
       risk: 'low',
     }, context) as { bid: { origin: string }; policy: { allowed: boolean } };
     expect(result.bid.origin).toBe('peer:peer-connection-1');
+    const rank = getPeerMethodHandler('peer.mission-exchange.rank')!;
+    expect(await rank({}, context)).toHaveLength(1);
     expect(result.policy.allowed).toBe(true);
 
     await expect(offer({ ...result, goalId: contract.goalId, intentRevision: 'stale' }, context))
       .rejects.toThrow(/INTENT_REVISION_MISMATCH/);
+    delete process.env.CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS;
+    expect(await rank({}, context)).toEqual([]);
   });
 });

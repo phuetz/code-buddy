@@ -3,12 +3,13 @@
 import './security/operator-env-capture.js';
 import { loadProviderModelData } from './config/provider-model-data.js';
 import { xaiOauthDefaultModel } from './config/xai-oauth-model.js';
-import { restoreOperatorOnlyEnv } from './security/operator-env-snapshot.js';
 import { getAnthropicModel } from './config/model-defaults.js';
 import './cli/private-home-bootstrap.js';
 import { isSecretBoundaryEnabled } from './security/runtime-secrets.js';
 import { boundaryDiagnostic } from './security/secret-boundary.js';
 import { getOllamaBaseUrl } from './utils/ollama-url.js';
+import { getCodeBuddyProfilePath } from './utils/codebuddy-home.js';
+import { getCodexProfileAuthPath } from './providers/codex-auth-file.js';
 import { toHeadlessCost } from './utils/cost-tracker.js';
 // Record startup time as early as possible
 const STARTUP_TIME = Date.now();
@@ -19,9 +20,8 @@ initializeCliLocale();
 import { Option, program } from "commander";
 import { readFileSync } from "fs";
 import * as nodeFs from "fs";
-import * as nodeOs from "os";
-import * as nodePath from "path";
-import { join, dirname } from "path";
+import { join, dirname, resolve as resolvePath } from "path";
+import { stripVTControlCharacters } from 'node:util';
 
 // Types for dynamically imported modules
 import type { ChatCompletionMessageParam } from "openai/resources/chat";
@@ -49,6 +49,7 @@ import { preloadRequestedProfile } from './cli/preload-profile.js';
 import { registerBackupCommand } from './commands/cli/backup-command.js';
 import { registerSensoryCommand } from './commands/cli/sensory-command.js';
 import { getConfigManager } from './config/toml-config.js';
+import type { ModelAccess } from './providers/model-access.js';
 import { getHiddenCliCommands } from './config/feature-surface.js';
 
 // Read version from package.json
@@ -89,8 +90,8 @@ import { ensureUsableTmpdir } from "./utils/tmpdir-guard.js";
  * violated the CLAUDE.md rule that production code must go through the
  * `logger` (tests spy on `logger.warn` for assertions). Wrapping behind
  * `cli.*` gives us:
- *   - `cli.info` / `cli.warn` / `cli.error` → delegated to `logger` so log
- *     level, LOG_FILE, and test spies all work uniformly.
+ *   - Informational confirmations respect quiet mode. Warnings and errors
+ *     always go directly to stderr.
  *   - `cli.stdout` → raw `process.stdout.write` for pipeable output
  *     (`buddy list-models`, `--output json`, tool results). These MUST
  *     stay on stdout because users pipe them into other tools; routing
@@ -110,6 +111,16 @@ const cli = {
   },
   stdout: (msg: string) => process.stdout.write(msg + '\n'),
 };
+
+async function reportSubagentRecovery(message: string): Promise<void> {
+  const notice = stripVTControlCharacters(message).replaceAll('\r', '\\r');
+  if (process.stderr.isTTY && !getShutdownManager().isInShutdown()) {
+    // Ink's console patch renders the notice without disturbing the live prompt.
+    console.error(notice);
+    return;
+  }
+  await new Promise<void>(resolve => process.stderr.write(`${notice}\n`, () => resolve()));
+}
 
 // CLI command modules are loaded lazily below (see registerLazyCommands)
 // to avoid importing heavy transitive dependencies at startup.
@@ -192,7 +203,6 @@ const lazyImport = {
   disposable: () => lazyLoad('disposable', () => import('./utils/disposable.js')),
 
   // Environment - load early but still lazy
-  dotenv: () => lazyLoad('dotenv', () => import('dotenv')),
 };
 
 // ============================================================================
@@ -203,18 +213,16 @@ const lazyImport = {
 let envLoaded = false;
 async function ensureEnvLoaded(): Promise<void> {
   if (!envLoaded) {
-    const dotenv = await lazyImport.dotenv();
+    const { loadProjectEnv } = await import('./security/project-env.js');
     // Always load .env from the launch directory first so `--directory`
     // does not accidentally drop API keys from the caller workspace.
-    dotenv.config({ path: join(launchCwd, '.env') });
+    loadProjectEnv(launchCwd);
 
     // If cwd changed after launch and has its own .env, load it too
     // (without overriding already-populated environment variables).
     if (process.cwd() !== launchCwd) {
-      dotenv.config();
+      loadProjectEnv(process.cwd());
     }
-    // A .env never sets an operator-only variable (CODEBUDDY_TRUST_PROJECT).
-    restoreOperatorOnlyEnv();
     envLoaded = true;
 
     // Configure HTTP proxy from env vars (HTTP_PROXY, HTTPS_PROXY, NO_PROXY)
@@ -378,9 +386,7 @@ function _detectProviderFromEnvLegacy(): DetectedProvider | null {
   if (override === 'chatgpt' || !override) {
     try {
       const fs = nodeFs;
-      const path = nodePath;
-      const os = nodeOs;
-      const authPath = path.join(os.homedir(), '.codebuddy', 'codex-auth.json');
+      const authPath = getCodexProfileAuthPath();
       if (fs.existsSync(authPath)) {
         const raw = fs.readFileSync(authPath, 'utf-8').trim();
         const parsed = raw ? JSON.parse(raw) : null;
@@ -464,8 +470,8 @@ async function getDetectedProvider(): Promise<DetectedProvider | null> {
   if (cachedProvider !== undefined) return cachedProvider;
 
   await ensureEnvLoaded();
-  const { detectProviderFromEnv } = await import('./utils/provider-detector.js');
-  cachedProvider = detectProviderFromEnv();
+  const { detectWithSavedAddress } = await import('./utils/configured-provider.js');
+  cachedProvider = detectWithSavedAddress();
 
   // xAI subscription login (`buddy login xai`). Token load + refresh is async,
   // so it can't live in the sync env detector. A valid login takes precedence
@@ -554,111 +560,91 @@ async function detectOnboardedLocalProvider(): Promise<DetectedProvider | null> 
   }
 }
 
-// Load API key from environment, secure storage, or legacy settings
-async function loadApiKey(): Promise<string | undefined> {
-  await ensureEnvLoaded();
-
-  // Un profil qui désigne une URL ne doit pas hériter de la clé d'un autre.
-  //
-  // La détection pose une clé sentinelle quand une session ChatGPT existe, et
-  // le client bascule alors sur le backend Codex sur la seule foi de cette
-  // sentinelle — `this.isChatGptProvider = apiKey === CHATGPT_OAUTH_SENTINEL ||
-  // …`. Résultat mesuré : `--profile openrouter` transmettait bien son URL et
-  // son modèle, et l'appel partait quand même chez ChatGPT, qui répondait
-  // « ce modèle n'est pas servi par le backend Codex ».
-  //
-  // On rend donc la main à l'environnement et aux réglages dès qu'un profil
-  // nomme une URL : c'est un choix explicite, il prime sur une supposition.
-  const urlDuProfil = profilActif().baseURL;
-  const detected = await getDetectedProvider();
-  if (detected && !urlDuProfil) return detected.apiKey;
-  if (detected && urlDuProfil && detected.baseURL === urlDuProfil) {
-    // Même destination : la clé détectée est la bonne.
-    return detected.apiKey;
-  }
-
-  // Priority: secure credential storage > legacy settings file
-  const getCredentialManager = await lazyImport.credentialManager();
-  const credManager = getCredentialManager();
-  const apiKey = credManager.getApiKey();
-
-  if (apiKey) {
-    return apiKey;
-  }
-
-  // Fall back to legacy settings manager
-  const getSettingsManager = await lazyImport.settingsManager();
-  const settingsManager = getSettingsManager();
-  return settingsManager.getApiKey();
+interface LaunchOptions {
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
 }
 
-// Load base URL from detected provider or user settings
 /**
- * Ce qu'un `--profile` explicite impose, s'il impose quelque chose.
- *
- * Un profil nommé sur la ligne de commande est un choix de l'utilisateur ; une
- * détection d'environnement est une supposition. Le choix doit gagner. Il
- * perdait : `loadBaseURL()` consultait `getDetectedProvider()` en premier, si
- * bien qu'une session ChatGPT présente dans l'environnement écrasait un
- * `--profile openrouter` sans un mot.
+ * Provider, model, address and key of this launch, decided together. Every entry
+ * point calls it: none looks for a key or an address by itself. The rules are in
+ * `resolveModelAccess`; this only collects what the machine and the user say.
  */
-function profilActif(): { baseURL?: string; model?: string } {
-  try {
-    const cfg = getConfigManager().getConfig() as { baseURL?: string; model?: string };
-    return { baseURL: cfg.baseURL, model: cfg.model };
-  } catch (_err) {
-    return {};
-  }
-}
-
-async function loadBaseURL(): Promise<string> {
+async function launchAccess(options: LaunchOptions): Promise<ModelAccess> {
   await ensureEnvLoaded();
+  const { configuredConnection, loginOf, withLocalAddress } = await import('./providers/launch-connection.js');
+  const { isSameDestination } = await import('./providers/key-destination.js');
+  const written = configuredConnection();
+  const hasEnvModel = Boolean(process.env.CODEBUDDY_MODEL || process.env.GROK_MODEL);
+  const model = await loadModel(options.model ?? (hasEnvModel ? undefined : written.model), options.baseUrl || written.baseURL, options.baseUrl ? undefined : written.provider);
+  const alias = startupAliasDecision;
+  const named = alias?.provider || alias?.baseUrl ? withLocalAddress({ provider: alias.provider, baseURL: alias.baseUrl }) : written;
 
-  // Un profil explicite prime sur toute détection.
-  const duProfil = profilActif().baseURL;
-  if (duProfil) return duProfil;
-
-  // Check environment-detected provider first
+  // The OAuth-aware variant, NOT the sync one: naming a model on the command
+  // line must not throw away a subscription login. The sync resolver is blind
+  // to `buddy login xai`, so `--model grok-4.3` used to fall back to an
+  // ambient XAI_API_KEY — dead, in the case measured on 2026-09-02.
+  const forModel = options.model && !options.apiKey && !options.baseUrl && !named.baseURL && !named.provider
+    ? await (
+        await import('./commands/llm-provider-resolution.js')
+      ).resolveCommandProviderWithOAuth({ explicitModel: options.model })
+    : null;
   const detected = await getDetectedProvider();
-  if (detected) return detected.baseURL;
-
-  // Check explicit environment override
-  const envBaseURL = process.env.GROK_BASE_URL;
-  if (envBaseURL) return envBaseURL;
-
-  const getSettingsManager = await lazyImport.settingsManager();
-  const manager = getSettingsManager();
-  return manager.getBaseURL();
+  const { findRuntimeProvider } = await import('./providers/provider-catalog.js');
+  const address = options.baseUrl || named.baseURL;
+  const isChosen = ['cli', 'env', 'profile', 'user'].includes(alias?.source ?? '')
+    || (findRuntimeProvider(detected?.provider)?.authMode === 'local' && (!address || isSameDestination(address, detected?.baseURL)));
+  const { resolveModelAccess } = await import('./providers/model-access.js');
+  const { readSavedKey } = await import('./config/saved-key.js');
+  const access = resolveModelAccess({
+    model: isChosen ? model : undefined,
+    flags: { apiKey: options.apiKey, baseURL: options.baseUrl },
+    named,
+    found: forModel ? { ...forModel, provider: forModel.providerLabel } : detected,
+    login: await loginOf(named.provider),
+    saved: readSavedKey(),
+  });
+  if ((access.source === 'local' || findRuntimeProvider(access.provider)?.id === 'ollama') && access.baseURL && !process.env.OLLAMA_HOST) {
+    // An Ollama found there is declared, so that the rest of the process knows it.
+    const { ollamaEndpointOrigin, resolveOllamaEndpoint } = await import('./codebuddy/providers/ollama-native-transport.js');
+    if (await resolveOllamaEndpoint(access.baseURL)) process.env.OLLAMA_HOST = ollamaEndpointOrigin(access.baseURL) ?? access.baseURL;
+  }
+  if (isChosen) (await import('./config/named-models.js')).rememberNamedModel(model);
+  // When the name chose the connection (`forModel`), it was said there.
+  if (options.model?.trim() && !forModel && access.apiKey) {
+    const { connectionAt, namedModelWarning } = await import('./config/session-model.js');
+    const warning = namedModelWarning(model ?? options.model, access.provider ?? connectionAt(access.baseURL), access.baseURL);
+    if (warning) cli.warn(`Warning: ${warning}`);
+  }
+  return { ...access, ...(model ? { model } : {}) };
 }
 
-// Save command line settings to user settings file
-async function saveCommandLineSettings(
-  apiKey?: string,
-  baseURL?: string
-): Promise<void> {
+/** Save what the command line gave: a key never goes without its address. */
+async function saveCommandLineSettings(options: LaunchOptions, access: ModelAccess): Promise<void> {
   try {
-    const getSettingsManager = await lazyImport.settingsManager();
-    const settingsManager = getSettingsManager();
-    const getCredentialManager = await lazyImport.credentialManager();
-    const credManager = getCredentialManager();
-
-    // Save API key to secure encrypted storage
-    if (apiKey) {
-      credManager.setApiKey(apiKey);
-      const status = credManager.getSecurityStatus();
-      if (status.encryptionEnabled) {
+    const { isDirectChatGptBaseURL } = await import('./codebuddy/client.js');
+    const address = options.baseUrl || access.baseURL;
+    if (!address || !/^https?:/i.test(address) || isDirectChatGptBaseURL(address)) {
+      cli.warn('⚠️ Key not saved: this session uses a subscription. Add --base-url to say which address the key is for.');
+      return;
+    }
+    const { saveKeyAndAddress } = await import('./config/saved-key.js');
+    const refusal = saveKeyAndAddress(options.apiKey, options.baseUrl, address);
+    if (refusal) {
+      cli.warn(`⚠️ ${refusal}`);
+      return;
+    }
+    if (options.apiKey) {
+      const credentials = (await lazyImport.credentialManager())();
+      if (credentials.getSecurityStatus().encryptionEnabled) {
         cli.info("✅ API key saved securely (encrypted) to ~/.codebuddy/credentials.enc");
       } else {
         cli.info("✅ API key saved to ~/.codebuddy/credentials.enc");
         cli.error("⚠️ Consider enabling encryption for better security");
       }
     }
-
-    // Save base URL to settings (not sensitive)
-    if (baseURL) {
-      settingsManager.updateUserSetting("baseURL", baseURL);
-      cli.info("✅ Base URL saved to ~/.codebuddy/user-settings.json");
-    }
+    cli.info(`✅ Base URL saved to ~/.codebuddy/user-settings.json: ${address}`);
   } catch (error) {
     cli.warn(
       `⚠️ Could not save settings to file: ${error instanceof Error ? error.message : "Unknown error"}`,
@@ -674,29 +660,17 @@ async function saveCommandLineSettings(
 // masque pas le fournisseur détecté. Ollama garde sa sonde ensuite.
 let startupAliasDecision: {
   model: string | null;
+  source: string;
   provider?: string;
   baseUrl?: string;
 } | null = null;
 
-async function applyStartupAlias(
-  apiKey: string | undefined,
-  baseURL: string | undefined,
-  model: string | undefined,
-  explicit: { apiKey?: string; baseURL?: string },
-): Promise<{ apiKey: string | undefined; baseURL: string | undefined; model: string | undefined }> {
-  const decision = startupAliasDecision;
-  if (!decision?.model || !model || (!decision.provider && !decision.baseUrl)) {
-    return { apiKey, baseURL, model };
-  }
-  const { sessionLaunchFromDecision } = await import('./config/alias-session.js');
+/** `address`: the one the user names; an Ollama found elsewhere has no say in its model. */
+async function loadModel(cliModel?: string, address?: string, namedProvider?: string): Promise<string | undefined> {
+  await ensureEnvLoaded();
   try {
-    const launched = sessionLaunchFromDecision(
-      { apiKey: apiKey ?? '', baseURL: baseURL ?? '', model },
-      decision,
-      process.env,
-      explicit,
-    );
-    return { apiKey: launched.apiKey, baseURL: launched.baseURL, model: launched.model };
+    const catalogue = await import('./config/model-catalogue.js');
+    catalogue.loadAndActivateUserCatalogue(process.env, true);
   } catch (error) {
     const { CatalogueConfigError } = await import('./config/model-catalogue.js');
     if (error instanceof CatalogueConfigError) {
@@ -705,60 +679,26 @@ async function applyStartupAlias(
     }
     throw error;
   }
-}
-
-async function loadModel(cliModel?: string): Promise<string | undefined> {
-  await ensureEnvLoaded();
-  const { isModelCompatibleWithProvider } = await import('./providers/model-provider-compat.js');
-
-  const detected = await getDetectedProvider();
-
-  // Read the saved model once (reused by both the settings path and the
-  // local-runtime path below).
-  let settingsModel: string | undefined;
-  try {
-    const getSettingsManager = await lazyImport.settingsManager();
-    settingsModel = getSettingsManager().getCurrentModel() || undefined;
-  } catch (_err) {
-    logger.debug('Failed to load model from settings manager', { error: _err });
-  }
-
+  const found = await getDetectedProvider();
+  const { findRuntimeProvider } = await import('./providers/provider-catalog.js');
+  const { modelProviderEndpoint } = await import('./config/model-role-resolver.js');
+  const { connectionAt, launchModel, resolveSessionModel } = await import('./config/session-model.js');
+  const own = launchModel(findRuntimeProvider(namedProvider)?.id ?? (address ? connectionAt(address) : undefined), found?.provider);
+  const target = findRuntimeProvider(own.provider);
+  const detected = target && target.id !== found?.provider
+    ? { provider: target.id, defaultModel: target.defaultModel, baseURL: address || modelProviderEndpoint(target.id) || target.defaultBaseURL }
+    : found;
+  let explicitOllamaModel: string | undefined;
   // Catalogue TOML. Une configuration illisible s'arrête ici : on ne continue
   // pas avec un autre modèle.
   try {
-    const catalogue = await import('./config/model-catalogue.js');
-    const decision = catalogue.resolveStartupModel({
-      argv: process.argv,
-      cli: cliModel,
-      env: process.env,
-      allowUserHome: true,
-      settingsModel: settingsModel ?? null,
-      detected: detected
-        ? { provider: detected.provider, defaultModel: detected.defaultModel }
-        : null,
-      isCompatible: (model, provider) => isModelCompatibleWithProvider(model, provider),
+    const decision = resolveSessionModel({
+      argv: process.argv, cli: cliModel, env: process.env, allowUserHome: true,
+      settingsModel: own.settingsModel, savedProvider: own.savedProvider, isSavedChoice: own.isSavedChoice, detected, baseURL: detected?.baseURL,
     });
     startupAliasDecision = decision;
-    if (process.env.CODEBUDDY_DYNAMIC_MODELS === 'true' && decision.model && decision.source !== 'detected') {
-      const { resolveModelRole } = await import('./config/model-role-resolver.js');
-      resolveModelRole('primary', {
-        explicit: decision.model,
-        provider: decision.provider ?? detected?.provider,
-        baseURL: decision.baseUrl ?? detected?.baseURL,
-      });
-    }
-    if (process.env.CODEBUDDY_DYNAMIC_MODELS === 'true'
-      && (decision.source === 'detected' || decision.source === 'none')) {
-      const { resolveModelRole } = await import('./config/model-role-resolver.js');
-      const role = resolveModelRole('primary', {
-        provider: detected?.provider,
-        baseURL: detected?.baseURL,
-        explicit: detected?.provider === 'ollama' ? process.env.OLLAMA_MODEL : undefined,
-      });
-      // Keep the existing local install probe if discovery has never been refreshed.
-      if (role.source !== 'fallback') return role.model;
-    }
-    if (decision.model) return decision.model;
+    if ('probe' in decision) explicitOllamaModel = decision.model ?? undefined;
+    else if (decision.model) return decision.model;
     startupAliasDecision = null;
   } catch (error) {
     const { CatalogueConfigError } = await import('./config/model-catalogue.js');
@@ -778,17 +718,12 @@ async function loadModel(cliModel?: string): Promise<string | undefined> {
   //    a clear `ollama pull …` hint. This is the "$0 local" onboarding path, so
   //    it must never dead-end on a Grok 404. Only triggers for local runtimes,
   //    so cloud/no-provider behavior stays byte-identical.
-  if (detected && detected.provider === 'ollama') {
+  const { isSameDestination } = await import('./providers/key-destination.js');
+  if (detected && detected.provider === 'ollama' && (!address || isSameDestination(address, detected.baseURL))) {
     const { resolveInstalledOllamaModel, buildOllamaPullHint } = await import(
       './providers/local-model-resolver.js'
     );
-    const requested =
-      process.env.OLLAMA_MODEL ||
-      (settingsModel && isModelCompatibleWithProvider(settingsModel, 'ollama')
-        ? settingsModel
-        : undefined) ||
-      detected.defaultModel;
-    const explicitOllamaModel = process.env.OLLAMA_MODEL?.trim();
+    const requested = explicitOllamaModel || detected.defaultModel;
     const resolution = await resolveInstalledOllamaModel({
       baseURL: detected.baseURL,
       requested,
@@ -796,7 +731,7 @@ async function loadModel(cliModel?: string): Promise<string | undefined> {
     });
     if (explicitOllamaModel && resolution.substitutionRefused) {
       const { strictModelRefusalMessage } = await import('./providers/local-model-resolver.js');
-      cli.error(strictModelRefusalMessage(explicitOllamaModel));
+      cli.error(strictModelRefusalMessage(explicitOllamaModel, resolution.installed));
       process.exit(1);
     }
     if (resolution.model) return resolution.model;
@@ -818,20 +753,7 @@ async function loadModel(cliModel?: string): Promise<string | undefined> {
     process.exit(1);
   }
 
-  // 3. Project/user settings override auto-detection — UNLESS the saved model is
-  //    incompatible with the detected provider. A `gpt-5.5` left in settings.json
-  //    would 404 against xAI after `buddy login xai`; symmetrically, a stale
-  //    `grok-code-fast-1` default 404s against the ChatGPT/Codex backend (which
-  //    then falls back to another unsupported slug and crashes). In either
-  //    mismatch, prefer the detected provider's own default model.
-  if (settingsModel && isModelCompatibleWithProvider(settingsModel, detected?.provider)) {
-    return settingsModel;
-  }
-
-  // 4. Fallback to auto-detected provider's default model
-  if (detected) return detected.defaultModel;
-
-  return undefined;
+  return detected?.defaultModel;
 }
 
 /**
@@ -845,7 +767,7 @@ async function applyActiveLlmFailover(
 ): Promise<void> {
   try {
     const { getConfigManager } = await import('./config/toml-config.js');
-    const { isDeclaredProviderFallbackEnabled, warnLegacyLlmFailoverAlias } = await import(
+    const { isDeclaredProviderFallbackEnabled, isFailoverLocalOnly, warnLegacyLlmFailoverAlias } = await import(
       './providers/provider-failover-policy.js'
     );
     const llmCfg = getConfigManager().getConfig().llm;
@@ -875,7 +797,7 @@ async function applyActiveLlmFailover(
         : undefined,
       policy: orderEnv || llmCfg?.order || 'resilience',
       manualOrder: llmCfg?.manualOrder,
-      localOnly: llmCfg?.local_only,
+      localOnly: Boolean(llmCfg?.local_only) || isFailoverLocalOnly(),
     });
     if (registry.fallbacks.length > 0) {
       agent.getClient().setRuntimeFallbackProviders(registry.fallbacks);
@@ -897,6 +819,8 @@ async function finalizeHeadlessRun(code: number): Promise<void> {
     stream: NodeJS.WriteStream,
     timeoutMs: number = 250
   ): Promise<void> => {
+    // An empty flush write can raise EPIPE even when nothing is buffered.
+    if (stream.writableLength === 0) return;
     await Promise.race([
       new Promise<void>((resolve) => {
         try {
@@ -1091,6 +1015,7 @@ async function processPromptHeadless(
   let runStore: RunStore | undefined;
   let runId: string | undefined;
   let runStatus: 'completed' | 'failed' = 'failed';
+  let liveEvents: import('./cli/headless-live-events.js').HeadlessLiveEvents | undefined;
   // Headless defaults MCP OFF (startup cost / determinism), but respect an
   // explicit opt-in so `CODEBUDDY_DISABLE_MCP=false buddy -p …` can use MCP
   // servers (e.g. the Code Explorer / code-explorer bridge, or the benchmark's
@@ -1153,7 +1078,7 @@ async function processPromptHeadless(
       resumeSession?.workingDirectory || undefined,
       joinSystemPromptAppends(strategy.systemPromptAppend, cliSystemPrompt.append),
       cliSystemPrompt.replace,
-      explicitModel && !customAgentConfig?.model ? { explicitModel: true } : undefined,
+      { explicitModel: explicitModel && !customAgentConfig?.model, reportSubagentRecovery },
     );
     await applyActiveLlmFailover(agent);
     logger.info(`Selected model: ${agent.getCurrentModel()}`);
@@ -1175,8 +1100,9 @@ async function processPromptHeadless(
       if (existing) {
         agent.hydratePersistedSession(existing);
       } else {
-        const sessionName = prompt.replace(/\s+/gu, ' ').trim().slice(0, 80) || 'Headless session';
-        await sessionStore.createSession(sessionName, modelToUse);
+        const fallback = prompt.replace(/\s+/gu, ' ').trim().slice(0, 80) || 'Headless session';
+        const { generateSessionTitle } = await import('./utils/conversation-title.js');
+        await sessionStore.createSession(await generateSessionTitle(prompt, fallback), modelToUse);
       }
       // Opt-in retention runs once the current session is selected, so it is never pruned.
       const { applySessionRetention } = await import('./persistence/session-retention.js');
@@ -1187,7 +1113,7 @@ async function processPromptHeadless(
         const { RunStore: RunStoreClass } = await import('./observability/run-store.js');
         runStore = RunStoreClass.getInstance();
         const { auditLogger } = await import('./security/audit-logger.js');
-        const auditDir = process.env.CODEBUDDY_AUDIT_DIR || nodePath.join(nodeOs.homedir(), '.codebuddy');
+        const auditDir = process.env.CODEBUDDY_AUDIT_DIR || getCodeBuddyProfilePath();
         auditLogger.init({ logDir: auditDir, sessionId });
         runId = runStore.startRun('headless prompt', {
           channel: 'terminal',
@@ -1277,11 +1203,22 @@ async function processPromptHeadless(
       }
     }
 
-    // Process the user message
-    const chatEntries = await agent.processUserMessage(prompt, { surface: 'cli' });
+    // Keep the historical stream unchanged unless the progressive contract is
+    // explicitly enabled. The ordinary collector still owns session and result
+    // handling; its observer only writes the events produced by the same loop.
+    if (process.env.CODEBUDDY_HEADLESS_LIVE_EVENTS === 'true'
+      && ['stream-json', 'streaming'].includes(outputFormat.toLowerCase())) {
+      liveEvents = new (await import('./cli/headless-live-events.js')).HeadlessLiveEvents(process.stdout);
+      await liveEvents.start(sessionStore.getCurrentSessionId() ?? '', agent.getCurrentModel());
+    }
+    const writer = liveEvents;
+    const chatEntries = await agent.processUserMessage(prompt, writer
+      ? { surface: 'cli', onEvent: event => writer.observe(event) }
+      : { surface: 'cli' });
     if (!sessionStore.isEphemeral()) {
       await agent.saveCurrentSession();
     }
+    if (writer?.outputError) throw writer.outputError;
 
     // WS3-T1 — session-end flush (handoff + lesson candidates). Awaited with
     // a hard cap so headless runs keep their continuity write without ever
@@ -1391,7 +1328,7 @@ async function processPromptHeadless(
     // Validate before writing or emitting any successful output. The schema
     // applies to the JSON value represented by the final assistant text, not
     // to the internal/OpenAI-compatible message history.
-    if (outputSchemaPath) {
+    if (outputSchemaPath && !lastAssistantEntry?.turnError) {
       const validation = validateOutputText(resultText, outputSchemaPath);
       if (!validation.valid) {
         cli.error('Output schema validation failed:');
@@ -1420,7 +1357,7 @@ async function processPromptHeadless(
     if (proseToolCall) {
       cli.warn(`le modèle a décrit un appel d’outil sans l’exécuter : ${proseToolCall.toolName}`);
     }
-    const exitCode = resolveHeadlessTurnExitCode(
+    const exitCode = lastAssistantEntry?.turnError ? 1 : resolveHeadlessTurnExitCode(
       resultText,
       knownToolNames,
       executedToolNames,
@@ -1452,8 +1389,10 @@ async function processPromptHeadless(
       }
     } else if (format === 'stream-json' || format === 'streaming') {
       // Stream JSON: each message on its own line (NDJSON)
-      for (const message of messages) {
-        process.stdout.write(JSON.stringify(message) + '\n');
+      if (!liveEvents) {
+        for (const message of messages) {
+          process.stdout.write(JSON.stringify(message) + '\n');
+        }
       }
       // Emit a final summary event
       const summaryData: Record<string, unknown> = {
@@ -1465,7 +1404,8 @@ async function processPromptHeadless(
       if (requestedModel && requestedModel !== effectiveModel) {
         summaryData.requestedModel = requestedModel;
       }
-      process.stdout.write(JSON.stringify(summaryData) + '\n');
+      if (liveEvents) await liveEvents.summary(summaryData);
+      else process.stdout.write(JSON.stringify(summaryData) + '\n');
     } else {
       // Default: json — structured output goes to stdout (pipeable).
       const { autoWidget } = await import('./widgets/auto-widget.js');
@@ -1495,6 +1435,12 @@ async function processPromptHeadless(
   } catch (error: unknown) {
     // Output error in appropriate format
     const errorMessage = error instanceof Error ? error.message : String(error);
+    if (liveEvents?.outputError) {
+      // A broken stdout cannot carry its own diagnostic.
+      runStatus = 'failed';
+      cli.error(`Error: ${errorMessage}`);
+      return 1;
+    }
     const format = outputFormat.toLowerCase();
     if (format === 'text' || format === 'markdown') {
       cli.error(`Error: ${errorMessage}`);
@@ -1564,7 +1510,7 @@ program
   .version(packageJson.version)
   .argument("[message...]", "Initial message to send to Code Buddy")
   .option("-d, --directory <dir>", "set working directory", process.cwd())
-  .option('--grill-answers <file>', 'JSON replies for -p "/grill <idea>", including final approval')
+  .option('--grill-answers <file>', 'JSON replies for -p "/grill <idea>", including SHA-256 in final approval')
   .option('--grill-lang <language>', 'Interview language: fr | en', 'fr')
   .option("-k, --api-key <key>", "API key for a metered provider (optional; or set GROK_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY)")
   .option("--save-settings", "persist the explicit API key and base URL for future launches")
@@ -1848,9 +1794,10 @@ program
       let failure: string | undefined;
       try {
         const { runGrill } = await import('./grill/run.js');
+        const answers = options.grillAnswers && resolvePath(options.grillAnswers);
+        if (options.directory) process.chdir(options.directory);
         complete = await runGrill(grillPrompt.trim().replace(/^\/grill\s*/, ''), {
-          answers: options.grillAnswers, lang: options.grillLang, model: options.model, cwd: options.directory,
-          apiKey: options.apiKey, baseURL: options.baseUrl,
+          answers, lang: options.grillLang, access: await launchAccess(options),
         }, { output: value => { if (json) output.push(value); else cli.stdout(value); } });
         if (!complete) process.exitCode = 1;
       } catch (error) {
@@ -1888,7 +1835,12 @@ program
     // Handle --setup flag (interactive setup wizard)
     if (options.setup) {
       const { runSetup } = await import("./utils/interactive-setup.js");
-      await runSetup();
+      try {
+        await runSetup();
+      } catch (error) {
+        cli.error(`Nothing was saved: ${error instanceof Error ? error.message : String(error)}`);
+        process.exit(1);
+      }
       process.exit(0);
     }
 
@@ -1902,8 +1854,12 @@ program
 
     // Handle --list-models flag
     if (options.listModels) {
-      const detected = options.baseUrl ? null : await getDetectedProvider();
-      const baseURL = options.baseUrl || detected?.baseURL || await loadBaseURL();
+      const { resolveModelAccess } = await import('./providers/model-access.js');
+      const { launchConnection } = await import('./providers/launch-connection.js');
+      const { isSameDestination } = await import('./providers/key-destination.js');
+      const found = await getDetectedProvider();
+      const { baseURL = '' } = resolveModelAccess({ ...launchConnection(), found });
+      const detected = isSameDestination(found?.baseURL, baseURL) ? found : null;
       try {
         const { resolveCliModelList } = await import('./cli/model-listing.js');
         const { models } = await resolveCliModelList({
@@ -2004,7 +1960,7 @@ program
       }
 
       await sessionStore.resumeSession(lastSession.id);
-      cli.info(`📂 Resuming session: ${lastSession.name} (${lastSession.id.slice(0, 8)})`);
+      cli.info(`📂 Resuming session: ${lastSession.name} (${lastSession.id})`);
       cli.info(`   ${lastSession.messages.length} messages, last accessed: ${lastSession.lastAccessedAt.toLocaleString()}\n`);
     }
 
@@ -2032,13 +1988,13 @@ program
         cli.info("\n📋 Recent sessions:");
         const recent = await sessionStore.getRecentSessions(5);
         recent.forEach(s => {
-          cli.info(`   ${s.id.slice(0, 8)} - ${s.name} (${s.messages.length} messages)`);
+          cli.info(`   ${s.id} - ${s.name} (${s.messages.length} messages)`);
         });
         process.exit(1);
       }
 
       await sessionStore.resumeSession(session.id);
-      cli.info(`📂 Resuming session: ${session.name} (${session.id.slice(0, 8)})`);
+      cli.info(`📂 Resuming session: ${session.name} (${session.id})`);
       cli.info(`   ${session.messages.length} messages, last accessed: ${session.lastAccessedAt.toLocaleString()}`);
       const { buildSessionRecap, formatSessionRecap } = await import("./cli/session-picker.js");
       cli.info(`${formatSessionRecap(buildSessionRecap(session)).join("\n")}\n`);
@@ -2083,34 +2039,13 @@ program
     }
 
     try {
-      // Get API key from options, environment, or user settings
-      // The OAuth-aware variant, NOT the sync one: naming a model on the command
-      // line must not throw away a subscription login. The sync resolver is blind
-      // to `buddy login xai`, so `--model grok-4.3` used to fall back to an
-      // ambient XAI_API_KEY — dead, in the case measured on 2026-09-02.
-      const explicitProvider = options.model && !options.apiKey && !options.baseUrl
-        ? await (
-            await import('./commands/llm-provider-resolution.js')
-          ).resolveCommandProviderWithOAuth({ explicitModel: options.model })
-        : null;
-      let apiKey = options.apiKey || explicitProvider?.apiKey || await loadApiKey();
-      let baseURL = options.baseUrl || explicitProvider?.baseURL || await loadBaseURL();
-      try {
-        const catalogue = await import('./config/model-catalogue.js');
-        catalogue.loadAndActivateUserCatalogue(process.env, true);
-      } catch (error) {
-        const { CatalogueConfigError } = await import('./config/model-catalogue.js');
-        if (error instanceof CatalogueConfigError) {
-          cli.error(error.message);
-          process.exit(1);
-        }
-        throw error;
+      const access = await launchAccess(options);
+      let apiKey = access.apiKey ?? '';
+      let { baseURL, model } = access; // model: can be overridden by --agent
+      if (access.refusal) {
+        cli.error(access.refusal);
+        process.exit(1);
       }
-      let model = await loadModel(options.model || explicitProvider?.model);  // let: can be overridden by --agent
-      ({ apiKey, baseURL, model } = await applyStartupAlias(apiKey, baseURL, model, {
-        ...(options.apiKey ? { apiKey: options.apiKey } : {}),
-        ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
-      }));
       const maxToolRounds = options.maxToolRounds
         ? parseInt(options.maxToolRounds, 10) || undefined
         : undefined;
@@ -2163,20 +2098,8 @@ program
             // Bust provider detection so the OAuth file written moments ago is
             // immediately visible to this same process.
             cachedProvider = undefined;
-            const nextApiKey = options.apiKey || await loadApiKey();
-            if (!nextApiKey) return null;
-            const nextBase = options.baseUrl || await loadBaseURL();
-            const nextModel = await loadModel(options.model);
-            const launched = await applyStartupAlias(nextApiKey, nextBase, nextModel, {
-              ...(options.apiKey ? { apiKey: options.apiKey } : {}),
-              ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
-            });
-            if (!launched.apiKey || !launched.baseURL) return null;
-            return {
-              apiKey: launched.apiKey,
-              baseURL: launched.baseURL,
-              model: launched.model,
-            };
+            const next = await launchAccess(options);
+            return next.apiKey && next.baseURL ? { apiKey: next.apiKey, baseURL: next.baseURL, model: next.model } : null;
           },
           onLoginError: (err) => {
             cli.error(err instanceof Error ? err.message : String(err));
@@ -2202,13 +2125,13 @@ program
 
       // Command-line connection overrides are transient unless explicitly persisted.
       if (options.saveSettings && (options.apiKey || options.baseUrl)) {
-        await saveCommandLineSettings(options.apiKey, options.baseUrl);
+        await saveCommandLineSettings(options, access);
       }
 
       // Enable force-tools mode for local models
       if (options.forceTools) {
         process.env.GROK_FORCE_TOOLS = 'true';
-        cli.error("🔧 Force tools: ENABLED (function calling for local models)");
+        cli.info("🔧 Force tools: ENABLED (function calling for local models)");
       }
 
       // Handle auto-approve mode
@@ -2216,7 +2139,7 @@ program
         const { ConfirmationService } = await import("./utils/confirmation-service.js");
         const confirmationService = ConfirmationService.getInstance();
         confirmationService.setSessionFlag("allOperations", true);
-        cli.error("✅ Auto-approve: ENABLED (all tool executions will be approved)");
+        cli.info("✅ Auto-approve: ENABLED (all tool executions will be approved)");
       }
 
       // Handle --dangerously-skip-permissions (natively)
@@ -2254,7 +2177,7 @@ program
         } catch (_err) {
           // Sandbox manager may not be initialized; dirs already passed to workspace isolation and bash sandbox
         }
-        cli.error(`Writable directories added: ${validatedAddDirs.join(', ')}`);
+        cli.info(`Writable directories added: ${validatedAddDirs.join(', ')}`);
       } else {
         setNativeSandboxAdditionalPaths([]);
       }
@@ -2287,7 +2210,7 @@ program
       // Handle --mcp-debug
       if (options.mcpDebug) {
         process.env.MCP_DEBUG = 'true';
-        cli.error("🔍 MCP debug: ENABLED");
+        cli.info("🔍 MCP debug: ENABLED");
       }
 
       // Set max-price for cost limit only when the flag is
@@ -2341,7 +2264,7 @@ program
       // Handle vim mode
       if (options.vim) {
         process.env.GROK_VIM_MODE = 'true';
-        cli.error("Vim mode: ENABLED");
+        cli.info("Vim mode: ENABLED");
       }
 
       // Merge --print alias into --prompt
@@ -2417,6 +2340,7 @@ program
             appendSystemPromptFile: options.appendSystemPromptFile,
           },
         );
+        if (process.env.PERF_TIMING === 'true') logStartupMetrics(setupDurationMs);
         const headlessExitCode = await (traceHeadlessRun ? traceHeadlessRun(runPrompt) : runPrompt());
         await finalizeHeadlessRun(headlessExitCode);
         return;
@@ -2426,6 +2350,7 @@ program
       // (Ink: "Raw mode is not supported"): a CI job running
       // `buddy -p "$PROMPT"` with an empty variable hung forever.
       if (!process.stdin.isTTY) {
+        if (process.env.PERF_TIMING === 'true') logStartupMetrics(setupDurationMs);
         process.stderr.write(combinedPrompt
           ? 'Interactive mode requires a terminal: use -p/--prompt for a non-interactive run.\n'
           : 'No prompt (-p/--prompt is empty, stdin is empty) and no terminal for interactive mode.\n');
@@ -2510,7 +2435,7 @@ program
         undefined,
         cliSystemPrompt.append,
         cliSystemPrompt.replace,
-        Boolean(options.model?.trim()) && !customAgentConfig?.model ? { explicitModel: true } : undefined,
+        { explicitModel: Boolean(options.model?.trim()) && !customAgentConfig?.model, reportSubagentRecovery },
       );
       recordStartupPhase('agent-create-done');
       await applyActiveLlmFailover(agent);
@@ -2767,7 +2692,7 @@ program
           const { RunStore } = await import('./observability/run-store.js');
           const runStore = RunStore.getInstance();
           const { auditLogger } = await import('./security/audit-logger.js');
-          const auditDir = process.env.CODEBUDDY_AUDIT_DIR || nodePath.join(nodeOs.homedir(), '.codebuddy');
+          const auditDir = process.env.CODEBUDDY_AUDIT_DIR || getCodeBuddyProfilePath();
           auditLogger.init({ logDir: auditDir });
           const runId = runStore.startRun('interactive session', {
             channel: 'terminal',
@@ -2850,7 +2775,10 @@ gitCommand
     "--max-tool-rounds <rounds>",
     "maximum number of tool execution rounds (default: 50)"
   )
-  .action(async (options) => {
+  .action(async (own) => {
+    // The same options may be written before `git`.
+    const { apiKey: globalKey, baseUrl: globalUrl, model: globalModel, saveSettings } = program.opts();
+    const options = { apiKey: globalKey, baseUrl: globalUrl, model: globalModel, saveSettings, ...own };
     // Load environment before changing cwd so root .env values (API keys) remain available
     // even when --directory points to a workspace without its own .env file.
     await ensureEnvLoaded();
@@ -2866,17 +2794,12 @@ gitCommand
     }
 
     try {
-      // Get API key from options, environment, or user settings
-      const loadedKey = options.apiKey || await loadApiKey();
-      const loadedBase = options.baseUrl || await loadBaseURL();
-      const loadedModel = await loadModel(options.model);
-      const launched = await applyStartupAlias(loadedKey, loadedBase, loadedModel, {
-        ...(options.apiKey ? { apiKey: options.apiKey } : {}),
-        ...(options.baseUrl ? { baseURL: options.baseUrl } : {}),
-      });
-      const apiKey = launched.apiKey;
-      const baseURL = launched.baseURL;
-      const model = launched.model;
+      const access = await launchAccess(options);
+      const { apiKey, baseURL, model } = access;
+      if (access.refusal) {
+        cli.error(access.refusal);
+        process.exit(1);
+      }
       const maxToolRounds = options.maxToolRounds
         ? parseInt(options.maxToolRounds, 10) || undefined
         : undefined;
@@ -2890,7 +2813,7 @@ gitCommand
 
       // Command-line connection overrides are transient unless explicitly persisted.
       if (options.saveSettings && (options.apiKey || options.baseUrl)) {
-        await saveCommandLineSettings(options.apiKey, options.baseUrl);
+        await saveCommandLineSettings(options, access);
       }
 
       const { handleCommitAndPushHeadless } = await import('./cli/headless.js');
@@ -3178,12 +3101,15 @@ program
           process.exitCode = 1;
           return;
         }
-        const days = options.days
-          ? String(options.days)
-              .split(",")
-              .map((s: string) => parseInt(s.trim(), 10))
-              .filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6)
-          : undefined;
+        const weekdays = (options.days as string | undefined)?.split(',').map(day => day.trim());
+        if (weekdays?.some(day => !/^[0-6]$/.test(day))) {
+          throw new Error('--days expects comma-separated weekdays from 0 to 6');
+        }
+        if ((options.date !== undefined && (weekdays || options.daily)) || (weekdays && options.daily)) {
+          throw new Error('Use only one of --date, --days or --daily');
+        }
+        if (options.date === '') throw new Error('--date expects YYYY-MM-DD');
+        const days = weekdays && [...new Set(weekdays.map(Number))];
         const rem = await r.addReminder({
           label,
           time: options.at,
@@ -3208,7 +3134,12 @@ program
         }
       } else if (act === "agenda") {
         const ahead = Number(options.ahead ?? 7);
-        const agenda = r.agendaFor(await r.listReminders(), Date.now(), Number.isFinite(ahead) ? ahead : 7);
+        const now = new Date();
+        const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ahead + 1);
+        if (options.ahead !== undefined && (!/^\d+$/.test(options.ahead) || !Number.isFinite(end.getTime()))) {
+          throw new Error('--ahead expects a non-negative whole number within the calendar range');
+        }
+        const agenda = r.agendaFor(await r.listReminders(), now.getTime(), ahead);
         if (!agenda.length) {
           cli.stdout("Rien de prévu dans cette période.");
           return;
@@ -3575,7 +3506,7 @@ program
 
 program
   .command("trust [dir]")
-  .description("Trust a folder: load its .codebuddy hooks, MCP servers, permissions.allow, trustedPlugins and autonomy.json")
+  .description("Trust a folder: load its .env and the settings, channels, hooks, MCP servers, permissions and tools of its .codebuddy")
   .option("--list", "List trusted folders")
   .option("--revoke", "Forget the trust decision for the folder")
   .action(async (dir: string | undefined, options: { list?: boolean; revoke?: boolean }) => {
@@ -3587,7 +3518,7 @@ program
   .command("whoami")
   .description("Show current authentication status (email, plan, OAuth model)")
   .action(async () => {
-    const { formatWhoamiStatus, whoamiLinesAfterChatGptRefreshFailure } = await import(
+    const { chatGptProfileLoginHint, formatWhoamiStatus, whoamiLinesAfterChatGptRefreshFailure } = await import(
       "./commands/whoami-status.js"
     );
     const {
@@ -3628,6 +3559,8 @@ program
       for (const line of formatWhoamiStatus({ chatgpt: null, local, providerHealth })) {
         cli.stdout(line);
       }
+      const hint = chatGptProfileLoginHint();
+      if (hint) cli.stdout(hint);
       return;
     }
     try {
@@ -3854,7 +3787,7 @@ addLazyCommandGroup(program, 'daemon', 'Manage the Code Buddy daemon (background
 
 addLazyCommandGroup(program, 'grill', 'Interview an idea before approving a plan', async () => {
   const { registerGrillCommand } = await import('./commands/cli/grill-command.js');
-  registerGrillCommand(program);
+  registerGrillCommand(program, launchAccess);
 });
 
 addLazyCommandGroup(program, 'ruche', 'Signed coordination prototype (opt-in)', async () => {
@@ -4516,13 +4449,14 @@ registerSensoryCommand(program, (msg) => cli.stdout(msg));
 // Cloud — background agent tasks (Cursor/Codex parity)
 program
   .command('cloud [subcommand] [args...]')
-  .description('Manage cloud background agent tasks (submit, status, list, cancel, logs)')
+  .description('Manage cloud background agent tasks (submit, resume, status, list, cancel, logs)')
   .action(async (subcommand: string | undefined, args: string[]) => {
     const { handleCloud } = await import('./commands/handlers/cloud-handlers.js');
     const fullArgs = [subcommand || 'list', ...(args || [])];
-    const result = await handleCloud(fullArgs);
+    const result = await handleCloud(fullArgs, { waitForCompletion: true });
     // Cloud command output is pipeable (scripts often capture task IDs).
     if (result.entry?.content) cli.stdout(result.entry.content);
+    if (result.failed) process.exitCode = 1;
   });
 
 // Hidden child entry for per-task subprocess isolation (CODEBUDDY_CLOUD_SUBPROCESS).
@@ -4537,13 +4471,14 @@ program
       const config = runner.loadTaskConfig(taskId);
       if (!config) {
         cli.error(`No persisted config for cloud task '${taskId}'`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
-      await runner.runTaskInProcess(taskId, config);
-      process.exit(0);
+      const result = await runner.runTaskInProcess(taskId, config);
+      if (result.status !== 'completed') process.exitCode = 1;
     } catch (err) {
       cli.error(`cloud-run-task failed: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      process.exitCode = 1;
     }
   });
 
@@ -4557,6 +4492,13 @@ addLazyCommand(
     return createCompletionsCommand();
   },
 );
+
+// Every command sees the connection options written before its name.
+program.hook('preAction', async () => {
+  const { apiKey, baseUrl, model } = program.opts<LaunchOptions>();
+  if (!apiKey && !baseUrl && !model && !getConfigManager().getProfileConnection().provider) return;
+  await (await import('./providers/launch-connection.js')).rememberLaunch({ apiKey, baseUrl, model });
+});
 
 installPermissionModeActionHook(program, async (mode) => {
   const { getPermissionModeManager } = await import('./security/permission-modes.js');
@@ -4627,6 +4569,7 @@ Getting started:
       },
     });
     program.outputHelp();
+    if (process.env.PERF_TIMING === 'true') logStartupMetrics();
   } else if (isSecretBoundaryEnabled()) {
     void program.parseAsync().catch(error => {
       process.stderr.write(`${boundaryDiagnostic(error)}\n`);

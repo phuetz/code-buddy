@@ -8,7 +8,7 @@ import { isAllowedArchiveEntry } from '../security/archive-entry-policy.js';
 import { assertWorkspaceReadTree, workspaceFileRefusal } from '../security/workspace-file-policy.js';
 import { checkSecretFileAccess, formatSecretRefusal, getHomeCredentialRoots, isSecretFileReadAllowedByOperator } from '../security/secret-files.js';
 import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
-import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { resolveSessionPath, sessionDirectory, sessionOutputPath, sessionWorkspaceRoot, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 function isWithin(candidate: string, root: string): boolean {
   const relative = path.relative(root, candidate);
@@ -21,7 +21,7 @@ function canonicalPath(candidate: string): string {
 }
 
 function archiveWriteRefusal(destination: string): string | null {
-  const root = path.resolve(process.cwd());
+  const root = path.resolve(sessionWorkspaceRoot());
   const resolved = path.resolve(destination);
   if (!isWithin(resolved, root) || !isWithin(canonicalPath(resolved), canonicalPath(root))) {
     return 'Archive destination must be within the working directory';
@@ -48,7 +48,7 @@ function archiveWriteRefusal(destination: string): string | null {
 }
 
 function archiveSourceRefusal(source: string): string | null {
-  const scopeRefusal = workspaceFileRefusal(source, 'read');
+  const scopeRefusal = workspaceFileRefusal(source, 'read', sessionWorkspaceRoot());
   if (scopeRefusal) return scopeRefusal;
   const verdict = checkSecretFileAccess(source, 'read');
   if (verdict.secret) return formatSecretRefusal(source, verdict);
@@ -62,7 +62,7 @@ function archiveSourceRefusal(source: string): string | null {
 
 function findSecretSource(source: string): string | null {
   try {
-    assertWorkspaceReadTree(source);
+    assertWorkspaceReadTree(source, sessionWorkspaceRoot());
     return null;
   } catch (error) {
     return getErrorMessage(error);
@@ -131,7 +131,7 @@ function getArchivePassword(optionPassword?: string): string | undefined {
  */
 export class ArchiveTool {
   private readonly supportedFormats = ['.zip', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.7z', '.rar', '.gz', '.bz2', '.xz'];
-  private readonly outputDir = path.join(process.cwd(), '.codebuddy', 'extracted');
+  private get outputDir(): string { return path.join(sessionDirectory(), '.codebuddy', 'extracted'); }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -153,8 +153,8 @@ export class ArchiveTool {
     }
     // Check for path traversal attempts
     if (archivePath.includes('..') && !path.isAbsolute(archivePath)) {
-      const resolved = path.resolve(process.cwd(), archivePath);
-      if (!resolved.startsWith(process.cwd())) {
+      const resolved = resolveSessionPath(archivePath, 'archive');
+      if (!resolved.startsWith(sessionWorkspaceRoot())) {
         return {
           success: false,
           error: 'Path traversal detected: archive path must be within working directory'
@@ -163,7 +163,7 @@ export class ArchiveTool {
     }
 
     try {
-      const resolvedPath = path.resolve(process.cwd(), archivePath);
+      const resolvedPath = resolveSessionPath(archivePath, 'archive');
       const refusal = archiveSourceRefusal(resolvedPath);
       if (refusal) return { success: false, error: refusal };
 
@@ -292,7 +292,7 @@ export class ArchiveTool {
     }
 
     try {
-      const resolvedPath = path.resolve(process.cwd(), archivePath);
+      const resolvedPath = resolveSessionPath(archivePath, 'archive');
       const refusal = archiveSourceRefusal(resolvedPath);
       if (refusal) return { success: false, error: refusal };
 
@@ -311,12 +311,12 @@ export class ArchiveTool {
         };
       }
 
-      const outputDir = path.resolve(options.outputDir || path.join(
+      const outputDir = path.resolve(options.outputDir ? sessionOutputPath(options.outputDir) : path.join(
         this.outputDir,
         path.basename(resolvedPath, path.extname(resolvedPath))
       ));
       const canonicalOutput = canonicalPath(outputDir);
-      if (!isWithin(canonicalOutput, canonicalPath(process.cwd()))) {
+      if (!isWithin(canonicalOutput, canonicalPath(sessionWorkspaceRoot()))) {
         return { success: false, error: 'Extraction destination must be within the working directory' };
       }
       const outputRefusal = archiveWriteRefusal(outputDir);
@@ -487,7 +487,7 @@ export class ArchiveTool {
     }
 
     try {
-      const resolvedPaths = sourcePaths.map(p => path.resolve(process.cwd(), p));
+      const resolvedPaths = sourcePaths.map(p => resolveSessionPath(p, 'archive'));
 
       // Verify all source paths exist
       for (const p of resolvedPaths) {
@@ -507,7 +507,7 @@ export class ArchiveTool {
       const archiveName = `archive_${timestamp}${ext}`;
       // Same write gate as the file tools for the archive itself (2026-10-22 review of n° 15).
       const outputGate = validateWorkspacePath(
-        options.outputPath || path.join(process.cwd(), archiveName),
+        options.outputPath ? sessionOutputPath(options.outputPath) : path.join(sessionDirectory(), archiveName),
         'archive create',
         'write',
       );
@@ -517,6 +517,9 @@ export class ArchiveTool {
       const outputPath = outputGate.resolved;
       const outputRefusal = archiveWriteRefusal(outputPath);
       if (outputRefusal) return { success: false, error: outputRefusal };
+      await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
+      const resolvedRefusal = archiveWriteRefusal(outputPath);
+      if (resolvedRefusal) return { success: false, error: resolvedRefusal };
 
       let success: boolean;
 
@@ -1069,7 +1072,7 @@ export class ArchiveTool {
    */
   async listArchives(dirPath: string = '.'): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), dirPath);
+      const resolvedPath = resolveSessionPath(dirPath, 'archive');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

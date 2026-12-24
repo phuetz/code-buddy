@@ -99,7 +99,7 @@ tags = ["code", "review", "quality"]
 triggers = ["review this", "check this code", "code review"]
 
 # Model settings (optional)
-# model = "grok-4-latest"
+# model = "<model name>"
 temperature = 0.3
 maxTokens = 4000
 streaming = true
@@ -490,7 +490,7 @@ description = "${description}"
 version = "1.0.0"
 
 # Optional settings
-# model = "grok-4-latest"
+# model = "<model name>"
 # temperature = 0.7
 # maxTokens = 4000
 

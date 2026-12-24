@@ -1,4 +1,11 @@
 {
+  "robotGpuAdmission": {
+    "managedLimitMiB": 13312,
+    "minimumFreeMiB": 3072,
+    "reachyReservationMiB": 4586,
+    "probeTimeoutMs": 3000,
+    "priority": ["voice", "eyes", "vlm", "fleet"]
+  },
   "recommendedMinParamsB": 8,
   "recommendedMaxParamsB": 16,
   "recommendedModels": [

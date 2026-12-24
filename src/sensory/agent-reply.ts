@@ -1,3 +1,4 @@
+import { keyForAddress, isLocalOnly, assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Agent reply — the "voice COMMAND" brain. Turns a spoken instruction into a REAL
  * agent turn that can investigate AND act (edit files, run commands), then returns
@@ -266,6 +267,7 @@ async function resolveGroundedAgentRoute(transcript: string): Promise<GroundedAg
     // backend (the same brain as the Telegram companion), NOT the slow local Ollama path.
     const { hasCodexCredentials } = await import('../providers/codex-oauth.js');
     const { CHATGPT_RESPONSES_BASE_URL } = await import('../codebuddy/client.js');
+    assertAddressAllowed('chatgpt', CHATGPT_RESPONSES_BASE_URL, 'voice');
     if (hasCodexCredentials()) {
       return { model: pinned, apiKey: 'oauth-chatgpt', baseURL: CHATGPT_RESPONSES_BASE_URL };
     }
@@ -284,14 +286,9 @@ async function resolveGroundedAgentRoute(transcript: string): Promise<GroundedAg
       fallback.baseURL?.includes('chatgpt.com/backend-api/codex')
     ) {
       const { getOllamaV1BaseUrl } = await import('../utils/ollama-url.js');
-      return {
-        model: pinned,
-        apiKey: process.env.OLLAMA_API_KEY || 'ollama',
-        baseURL:
-          process.env.CODEBUDDY_SENSORY_SPEAK_BASE_URL ||
-          process.env.CODEBUDDY_VISION_BASE_URL ||
-          getOllamaV1BaseUrl(process.env),
-      };
+      const baseURL = process.env.CODEBUDDY_SENSORY_SPEAK_BASE_URL ||
+        process.env.CODEBUDDY_VISION_BASE_URL || getOllamaV1BaseUrl(process.env);
+      return { model: pinned, apiKey: keyForAddress(baseURL) || 'local', baseURL };
     }
     return { model: pinned, apiKey: fallback.apiKey, baseURL: fallback.baseURL };
   }
@@ -299,7 +296,7 @@ async function resolveGroundedAgentRoute(transcript: string): Promise<GroundedAg
   const { selectFastestModel } = await import('../fleet/model-selector.js');
   const selected = await selectFastestModel(transcript, {
     requireToolCalling: true,
-    localOnly: process.env.CODEBUDDY_SENSORY_SPEAK_LOCAL_ONLY === 'true',
+    localOnly: isLocalOnly() || process.env.CODEBUDDY_SENSORY_SPEAK_LOCAL_ONLY === 'true',
   });
   if (selected) {
     return {

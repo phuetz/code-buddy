@@ -19,8 +19,10 @@
 import { open } from 'fs/promises';
 import path from 'path';
 import type { CodeBuddyMessage } from '../../codebuddy/client.js';
-import type { ContextManagerV2 } from '../../context/context-manager-v2.js';
+import { ContextCompactionError, type ContextManagerV2 } from '../../context/context-manager-v2.js';
+import { logger } from '../../utils/logger.js';
 import { hasToolCalls } from '../../codebuddy/message-guards.js';
+import { groupStart, lastTurnStart } from '../../context/turn-boundary.js';
 import { isPairableCall, repairToolCallPairs } from '../../context/transcript-repair.js';
 import { sanitizeModelOutput, stripInvisibleChars } from '../../utils/output-sanitizer.js';
 import { getLessonsTracker } from '../lessons-tracker.js';
@@ -115,7 +117,8 @@ export function slimToolResultsToFit(
   if (!contextThresholdExceeded(contextManager, messages)) return messages;
   let result: CodeBuddyMessage[] | null = null;
 
-  for (let index = 0; index < messages.length; index++) {
+  const end = lastTurnStart(messages);
+  for (let index = 0; index < end; index++) {
     const source = (result ?? messages)[index];
     if (
       source?.role !== 'tool' ||
@@ -163,7 +166,39 @@ async function buildOptionalContextBlock(
 export function prepareTurnMessages(
   contextManager: ContextManagerV2,
   messages: CodeBuddyMessage[],
-  options: { isolatedSharedHost?: boolean } = {},
+  options: {
+    isolatedSharedHost?: boolean;
+    /**
+     * Tokens the request carries besides the transcript (context blocks, tool
+     * schemas). On a small window they can be the larger half.
+     */
+    reservedTokens?: number;
+  } = {},
+): CodeBuddyMessage[] {
+  const requested = options.reservedTokens ?? 0;
+  const reserved = requested > 0 && typeof contextManager.fittingReserve === 'function'
+    ? contextManager.fittingReserve(messages, requested)
+    : requested;
+  if (reserved > 0 && typeof contextManager.withReservedTokens === 'function') {
+    try {
+      return contextManager.withReservedTokens(reserved, () => prepareWithinLimit(contextManager, messages, options));
+    } catch (error) {
+      if (!(error instanceof ContextCompactionError)) throw error;
+      // The transcript cannot shrink that far. A request slightly over our
+      // estimate is better than refusing a turn the provider may accept.
+      logger.warn('Context blocks and tool schemas leave too little room for the conversation', {
+        reservedTokens: reserved, code: error.code, limit: error.limit,
+      });
+      messages = contextManager.withReservedTokens(reserved, () => slimToolResultsToFit(contextManager, messages));
+    }
+  }
+  return prepareWithinLimit(contextManager, messages, options);
+}
+
+function prepareWithinLimit(
+  contextManager: ContextManagerV2,
+  messages: CodeBuddyMessage[],
+  options: { isolatedSharedHost?: boolean },
 ): CodeBuddyMessage[] {
   const dirty = transcriptNeedsToolRepair(messages);
   const thresholdExceeded = contextThresholdExceeded(contextManager, messages);
@@ -201,84 +236,33 @@ export function prepareIsolatedTurnMessages(
     : [...messages];
 }
 
-/** Tool calls of the in-flight round that have no result in `messages` yet. */
-function unansweredPendingCalls(
-  messages: readonly CodeBuddyMessage[],
-  pendingToolCallIds: Iterable<string> | undefined,
-): Set<string> {
-  const pending = new Set<string>();
-  for (const id of pendingToolCallIds ?? []) if (id) pending.add(id);
-  if (pending.size === 0) return pending;
-  for (const message of messages) {
-    if (message.role !== 'tool') continue;
-    const callId = (message as { tool_call_id?: string }).tool_call_id;
-    if (callId) pending.delete(callId);
-  }
-  return pending;
-}
-
-/**
- * Drop the synthetic `[result lost during compaction]` placeholders that
- * transcript repair injected for calls that are merely still running.
- *
- * Returns null when a pending call did not survive compaction at all: the
- * caller then keeps the transcript untouched rather than leaving a call whose
- * real result would become an unpairable orphan.
- */
-function withoutPendingPlaceholders(
-  compacted: readonly CodeBuddyMessage[],
-  pending: ReadonlySet<string>,
-): CodeBuddyMessage[] | null {
-  const survivingCallIds = new Set<string>();
-  for (const message of compacted) {
-    const calls = (message as { tool_calls?: Array<{ id?: string }> }).tool_calls;
-    if (Array.isArray(calls)) for (const call of calls) if (call?.id) survivingCallIds.add(call.id);
-  }
-  for (const id of pending) if (!survivingCallIds.has(id)) return null;
-
-  // `pending` only holds ids with no result in `original`, so every tool
-  // message carrying one of them was invented by repair just now.
-  return compacted.filter((message) => {
-    if (message.role !== 'tool') return true;
-    const callId = (message as { tool_call_id?: string }).tool_call_id;
-    return !(callId && pending.has(callId));
-  });
-}
-
-/**
- * Compact + repair IN PLACE — for mid-loop compaction sites where `messages`
- * is a SHARED reference (the turn loop and its helpers keep pushing into it).
- * `prepareMessages()` is pure and returns a NEW array; the agent-executor
- * call sites that discarded its return value were silent no-ops: the
- * transcript never shrank, the middleware 'compact' action did nothing, and
- * proactive compaction re-fired forever while the provider limit approached.
- * Returns true when the transcript actually changed.
- *
- * `pendingToolCallIds` names the calls of the round being executed. Their
- * results are pushed AFTER this compaction, so repairing them here injected
- * `[result lost during compaction]`; the real result then lost the first-wins
- * duplicate arbitration and the model never saw the tool output. Those
- * placeholders are removed while every other repair — historical orphans,
- * id-less calls, duplicates, ordering — is kept. The provider frontier stays
- * `prepareTurnMessages`, which still closes any call left unanswered.
- *
- * This in-place replacement is the only supported rewrite of a prefix already
- * sent to the model.
- */
+/** Compact only the closed prefix of a live buffer. A result from an older
+ * round with the same id cannot close a call in the newest group. The provider
+ * frontier will count and validate the full transcript once results arrive. */
 export function compactTurnMessagesInPlace(
   contextManager: ContextManagerV2,
   messages: CodeBuddyMessage[],
-  options: { isolatedSharedHost?: boolean; pendingToolCallIds?: Iterable<string> } = {},
+  options: { isolatedSharedHost?: boolean; pendingToolCallIds?: Iterable<string>; reservedTokens?: number } = {},
 ): boolean {
-  const pending = unansweredPendingCalls(messages, options.pendingToolCallIds);
-  const prepared = prepareTurnMessages(contextManager, messages, options);
-  if (prepared === messages) return false;
-  let compacted: readonly CodeBuddyMessage[] = prepared;
-  if (pending.size > 0) {
-    const protectedMessages = withoutPendingPlaceholders(prepared, pending);
-    if (!protectedMessages) return false; // pending call dropped: never risk its real result
-    compacted = protectedMessages;
+  const pending = new Set(options.pendingToolCallIds);
+  const start = groupStart(messages, messages.length - 1);
+  const assistant = messages[start];
+  for (let i = start + 1; i < messages.length; i++) {
+    const item = messages[i]!;
+    if (item.role === 'tool') pending.delete(item.tool_call_id);
   }
+  const inFlight = assistant && hasToolCalls(assistant) &&
+    assistant.tool_calls.some(call => pending.has(call.id));
+  const prefix = inFlight ? messages.slice(0, start) : messages;
+  // The round in flight stays whole: its size is room the prefix cannot use.
+  const suffixTokens = inFlight && typeof contextManager.countTokens === 'function'
+    ? contextManager.countTokens(messages.slice(start))
+    : 0;
+  const prepared = prepareTurnMessages(contextManager, prefix, {
+    ...options,
+    reservedTokens: (options.reservedTokens ?? 0) + suffixTokens,
+  });
+  const compacted = inFlight ? [...prepared, ...messages.slice(start)] : prepared;
   const changed =
     compacted.length !== messages.length || compacted.some((m, i) => m !== messages[i]);
   if (!changed) return false;

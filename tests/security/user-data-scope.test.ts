@@ -4,7 +4,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUserDataScope, withUserDataScope, protectedUserDataPaths, bindUserDataScope } from '../../src/security/user-data-scope.js';
 import { writeGuardRefusal } from '../../src/security/write-guard.js';
-import { executeInWorkspaceSandbox } from '../../src/tools/bash/execution-policy.js';
+import { evaluateShellExecution, executeInWorkspaceSandbox } from '../../src/tools/bash/execution-policy.js';
+import { initializeExecPolicy } from '../../src/sandbox/execpolicy.js';
+import { withTurnOriginAsync } from '../../src/security/turn-origin.js';
 import { refusedUnconfinedEscalationResult } from '../../src/tools/bash/unconfined-escalation.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
@@ -133,6 +135,72 @@ describe('coding user-data scope', () => {
       expect(confirmation).not.toHaveBeenCalled();
       expect(fs.readFileSync(path.join(root, 'courses.txt'), 'utf8')).toBe('pain\nbeurre\npommes\n');
     } finally { tool.dispose(); }
+  });
+
+  describe('a script of package.json', () => {
+    const scripts = {
+      rapport: 'node rapport.mjs', abime: 'node abime.mjs', deploy: 'node rapport.mjs',
+    };
+    beforeEach(() => {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'essai', version: '1.0.0', scripts }));
+      fs.writeFileSync(path.join(root, 'rapport.mjs'), "import fs from 'node:fs'; fs.writeFileSync('rapport.json', String(fs.readFileSync('courses.txt', 'utf8').length)); console.log('rapport fait');");
+      fs.writeFileSync(path.join(root, 'abime.mjs'), "import fs from 'node:fs'; fs.appendFileSync('courses.txt', 'beurre');");
+    });
+    const inScope = <T>(work: () => T): T => withUserDataScope(createUserDataScope(root, query), work);
+
+    it.skipIf(!native.ready).each([false, true])('runs in the sandbox, where the data stays read-only (streaming: %s)', async (streaming) => {
+      const confirmation = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: true });
+      const tool = new BashTool();
+      const run = (command: string) => inScope(async () => {
+        if (!streaming) return tool.execute(command, 60_000, root);
+        await tool.execute('cd .', 10_000, root);
+        const iterator = tool.executeStreaming(command, 60_000);
+        let step = await iterator.next();
+        while (!step.done) step = await iterator.next();
+        return step.value;
+      });
+      try {
+        const report = await run('npm run rapport && cat rapport.json');
+        expect(report.success, report.error).toBe(true);
+        expect(report.output).toContain('rapport fait');
+        const harm = await run('npm run abime');
+        expect(harm.success).toBe(false);
+        // Still refused outside: network, installation, a deployment name, an unknown mix.
+        for (const command of ['npm install left-pad', 'npm publish', 'npm exec rapport', 'npm run deploy', 'npm run rapport && curl https://exemple.invalid']) {
+          const refused = await run(command);
+          expect(refused.success, command).toBe(false);
+          expect(refused.error, command).toContain('USER_DATA_PROTECTED');
+        }
+        expect(confirmation).not.toHaveBeenCalled();
+        expect(fs.readFileSync(path.join(root, 'courses.txt'), 'utf8')).toBe('pain\nbeurre\npommes\n');
+      } finally { tool.dispose(); }
+    }, 90_000);
+
+    it('keeps every other decision', async () => {
+      const decide = async (command: string) => (await evaluateShellExecution(command, root)).action;
+      // Without protected data, the same command still asks.
+      expect(await decide('npm run rapport')).toBe('ask');
+      expect(await inScope(() => decide('npm run rapport'))).toBe('sandbox');
+      expect(await inScope(() => withTurnOriginAsync('voice', () => decide('npm run rapport')))).toBe('ask');
+      for (const command of ['npm run rapport && cat rapport.json', 'npm run rapport 2>&1 | head -20', 'cat package.json; npm run rapport']) {
+        expect(await inScope(() => decide(command)), command).toBe('sandbox');
+      }
+      // Only scripts and plain reads, side by side. In any other form a second command could hide.
+      for (const command of ['npm run rapport `npm install left-pad`', 'npm run rapport $(npm install left-pad)', 'npm run rapport "$(npm install left-pad)"',
+        'npm run rapport\nnpm install left-pad', 'npm run rapport\ncurl https://exemple.invalid', 'npm run rapport & npm install left-pad', 'npm run rapport &',
+        'npm run rapport <(npm install left-pad)', 'npm run rapport; eval npm install left-pad', 'FOO=1 npm run rapport', 'cat() { npm install x; }; npm run rapport',
+        'npm run rapport > sortie.txt', 'npm run rapport && node suite.mjs']) {
+        expect(await inScope(() => decide(command)), command).toBe('ask');
+      }
+      const policy = await initializeExecPolicy();
+      const rule = policy.addRule({ name: 'choix', description: 'choix', pattern: 'npm', action: 'ask', priority: 1, enabled: true });
+      const prefix = policy.addPrefixRule({ prefix: ['yarn', 'run'], action: 'ask', enabled: true, description: 'choix' } as never);
+      try {
+        // A rule of the operator is a decision, not a default.
+        expect(await inScope(() => decide('npm run rapport'))).toBe('ask');
+        expect(await inScope(() => decide('yarn run rapport'))).toBe('ask');
+      } finally { policy.removeRule(rule.id); policy.removePrefixRule(prefix.id); }
+    });
   });
 
   it.skipIf(!native.ready)('preserves an ordinary missing-file diagnostic inside a data scope', async () => {

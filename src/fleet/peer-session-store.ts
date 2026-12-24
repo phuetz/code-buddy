@@ -29,7 +29,6 @@
  */
 
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { z } from 'zod';
 import { ALL_TOOL_GROUPS } from '../security/tool-policy/types.js';
@@ -37,6 +36,7 @@ import { FLEET_DISPATCH_PROFILES } from './dispatch-profile.js';
 import { withSessionLock } from '../persistence/session-lock.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
+import { getCodeBuddyHome } from '../utils/codebuddy-home.js';
 import { normalizeGoalState, type GoalState } from '../goals/goal-state.js';
 import type {
   FleetDispatchProfile,
@@ -229,8 +229,8 @@ export class PeerSessionStore {
   // ─────────── Internals ───────────
 
   private defaultDir(): string {
-    const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
-    return path.join(home, '.codebuddy', 'peer-sessions');
+    const fallbackHome = process.env.HOME || process.env.USERPROFILE;
+    return path.join(getCodeBuddyHome(process.env, { fallbackHome, legacyAlias: false }), 'peer-sessions');
   }
 
   private ensureDir(): void {

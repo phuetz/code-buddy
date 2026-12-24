@@ -33,7 +33,6 @@ spec.loader.exec_module(bench)
 live_spec = importlib.util.spec_from_file_location('live', ROOT / 'tests/sensory/reachy-live-test.py')
 live = importlib.util.module_from_spec(live_spec)
 live_spec.loader.exec_module(live)
-TSX = ROOT / 'node_modules/tsx/dist/loader.mjs'
 
 
 def local_ws(value):
@@ -174,8 +173,7 @@ async def run(args):
                    CODEBUDDY_VOICE_REACHY_CONFIG=str(output / 'config.json'), CODEBUDDY_PROVIDER='ollama',
                    OLLAMA_HOST='http://127.0.0.1:1', CODEBUDDY_SENSORY_ENABLED='false')
         # cwd isolé : les fichiers d'état des outils (todo.md…) restent dans la sortie du banc.
-        command = ['node', '--import', str(TSX), str(ROOT / 'src/index.ts'), 'server',
-                   '--host', '127.0.0.1', '--port', str(api_port), '--no-auth']
+        command = live.buddy_command(api_port, args.compiled)
         observations['command'] = command
         observations['buddy_start_ns'] = time.monotonic_ns()
         buddy = subprocess.Popen(command, cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -276,6 +274,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--python', required=True, help='Python du venv de l’application Reachy')
     parser.add_argument('--sortie', type=Path, required=True)
+    parser.add_argument('--compiled', action='store_true', help='Tester dist/index.js après npm run build')
     parser.add_argument('--realtime-url', type=local_ws, required=True)
     parser.add_argument('--entree', required=True, help='WAV mono 16 kHz de la demande parlée')
     parser.add_argument('--phrase', required=True, help='Texte de la demande (référence)')

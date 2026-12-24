@@ -8,6 +8,8 @@ export interface PiSessionRuntimeSignatureInput {
   modelBaseUrl?: string;
   effectiveCwd?: string;
   apiKey?: string;
+  contextWindow?: number;
+  maxTokens?: number;
 }
 
 function normalizeText(value: string | undefined): string {
@@ -32,6 +34,8 @@ export function buildPiSessionRuntimeSignature(
     modelApi: normalizeText(input.modelApi),
     modelBaseUrl: normalizeText(input.modelBaseUrl).replace(/\/+$/, ''),
     effectiveCwd: normalizeText(input.effectiveCwd),
+    contextWindow: input.contextWindow,
+    maxTokens: input.maxTokens,
     apiKeyFingerprint: fingerprintSecret(input.apiKey),
   });
 }

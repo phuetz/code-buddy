@@ -1,3 +1,6 @@
+import { repairToolCallPairs } from '../transcript-repair.js';
+import type { CodeBuddyMessage } from '../../codebuddy/client.js';
+import { lastTurnStart, partitionHistory } from '../turn-boundary.js';
 /**
  * Multi-stage Compaction Module
  *
@@ -96,14 +99,20 @@ export async function compactMessages(
   const summarizer = options.summarizer ?? defaultSummarizer;
   const model = options.model ?? DEFAULT_TOKENIZER_MODEL;
 
+  messages = repairToolCallPairs(messages as CodeBuddyMessage[]) as ChatMessage[];
   // Calculate original tokens
   let originalTokens = 0;
   for (const message of messages) {
     originalTokens += countMessageTokens(message, model);
   }
 
+  const start = lastTurnStart(messages);
+  const { system, conversation } = partitionHistory(messages);
+  const recent = conversation.slice(lastTurnStart(conversation));
+  const history = conversation.slice(0, conversation.length - recent.length);
+  const reserved = [...system, ...recent].reduce((sum, msg) => sum + countMessageTokens(msg, model), 0);
   // Skip if not enough messages
-  if (messages.length < config.minMessages) {
+  if (!start || !history.length || messages.length < config.minMessages) {
     return {
       messages,
       totalTokens: originalTokens,
@@ -138,6 +147,8 @@ export async function compactMessages(
     }
   }
 
+  messages = history;
+  targetTokens = Math.max(1, targetTokens - reserved);
   // Step 2: Chunk messages adaptively
   let chunks = chunkMessages(messages, config.parallelChunks, {}, model);
   chunks = balanceChunks(chunks);
@@ -163,7 +174,7 @@ export async function compactMessages(
           content: `[Conversation Summary]\n\n${merged}`,
         };
 
-        const totalTokens = countMessageTokens(summaryMessage, model);
+        const totalTokens = reserved + countMessageTokens(summaryMessage, model);
 
         logger.debug('Compaction successful', {
           totalTokens,
@@ -173,7 +184,7 @@ export async function compactMessages(
         });
 
         return {
-          messages: [summaryMessage],
+          messages: [...system, summaryMessage, ...recent],
           totalTokens,
           originalTokens,
           compressionRatio: 1 - (totalTokens / originalTokens),
@@ -211,6 +222,10 @@ export async function compactMessages(
 
   return {
     ...fallbackResult,
+    messages: [...system, ...fallbackResult.messages, ...recent],
+    originalTokens,
+    totalTokens: reserved + fallbackResult.totalTokens,
+    compressionRatio: 1 - (reserved + fallbackResult.totalTokens) / Math.max(1, originalTokens),
     memoriesFlushed,
     duration: Date.now() - startTime,
   };

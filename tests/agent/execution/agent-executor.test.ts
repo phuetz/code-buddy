@@ -9,7 +9,8 @@ import { protectedUserDataPaths } from '../../../src/security/user-data-scope.js
  * middleware pipeline integration, and message queue steering.
  */
 
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { canonical } from '../../helpers/shell-path.js';
 import os from 'node:os';
 import path from 'node:path';
 import { AgentExecutor, ExecutorDependencies, ExecutorConfig } from '../../../src/agent/execution/agent-executor';
@@ -346,10 +347,42 @@ describe('AgentExecutor', () => {
         const query = 'Ajoute dans liste.mjs une commande ajouter et un test.';
         if (mode === 'sequential') await agent.processUserMessage(query, [], []);
         else await collectChunks(agent.processUserMessageStream(query, [], [], null));
-        expect(observed).toEqual([[await realpath(original)]]);
+        expect(observed).toHaveLength(1);
+        expect(observed[0]?.map(canonical)).toEqual([canonical(original)]);
       } finally { await rm(root, { recursive: true, force: true }); }
     }));
     expect(protectedUserDataPaths()).toEqual([]);
+  });
+
+  it('reports the same budget refusal to CLI and HTTP before calling the provider', async () => {
+    const { ContextCompactionError } = await import('../../../src/context/context-manager-v2.js');
+    const error = new ContextCompactionError('CURRENT_REQUEST_EXCEEDS_BUDGET', 999, 100);
+    vi.mocked(deps.contextManager.prepareMessages).mockImplementation(() => { throw error; });
+    vi.mocked(deps.contextManager.prepareMessagesRaw).mockImplementation(() => { throw error; });
+    const messages: CodeBuddyMessage[] = [{ role: 'user', content: 'Bonjour' }];
+    const entries = await executor.processUserMessage('Bonjour', [], messages, Date.now(), undefined, false, 'cli');
+    expect(entries.at(-1)).toMatchObject({ turnError: error.message, content: error.message });
+    await expect(executor.processUserMessage('Bonjour', [], messages, Date.now(), undefined, false, 'http'))
+      .rejects.toBe(error);
+    expect(deps.client.chatStream).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the provider transcript after a refused second tool round', async () => {
+    const { ContextCompactionError } = await import('../../../src/context/context-manager-v2.js');
+    const error = new ContextCompactionError('COMPACTION_EXCEEDS_LIMIT', 800, 100);
+    const messages: CodeBuddyMessage[] = [{ role: 'user', content: 'read' }];
+    const before = structuredClone(messages);
+    setupLLMFlow(deps, [{ content: '', tool_calls: [makeToolCall('read_file', { path: 'fixture' })] }]);
+    const prepare = (items: CodeBuddyMessage[]) => {
+      if (items.some(m => m.role === 'tool')) throw error;
+      return items;
+    };
+    vi.mocked(deps.contextManager.prepareMessages).mockImplementation(prepare);
+    vi.mocked(deps.contextManager.prepareMessagesRaw).mockImplementation(prepare);
+    const result = await executor.processUserMessage('read', [], messages, Date.now(), undefined, false, 'cli');
+    expect(result.at(-1)?.turnError).toBe(error.message);
+    expect(deps.client.chatStream).toHaveBeenCalledTimes(1);
+    expect(messages).toEqual(before);
   });
 
   it('HTTP provider failures reject both collectors instead of becoming assistant text', async () => {
@@ -1194,6 +1227,70 @@ describe('AgentExecutor', () => {
         () => { throw new Error('observer down'); },
       );
       expect(unaffected.map((entry) => entry.content)).toEqual(['Test response']);
+    });
+
+    it('waits for an asynchronous observer before consuming the next event', async () => {
+      vi.stubEnv('CODEBUDDY_HEADLESS_LIVE_EVENTS', 'true');
+      const resumedProvider = vi.fn();
+      (deps.streamingHandler.accumulateChunk as jest.Mock).mockReturnValueOnce({
+        displayContent: 'Test response',
+        rawContent: 'Test response',
+        hasNewToolCalls: false,
+        shouldEmitTokenCount: false,
+      });
+      (deps.client.chatStream as jest.Mock).mockImplementationOnce(async function* () {
+        yield { choices: [{ delta: { content: 'Test response' } }] };
+        // Runs as soon as the collector requests the next provider chunk.
+        resumedProvider();
+      });
+      let unblock!: () => void;
+      let signalFirst!: () => void;
+      const blocked = new Promise<void>(resolve => { unblock = resolve; });
+      const firstEvent = new Promise<void>(resolve => { signalFirst = resolve; });
+      const turn = executor.processUserMessage(
+        'Hello', [], [], Date.now(), undefined, false, 'cli', undefined, undefined,
+        async event => {
+          if (event.type === 'content' && event.content === 'Test response') {
+            signalFirst();
+            await blocked;
+          }
+        },
+      );
+      try {
+        await Promise.race([
+          firstEvent,
+          turn.then(() => { throw new Error('The provider chunk was not observed'); }),
+        ]);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(resumedProvider).not.toHaveBeenCalled();
+        unblock();
+        expect((await turn).map(entry => entry.content)).toEqual(['Test response']);
+        expect(resumedProvider).toHaveBeenCalledTimes(1);
+      } finally {
+        unblock();
+        await turn.finally(() => vi.unstubAllEnvs());
+      }
+    });
+
+    it('does not await asynchronous observers when live CLI events are disabled', async () => {
+      vi.stubEnv('CODEBUDDY_HEADLESS_LIVE_EVENTS', 'false');
+      let unblock!: () => void;
+      const blocked = new Promise<void>(resolve => { unblock = resolve; });
+      const turn = executor.processUserMessage(
+        'Hello', [], [], Date.now(), undefined, false, 'cli', undefined, undefined,
+        async () => { await blocked; },
+      );
+      try {
+        const completed = await Promise.race([
+          turn.then(() => true),
+          new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2000)),
+        ]);
+        expect(completed).toBe(true);
+      } finally {
+        unblock();
+        await turn;
+        vi.unstubAllEnvs();
+      }
     });
 
     it('should add assistant response to history', async () => {
@@ -2404,6 +2501,38 @@ describe('AgentExecutor', () => {
       expect(doneChunk).toBeDefined();
     });
 
+    it('announces the next batch before synthesizing a cost refusal for a reused ID', async () => {
+      vi.stubEnv('CODEBUDDY_HEADLESS_LIVE_EVENTS', 'true');
+      try {
+        const first = makeToolCall('view_file', { path: 'first.txt' }, 'call_0');
+        const second = makeToolCall('view_file', { path: 'second.txt' }, 'call_0');
+        setupLLMFlow(deps, [{ content: '', tool_calls: [first] }, { content: '', tool_calls: [second] }]);
+        (config.estimateSessionCostLimitReached as jest.Mock).mockReturnValueOnce(false).mockReturnValue(true);
+
+        const chunks = await collectChunks(executor.processUserMessageStream(
+          'Read both files', [], [], null, Date.now(), undefined, false, 'cli',
+        ));
+        const events = chunks.filter(chunk => chunk.type === 'tool_calls_ready' || chunk.type === 'tool_result');
+        expect(events.map(event => event.type)).toEqual([
+          'tool_calls_ready', 'tool_result', 'tool_calls_ready', 'tool_result',
+        ]);
+        // All results refer to the same objects as their batch announcements.
+        expect(events[0]?.toolCalls?.[0]).toBe(first);
+        expect(events[1]?.toolCall).toBe(first);
+        // The second round gets its own id: `call_0` already names a call.
+        const renamed = events[2]?.toolCalls?.[0];
+        expect(renamed?.function).toEqual(second.function);
+        expect(renamed?.id).not.toBe(first.id);
+        expect(events[3]?.toolCall).toBe(renamed);
+        expect(events[3]?.toolResult).toMatchObject({
+          success: false, error: 'Skipped because the session cost limit was reached before tool execution.',
+        });
+        expect(deps.toolHandler.executeTool).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should yield reasoning chunks when present', async () => {
       (deps.streamingHandler.accumulateChunk as jest.Mock).mockReturnValue({
         displayContent: '',
@@ -3203,10 +3332,9 @@ describe('AgentExecutor', () => {
 
       await executor.processUserMessage('start', [], messages);
 
-      // Round 1 sees the user message only (context is sealed after the count).
-      // Round 2 also sees that sealed lessons block, the assistant call and
-      // its result: 4 messages. Cumulative input is 1 + 4.
-      expect(config.recordSessionCost).toHaveBeenCalledWith(1 + 4, 100);
+      // Round 1 sends the user message and the lessons block sealed with it.
+      // Round 2 also sends the assistant call and its result: 4 messages.
+      expect(config.recordSessionCost).toHaveBeenCalledWith(2 + 4, 100);
     });
 
     it('should record session cost after processing', async () => {

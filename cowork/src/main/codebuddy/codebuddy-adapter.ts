@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * @module main/codebuddy/codebuddy-adapter
  *
@@ -111,7 +112,7 @@ export class CodeBuddyAdapter extends EventEmitter {
    */
   async isAvailable(): Promise<boolean> {
     try {
-      const res = await fetch(`${this.config.endpoint}/api/health`, {
+      const res = await modelFetch(`${this.config.endpoint}/api/health`, {
         signal: AbortSignal.timeout(3000),
       });
       return res.ok;
@@ -124,7 +125,7 @@ export class CodeBuddyAdapter extends EventEmitter {
   /** Returns raw health payload (or { status: 'unreachable' } on failure). */
   async getInfraHealth(): Promise<unknown> {
     try {
-      const res = await fetch(`${this.config.endpoint}/api/health`);
+      const res = await modelFetch(`${this.config.endpoint}/api/health`);
       return res.json();
     } catch {
       return { status: 'unreachable' };
@@ -172,7 +173,7 @@ export class CodeBuddyAdapter extends EventEmitter {
 
     let res: Response;
     try {
-      res = await fetch(`${this.config.endpoint}/api/chat/completions`, {
+      res = await modelFetch(`${this.config.endpoint}/api/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -282,7 +283,7 @@ export class CodeBuddyAdapter extends EventEmitter {
    * is not needed.
    */
   async chatSync(messages: CodeBuddyMessage[], tools?: unknown[]): Promise<string> {
-    const res = await fetch(`${this.config.endpoint}/api/chat/completions`, {
+    const res = await modelFetch(`${this.config.endpoint}/api/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -316,7 +317,7 @@ export class CodeBuddyAdapter extends EventEmitter {
    * Returns the task ID for subsequent status polling.
    */
   async submitTask(prompt: string, cwd?: string): Promise<string> {
-    const res = await fetch(`${this.config.endpoint}/api/cloud/tasks`, {
+    const res = await modelFetch(`${this.config.endpoint}/api/cloud/tasks`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -336,7 +337,7 @@ export class CodeBuddyAdapter extends EventEmitter {
 
   /** Polls the status of a previously submitted task. */
   async getTaskStatus(taskId: string): Promise<unknown> {
-    const res = await fetch(`${this.config.endpoint}/api/cloud/tasks/${taskId}`, {
+    const res = await modelFetch(`${this.config.endpoint}/api/cloud/tasks/${taskId}`, {
       headers: this.authHeaders,
     });
     if (!res.ok) {
@@ -354,7 +355,7 @@ export class CodeBuddyAdapter extends EventEmitter {
    */
   async getModels(): Promise<string[]> {
     try {
-      const res = await fetch(`${this.config.endpoint}/v1/models`, {
+      const res = await modelFetch(`${this.config.endpoint}/v1/models`, {
         headers: this.authHeaders,
       });
       if (!res.ok) return [];

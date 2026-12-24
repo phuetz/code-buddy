@@ -1,3 +1,5 @@
+import { loadHookConfig, canExecuteHooksAt } from '../../../../src/hooks/project-hook-config';
+import { checkRequestAddress } from '../../../../src/providers/model-egress';
 /**
  * HooksBridge — Claude Cowork parity Phase 3 step 13
  *
@@ -110,22 +112,24 @@ export class HooksBridge {
 
   async readConfig(): Promise<HooksConfigFile> {
     const p = this.configPath();
-    if (!p) return { hooks: {} };
-    try {
-      const raw = await fs.readFile(p, 'utf-8');
-      const parsed = JSON.parse(raw) as HooksConfigFile;
-      return {
-        hooks: parsed.hooks ?? {},
-      };
-    } catch {
-      return { hooks: {} };
-    }
+    if (!p || !this.workspaceDir) return { hooks: {} };
+    const parsed = loadHookConfig<HooksConfigFile>(this.workspaceDir, p);
+    return { hooks: parsed?.hooks ?? {} };
   }
 
   async writeConfig(config: HooksConfigFile): Promise<void> {
     const p = this.configPath();
     if (!p) throw new Error('No workspace directory');
-    await fs.mkdir(path.dirname(p), { recursive: true });
+    if (!this.workspaceDir || !canExecuteHooksAt(this.workspaceDir)) {
+      throw new Error('Approve the workspace before editing hooks');
+    }
+    const directory = path.dirname(p);
+    await fs.mkdir(directory, { recursive: true });
+    const target = await fs.lstat(p).then(() => p, (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return directory;
+    });
+    if (!canExecuteHooksAt(this.workspaceDir, target)) throw new Error('Unapproved hooks destination');
     await fs.writeFile(p, JSON.stringify(config, null, 2), 'utf-8');
   }
 
@@ -391,6 +395,7 @@ export class HooksBridge {
       cwd: this.workspaceDir ?? process.cwd(),
     });
     try {
+      checkRequestAddress(url);
       const res = await fetch(url, {
         method: 'POST',
         signal: ctrl.signal,

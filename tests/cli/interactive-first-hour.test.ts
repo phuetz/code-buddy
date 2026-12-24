@@ -44,7 +44,7 @@ describe('first-hour real terminal lifecycle', () => {
       return predicate();
     };
     try {
-      expect(await waitFor(() => output.includes('Describe a task') && output.includes('Enter send'), 20_000), output.slice(-3000)).toBe(true);
+      expect(await waitFor(() => output.includes('Describe a task') && output.includes('Enter send'), process.platform === 'win32' ? 45_000 : 20_000), output.slice(-3000)).toBe(true);
       const logsDir = join(home, '.codebuddy/logs');
       let logs: string[] = [];
       for (let i = 0; i < 50; i++) {
@@ -76,5 +76,5 @@ describe('first-hour real terminal lifecycle', () => {
       await new Promise<void>(accept => server.close(() => accept()));
       await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
-  }, 45_000);
+  }, process.platform === 'win32' ? 75_000 : 45_000);
 });

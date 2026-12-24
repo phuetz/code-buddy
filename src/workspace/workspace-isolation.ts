@@ -19,7 +19,6 @@
 import fs from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
 import {
@@ -27,7 +26,8 @@ import {
   formatSecretRefusal,
   type SecretFileAccess,
 } from '../security/secret-files.js';
-import { isPathInside } from '../security/path-comparison.js';
+import { isPathInside, isSamePath } from '../security/path-comparison.js';
+import { currentWorkspaceScope, runInWorkspaceScope, type WorkspaceScope } from './session-scope.js';
 import { canonicalViaExistingAncestor, rootForms } from '../security/protected-project-paths.js';
 import { writeGuardRefusal } from '../security/write-guard.js';
 
@@ -158,11 +158,6 @@ export class WorkspaceIsolation extends EventEmitter {
   /** Whitelist entries that also accept writes (tmp dirs + operator-added paths). */
   private writableWhitelist: Set<string>;
   private blockedPaths: Set<string>;
-  /** Extra workspace roots attached to one async actor/turn only. */
-  private readonly workspaceContext = new AsyncLocalStorage<{
-    workspaceRoot: string;
-    allowedRoots: readonly string[];
-  }>();
 
   constructor(config: Partial<WorkspaceIsolationConfig> = {}) {
     super();
@@ -203,7 +198,7 @@ export class WorkspaceIsolation extends EventEmitter {
 
   /** The current turn's root, without changing the process-wide configuration. */
   getActiveWorkspaceRoot(): string {
-    return this.workspaceContext.getStore()?.workspaceRoot ?? this.config.workspaceRoot;
+    return currentWorkspaceScope()?.workspaceRoot ?? this.config.workspaceRoot;
   }
 
   /**
@@ -273,9 +268,53 @@ export class WorkspaceIsolation extends EventEmitter {
       return Promise.reject(new Error(`Scoped workspace root resolves to a protected path: ${workspaceRoot}`));
     }
 
-    const inherited = this.workspaceContext.getStore()?.allowedRoots ?? [];
-    const roots = Array.from(new Set([...inherited, lexicalRoot, canonicalRoot]));
-    return this.workspaceContext.run({ workspaceRoot: lexicalRoot, allowedRoots: roots }, fn);
+    return runInWorkspaceScope(this.scopeFor(lexicalRoot, lexicalRoot), fn);
+  }
+
+  /**
+   * A scope holds its own root only. Nothing is inherited: work started by one
+   * session must not open the files of another.
+   */
+  private scopeFor(workspaceRoot: string, cwd: string): WorkspaceScope {
+    const forms = rootForms(workspaceRoot);
+    return {
+      workspaceRoot,
+      cwd,
+      allowedRoots: forms,
+      replacesHost: !forms.some((form) => this.hostRoots().some((root) => isSamePath(form, root))),
+    };
+  }
+
+  private hostRoots(): string[] {
+    return [this.config.workspaceRoot, ...(this.canonicalWorkspaceRoot ? [this.canonicalWorkspaceRoot] : [])];
+  }
+
+  /**
+   * The one entry into the workspace of a session. `root` is the directory the
+   * session was opened on, `cwd` the one it moved to since.
+   *
+   * - Root is the host directory: the host rules stay, and tools work in `cwd`.
+   *   `cd packages/api` then `../web` remains inside the project.
+   * - Any other root, a project below the host included, replaces the host: only
+   *   that root is reachable, besides the paths granted explicitly (`--add-dir`).
+   *
+   * Without `root`, the active workspace is kept when it contains `cwd`; else
+   * `cwd` is taken for the root, the strict reading. Returns a runner, so that a
+   * stream enters the same scope at each step. A missing or protected directory
+   * is not an error here: its files are refused one by one.
+   */
+  sessionScope(root: string | undefined, cwd: string): <T>(run: () => T) => T {
+    const directory = path.resolve(cwd);
+    const outer = currentWorkspaceScope();
+    const contains = (parents: readonly string[]): boolean =>
+      rootForms(directory).every((form) => parents.some((parent) => isPathInside(form, parent)));
+    const base = root !== undefined ? path.resolve(root)
+      : outer && contains(outer.allowedRoots) ? outer.workspaceRoot
+        : directory;
+    const scope = this.scopeFor(contains(rootForms(base)) ? base : directory, directory);
+    // The plain CLI, in the directory it was started from: nothing to add.
+    if (!outer && !scope.replacesHost && isSamePath(directory, process.cwd())) return (run) => run();
+    return (run) => runInWorkspaceScope(scope, run);
   }
 
   /**
@@ -295,46 +334,23 @@ export class WorkspaceIsolation extends EventEmitter {
 
     const list = access === 'write' ? this.writableWhitelist : this.systemWhitelist;
 
-    // Check exact matches
-    if (list.has(resolvedPath)) {
-      return true;
-    }
+    return Array.from(list).some((allowed) => isPathInside(resolvedPath, allowed));
+  }
 
-    // Check if path is under a whitelisted directory
-    const whitelistArray = Array.from(list);
-    for (let i = 0; i < whitelistArray.length; i++) {
-      if (resolvedPath.startsWith(whitelistArray[i] + path.sep)) {
-        return true;
-      }
-    }
-
-    return false;
+  /** Session-wide file grants apply only inside the workspace, including realpaths. */
+  isWorkspaceWrite(filePath: string): boolean {
+    const resolved = path.resolve(currentWorkspaceScope()?.cwd ?? this.config.workspaceRoot, filePath);
+    const canonical = this.resolveViaExistingAncestor(resolved);
+    return this.isWithinWorkspace(resolved) && canonical !== null && this.isWithinWorkspace(canonical);
   }
 
   /**
    * Check if a path is within the workspace
    */
-  /** Session-wide file grants apply only inside the workspace, including realpaths. */
-  isWorkspaceWrite(filePath: string): boolean {
-    const resolved = path.resolve(this.config.workspaceRoot, filePath);
-    const canonical = this.resolveViaExistingAncestor(resolved);
-    return this.isWithinWorkspace(resolved) && canonical !== null && this.isWithinWorkspace(canonical);
-  }
-
   private isWithinWorkspace(resolvedPath: string): boolean {
-    const normalizedPath = path.normalize(resolvedPath);
-    const roots = [
-      this.config.workspaceRoot,
-      ...(this.canonicalWorkspaceRoot ? [this.canonicalWorkspaceRoot] : []),
-      ...(this.workspaceContext.getStore()?.allowedRoots ?? []),
-    ];
-    return roots.some((root) => {
-      const normalizedWorkspace = path.normalize(root);
-      return (
-        normalizedPath === normalizedWorkspace ||
-        normalizedPath.startsWith(normalizedWorkspace + path.sep)
-      );
-    });
+    const scope = currentWorkspaceScope();
+    const roots = [...(scope?.replacesHost ? [] : this.hostRoots()), ...(scope?.allowedRoots ?? [])];
+    return roots.some((root) => isPathInside(resolvedPath, root));
   }
 
   /**
@@ -377,7 +393,7 @@ export class WorkspaceIsolation extends EventEmitter {
         resolvedPath,
         reason,
         operation,
-        workspaceRoot: this.config.workspaceRoot,
+        workspaceRoot: this.getActiveWorkspaceRoot(),
       });
     }
 
@@ -437,7 +453,7 @@ export class WorkspaceIsolation extends EventEmitter {
     // Project .git / hooks.json / settings.json, and the dev-loop test lock.
     // Runs even when isolation is disabled: `--allow-outside` must not reopen them.
     if (access === 'write') {
-      const scoped = this.workspaceContext.getStore()?.allowedRoots ?? [];
+      const scoped = currentWorkspaceScope()?.allowedRoots ?? [];
       const guard = writeGuardRefusal({
         resolvedPath: resolved,
         workspaceRoots: [...new Set([
@@ -490,7 +506,7 @@ export class WorkspaceIsolation extends EventEmitter {
       return {
         valid: false,
         resolved,
-        error: `Path outside workspace not allowed: ${filePath} (workspace: ${this.config.workspaceRoot}). Write the deliverable inside the workspace and name that path in your final answer; do not search the filesystem for a way around this.`,
+        error: `Path outside workspace not allowed: ${filePath} (workspace: ${this.getActiveWorkspaceRoot()}). Write the deliverable inside the workspace and name that path in your final answer; do not search the filesystem for a way around this.`,
         reason: 'outside_workspace',
       };
     }
@@ -705,6 +721,52 @@ export function validateWorkspacePath(
  */
 export function resolveWorkspaceOutputPath(...segments: string[]): string {
   return path.resolve(getWorkspaceIsolation().getActiveWorkspaceRoot(), ...segments);
+}
+
+/** Current directory of the session, when a scope is active. */
+export function scopedSessionDirectory(): string | undefined {
+  return currentWorkspaceScope()?.cwd;
+}
+
+/** Directory a tool works in. */
+export function sessionDirectory(): string {
+  return scopedSessionDirectory() ?? process.cwd();
+}
+
+/** Root of the project a tool works for: stable when the session moves below it. */
+export function sessionWorkspaceRoot(): string {
+  return currentWorkspaceScope()?.workspaceRoot ?? process.cwd();
+}
+
+/** True when the host directory is outside the workspace of the session. */
+export function sessionReplacesHost(): boolean {
+  return currentWorkspaceScope()?.replacesHost === true;
+}
+
+function sessionPath(requested: string, operation: string, access: SecretFileAccess): string {
+  const resolved = path.resolve(sessionDirectory(), requested);
+  return sessionReplacesHost() ? getWorkspaceIsolation().resolveOrThrow(resolved, operation, access) : resolved;
+}
+
+/**
+ * Resolve a path received by a tool. When the session replaces the host, a path
+ * it may not read throws. In the host directory nothing is checked here: a
+ * read elsewhere goes through a human approval before the tool starts. This is
+ * never a write grant: writers still call `validateWorkspacePath`.
+ */
+export function resolveSessionPath(requested: string, operation: string): string {
+  return sessionPath(requested, operation, 'read');
+}
+
+/** Same base for an output path, unchanged without a session. Not validated here. */
+export function sessionOutputPath(requested: string): string {
+  const session = scopedSessionDirectory();
+  return session ? path.resolve(session, requested) : requested;
+}
+
+/** Destination of a tool. When the session replaces the host, one it may not write throws. */
+export function sessionWritePath(requested: string, operation: string): string {
+  return scopedSessionDirectory() ? sessionPath(requested, operation, 'write') : requested;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { getSessionLlmRoute } from '../providers/session-llm-route.js';
 import { createHash } from 'node:crypto';
 import _fs from 'fs';
 import fsPromises from 'fs/promises';
@@ -14,6 +15,7 @@ import {
 import { withSessionLock } from './session-lock.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
+import { getCliSessionsDir } from '../utils/codebuddy-home.js';
 
 /** Metadata for chat sessions */
 import type { CodeBuddyMessage } from '../codebuddy/client.js';
@@ -154,7 +156,6 @@ function nodeErrorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-const DEFAULT_SESSIONS_DIR = path.join(os.homedir(), '.codebuddy', 'sessions');
 const FALLBACK_SESSIONS_DIR = path.join(os.tmpdir(), 'codebuddy', 'sessions');
 const MAX_SESSIONS = 50;
 
@@ -171,6 +172,10 @@ const DEFAULT_CONFIG: SessionStoreConfig = {
 /**
  * Session Store for persisting and restoring chat sessions
  */
+function messageKey(message: SessionMessage): string {
+  return `${message.type}\0${message.timestamp}\0${message.content}`;
+}
+
 export class SessionStore {
   private currentSessionId: string | null = null;
   private autoSave: boolean = true;
@@ -178,11 +183,13 @@ export class SessionStore {
   private config: SessionStoreConfig;
   private dbRepository: SessionRepository | null = null;
   private sessionsDir: string;
+  /** Messages of the current session that this conversation loaded or wrote. */
+  private conversation: { sessionId: string; known?: Set<string> } | null = null;
   private sessionsDirVerified: boolean = false;
 
   constructor(config: Partial<SessionStoreConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
-    this.sessionsDir = path.resolve(process.env.CODEBUDDY_SESSIONS_DIR || DEFAULT_SESSIONS_DIR);
+    this.sessionsDir = getCliSessionsDir();
 
     // Initialize SQLite repository if enabled
     if (this.config.useSQLite) {
@@ -274,7 +281,7 @@ export class SessionStore {
       id: this.generateSessionId(),
       name: name || `Session ${new Date().toLocaleDateString()}`,
       workingDirectory: process.cwd(),
-      model: model || 'grok-4-latest',
+      model: model || getSessionLlmRoute()?.model || 'unknown',
       messages: [],
       createdAt: new Date(),
       lastAccessedAt: new Date()
@@ -293,6 +300,7 @@ export class SessionStore {
 
     await this.saveSession(session);
     this.currentSessionId = session.id;
+    this.conversation = { sessionId: session.id, known: new Set() };
 
     return session;
   }
@@ -315,10 +323,8 @@ export class SessionStore {
    * Serialize and write a session to disk WITHOUT acquiring a lock.
    *
    * Used by code paths that already hold the lock (e.g. addMessageToCurrentSession
-   * wraps load→mutate→save in a single withSessionLock call). Nested
-   * withSessionLock calls are NOT safely reentrant: the inner release()
-   * would unlink the lock file and leave the outer critical section
-   * unprotected. Callers MUST hold the session lock before invoking this.
+   * wraps load→mutate→save in a single withSessionLock call). Callers MUST
+   * hold the session lock before invoking this.
    */
   private async writeSessionUnlocked(session: Session): Promise<void> {
     if (this.ephemeral) return;
@@ -554,15 +560,90 @@ export class SessionStore {
   async updateCurrentSession(chatHistory: ChatEntry[], anthropicTranscript?: CodeBuddyMessage[]): Promise<void> {
     if (!this.currentSessionId || !this.autoSave) return;
 
-    const session = await this.loadSession(this.currentSessionId);
-    if (!session) return;
+    const sessionId = this.currentSessionId;
+    if (this.conversation?.sessionId !== sessionId) this.conversation = { sessionId };
+    // Held for the whole save: the store may move to another session meanwhile.
+    const conversation = this.conversation;
+    const own = this.convertChatEntriesToMessages(chatHistory);
+    await this.mutateSession(sessionId, (session) => {
+      const last = own.at(-1);
+      if (last && anthropicTranscript) last.anthropicTranscript = structuredClone(anthropicTranscript);
+      session.messages = this.withAdditionsOfOthers(session.messages, own, conversation.known);
+      session.lastAccessedAt = new Date();
+    }, () => {
+      // Only once written: after a failure, the file still holds the previous
+      // version. Still under the lock: the next change reads it.
+      conversation.known = new Set(own.map(messageKey));
+      if (this.conversation?.sessionId === sessionId) this.conversation.known = conversation.known;
+    });
+  }
 
-    session.messages = this.convertChatEntriesToMessages(chatHistory);
-    const last = session.messages.at(-1);
-    if (last && anthropicTranscript) last.anthropicTranscript = structuredClone(anthropicTranscript);
-    session.lastAccessedAt = new Date();
+  /**
+   * The conversation replaces what it wrote or loaded before, so that a
+   * correction, /clear or a compaction applies. A message that came another way
+   * (phone, HTTP API, task checkpoint) is kept, at its date.
+   */
+  private withAdditionsOfOthers(
+    saved: SessionMessage[], own: SessionMessage[], known: Set<string> | undefined,
+  ): SessionMessage[] {
+    const current = new Set(own.map(messageKey));
+    // Unknown origin (a session made current some other way): the conversation is the whole of it.
+    if (!known) return own;
+    const merged = [...own];
+    for (const message of saved) {
+      const key = messageKey(message);
+      if (known.has(key) || current.has(key)) continue;
+      const at = Date.parse(message.timestamp);
+      // Without a readable date, the comparison is false: the message goes to the end.
+      const next = merged.findIndex((item) => Date.parse(item.timestamp) > at);
+      merged.splice(next === -1 ? merged.length : next, 0, message);
+    }
+    return merged;
+  }
 
-    await this.saveSession(session);
+  /**
+   * Read, change and write a session under one lock. Reading before taking the
+   * lock would let the later writer erase what the earlier one just added.
+   * Returns null when the session does not exist. `written` runs after the
+   * write, before the lock is released.
+   */
+  private async mutateSession(
+    sessionId: string, change: (session: Session) => void, written?: () => void,
+  ): Promise<Session | null> {
+    // Asked without waiting: changes are queued in the order of the calls.
+    if (!_fs.existsSync(this.getSessionFilePath(sessionId))) return null;
+    return withSessionLock(this.getSessionFilePath(sessionId), async () => {
+      const session = await this.loadSession(sessionId);
+      if (!session) return null;
+      change(session);
+      await this.writeSessionUnlocked(session);
+      written?.();
+      return session;
+    });
+  }
+
+  /** Change the name, description or metadata of a session. Undefined fields keep their value. */
+  async updateSession(
+    sessionId: string,
+    data: { name?: string; description?: string; metadata?: Session['metadata'] },
+  ): Promise<Session> {
+    const updated = await this.mutateSession(sessionId, (session) => {
+      Object.assign(session, Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)));
+    });
+    if (!updated) throw new Error(`Session not found: ${sessionId}`);
+    return updated;
+  }
+
+  /** Append one message received through the HTTP API. */
+  async addMessage(
+    sessionId: string,
+    message: { role: string; content: string; timestamp: string; metadata?: unknown },
+  ): Promise<void> {
+    const { role, content, timestamp, metadata } = message;
+    const updated = await this.mutateSession(sessionId, (session) => {
+      session.messages.push({ type: role, content, timestamp, metadata } as unknown as SessionMessage);
+    });
+    if (!updated) throw new Error(`Session not found: ${sessionId}`);
   }
 
   /**
@@ -571,21 +652,19 @@ export class SessionStore {
    */
   async attachUsageToCurrentSession(usage: SessionUsageSnapshot): Promise<void> {
     if (!this.currentSessionId || this.ephemeral) return;
-    const session = await this.loadSession(this.currentSessionId);
-    if (!session) return;
-
-    session.provider = usage.provider;
-    session.inputTokens = usage.inputTokens;
-    session.outputTokens = usage.outputTokens;
-    session.totalCost = usage.totalCost;
-    session.turns = usage.turns;
-    session.metadata = {
-      ...session.metadata,
-      tokenCount: usage.inputTokens + usage.outputTokens,
-      totalCost: usage.totalCost,
-      ...(usage.provider ? { provider: usage.provider } : {}),
-    };
-    await this.saveSession(session);
+    await this.mutateSession(this.currentSessionId, (session) => {
+      session.provider = usage.provider;
+      session.inputTokens = usage.inputTokens;
+      session.outputTokens = usage.outputTokens;
+      session.totalCost = usage.totalCost;
+      session.turns = usage.turns;
+      session.metadata = {
+        ...session.metadata,
+        tokenCount: usage.inputTokens + usage.outputTokens,
+        totalCost: usage.totalCost,
+        ...(usage.provider ? { provider: usage.provider } : {}),
+      };
+    });
   }
 
   /**
@@ -601,33 +680,25 @@ export class SessionStore {
   async addMessageToCurrentSession(entry: ChatEntry): Promise<void> {
     if (!this.currentSessionId || !this.autoSave) return;
 
-    await this.ensureSessionsDirectory();
-    const filePath = this.getSessionFilePath(this.currentSessionId);
+    const sessionId = this.currentSessionId;
+    const filePath = this.getSessionFilePath(sessionId);
+    // Nothing is awaited before the lock, here as in `mutateSession`: a message
+    // added before a save must not be written after it (twice, or once cleared).
+    if (!_fs.existsSync(filePath)) return;
 
-    await withSessionLock(filePath, async () => {
-      const session = await this.loadSession(this.currentSessionId!);
-      if (!session) return;
+    const untitled = await withSessionLock(filePath, async (): Promise<string | undefined> => {
+      const session = await this.loadSession(sessionId);
+      if (!session) return undefined;
 
       const message = this.convertChatEntryToMessage(entry);
       session.messages.push(message);
       session.lastAccessedAt = new Date();
 
-      // Auto-generate title from first user message if session has default name
-      if (!this.shouldEncrypt(session) && entry.type === 'user' && session.messages.filter(m => m.type === 'user').length === 1) {
-        try {
-          const { generateConversationTitle } = await import('../utils/conversation-title.js');
-          const title = generateConversationTitle(entry.content);
-          if (title && title !== 'New conversation') {
-            session.name = title;
-          }
-        } catch { /* title generation optional */ }
-      }
-
       // Store in SQLite if enabled
       const dbRepository = await this.ensureDatabaseRepository();
       if (dbRepository && !this.shouldEncrypt(session)) {
         const dbMessage: Omit<DBMessage, 'id' | 'created_at'> = {
-          session_id: this.currentSessionId!,
+          session_id: sessionId,
           role: message.type === 'tool_result' ? 'tool' : message.type === 'tool_call' ? 'assistant' : message.type === 'reasoning' ? 'assistant' : message.type === 'plan_progress' ? 'assistant' : message.type === 'steer' ? 'user' : message.type === 'diff_preview' ? 'assistant' : message.type,
           content: message.content,
           tool_calls: message.toolCalls ?? (message.toolCall ? [message.toolCall] : message.toolCallName ? [{ name: message.toolCallName }] : undefined),
@@ -638,7 +709,23 @@ export class SessionStore {
 
       // writeSessionUnlocked skips the lock because we are already inside it.
       await this.writeSessionUnlocked(session);
+      if (this.conversation?.sessionId === sessionId) this.conversation.known?.add(messageKey(message));
+      const firstOfUser = entry.type === 'user' && session.messages.filter(m => m.type === 'user').length === 1;
+      return firstOfUser && !this.shouldEncrypt(session) ? session.name : undefined;
     });
+    if (untitled === undefined) return;
+
+    // Auto-generate the title from the first user message, outside the lock: a
+    // model may write it. A name given meanwhile is kept.
+    try {
+      const { generateSessionTitle } = await import('../utils/conversation-title.js');
+      const title = await generateSessionTitle(entry.content);
+      if (title && title !== 'New conversation') {
+        await this.mutateSession(sessionId, (session) => {
+          if (session.name === untitled) session.name = title;
+        });
+      }
+    } catch { /* title generation optional */ }
   }
 
   /**
@@ -1146,11 +1233,12 @@ export class SessionStore {
    * Resume a session (set as current)
    */
   async resumeSession(sessionId: string): Promise<Session | null> {
-    const session = await this.loadSession(sessionId);
+    const session = await this.mutateSession(sessionId, (item) => {
+      item.lastAccessedAt = new Date();
+    });
     if (session) {
       this.currentSessionId = sessionId;
-      session.lastAccessedAt = new Date();
-      await this.saveSession(session);
+      this.conversation = { sessionId, known: new Set(session.messages.map(messageKey)) };
     }
     return session;
   }
@@ -1178,8 +1266,7 @@ export class SessionStore {
    * Save task state for cross-session continuity
    */
   async saveTaskState(taskState: Record<string, unknown>): Promise<void> {
-    const session = await this.getCurrentSession();
-    if (!session) return;
+    if (!this.currentSessionId) return;
 
     const stateMessage: SessionMessage = {
       type: 'plan_progress',
@@ -1188,8 +1275,9 @@ export class SessionStore {
       taskState,
     };
 
-    session.messages.push(stateMessage);
-    await this.saveSession(session);
+    await this.mutateSession(this.currentSessionId, (session) => {
+      session.messages.push(stateMessage);
+    });
   }
 
   /**
@@ -1623,56 +1711,55 @@ export class SessionStore {
   /**
    * Clone a session (for branching conversations)
    */
-  async cloneSession(sessionId: string, newName?: string): Promise<Session | null> {
+  async cloneSession(sessionId: string, newName?: string, metadata?: Session['metadata']): Promise<Session | null> {
     const original = await this.loadSession(sessionId);
     if (!original) return null;
 
-    const cloned: Session = {
+    return this.saveCopy({
       ...original,
-      id: this.generateSessionId(),
       name: newName || `${original.name} (copy)`,
-      createdAt: new Date(),
-      lastAccessedAt: new Date(),
       messages: [...original.messages],
       metadata: {
         ...original.metadata,
         parentSessionId: sessionId,
         clonedFrom: sessionId,
+        ...metadata,
       }
-    };
+    }, sessionId);
+  }
 
-    await this.saveSession(cloned);
-    await this.persistDatabaseSessionSnapshot(cloned, sessionId);
-    return cloned;
+  /** Save `session` as a new one made from another, and index it for the search. */
+  async saveCopy(session: Session, parentSessionId: string): Promise<Session> {
+    const now = new Date();
+    const copy: Session = { ...session, id: this.generateSessionId(), createdAt: now, lastAccessedAt: now };
+    await this.saveSession(copy);
+    await this.persistDatabaseSessionSnapshot(copy, parentSessionId);
+    return copy;
   }
 
   /**
    * Branch session at a specific message index
    */
-  async branchSession(sessionId: string, atMessageIndex: number, newName?: string): Promise<Session | null> {
+  async branchSession(
+    sessionId: string, atMessageIndex: number, newName?: string, metadata?: Session['metadata'],
+  ): Promise<Session | null> {
     const original = await this.loadSession(sessionId);
     if (!original) return null;
 
     const branchedMessages = original.messages.slice(0, atMessageIndex + 1);
 
-    const branched: Session = {
+    return this.saveCopy({
       ...original,
-      id: this.generateSessionId(),
       name: newName || `${original.name} (branch)`,
-      createdAt: new Date(),
-      lastAccessedAt: new Date(),
       messages: branchedMessages,
       metadata: {
         ...original.metadata,
         parentSessionId: sessionId,
         branchedFrom: sessionId,
-        branchedAt: atMessageIndex
+        branchedAt: atMessageIndex,
+        ...metadata,
       }
-    };
-
-    await this.saveSession(branched);
-    await this.persistDatabaseSessionSnapshot(branched, sessionId);
-    return branched;
+    }, sessionId);
   }
 
   private async persistDatabaseSessionSnapshot(session: Session, parentSessionId?: string): Promise<void> {

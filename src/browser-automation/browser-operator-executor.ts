@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -496,6 +497,7 @@ export class BrowserOperatorExecutor {
         const stagehandEnvironment = this.session.mode === 'local'
           ? 'LOCAL'
           : process.env.BROWSERBASE_API_KEY ? 'BROWSERBASE' : 'LOCAL';
+        if (stagehandEnvironment === 'BROWSERBASE') checkAutomaticNetwork('Browserbase');
         const { Stagehand } = await importOptionalPeer(STAGEHAND_PEER, () => import('@browserbasehq/stagehand'));
         this.stagehand = new Stagehand({
           env: stagehandEnvironment,

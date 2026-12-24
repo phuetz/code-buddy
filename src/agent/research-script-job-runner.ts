@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
@@ -53,6 +54,7 @@ export async function runMaterializedResearchScriptJob(
   options: RunMaterializedResearchScriptJobOptions,
 ): Promise<ResearchScriptJobRunResult> {
   const provider = job.sandboxPolicy.provider;
+  if (provider === 'remote') checkAutomaticNetwork('remote research jobs');
   if (provider !== 'local' && provider !== 'docker' && provider !== 'wsl' && provider !== 'remote') {
     throw new Error(`Research script runner only supports local, docker, wsl, and remote providers: ${provider}`);
   }
@@ -284,6 +286,7 @@ function spawnAndCapture(
   stdout: string;
   timedOut: boolean;
 }> {
+  if (executable === 'daytona') checkAutomaticNetwork('remote research jobs');
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, {
       cwd: options.cwd,

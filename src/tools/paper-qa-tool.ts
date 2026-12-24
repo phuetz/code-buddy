@@ -26,6 +26,7 @@
  * @module tools/paper-qa-tool
  */
 
+import { sessionDirectory, sessionReplacesHost, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { stat as fsStat, readdir as fsReaddir } from 'fs/promises';
 import path from 'path';
 import { checkSecretFileAccess } from '../security/secret-files.js';
@@ -136,6 +137,8 @@ export async function resolvePdfPaths(
 
   const addFile = (p: string): void => {
     const abs = path.resolve(p);
+    // A folder may contain a link that leaves the workspace.
+    if (sessionReplacesHost() && !validateWorkspacePath(abs, 'paper_qa', 'read').valid) return;
     if (!seen.has(abs) && isPdf(abs) && !checkSecretFileAccess(abs, 'read').secret) {
       seen.add(abs);
       out.push(abs);
@@ -145,6 +148,7 @@ export async function resolvePdfPaths(
   const walkDir = async (dir: string): Promise<void> => {
     if (out.length >= cap || visited >= MAX_WALK_ENTRIES) return;
     if (checkSecretFileAccess(dir, 'read').secret) return;
+    if (sessionReplacesHost() && !validateWorkspacePath(dir, 'paper_qa', 'read').valid) return;
     let entries: string[];
     try {
       entries = await fsReaddir(dir);
@@ -230,7 +234,7 @@ export class PaperQaTool implements ITool {
 
       // Resolve the input paths (files/dirs) → concrete PDF list. Default: cwd.
       const requested = normalizePaths(input.paths ?? input.path);
-      const searchRoots = requested.length > 0 ? requested : ['.'];
+      const searchRoots = requested.length > 0 ? requested : [sessionDirectory()];
       const pdfPaths = (await this.resolvePdfPaths(searchRoots, maxPdfs)).slice(0, maxPdfs);
       if (pdfPaths.length === 0) {
         return {

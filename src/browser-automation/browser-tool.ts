@@ -4,6 +4,8 @@
  * Enterprise-grade unified browser control interface for AI agents.
  */
 
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
+import { getWorkspaceIsolation, sessionDirectory } from '../workspace/workspace-isolation.js';
 import { ToolResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { promises as fs } from 'fs';
@@ -979,10 +981,22 @@ export class BrowserTool {
   // Media
   // ============================================================================
 
-  private async screenshot(input: BrowserToolInput): Promise<ToolResult> {
-    const evidenceDir = this.evidenceDir();
-    await fs.mkdir(evidenceDir, { recursive: true });
+  /** Destination of a capture, checked once the page answered: the turn may be over. */
+  private async prepareEvidence(requested: string | undefined, name: string): Promise<string> {
+    if (isTurnCancelled()) throw new Error(TURN_CANCELLED_FEEDBACK);
+    // Checked in the host project too, as every other writer: `.git`, secrets…
+    if (requested) {
+      const filename = getWorkspaceIsolation().resolveOrThrow(path.resolve(sessionDirectory(), requested), 'browser', 'write');
+      await fs.mkdir(path.dirname(filename), { recursive: true });
+      return filename;
+    }
+    // The folder of the application itself, chosen by the operator.
+    const directory = this.evidenceDir();
+    await fs.mkdir(directory, { recursive: true });
+    return path.join(directory, name);
+  }
 
+  private async screenshot(input: BrowserToolInput): Promise<ToolResult> {
     const buffer = await this.manager.screenshot({
       fullPage: input.fullPage,
       element: input.element,
@@ -990,9 +1004,7 @@ export class BrowserTool {
       quality: input.quality,
     });
 
-    const filename = input.outputPath ||
-      path.join(evidenceDir, `screenshot-${Date.now()}.${input.format || 'png'}`);
-
+    const filename = await this.prepareEvidence(input.outputPath, `screenshot-${Date.now()}.${input.format || 'png'}`);
     await fs.writeFile(filename, buffer);
 
     return {
@@ -1003,14 +1015,9 @@ export class BrowserTool {
   }
 
   private async pdf(input: BrowserToolInput): Promise<ToolResult> {
-    const evidenceDir = this.evidenceDir();
-    await fs.mkdir(evidenceDir, { recursive: true });
-
     const buffer = await this.manager.pdf({});
 
-    const filename = input.outputPath ||
-      path.join(evidenceDir, `page-${Date.now()}.pdf`);
-
+    const filename = await this.prepareEvidence(input.outputPath, `page-${Date.now()}.pdf`);
     await fs.writeFile(filename, buffer);
 
     return {
@@ -1531,7 +1538,14 @@ export class BrowserTool {
       return { success: false, error: 'Files array is required' };
     }
 
-    await this.manager.uploadFiles({ ref: input.ref, files: input.files });
+    // The content leaves for the page. All of them, before the first is sent; here,
+    // because a batch does not go through the entry of the tool.
+    const checked = input.files.map((file) =>
+      getWorkspaceIsolation().validatePath(path.resolve(sessionDirectory(), file), 'browser', 'read'));
+    const refused = checked.find((file) => !file.valid);
+    if (refused) return { success: false, error: `Upload refused: ${refused.error ?? 'invalid path'}` };
+    const files = checked.map((file) => file.resolved);
+    await this.manager.uploadFiles({ ref: input.ref, files });
 
     return { success: true, output: `Uploaded ${input.files.length} file(s) to [${input.ref}]` };
   }

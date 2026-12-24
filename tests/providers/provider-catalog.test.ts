@@ -210,6 +210,25 @@ describe('runtime provider catalog', () => {
     });
   });
 
+  it.each([
+    ['the configured model', 'fixture-local:latest', 'grok-fixture-model'],
+    ['the catalog default', undefined, 'grok-fixture-model'],
+    ['the catalog default for a compatible legacy tag', undefined, 'qwen3:4b-instruct'],
+  ])('uses %s for Ollama when GROK_MODEL is present', (_choice, ollamaModel, grokModel) => {
+    const resolved = resolveProviderFromCatalog({
+      env: {
+        OLLAMA_HOST: 'http://127.0.0.1:11434',
+        OLLAMA_MODEL: ollamaModel,
+        GROK_MODEL: grokModel,
+      },
+    });
+
+    expect(resolved).toMatchObject({
+      provider: 'ollama',
+      defaultModel: ollamaModel ?? findRuntimeProvider('ollama')?.defaultModel,
+    });
+  });
+
   it.each(['OLLAMA_HOST', 'OLLAMA_BASE_URL'])('does not capture ambient %s as an explicit context default', async key => {
     vi.stubEnv('OLLAMA_HOST', '');
     vi.stubEnv('OLLAMA_BASE_URL', '');

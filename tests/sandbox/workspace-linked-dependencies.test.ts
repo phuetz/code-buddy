@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createSandboxConfigForMode } from '../../src/sandbox/os-sandbox.js';
+import { createSandboxConfigForMode, setSandboxCapabilityProbe } from '../../src/sandbox/os-sandbox.js';
+import { DockerSandbox } from '../../src/sandbox/docker-sandbox.js';
 import { executeInWorkspaceSandbox } from '../../src/tools/bash/execution-policy.js';
-import { sandboxAvailable } from '../helpers/sandbox-availability.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 import { initializeGitFixture } from '../helpers/git-fixture.js';
 
 describe('workspace with linked dependencies', () => {
@@ -25,6 +26,8 @@ describe('workspace with linked dependencies', () => {
   });
 
   afterEach(() => {
+    setSandboxCapabilityProbe(null);
+    vi.unstubAllEnvs();
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -42,9 +45,21 @@ describe('workspace with linked dependencies', () => {
     expect(config.readOnlyPaths).not.toContain(path.dirname(dependencies));
   });
 
-  it.skipIf(process.platform !== 'linux' || !sandboxAvailable())(
-    'loads a linked dependency inside the real sandbox while denying writes and sibling reads',
-    async () => {
+  it.skipIf(process.platform !== 'linux').for(['native', 'docker'])(
+    'loads a linked dependency inside the real %s sandbox while denying writes and sibling reads',
+    async (backend, context) => {
+      if (backend === 'native') {
+        requireLinuxSandbox(context);
+      } else {
+        const image = 'node:22-slim';
+        if (!await DockerSandbox.isAvailableCached() || !await DockerSandbox.hasLocalImageCached(image)) {
+          context.skip(`Docker ou image locale ${image} indisponible`);
+        }
+        vi.stubEnv('CODEBUDDY_SANDBOX_IMAGE', image);
+        setSandboxCapabilityProbe(() => ({
+          landlock: false, bubblewrap: false, seatbelt: false, docker: true, recommended: 'docker',
+        }));
+      }
       const command = 'node -e "const fs = require(\'fs\'); console.log(require(\'sandbox-fixture\')); '
         + 'for (const [file, write] of [[\'node_modules/sandbox-fixture/index.js\', true], [\'../shared/private.txt\', false]]) {'
         + 'try { if (write) fs.writeFileSync(file, \'BAD\'); else fs.readFileSync(file); process.exit(9); } '
@@ -58,6 +73,6 @@ describe('workspace with linked dependencies', () => {
       });
       expect(result.result?.stdout.trim()).toBe('LINKED_DEP_OK');
       expect(fs.readFileSync(path.join(dependencies, 'sandbox-fixture', 'index.js'), 'utf8')).toContain('LINKED_DEP_OK');
-    },
+    }, 60_000,
   );
 });

@@ -1,10 +1,11 @@
+import { readProjectFile, previewJson, readForEdit } from '../security/project-file.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { getSettingsManager } from "../utils/settings-manager.js";
 import { logger } from '../utils/logger.js';
 import { allowProjectConfig } from '../security/project-trust.js';
-import { readJsonAtomicSync, readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import type { MCPServerConfig, MCPConfig } from "./types.js";
 
 // Re-export types for backwards compatibility
@@ -54,16 +55,8 @@ export interface LoadMCPConfigOptions {
 
 /** `mcpServers` of a project `.codebuddy/settings.json` read directly (explicit `cwd`). */
 function readProjectSettingsServers(projectDir: string): Record<string, unknown> | undefined {
-  const settingsPath = path.join(projectDir, '.codebuddy', 'settings.json');
-  if (!fs.existsSync(settingsPath)) return undefined;
-  try {
-    const settings = readJsonAtomicSync<Record<string, unknown> | null>(settingsPath, null, { mode: 0o600 });
-    const servers = settings?.mcpServers;
-    return servers && typeof servers === 'object' && !Array.isArray(servers) ? servers as Record<string, unknown> : undefined;
-  } catch (error) {
-    logger.warn('Failed to load project settings MCP servers', { error });
-    return undefined;
-  }
+  const servers = readProjectFile<Record<string, unknown>>(projectDir, 'settings.json')?.mcpServers;
+  return isServerMap(servers) ? servers : undefined;
 }
 
 export function loadMCPConfig(options: LoadMCPConfigOptions = {}): MCPConfig {
@@ -78,7 +71,8 @@ export function loadMCPConfig(options: LoadMCPConfigOptions = {}): MCPConfig {
   const projectTrusted = (what: string) => allowProjectConfig(projectDir, what);
   if (fs.existsSync(projectMCPPath) && projectTrusted('.codebuddy/mcp.json')) {
     try {
-      const projectMCP = readJsonAtomicSync<Record<string, unknown>>(projectMCPPath, {});
+      const projectMCP = readProjectFile<Record<string, unknown>>(projectDir, 'mcp.json');
+      if (!projectMCP) throw new Error('Invalid project MCP configuration');
       const mcpServers = projectMCP.mcpServers || projectMCP.servers || {};
 
       for (const [name, config] of Object.entries(mcpServers)) {
@@ -101,7 +95,7 @@ export function loadMCPConfig(options: LoadMCPConfigOptions = {}): MCPConfig {
   // 2. Then, try project settings (.codebuddy/settings.json). Without an explicit `cwd`
   // the settings manager keeps its historical path; with one, that project's file is read.
   const declaredSettingsServers = options.cwd === undefined
-    ? getSettingsManager().loadProjectSettings().mcpServers
+    ? getSettingsManager().loadProjectSettings(true).mcpServers
     : readProjectSettingsServers(projectDir);
   const projectSettingsServers = declaredSettingsServers
     && Object.keys(declaredSettingsServers).length > 0
@@ -166,7 +160,7 @@ function readOnlyServersFromFile(
   warnings: string[],
   keys: RuntimeServerKeys,
 ): Record<string, unknown> | undefined {
-  const outcome = readJsonAtomicSyncReadOnly<Record<string, unknown>>(filePath, isServerMap);
+  const outcome = previewJson<Record<string, unknown>>(filePath, isServerMap);
   if (outcome.status === 'missing') return undefined;
   if (outcome.status === 'unreadable') {
     warnings.push(`${label} is unreadable`);
@@ -271,7 +265,7 @@ export function saveMCPConfig(config: MCPConfig): void {
 
 export function addMCPServer(config: MCPServerConfig): void {
   const manager = getSettingsManager();
-  const projectSettings = manager.loadProjectSettings();
+  const projectSettings = manager.loadProjectSettings(true);
   const mcpServers = projectSettings.mcpServers || {};
 
   mcpServers[config.name] = config;
@@ -311,7 +305,7 @@ function mcpSourcePath(source: MCPServerSource): string {
 /** The server map an `mcp.json` file contributes at runtime (`mcpServers || servers`), with its file object. */
 function runtimeMcpJsonServers(filePath: string): { file: Record<string, unknown>; servers: Record<string, unknown> } | undefined {
   if (!fs.existsSync(filePath)) return undefined;
-  const file = readJsonAtomicSync<unknown>(filePath, null);
+  const file = readForEdit<unknown>(filePath, null);
   if (!isServerMap(file)) return undefined;
   const servers = file.mcpServers || file.servers;
   return isServerMap(servers) ? { file, servers } : undefined;
@@ -324,7 +318,7 @@ function runtimeMcpJsonServers(filePath: string): { file: Record<string, unknown
 export function findMCPServerLocations(serverName: string): MCPServerLocation[] {
   const defines: Record<MCPServerSource, () => boolean> = {
     'project-mcp': () => Object.hasOwn(runtimeMcpJsonServers(mcpSourcePath('project-mcp'))?.servers ?? {}, serverName),
-    'project-settings': () => Object.hasOwn(getSettingsManager().loadProjectSettings().mcpServers ?? {}, serverName),
+    'project-settings': () => Object.hasOwn(getSettingsManager().loadProjectSettings(true).mcpServers ?? {}, serverName),
     'user-mcp': () => Object.hasOwn(runtimeMcpJsonServers(mcpSourcePath('user-mcp'))?.servers ?? {}, serverName),
   };
   return REMOVE_SCOPE_SOURCES.all
@@ -335,7 +329,7 @@ export function findMCPServerLocations(serverName: string): MCPServerLocation[] 
 function deleteMCPServerDefinition(source: MCPServerSource, serverName: string): void {
   if (source === 'project-settings') {
     const manager = getSettingsManager();
-    const { [serverName]: _removed, ...remaining } = manager.loadProjectSettings().mcpServers ?? {};
+    const { [serverName]: _removed, ...remaining } = manager.loadProjectSettings(true).mcpServers ?? {};
     manager.updateProjectSetting('mcpServers', remaining);
     return;
   }
@@ -365,7 +359,7 @@ export function removeMCPServer(serverName: string, scope?: MCPServerRemoveScope
 
 export function getMCPServer(serverName: string): MCPServerConfig | undefined {
   const manager = getSettingsManager();
-  const projectSettings = manager.loadProjectSettings();
+  const projectSettings = manager.loadProjectSettings(true);
   return projectSettings.mcpServers?.[serverName] as MCPServerConfig | undefined;
 }
 
@@ -381,7 +375,7 @@ function updateEnabledInJsonFile(
   enabled: boolean,
 ): boolean {
   if (!fs.existsSync(filePath)) return false;
-  const parsed = readJsonAtomicSync<Record<string, unknown> | null>(filePath, null);
+  const parsed = readForEdit<Record<string, unknown> | null>(filePath, null);
   if (!parsed) return false;
   const key = parsed.mcpServers && typeof parsed.mcpServers === 'object' ? 'mcpServers' : 'servers';
   const servers = parsed[key];
@@ -409,7 +403,7 @@ export function setMCPServerEnabled(serverName: string, enabled: boolean): MCPSe
   }
 
   const manager = getSettingsManager();
-  const settings = manager.loadProjectSettings();
+  const settings = manager.loadProjectSettings(true);
   const settingsServers = settings.mcpServers;
   if (settingsServers?.[serverName] && allowProjectConfig(projectDir, '.codebuddy/settings.json mcpServers')) {
     manager.updateProjectSetting('mcpServers', {

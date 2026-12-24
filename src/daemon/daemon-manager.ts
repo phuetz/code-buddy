@@ -15,6 +15,7 @@ import * as path from 'path';
 import { homedir } from 'os';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
+import { writeJsonAtomic } from '../utils/atomic-write.js';
 
 // ============================================================================
 // Types
@@ -51,6 +52,13 @@ export interface ServiceStatus {
   running: boolean;
   startedAt?: Date;
   error?: string;
+}
+
+/** What a later CLI process needs to know about the running daemon. */
+interface DaemonRunState {
+  pid: number;
+  port: number;
+  startedAt: string;
 }
 
 export const DEFAULT_DAEMON_CONFIG: DaemonConfig = {
@@ -101,6 +109,14 @@ export function waitForDaemonReady(child: ChildProcess, timeoutMs = 60_000): Pro
     }, timeoutMs);
     child.on('message', onMessage); child.once('exit', onExit); child.once('error', onError);
   });
+}
+
+export function isValidDaemonPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+export function invalidDaemonPortMessage(value: string | number): string {
+  return `Invalid daemon port "${value}": expected an integer between 1 and 65535`;
 }
 
 // ============================================================================
@@ -190,6 +206,7 @@ export class DaemonManager extends EventEmitter {
           throw error;
         }
         this.startedAt = new Date();
+        await this.writeRunState(child.pid, this.startedAt);
         child.unref();
         if (child.connected) {
           try { child.disconnect(); } catch { /* child exited after readiness */ }
@@ -212,6 +229,7 @@ export class DaemonManager extends EventEmitter {
     const pid = process.pid;
     if (await this.readPid() !== pid) await this.writePid(pid);
     this.startedAt = new Date();
+    await this.writeRunState(pid, this.startedAt);
     logger.info(`Daemon started in foreground (PID: ${pid})`);
     this.emit('started', { pid, detached: false });
   }
@@ -255,9 +273,16 @@ export class DaemonManager extends EventEmitter {
   }
 
   /**
-   * Restart the daemon
+   * Restart the daemon on the requested port, else on the port it runs on
    */
-  async restart(): Promise<void> {
+  async restart(options: { port?: number } = {}): Promise<void> {
+    // Checked first: a port the new daemon cannot take must not cost the running one.
+    if (options.port !== undefined && !isValidDaemonPort(options.port)) {
+      throw new Error(invalidDaemonPortMessage(options.port));
+    }
+    const pid = await this.readPid();
+    const port = options.port ?? (pid ? (await this.readRunState(pid))?.port : undefined);
+    if (port !== undefined) this.config = { ...this.config, port };
     try {
       await this.stop();
     } catch {
@@ -281,15 +306,15 @@ export class DaemonManager extends EventEmitter {
       };
     }
 
-    const uptime = this.startedAt
-      ? Date.now() - this.startedAt.getTime()
-      : undefined;
+    const recorded = await this.readRunState(pid);
+    const startedAt = recorded ? new Date(recorded.startedAt) : this.startedAt;
+    const uptime = startedAt ? Date.now() - startedAt.getTime() : undefined;
 
     return {
       running: true,
       pid,
       uptime,
-      startedAt: this.startedAt || undefined,
+      startedAt: startedAt || undefined,
       services: [], // Populated by DaemonLifecycle
       restartCount: this.restartCount,
     };
@@ -355,6 +380,36 @@ export class DaemonManager extends EventEmitter {
       return Number.isFinite(pid) ? pid : null;
     } catch {
       return null;
+    }
+  }
+
+  private runStateFile(): string {
+    return `${this.config.pidFile}.state.json`;
+  }
+
+  private async writeRunState(pid: number, startedAt: Date): Promise<void> {
+    const state: DaemonRunState = { pid, port: this.config.port, startedAt: startedAt.toISOString() };
+    try {
+      await writeJsonAtomic(this.runStateFile(), state);
+    } catch (error) {
+      logger.warn('Daemon run state not saved; restart and status will not know port or uptime', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** The record of the daemon `pid`, or undefined (absent, unreadable, or another daemon's). */
+  private async readRunState(pid: number): Promise<DaemonRunState | undefined> {
+    try {
+      const state = JSON.parse(await fs.readFile(this.runStateFile(), 'utf-8')) as Partial<DaemonRunState>;
+      const { port, startedAt } = state;
+      if (state.pid !== pid || typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65535) {
+        return undefined;
+      }
+      if (typeof startedAt !== 'string' || Number.isNaN(Date.parse(startedAt))) return undefined;
+      return { pid, port, startedAt };
+    } catch {
+      return undefined;
     }
   }
 

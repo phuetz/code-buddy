@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetDatabaseManager } from '../../src/database/database-manager.js';
 
 vi.mock('../../src/server/agent-adapter.js', async () => {
+  const { ContextCompactionError } = await import('../../src/context/context-manager-v2.js');
   const currentModel = 'qa-provider-error-model';
   const processUserMessage = vi.fn(async (input: string) => [
     { type: 'assistant', content: `SERVER_PROVIDER_ERROR_OK:${input}` },
@@ -26,6 +27,9 @@ vi.mock('../../src/server/agent-adapter.js', async () => {
   });
 
   function makeProviderError(input: string): Error | null {
+    if (input.includes('QA_OVER_BUDGET')) {
+      return new ContextCompactionError('CURRENT_REQUEST_EXCEEDS_BUDGET', 999, 100);
+    }
     if (input.includes('QA_PROVIDER_RATE_LIMIT')) {
       const error = new Error('qa provider 429 rate limit') as Error & {
         code?: string;
@@ -104,6 +108,8 @@ vi.mock('../../src/server/agent-adapter.js', async () => {
       };
     }),
     streamAgentDeltas: vi.fn(async function* (_agent: unknown, input: string) {
+      const refusal = makeProviderError(input);
+      if (refusal) throw refusal;
       if (input.includes('QA_STREAM_RATE_LIMIT')) {
         const error = new Error('qa stream provider rate limit') as Error & {
           statusCode?: number;
@@ -174,6 +180,18 @@ describe('chat routes provider error statuses', () => {
     const address = started.server.address() as AddressInfo;
     return `http://127.0.0.1:${address.port}`;
   }
+
+  it.each([false, true])('returns 413 with the budget refusal on /api/chat (stream=%s)', async stream => {
+    const baseUrl = await start();
+    const response = await fetch(baseUrl + '/api/chat', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'QA_OVER_BUDGET' }], stream }),
+    });
+    const text = await response.text();
+    expect(response.status, text).toBe(413);
+    expect(text).toContain('Current user request exceeds the context budget');
+    expect(text).not.toContain('[DONE]');
+  });
 
   it('returns HTTP failure and an SSE error before any streamed content', async () => {
     const baseUrl = await start();

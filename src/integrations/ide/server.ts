@@ -459,14 +459,8 @@ Return a focused replacement for the problematic range only.`,
       return this.codebuddyClient;
     }
 
-    const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-    const apiKey = resolveActiveProviderApiKey();
-    if (!apiKey) {
-      return null;
-    }
-
-    const { CodeBuddyClient } = await import('../../codebuddy/client.js');
-    this.codebuddyClient = new CodeBuddyClient(apiKey, process.env.GROK_MODEL || 'grok-code-fast-1') as IDEChatClient;
+    const { createAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+    this.codebuddyClient = createAuxiliaryClient('ide') as IDEChatClient | null;
     return this.codebuddyClient;
   }
 

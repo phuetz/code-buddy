@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
 import { outgoingPeerContext } from './peer-call-context.js';
 /**
  * Fleet listener client (Phase (d).5 + (d).6 V0.4.1).
@@ -301,6 +302,7 @@ export class FleetListener extends EventEmitter {
         else resolve();
       };
 
+      checkRequestAddress(this.options.url);
       const ws = new WebSocket(this.options.url);
       this.ws = ws;
       cancelAttempt = () => {

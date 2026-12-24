@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 import azureModels from '../../config/data/azure-models.json' with { type: 'json' };
 /**
  * Azure OpenAI Provider Plugin (Bundled)
@@ -137,7 +138,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
         const url = `${endpoint}/openai/deployments?api-version=${apiVersion}`;
         const headers = getAuthHeaders();
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           headers,
           signal: AbortSignal.timeout(10000),
         });
@@ -162,7 +163,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
         const url = `${endpoint}/openai/deployments?api-version=${apiVersion}`;
         const headers = getAuthHeaders();
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           headers,
           signal: AbortSignal.timeout(15000),
         });
@@ -252,7 +253,7 @@ export function createAzureProvider(): PluginProvider | null {
       const url = `${endpoint}/openai/deployments/${deployment}/chat/completions?api-version=${apiVersion}`;
       const authHeaders = getAuthHeaders();
 
-      const response = await fetch(url, {
+      const response = await modelFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

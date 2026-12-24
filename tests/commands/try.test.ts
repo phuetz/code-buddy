@@ -67,6 +67,15 @@ describe('buddy try', () => {
     const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://compatible:8000', modelOverride: 'test-model', fetchImpl });
     expect(provider?.baseURL).toBe('http://compatible:8000');
   });
+  it('uses a key of the environment with its own service only', async () => {
+    const at = async (baseUrlOverride: string, env: Record<string, string>) => (await resolveTryProvider({
+      env, baseUrlOverride, modelOverride: 'test-model', fetchImpl: vi.fn<typeof fetch>(async () => new Response('', { status: 404 })),
+    }))?.apiKey;
+    for (const name of ['OPENAI_API_KEY', 'GROK_API_KEY']) expect(await at('http://remote:8080/v1', { [name]: 'made-up' })).toBe('local');
+    expect(await at('https://api.openai.com/v1', { OPENAI_API_KEY: 'made-up', GROK_API_KEY: 'other' })).toBe('made-up');
+    expect(await at('http://remote:8080/v1', { OPENAI_API_KEY: 'made-up', OPENAI_BASE_URL: 'http://remote:8080/v1' })).toBe('made-up');
+    expect(await at('https://openrouter.ai/api/v1', { OPENROUTER_API_KEY: 'made-up', GROK_API_KEY: 'other' })).toBe('made-up');
+  });
   it('does not duplicate a /v1 the user already gave to a /v1-only server', async () => {
     const fetchImpl = serveOnly({ 'http://remote:8080/v1/models': { data: [{ id: 'test-model' }] } });
     const provider = await resolveTryProvider({ env: {}, baseUrlOverride: 'http://remote:8080/v1/', modelOverride: 'test-model', fetchImpl });

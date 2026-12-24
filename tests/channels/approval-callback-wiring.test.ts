@@ -11,7 +11,7 @@ it.each(['telegram', 'discord', 'slack'] as const)('%s button callback reaches t
   const manager = new ChannelManager();
   const receive = vi.fn(async () => undefined);
   manager.onMessage(receive);
-  const config = { type, enabled: true, token: 'qa-only' };
+  const config = { type, enabled: true, token: 'qa-only', allowedUsers: ['42'] };
   if (type === 'telegram') {
     const channel = new TelegramChannel(config);
     manager.registerChannel(channel);

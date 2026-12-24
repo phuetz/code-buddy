@@ -7,6 +7,8 @@ import { renderOutput } from '../../conversation/output-presentation.js';
  * Manages channel connections (Telegram, Discord, Slack, etc.)
  */
 
+import { readProjectFile } from '../../security/project-file.js';
+import os from 'node:os';
 import { secretBoundary } from '../../security/secret-boundary.js';
 import fs from 'fs';
 import path from 'path';
@@ -268,21 +270,6 @@ export async function startConfiguredChannels(
   return result;
 }
 
-function getChannelConfigPaths(configPath?: string): string[] {
-  const envConfigPath = process.env.CODEBUDDY_CHANNEL_CONFIG?.trim();
-  const home = process.env.HOME || process.env.USERPROFILE || '';
-  return configPath
-    ? [configPath]
-    : envConfigPath
-      ? [envConfigPath]
-    : [
-        path.join(process.cwd(), '.codebuddy', 'channels.json'),
-        path.join(home, '.codebuddy', 'channels.json'),
-        path.join(process.cwd(), '.codebuddy', 'settings.json'),
-        path.join(home, '.codebuddy', 'settings.json'),
-      ];
-}
-
 function mapSettingsChannelEntry(key: string, value: unknown): ChannelConfigEntry | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const entry = value as Record<string, unknown>;
@@ -339,14 +326,17 @@ function applyEnvChannelTokens(config: ChannelsConfig): ChannelsConfig {
 }
 
 export function loadChannelConfigWithPath(configPath?: string): { config: ChannelsConfig; path: string } | null {
-  for (const p of getChannelConfigPaths(configPath)) {
+  const explicit = configPath || process.env.CODEBUDDY_CHANNEL_CONFIG?.trim();
+  const roots = [...new Set([process.cwd(), os.homedir()])];
+  const candidates = explicit ? [{ file: explicit }] : (['channels.json', 'settings.json'] as const)
+    .flatMap((name) => roots.map((root) => ({ file: path.join(root, '.codebuddy', name), root, name })));
+  for (const candidate of candidates) {
+    const p = candidate.file;
     try {
-      if (fs.existsSync(p)) {
-        const content = fs.readFileSync(p, 'utf-8');
-        const parsed = asChannelConfig(JSON.parse(content));
-        if (!parsed) continue;
-        return { config: applyEnvChannelTokens(parsed), path: p };
-      }
+      const parsed = asChannelConfig('root' in candidate
+        ? readProjectFile(candidate.root, candidate.name)
+        : JSON.parse(fs.readFileSync(p, 'utf8')));
+      if (parsed) return { config: applyEnvChannelTokens(parsed), path: p };
     } catch (err) {
       logger.debug(`Failed to load channel config from ${p}`, { error: err instanceof Error ? err.message : String(err) });
     }
@@ -1592,7 +1582,6 @@ async function maybeResetInboundMessagingSession(sessionKey: string): Promise<vo
     sessionMessagesTranscript,
   } = await import('../../channels/messaging-session-reset.js');
   const { messagingResetSessionConfig } = await import('../../config/toml-config.js');
-  const os = await import('node:os');
   let loadedPolicy: MessagingSessionResetPolicy;
   try {
     loadedPolicy = resolveSessionResetPolicy(messagingResetSessionConfig());
@@ -1794,7 +1783,7 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         const accountToken = (channel as unknown as { config?: { token?: string } }).config?.token ?? 'default';
         const account = message.channel.botId ?? createHash('sha256').update(accountToken).digest('hex');
         inboundScope = JSON.stringify([channel.type, account, message.channel.id, message.threadId ?? '']);
-        inboundControls ??= new InboundControlRegistry(path.join(process.env.HOME || process.env.USERPROFILE || '', '.codebuddy', 'inbound-sessions.json'));
+        inboundControls ??= new InboundControlRegistry(path.join(os.homedir(), '.codebuddy', 'inbound-sessions.json'));
         inboundGeneration = inboundControls.capture(inboundScope, message.sessionKey || 'default-global');
       }
       // 1. DM pairing gate — unapproved senders get a code, then we stop.
@@ -3256,7 +3245,6 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
         sendImageFile?: (channelId: string, imagePath: string, caption?: string) => Promise<void>;
       };
       if (delivered && typeof imageChannel.sendImageFile === 'function') {
-        const os = await import('node:os');
         const fsp = await import('node:fs/promises');
         const matches = response.match(/(?:~\/|\/)[\w./-]+\.(?:png|jpe?g|gif|webp)/gi) || [];
         const seen = new Set<string>();

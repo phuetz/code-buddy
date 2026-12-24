@@ -886,6 +886,7 @@ export function StudioView() {
       buildProblem={previewProblem ? { kinds: previewProblem.kinds, raw: previewProblem.raw } : null}
       {...(previewProblem ? { onFixProblem } : {})}
       onGenerateWithAI={onGenerateWithAI}
+      destinationRoot={workingDir ?? ''}
       onVerifyPreview={onVerifyPreview}
       onNewApp={() => setActiveSession(null)}
       lockedPaths={lockedPaths}

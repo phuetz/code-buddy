@@ -25,7 +25,7 @@ it('avertit une seule fois des lectures périmées sans GET et conserve le repli
   expect(resolveModelRole('fast', { ...target, warn }).model).toBe('chat-futur');
   expect(readModelsCache('ollama', baseURL, env, { warn })?.models[0]?.id).toBe('chat-futur');
   expect(warn).toHaveBeenCalledTimes(1);
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/périmé.*models refresh/));
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/stale.*models refresh/i));
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -43,4 +43,40 @@ it('ne signale pas un cache frais et signale une nouvelle expiration après rafr
   await refreshModels({ ...target, now: now + MODELS_CACHE_TTL_MS, force: true });
   readModelsCache('ollama', baseURL, env, { warn, now: now + MODELS_CACHE_TTL_MS * 2 });
   expect(warn).toHaveBeenCalledTimes(2);
+});
+
+it('localizes refresh and profile messages in English and explicit French', async () => {
+  const { initializeCliLocale } = await import('../../src/i18n/index.js');
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+  const target = { provider: 'ollama', baseURL, env };
+  expect((await refreshModels(target)).warning).toMatch(/Discovery unavailable/);
+  expect(() => resolveModelRole('fast', { ...target, profile: 'missing' })).toThrow(/Unknown model profile/);
+  try {
+    initializeCliLocale({ CODEBUDDY_LOCALE: 'fr' });
+    expect((await refreshModels(target)).warning).toMatch(/Découverte indisponible/);
+    expect(() => resolveModelRole('fast', { ...target, profile: 'missing' })).toThrow(/Profil de modèles inconnu/);
+  } finally { initializeCliLocale({}); }
+});
+
+it('uses the selected language for invalid catalogues', async () => {
+  const { parseCatalogueConfig } = await import('../../src/config/model-catalogue.js');
+  const { initializeCliLocale } = await import('../../src/i18n/index.js');
+  const invalid = () => parseCatalogueConfig('[catalogue]\nmode="bad"');
+  expect(invalid).toThrow(/Invalid model configuration.*Unknown mode "bad"/);
+  try {
+    initializeCliLocale({ CODEBUDDY_LOCALE: 'fr' });
+    expect(invalid).toThrow(/Configuration de modèle invalide.*mode « bad » inconnu/);
+  } finally { initializeCliLocale({}); }
+});
+
+it('uses French for discovery errors and local selection warnings when requested', async () => {
+  const { initializeCliLocale } = await import('../../src/i18n/index.js');
+  const { normalizeDiscoveryURL } = await import('../../src/providers/model-discovery.js');
+  const { localProviderChoice } = await import('../../src/providers/local-provider-choice.js');
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+  try {
+    initializeCliLocale({ CODEBUDDY_LOCALE: 'fr' });
+    expect(() => normalizeDiscoveryURL('file:///catalog')).toThrow(/URL du catalogue/);
+    expect((await localProviderChoice('ollama', 'my-tag', {})).warning).toContain('Impossible de vérifier');
+  } finally { initializeCliLocale({}); }
 });

@@ -391,34 +391,33 @@ export class AllowlistStore extends EventEmitter {
    */
   private async loadConfig(): Promise<void> {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const content = fs.readFileSync(this.configPath, 'utf-8');
-        const loaded = JSON.parse(content) as AllowlistConfig;
+      if (!fs.lstatSync(this.configPath, { throwIfNoEntry: false })) return;
+      const content = fs.readFileSync(this.configPath, 'utf-8');
+      const loaded = JSON.parse(content) as AllowlistConfig;
 
-        // Migrate if needed
-        if (loaded.version !== DEFAULT_ALLOWLIST_CONFIG.version) {
-          this.migrateConfig(loaded);
-        } else {
-          // Convert date strings back to Date objects
-          const defaults = createDefaultConfig();
-          this.config = {
-            ...defaults,
-            ...loaded,
-            defaults: { ...defaults.defaults, ...loaded.defaults },
-            stats: { ...defaults.stats, ...loaded.stats },
-            patterns: loaded.patterns.map(p => ({
-              ...p,
-              createdAt: new Date(p.createdAt),
-              lastUsedAt: p.lastUsedAt ? new Date(p.lastUsedAt) : undefined,
-              expiresAt: p.expiresAt ? new Date(p.expiresAt) : undefined,
-              cwd: p.cwd ? this.canonicalizeCwd(p.cwd) : undefined,
-            })),
-          };
-        }
+      // Migrate if needed
+      if (loaded.version !== DEFAULT_ALLOWLIST_CONFIG.version) {
+        this.migrateConfig(loaded);
+      } else {
+        // Convert date strings back to Date objects
+        const defaults = createDefaultConfig();
+        this.config = {
+          ...defaults,
+          ...loaded,
+          defaults: { ...defaults.defaults, ...loaded.defaults },
+          stats: { ...defaults.stats, ...loaded.stats },
+          patterns: loaded.patterns.map(p => ({
+            ...p,
+            createdAt: new Date(p.createdAt),
+            lastUsedAt: p.lastUsedAt ? new Date(p.lastUsedAt) : undefined,
+            expiresAt: p.expiresAt ? new Date(p.expiresAt) : undefined,
+            cwd: p.cwd ? this.canonicalizeCwd(p.cwd) : undefined,
+          })),
+        };
       }
     } catch (error) {
       // Use defaults on error
-      logger.error('Failed to load allowlist config', error as Error);
+      logger.warn(`Failed to load allowlist config: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

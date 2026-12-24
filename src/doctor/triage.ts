@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 /**
  * `buddy triage` — local, redacted support bundle (P7).
  *
@@ -17,6 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DoctorCheck } from './index.js';
 import type { DoctorJsonReport } from './integrations.js';
+import { getDiagnosticLogPath } from '../utils/log-path.js';
 
 export const TRIAGE_PROMPT_MAX_BYTES = 8192;
 const DEFAULT_LOG_LINES = 200;
@@ -194,7 +196,7 @@ export function tailFile(file: string, maxLines: number): string[] {
 
 function jsonKeys(file: string): string[] | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    const parsed = JSON.parse(previewText(file)) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.keys(parsed).sort() : [];
   } catch {
     return null;
@@ -309,7 +311,7 @@ export async function writeTriageBundle(options: TriageOptions): Promise<TriageR
     }));
 
   const logFile = options.logFile === undefined
-    ? (env.LOG_FILE !== undefined ? env.LOG_FILE || null : path.join(home, '.codebuddy', 'logs', 'codebuddy.log'))
+    ? getDiagnosticLogPath(env, options.homeDir) ?? null
     : options.logFile;
   const logLines = logFile ? tailFile(logFile, options.logLines ?? DEFAULT_LOG_LINES).map(masker.mask) : [];
   const displayLog = logFile ? (logFile.startsWith(home) ? `~${logFile.slice(home.length)}` : logFile) : null;

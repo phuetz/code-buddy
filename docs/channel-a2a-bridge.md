@@ -70,7 +70,8 @@ The `id` field on your message is your user id (a number).
 ### 3. Configure the channel
 
 Create `.codebuddy/channels.json` at the repo root (or
-`~/.codebuddy/channels.json` for user-scope):
+`~/.codebuddy/channels.json` for user-scope). The file of a project counts once you
+ran `buddy trust` in its folder:
 
 ```json
 {

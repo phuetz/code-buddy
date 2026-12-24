@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * App Server Tool — managed dev-server lifecycle for the develop → launch →
  * browse → verify loop (the agent testing the app it just built).
@@ -18,6 +19,8 @@
  */
 
 import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
+import { sessionDirectory, sessionOutputPath } from '../workspace/workspace-isolation.js';
 import { spawn } from 'child_process';
 import net from 'net';
 import type { ToolResult } from '../types/index.js';
@@ -135,7 +138,7 @@ export class AppServerTool {
     }
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
 
-    const cwd = input.cwd ?? process.cwd();
+    const cwd = input.cwd ? sessionOutputPath(input.cwd) : sessionDirectory();
     const refusal = await refuseTrackedSecretExecution(cwd);
     if (refusal) return refusal;
 
@@ -157,6 +160,9 @@ export class AppServerTool {
     if (finalRefusal) return finalRefusal;
     const importedChanged = importedGuard?.verifyUnchanged() ?? null;
     if (importedChanged) return { success: false, error: importedChanged };
+
+    // The last wait is over: nothing starts for a turn that is gone.
+    if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
 
     const childEnv: NodeJS.ProcessEnv = { ...process.env, ...input.env };
     for (const [key, value] of Object.entries(input.env ?? {})) {
@@ -201,6 +207,10 @@ export class AppServerTool {
     // Readiness loop: bail fast if the process dies, else poll HTTP.
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (isTurnCancelled()) {
+        await this.stop(pid);
+        return { success: false, error: TURN_CANCELLED_FEEDBACK };
+      }
       if (!record.running) {
         return {
           success: false,
@@ -318,6 +328,7 @@ export class AppServerTool {
 
     let tunnelChild;
     try {
+      checkAutomaticNetwork('public tunnels');
       tunnelChild = spawn(bin, ['tunnel', '--url', record.url], {
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],

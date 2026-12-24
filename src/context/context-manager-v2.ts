@@ -25,12 +25,14 @@ import { logger } from '../utils/logger.js';
 import { getModelToolConfig } from '../config/model-tools.js';
 import { DEFAULT_TOKENIZER_MODEL } from '../config/model-fallbacks.js';
 import { RunStore } from '../observability/run-store.js';
+import { partitionHistory, fitActiveRounds, lastTurnStart, recentStart } from './turn-boundary.js';
 import { repairToolCallPairs } from './transcript-repair.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 import {
   EnhancedContextCompressor,
   EnhancedCompressionConfig,
   isFailedToolResultContent,
+  importantWindowMessages,
 } from './enhanced-compression.js';
 import { ImportanceScorer } from './importance-scorer.js';
 import { computeAutoCompactThreshold } from './auto-compact-threshold.js';
@@ -38,6 +40,7 @@ import type {
   KeyInformation,
   ContextArchive,
   CompressionMetrics,
+  CompressionResult,
   EnhancedCompressionResult,
 } from './types.js';
 import type { ContextEngine } from './context-engine.js';
@@ -59,6 +62,7 @@ async function getMemoryMonitorModule() {
 }
 
 export interface ContextManagerConfig {
+  baseURL?: string;
   /** Maximum tokens for the context window */
   maxContextTokens: number;
   /** Reserve tokens for model response */
@@ -254,12 +258,18 @@ export interface ContextManagerConversationState {
   } | null;
 }
 
+/** Share of the usable window a request reserve can never take. */
+const MIN_CONVERSATION_SHARE = 0.25;
+/** Share kept for the summary that replaces the old exchanges. */
+const SUMMARY_SHARE = 0.05;
+
 /**
  * Advanced Context Manager with multiple compression strategies
  */
 export class ContextManagerV2 {
   private config: ContextManagerConfig;
   private tokenCounter: TokenCounter;
+  private requestReserve = 0;
   private summaries: ConversationSummary[] = [];
   private systemMessage: CodeBuddyMessage | null = null;
   /** Track which warning thresholds have been triggered (to avoid duplicate warnings) */
@@ -331,7 +341,7 @@ export class ContextManagerV2 {
   ) {
     this.config = { ...ContextManagerV2.DEFAULT_CONFIG, ...config };
     if (config.model && config.maxContextTokens === undefined) {
-      const toolConfig = getModelToolConfig(config.model);
+      const toolConfig = getModelToolConfig(config.model, undefined, this.config.baseURL);
       if (toolConfig.contextWindow) {
         this.config.maxContextTokens = toolConfig.contextWindow;
         if (config.responseReserveTokens === undefined) {
@@ -390,6 +400,7 @@ export class ContextManagerV2 {
     messages: CodeBuddyMessage[],
     options: { reason?: ContextCompactionReason } = {},
   ): CodeBuddyMessage[] {
+    messages = repairToolCallPairs(messages);
     this.rejectIfCurrentRequestExceedsBudget(messages);
     const stats = this.getStats(messages);
     const automaticCompaction = this.shouldAutoCompact(messages);
@@ -430,7 +441,33 @@ export class ContextManagerV2 {
     this.assertFitsTokenLimit(compacted);
 
     const newStats = this.getStats(compacted);
-    if (newStats.totalTokens < stats.totalTokens) {
+    const finalTokens = newStats.totalTokens;
+    const tokensReduced = stats.totalTokens - finalTokens;
+    const compressionRatio = stats.totalTokens / Math.max(1, finalTokens);
+    const diagnostics = this.lastEnhancedResult;
+    if (diagnostics) {
+      this.lastEnhancedResult = {
+        ...diagnostics,
+        messages: compacted,
+        compressed: tokensReduced > 0,
+        tokensReduced,
+        metrics: {
+          ...diagnostics.metrics,
+          originalTokens: stats.totalTokens,
+          finalTokens,
+          compressionRatio,
+          estimatedRetention: finalTokens / Math.max(1, stats.totalTokens),
+        },
+        ...(diagnostics.qualityMetrics && {
+          qualityMetrics: { ...diagnostics.qualityMetrics, compressionRatio },
+        }),
+      };
+    }
+    this.lastTokenCount = finalTokens;
+    if (tokensReduced > 0) {
+      this.compressionCount++;
+      this.totalTokensSaved += tokensReduced;
+      this.lastCompressionTime = new Date();
       try {
         const runStore = RunStore.getInstance();
         const activeRunId = runStore.getCurrentRunId();
@@ -484,7 +521,51 @@ export class ContextManagerV2 {
    */
   get effectiveLimit(): number {
     const raw = this.config.maxContextTokens - this.config.responseReserveTokens;
-    return Math.floor(raw * 0.95);
+    const limit = Math.floor(raw * 0.95);
+    // The conversation keeps at least a quarter: context blocks and schemas
+    // must not empty it, even when they fill the window by themselves.
+    return this.requestReserve > 0
+      ? Math.max(Math.floor(limit * MIN_CONVERSATION_SHARE), limit - this.requestReserve)
+      : limit;
+  }
+
+  /**
+   * Largest part of `reserved` that leaves room for what no compaction may
+   * drop: standing instructions, the current request and its newest round.
+   * Asking for more would fail after hooks and archives have already run, and
+   * the old exchanges would then be sent whole.
+   */
+  fittingReserve(messages: CodeBuddyMessage[], reserved: number): number {
+    const { system } = partitionHistory(messages);
+    const active = fitActiveRounds(messages.slice(lastTurnStart(messages)), () => false);
+    const limit = this.effectiveLimit;
+    const summaryRoom = Math.floor(limit * SUMMARY_SHARE);
+    return Math.max(0, Math.min(reserved, limit - this.countTokens([...system, ...active]) - summaryRoom));
+  }
+
+  /**
+   * Run a preparation as if `tokens` of the window were already taken by what
+   * the request carries besides the transcript. Synchronous on purpose: every
+   * threshold, target and check of that preparation reads the same limit.
+   */
+  withReservedTokens<T>(tokens: number, work: () => T): T {
+    const previous = this.requestReserve;
+    const manualBefore = this.manualCompactionRequested;
+    const summariesBefore = [...this.summaries];
+    const resultBefore = this.lastEnhancedResult;
+    this.requestReserve = Math.max(0, Math.floor(tokens));
+    try {
+      return work();
+    } catch (error) {
+      // The caller may prepare again without the reserve: keep the request,
+      // forget the summaries of the attempt.
+      this.manualCompactionRequested = manualBefore;
+      this.summaries = summariesBefore;
+      this.lastEnhancedResult = resultBefore;
+      throw error;
+    } finally {
+      this.requestReserve = previous;
+    }
   }
 
   /**
@@ -533,23 +614,26 @@ export class ContextManagerV2 {
   private recordLegacyCompressionResult(
     messages: CodeBuddyMessage[],
     originalTokens: number,
+    originalMessageCount: number,
+    outcome: ReturnType<ContextManagerV2['applyStrategies']>,
   ): void {
     const finalTokens = this.countTokens(messages);
+    const remainingOriginal = messages.filter(message => !outcome.generated.has(message)).length;
     this.lastEnhancedResult = {
       compressed: originalTokens > finalTokens,
       messages,
       tokensReduced: originalTokens - finalTokens,
-      strategy: 'sliding_window',
+      strategy: outcome.strategies.at(-1) ?? 'none',
       metrics: {
         originalTokens,
         finalTokens,
         compressionRatio: originalTokens / Math.max(1, finalTokens),
-        messagesRemoved: 0,
-        messagesSummarized: this.summaries.length > 0 ? 1 : 0,
-        toolResultsTruncated: 0,
+        messagesRemoved: originalMessageCount - remainingOriginal,
+        messagesSummarized: outcome.summarized,
+        toolResultsTruncated: outcome.toolResultsTruncated,
         compressionTimeMs: 0,
         estimatedRetention: finalTokens / Math.max(1, originalTokens),
-        strategiesApplied: ['legacy_auto_compact'],
+        strategiesApplied: ['legacy_auto_compact', ...outcome.strategies],
       },
       preservedInfo: {
         decisions: [],
@@ -683,37 +767,32 @@ export class ContextManagerV2 {
     this.rejectIfCurrentRequestExceedsBudget(messages);
     // Delegate to pluggable context engine if registered (Native Engine v2026.3.7)
     if (this.contextEngine) {
-      // Helper to restore any dropped system messages and ensure valid tool pairs
-      const finalizeEngineMessages = (assembled: CodeBuddyMessage[]): CodeBuddyMessage[] => {
-        let output = assembled;
-        const originalSystem = messages.filter(m => m.role === 'system');
-        const existingSystemContents = new Set(output.filter(m => m.role === 'system').map(m => m.content));
-        const missingSystem = originalSystem.filter(m => !existingSystemContents.has(m.content));
-        if (missingSystem.length > 0) {
-          output = [...missingSystem, ...output];
-        }
-        output = repairToolCallPairs(output);
-        this.assertLastUserPreserved(messages, output);
-        this.assertFitsTokenLimit(output);
-        this.lastTokenCount = this.countTokens(output);
-        return output;
-      };
-
-      // ownsCompaction: engine controls compaction — skip built-in auto-compact,
-      // delegate directly to engine.assemble() (Native Engine v2026.3.13-1)
-      if (this.contextEngine.ownsCompaction) {
-        const result = this.contextEngine.assemble(messages, this.effectiveLimit);
-        return finalizeEngineMessages(result.messages);
+      const source = this.contextEngine.ownsCompaction
+        ? repairToolCallPairs(messages) : this.prepareMessagesRaw(messages, options);
+      const { system, restoreCompacted } = partitionHistory(source);
+      const active = source.slice(lastTurnStart(source));
+      const { messages: assembled } = this.contextEngine.assemble([...source], this.effectiveLimit);
+      // Put historical instructions back at their original boundaries, including
+      // duplicates, even if a plugin returned clones or only the newest turn.
+      const remaining = system.map(m => m.content);
+      const activeStart = lastTurnStart(assembled);
+      const retained = assembled.filter((m, i) => {
+        if (m.role !== 'system' || i >= activeStart) return true;
+        const index = remaining.indexOf(m.content);
+        if (index < 0) return true;
+        remaining.splice(index, 1);
+        return false;
+      });
+      const output = repairToolCallPairs(restoreCompacted(retained,
+        candidate => this.countTokens(candidate) <= this.effectiveLimit));
+      this.assertFitsTokenLimit(output);
+      this.assertLastUserPreserved(source, output);
+      if (active.length && JSON.stringify(output.slice(-active.length)) !== JSON.stringify(active)) {
+        throw new ContextCompactionError('CURRENT_REQUEST_DROPPED', this.countTokens(active),
+          this.effectiveLimit, 'Context engine modified the active exchange. The request was not sent.');
       }
-
-      // Non-owning engine: run built-in compaction first, then assemble
-      const compacted = this.prepareMessagesRaw(messages, options);
-      const result = this.contextEngine.assemble(compacted, this.effectiveLimit);
-      const finalized = finalizeEngineMessages(result.messages);
-      this.assertLastUserPreserved(messages, finalized);
-      this.assertFitsTokenLimit(finalized);
-      this.lastTokenCount = this.countTokens(finalized);
-      return finalized;
+      this.lastTokenCount = this.countTokens(output);
+      return output;
     }
 
     // Default pipeline (no engine registered)
@@ -803,14 +882,8 @@ export class ContextManagerV2 {
           `${preserved.modifiedFiles.length} file operations`
         );
       }
-
-      // Update memory metrics
-      this.compressionCount++;
-      this.totalTokensSaved += tokensReduced;
-      this.lastCompressionTime = new Date();
     }
 
-    this.lastTokenCount = recounted;
     return result.messages;
   }
 
@@ -821,31 +894,24 @@ export class ContextManagerV2 {
     messages: CodeBuddyMessage[],
     stats: ContextStats
   ): CodeBuddyMessage[] {
-    // Extract ALL leading system messages, not just the first: the context
-    // pipeline injects several (workspace, lessons, decisions, code_graph,
-    // todo). The old `find(...)` kept one and `filter(role !== system)`
-    // silently dropped the rest — losing injected guidance on compaction.
-    const systemMsgs = messages.filter(m => m.role === 'system');
-    const conversationMsgs = messages.filter(m => m.role !== 'system');
+    // Reserve historical instructions without moving active injections.
+    const { system: systemMsgs, conversation: conversationMsgs, restoreCompacted: restore } = partitionHistory(messages);
     const lastUser = findLastUserMessage(conversationMsgs);
     const systemTokens = this.countTokens(systemMsgs);
     const conversationBudget = this.effectiveLimit - systemTokens;
 
     // Apply compression strategies against the room left after system prompts.
-    let optimizedMsgs = this.applyStrategies(
+    const outcome = this.applyStrategies(
       conversationMsgs,
-      lastUser,
       conversationBudget,
       systemMsgs.length > 0,
     );
+    let optimizedMsgs = outcome.messages;
     if (lastUser && !preparedContainsLastUser(optimizedMsgs, lastUser)) {
       optimizedMsgs = this.reinsertLastUser(optimizedMsgs, conversationMsgs, lastUser);
     }
 
-    // Reconstruct with the system messages first, order preserved.
-    if (systemMsgs.length > 0) {
-      optimizedMsgs = [...systemMsgs, ...optimizedMsgs];
-    }
+    optimizedMsgs = restore(optimizedMsgs, candidate => this.countTokens(candidate) <= this.effectiveLimit);
 
     // Track token reduction for metrics — only if the result actually fits.
     const newStats = this.getStats(optimizedMsgs);
@@ -859,15 +925,9 @@ export class ContextManagerV2 {
     const tokensReduced = stats.totalTokens - newStats.totalTokens;
     if (tokensReduced > 0) {
       logger.info(`Auto-compact: Reduced ${tokensReduced.toLocaleString()} tokens (${stats.totalTokens.toLocaleString()} -> ${newStats.totalTokens.toLocaleString()})`);
-
-      // Update memory metrics
-      this.compressionCount++;
-      this.totalTokensSaved += tokensReduced;
-      this.lastCompressionTime = new Date();
     }
 
-    this.recordLegacyCompressionResult(optimizedMsgs, stats.totalTokens);
-    this.lastTokenCount = newStats.totalTokens;
+    this.recordLegacyCompressionResult(optimizedMsgs, stats.totalTokens, messages.length, outcome);
     return optimizedMsgs;
   }
 
@@ -876,41 +936,55 @@ export class ContextManagerV2 {
    */
   private applyStrategies(
     messages: CodeBuddyMessage[],
-    pinnedLastUser?: CodeBuddyMessage,
     tokenLimit: number = this.effectiveLimit,
     hasOriginalSystem: boolean = true,
-  ): CodeBuddyMessage[] {
+  ) {
     let result = [...messages];
     let currentTokens = this.countTokens(result);
+    const strategies: CompressionResult['strategy'][] = [];
+    const generated = new Set<CodeBuddyMessage>();
+    let summarized = 0;
+    let toolResultsTruncated = 0;
     const shouldSoftSummarize =
       this.config.enableSummarization &&
       this.effectiveLimit <= 1000 &&
       result.length > this.config.recentMessagesCount * 2;
 
-    // Strategy 1: Keep only recent messages (Sliding Window)
     if (currentTokens > tokenLimit) {
-      result = this.applySlidingWindow(result, hasOriginalSystem);
+      const window = this.applySlidingWindow(result, hasOriginalSystem);
+      if (window[0]?.role === 'system') generated.add(window[0]);
+      if (window.length - generated.size < result.length) strategies.push('sliding_window');
+      result = window;
       currentTokens = this.countTokens(result);
     }
 
-    // Strategy 2: Truncate tool results (they can be verbose)
     if (currentTokens > tokenLimit) {
-      result = this.truncateToolResults(result);
+      const start = lastTurnStart(result);
+      const truncated = [...this.truncateToolResults(result.slice(0, start)), ...result.slice(start)];
+      toolResultsTruncated = truncated.filter((message, index) => message !== result[index]).length;
+      if (toolResultsTruncated > 0) strategies.push('tool_truncation');
+      result = truncated;
       currentTokens = this.countTokens(result);
     }
 
-    // Strategy 3: Summarize old conversations
     if ((currentTokens > tokenLimit || shouldSoftSummarize) && this.config.enableSummarization) {
-      result = this.applySummarization(result, hasOriginalSystem);
+      const summary = this.applySummarization(result, hasOriginalSystem);
+      if (summary !== result && summary[0]) {
+        summarized = result.slice(0, result.length - summary.length + 1)
+          .filter(message => !generated.has(message)).length;
+        generated.add(summary[0]);
+        strategies.push('summarization');
+      }
+      result = summary;
       currentTokens = this.countTokens(result);
     }
 
-    // Strategy 4: Hard truncation as last resort
     if (currentTokens > tokenLimit) {
-      result = this.hardTruncate(result, pinnedLastUser, tokenLimit);
+      result = this.hardTruncate(result, tokenLimit);
+      strategies.push('hard_truncation');
     }
 
-    return result;
+    return { messages: result, strategies, generated, summarized, toolResultsTruncated };
   }
 
   /**
@@ -959,24 +1033,17 @@ export class ContextManagerV2 {
     const scores = this.importanceScorer.scoreMessages(messages);
 
     // Always keep the most recent messages
-    const recentMessages = messages.slice(-keepCount);
+    const start = recentStart(messages, keepCount);
+    const recentMessages = messages.slice(start);
 
     // For messages outside the window, keep any with score > 0.8 (high importance)
-    const oldMessages = messages.slice(0, -keepCount);
-    const importantOldMessages: CodeBuddyMessage[] = [];
-    const removedMessages: CodeBuddyMessage[] = [];
-    for (let i = 0; i < oldMessages.length; i++) {
-      const score = scores[i];
-      const oldMessage = oldMessages[i];
-      if (oldMessage !== undefined && (score?.score ?? 0) > 0.8) {
-        importantOldMessages.push(oldMessage);
-      } else if (oldMessage !== undefined) {
-        removedMessages.push(oldMessage);
-      }
-    }
+    const oldMessages = messages.slice(0, start);
+    const kept = importantWindowMessages(oldMessages, start, i => (scores[i]?.score ?? 0) > 0.8);
+    const importantOldMessages = oldMessages.filter(message => kept.has(message));
+    const removedMessages = oldMessages.filter(message => !kept.has(message));
 
     // Create a summary marker for removed messages only if system messages originally existed
-    const removedCount = messages.length - keepCount - importantOldMessages.length;
+    const removedCount = removedMessages.length;
     const parts: CodeBuddyMessage[] = [];
 
     if (removedCount > 0 && hasOriginalSystem) {
@@ -1024,8 +1091,10 @@ export class ContextManagerV2 {
     }
 
     // Split into old (to summarize) and recent (to keep)
-    const oldMessages = messages.slice(0, -keepRecent);
-    const recentMessages = messages.slice(-keepRecent);
+    const start = recentStart(messages, keepRecent);
+    if (start === 0) return messages;
+    const oldMessages = messages.slice(0, start);
+    const recentMessages = messages.slice(start);
 
     // Create a condensed summary of old messages
     const summaryContent = this.createSummary(oldMessages);
@@ -1135,55 +1204,28 @@ export class ContextManagerV2 {
    */
   private hardTruncate(
     messages: CodeBuddyMessage[],
-    pinnedLastUser?: CodeBuddyMessage,
     tokenLimit: number = this.effectiveLimit,
   ): CodeBuddyMessage[] {
-    let result = [...messages];
-    let currentTokens = this.countTokens(result);
+    // Drop complete groups, charging reply priming only once. The caller
+    // recounts the final transcript before sending it to the provider.
+    let tokens = this.countTokens(messages);
+    const priming = this.tokenCounter.countMessageTokens([]);
+    const skipGroup = (index: number): number => {
+      do {
+        tokens -= this.countTokens([messages[index]!]) - priming;
+        index++;
+      } while (messages[index]?.role === 'tool');
+      return index;
+    };
+    const active = lastTurnStart(messages);
+    let start = 0;
+    while (start < active && tokens > tokenLimit) start = skipGroup(start);
+    const request = messages[active];
+    if (tokens <= tokenLimit || request?.role !== 'user') return messages.slice(start);
 
-    // Remove oldest messages, preserving tool-call/tool-result pairs
-    while (currentTokens > tokenLimit && result.length > 2) {
-      const first = result[0];
-      // result.length > 2 (loop guard above) guarantees result[0] exists; guard for type-safety
-      if (first === undefined) break;
-      if (pinnedLastUser && isIntactUserMessage(first, pinnedLastUser)) {
-        break;
-      }
-      // If removing an assistant message with tool_calls, also remove its paired tool results
-      if (first.role === 'assistant' && 'tool_calls' in first && Array.isArray((first as { tool_calls?: unknown[] }).tool_calls)) {
-        const toolCallIds = new Set(
-          ((first as { tool_calls: Array<{ id: string }> }).tool_calls).map(tc => tc.id)
-        );
-        // Remove the assistant message + all paired tool results
-        result = result.filter((msg, idx) => {
-          if (idx === 0) return false; // remove the assistant message
-          if (msg.role === 'tool' && toolCallIds.has((msg as { tool_call_id?: string }).tool_call_id ?? '')) return false;
-          return true;
-        });
-      } else if (first.role === 'tool') {
-        // Orphaned tool result (its assistant was already removed) — safe to drop
-        result = result.slice(1);
-      } else {
-        result = result.slice(1);
-      }
-      currentTokens = this.countTokens(result);
-    }
-
-    // If still over limit, truncate message content — never the current user request.
-    if (currentTokens > tokenLimit) {
-      result = result.map(msg => {
-        if (pinnedLastUser && isIntactUserMessage(msg, pinnedLastUser)) return msg;
-        if (typeof msg.content === 'string' && msg.content.length > 200) {
-          return {
-            ...msg,
-            content: msg.content.substring(0, 200) + '... [truncated]',
-          };
-        }
-        return msg;
-      });
-    }
-
-    return result;
+    // One request can drive dozens of tool rounds. When that turn alone
+    // overflows, keep the request, newest complete round and its follow-up.
+    return fitActiveRounds(messages.slice(active), candidate => this.countTokens(candidate) <= tokenLimit);
   }
 
   /**
@@ -1343,7 +1385,7 @@ export class ContextManagerV2 {
     this.config = { ...this.config, ...config };
     if (config.model) {
       if (config.maxContextTokens === undefined) {
-        const toolConfig = getModelToolConfig(config.model);
+        const toolConfig = getModelToolConfig(config.model, undefined, this.config.baseURL);
         if (toolConfig.contextWindow) {
           this.config.maxContextTokens = toolConfig.contextWindow;
           if (config.responseReserveTokens === undefined) {
@@ -1354,6 +1396,7 @@ export class ContextManagerV2 {
           }
         }
       }
+      this.tokenCounter.dispose();
       this.tokenCounter = createTokenCounter(config.model);
       if (this.config.enableEnhancedCompression) {
         this.enhancedCompressor = new EnhancedContextCompressor(
@@ -1785,13 +1828,15 @@ export function createContextManager(
   model: string,
   maxTokens?: number,
   workingDirectory?: string,
+  baseURL?: string,
 ): ContextManagerV2 {
   // Use getModelToolConfig for glob-pattern matching (covers grok-3*, grok-4*, claude-*, etc.)
-  const toolConfig = getModelToolConfig(model);
+  const toolConfig = getModelToolConfig(model, undefined, baseURL);
   const detectedLimit = maxTokens || toolConfig.contextWindow || 8192;
 
   return new ContextManagerV2({
     model,
+    baseURL,
     maxContextTokens: detectedLimit,
     responseReserveTokens: Math.floor(detectedLimit * 0.125), // 12.5% reserve
     // The absolute auto-compact gate (mistral-vibe style, default 200K) was

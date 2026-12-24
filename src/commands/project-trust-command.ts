@@ -70,9 +70,11 @@ export async function askProjectTrust(
 
   const write = (line: string) => io.output.write(`${line}\n`);
   write('');
-  write(`This folder's .codebuddy configuration can run commands on your machine:`);
+  const envOnly = items.length === 1 && items[0] === '.env';
+  write(envOnly ? 'This folder provides environment settings for Code Buddy:' :
+    `This folder's .codebuddy configuration can run commands on your machine:`);
   for (const item of items) write(`  - ${item}`);
-  write('Only trust folders whose content you trust (a cloned repository chooses these commands).');
+  if (!envOnly) write('Only trust folders whose content you trust (a cloned repository chooses these commands).');
   const rl = readline.createInterface({ input: io.input, output: io.output, terminal: false });
   const answer = await new Promise<string>((resolve) => {
     rl.question(`Trust ${cwd} and load this configuration? [y/N] `, resolve);

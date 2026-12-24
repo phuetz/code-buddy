@@ -16,7 +16,7 @@ import { logger } from '../utils/logger.js';
 import type { CartographyResult } from './repo-profiling/cartography.js';
 import { KnowledgeGraph } from '../knowledge/knowledge-graph.js';
 import { populateCodeGraph } from '../knowledge/code-graph-populator.js';
-import { saveCodeGraph, loadCodeGraph, codeGraphExists } from '../knowledge/code-graph-persistence.js';
+import { saveCodeGraph, loadCodeGraph, codeGraphExists, resetProjectCodeGraph } from '../knowledge/code-graph-persistence.js';
 import { shouldWriteProjectRuntimeFiles } from '../utils/runtime-flags.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 
@@ -420,8 +420,7 @@ export class RepoProfiler {
     // ── Populate code graph from cartography ───────────────────
     if (cartography && !options.readOnly) {
       try {
-        const graph = KnowledgeGraph.getInstance();
-        graph.clear(); // Fresh rebuild
+        const graph = resetProjectCodeGraph(this.cwd);
         const tripleCount = populateCodeGraph(graph, cartography);
         if (this.shouldWriteRuntimeCaches()) {
           saveCodeGraph(graph, this.cwd);

@@ -31,7 +31,7 @@ describe('TreeOfThoughtReasoner — exécution de code désactivée', () => {
 
   it('executeCodeSafely ne prétend pas avoir réussi quand aucun exécuteur n’est branché', async () => {
     const { TreeOfThoughtReasoner } = await import('../../src/agent/reasoning/tree-of-thought.js');
-    const reasoner = new TreeOfThoughtReasoner('k', 'http://127.0.0.1:9', { mode: 'shallow' });
+    const reasoner = new TreeOfThoughtReasoner('k', 'http://127.0.0.1:9', { model: 'm', mode: 'shallow' });
 
     const result = await (
       reasoner as unknown as {
@@ -52,7 +52,7 @@ describe('TreeOfThoughtReasoner — exécution de code désactivée', () => {
     });
 
     const { TreeOfThoughtReasoner } = await import('../../src/agent/reasoning/tree-of-thought.js');
-    const reasoner = new TreeOfThoughtReasoner('k', 'http://127.0.0.1:9', { mode: 'shallow' });
+    const reasoner = new TreeOfThoughtReasoner('k', 'http://127.0.0.1:9', { model: 'm', mode: 'shallow' });
 
     const result = await reasoner.solve({ description: 'Write solve()' });
 

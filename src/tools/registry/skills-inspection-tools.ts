@@ -1,3 +1,4 @@
+import { sessionDirectory } from '../../workspace/workspace-isolation.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -175,7 +176,7 @@ function recordSkillManageMutationOutcome(input: {
         rollbackableCount: history?.rollbackableCount,
       },
       success: input.success,
-    }, process.cwd());
+    }, sessionDirectory());
   } catch {
     // Learning telemetry must never make an approved skill mutation fail.
   }
@@ -219,7 +220,7 @@ function declaredSkillName(content: string): string | null {
 /** Supprime un SKILL.md d'espace de travail qui n'est pas dans le lockfile du hub. */
 async function deleteUnregisteredWorkspaceSkill(name: string): Promise<boolean> {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) return false;
-  const root = path.resolve(process.cwd(), '.codebuddy', 'skills');
+  const root = path.resolve(sessionDirectory(), '.codebuddy', 'skills');
   let realRoot: string;
   try {
     realRoot = await fs.realpath(root);
@@ -777,7 +778,7 @@ export class SkillManageExecuteTool implements ITool {
 
     if (action === 'candidate_list') {
       const candidates = await listMaterializedResearchScriptSkillCandidatesWithInstallState({
-        rootDir: process.cwd(),
+        rootDir: sessionDirectory(),
         skillRoot: readString(input.skill_root) || undefined,
       });
       const shown = input.eligible_only === true
@@ -798,7 +799,7 @@ export class SkillManageExecuteTool implements ITool {
         return { success: false, error: 'skill_manage candidate_view: candidate_path is required' };
       }
       const candidate = await readMaterializedResearchScriptSkillCandidateWithInstallState(candidatePath, {
-        rootDir: process.cwd(),
+        rootDir: sessionDirectory(),
       });
 
       return serializePayload({
@@ -820,13 +821,13 @@ export class SkillManageExecuteTool implements ITool {
       }
 
       const candidate = await readMaterializedResearchScriptSkillCandidate(candidatePath, {
-        rootDir: process.cwd(),
+        rootDir: sessionDirectory(),
       });
       const installed = await installResearchScriptSkillCandidate(candidate, {
         approvedAt: readString(input.approved_at) || undefined,
         approvedBy,
         overwrite: input.overwrite === true,
-        rootDir: process.cwd(),
+        rootDir: sessionDirectory(),
         workspaceSkillRoot: readString(input.workspace_skill_root) || undefined,
       });
       recordSkillManageMutationOutcome({

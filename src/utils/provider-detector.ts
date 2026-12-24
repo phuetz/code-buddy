@@ -7,16 +7,14 @@
  *
  * Priority order is defined in `src/providers/provider-catalog.ts`:
  *   0. CODEBUDDY_PROVIDER override (always wins when set + valid)
- *   1. ChatGPT OAuth credentials present (~/.codebuddy/codex-auth.json)
+ *   1. ChatGPT OAuth credentials present in the selected Code Buddy profile
  *      → explicit "I logged in" act beats ambient env vars
  *   2. Local providers (Ollama / LM Studio / vLLM)
  *   3. Cloud providers in catalog priority order
  *   else null (no provider available)
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
-import * as os from 'os';
+import { hasCodexProfileCredentials } from '../providers/codex-auth-file.js';
 import {
   resolveProviderFromCatalog,
   type RuntimeProviderId,
@@ -34,21 +32,9 @@ export interface DetectedProvider {
   source?: 'oauth' | 'environment' | 'override';
 }
 
-export function detectProviderFromEnv(): DetectedProvider | null {
+export function detectProviderFromEnv(env: Record<string, string | undefined> = process.env): DetectedProvider | null {
   return resolveProviderFromCatalog({
-    hasChatGptOAuth: hasChatGptOAuthCredentials(),
+    env,
+    hasChatGptOAuth: hasCodexProfileCredentials(),
   });
-}
-
-function hasChatGptOAuthCredentials(): boolean {
-  try {
-    const authPath = path.join(os.homedir(), '.codebuddy', 'codex-auth.json');
-    if (!fs.existsSync(authPath)) return false;
-    const raw = fs.readFileSync(authPath, 'utf-8').trim();
-    const parsed = raw ? JSON.parse(raw) : null;
-    return Boolean(parsed?.tokens?.access_token);
-  } catch {
-    // Malformed auth file or unexpected — fall through to env providers.
-    return false;
-  }
 }

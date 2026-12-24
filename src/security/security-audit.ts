@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Security Audit Tool
@@ -12,6 +13,8 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { homedir } from 'os';
 import { execSync } from 'child_process';
+import { resolveUserConfigFile } from '../config/toml-config.js';
+import { getCliSessionsDir, getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 // ============================================================================
 // Types
@@ -76,10 +79,10 @@ export interface SecurityAuditConfig {
 }
 
 export const DEFAULT_SECURITY_AUDIT_CONFIG: SecurityAuditConfig = {
-  configPath: path.join(homedir(), '.codebuddy'),
+  get configPath() { return path.dirname(resolveUserConfigFile()); },
   credentialsPath: path.join(homedir(), '.codebuddy', 'credentials'),
-  pluginsPath: path.join(homedir(), '.codebuddy', 'plugins'),
-  sessionsPath: path.join(homedir(), '.codebuddy', 'sessions'),
+  get pluginsPath() { return getCodeBuddyProfilePath('plugins'); },
+  get sessionsPath() { return getCliSessionsDir(); },
   checkNetwork: true,
   checkBrowser: true,
   checkPermissions: true,
@@ -634,6 +637,7 @@ export class SecurityAuditor {
 
     // Check npm audit
     try {
+      checkAutomaticNetwork('npm audit');
       const npmAudit = execSync('npm audit --json 2>/dev/null', {
         encoding: 'utf-8',
         timeout: 30000,

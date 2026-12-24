@@ -1,3 +1,4 @@
+import { withModelTransport } from '../../../../src/providers/sdk-transport';
 /**
  * @module main/claude/agent-runner
  *
@@ -12,6 +13,8 @@
  *
  * Dependencies: session-manager, mcp-manager, config-store, skills-manager
  */
+import { resolvePiLimits } from '../config/model-capability-bridge';
+import { CONVERSATION_WINDOW } from '../../shared/model-data';
 import { anthropicDefaultModel } from '../../shared/anthropic-models';
 import {
   createAgentSession,
@@ -22,7 +25,7 @@ import {
   type ToolDefinition,
 } from '@mariozechner/pi-coding-agent';
 import { Type, type TSchema } from '@sinclair/typebox';
-import { getSharedAuthStorage, ModelRegistry } from './shared-auth';
+import { createSessionAuthStorage, ModelRegistry } from './shared-auth';
 import { resolvePiApiKey } from './pi-api-key';
 import type { Session, Message, TraceStep, ServerEvent, ContentBlock } from '../../renderer/types';
 import { v4 as uuidv4 } from 'uuid';
@@ -65,7 +68,6 @@ import {
 } from './pi-model-resolution';
 import { buildPiSessionRuntimeSignature } from './pi-session-runtime';
 import { ThinkTagStreamParser } from './think-tag-parser';
-import { fetchOllamaModelInfo } from '../config/ollama-api';
 import { getReasoningBridge } from '../reasoning/reasoning-bridge';
 import { createReasoningCapture } from '../reasoning/reasoning-capture';
 
@@ -1392,6 +1394,7 @@ ${hints.join('\n')}
           routeProtocol: configProtocol,
           baseUrl: effectiveBaseUrl,
         });
+        const limits = await resolvePiLimits(synthetic.modelId, effectiveBaseUrl, runtimeConfig);
         piModel = buildSyntheticPiModel(
           synthetic.modelId,
           synthetic.provider,
@@ -1399,8 +1402,8 @@ ${hints.join('\n')}
           effectiveBaseUrl,
           undefined,
           undefined,
-          runtimeConfig.contextWindow,
-          runtimeConfig.maxTokens
+          limits.contextWindow,
+          limits.maxTokens
         );
         // Apply the same runtime overrides (developer role compat, base URL, API downgrade)
         // that resolvePiRegistryModel applies to registry models
@@ -1416,42 +1419,24 @@ ${hints.join('\n')}
           '→',
           piModel.api
         );
+      } else {
+        const limits = await resolvePiLimits(piModel.id, piModel.baseUrl || effectiveBaseUrl, runtimeConfig);
+        piModel = { ...piModel, ...limits };
       }
       logCtx('[ClaudeAgentRunner] Resolved pi-ai model:', piModel.provider, piModel.id);
-
-      // For Ollama: query actual context window from /api/show if user hasn't configured one
       const provider = runtimeConfig.provider || 'anthropic';
-      if (provider === 'ollama' && !runtimeConfig.contextWindow) {
-        const ollamaBaseUrl =
-          piModel.baseUrl || runtimeConfig.baseUrl || 'http://localhost:11434/v1';
-        const ollamaInfo = await fetchOllamaModelInfo({
-          baseUrl: ollamaBaseUrl,
-          model: piModel.id,
-          apiKey: runtimeConfig.apiKey,
-        });
-        if (ollamaInfo.contextWindow) {
-          log(
-            '[ClaudeAgentRunner] Ollama /api/show reported contextWindow:',
-            ollamaInfo.contextWindow,
-            '(was:',
-            piModel.contextWindow,
-            ')'
-          );
-          piModel = { ...piModel, contextWindow: ollamaInfo.contextWindow };
-        }
-      }
 
       // Send context window info to renderer for UI display
       this.sendToRenderer({
         type: 'session.contextInfo',
         payload: {
           sessionId: session.id,
-          contextWindow: piModel.contextWindow || 128000,
+          contextWindow: piModel.contextWindow || CONVERSATION_WINDOW,
         },
       });
 
       // Set up API keys via AuthStorage
-      const authStorage = getSharedAuthStorage();
+      const authStorage = createSessionAuthStorage();
       const apiKey = await resolvePiApiKey(runtimeConfig);
       if (apiKey) {
         // Map our config provider to pi-ai provider name
@@ -1609,6 +1594,8 @@ ${hints.join('\n')}
         modelProvider: piModel.provider,
         modelApi: piModel.api,
         modelBaseUrl: piModel.baseUrl,
+        contextWindow: piModel.contextWindow,
+        maxTokens: piModel.maxTokens,
         effectiveCwd,
         apiKey,
       });
@@ -1648,7 +1635,7 @@ ${hints.join('\n')}
 
         if (historyMessages.length > 0) {
           // Content-aware chars-per-token estimation (CJK text uses ~1.5 chars/token vs ~4 for English)
-          const contextWindow = piModel.contextWindow || 128000;
+          const contextWindow = piModel.contextWindow || CONVERSATION_WINDOW;
           const historyBudgetRatio = provider === 'ollama' && contextWindow < 16384 ? 0.15 : 0.3;
           const historyTokenBudget = Math.floor(contextWindow * historyBudgetRatio);
 
@@ -2002,7 +1989,7 @@ Tool routing:
           cachedSession.modelId = piModel.id;
           // Update Ollama num_ctx ref if present
           if (cachedSession.ollamaNumCtx) {
-            cachedSession.ollamaNumCtx.value = piModel.contextWindow || 128000;
+            cachedSession.ollamaNumCtx.value = piModel.contextWindow || CONVERSATION_WINDOW;
             log(
               '[ClaudeAgentRunner] Updated Ollama num_ctx on hot-swap:',
               cachedSession.ollamaNumCtx.value
@@ -2036,7 +2023,7 @@ Tool routing:
         const modelRegistry = new ModelRegistry(authStorage);
 
         // Ollama-specific compaction tuning based on actual context window
-        const contextWindow = piModel.contextWindow || 128000;
+        const contextWindow = piModel.contextWindow || CONVERSATION_WINDOW;
         let compactionSettings: {
           enabled: boolean;
           reserveTokens?: number;
@@ -2122,7 +2109,7 @@ Tool routing:
                 ) => Promise<Record<string, unknown>>)
               | undefined;
             const ollamaNumCtx = {
-              value: piModel.contextWindow || 128000,
+              value: piModel.contextWindow || CONVERSATION_WINDOW,
             };
             agent._onPayload = async (payload: Record<string, unknown>, modelArg: unknown) => {
               let result = originalOnPayload
@@ -2572,7 +2559,7 @@ Tool routing:
             })
           );
         }
-        const promptResult = await piSession.prompt(contextualPrompt);
+        const promptResult = await withModelTransport(() => piSession.prompt(contextualPrompt));
         log(
           '[ClaudeAgentRunner] prompt() returned:',
           JSON.stringify(promptResult ?? 'void').substring(0, 1000)

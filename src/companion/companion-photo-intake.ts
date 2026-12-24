@@ -1,3 +1,4 @@
+import { integrationFetch } from '../providers/model-egress.js';
 /**
  * Getting the bytes of a photo that arrived on a chat channel.
  *
@@ -112,7 +113,7 @@ export async function loadChannelPhotos(
         ? await options.resolveUrl(attachment.url)
         : attachment.url;
       if (!isDownloadableUrl(resolved)) throw new Error('untrusted photo URL');
-      const response = await (options.fetchImpl ?? fetch)(resolved, {
+      const response = await integrationFetch(options.fetchImpl ?? fetch)(resolved, {
         headers: { Accept: 'image/*' },
         redirect: 'manual',
         ...(options.signal ? { signal: options.signal } : {}),

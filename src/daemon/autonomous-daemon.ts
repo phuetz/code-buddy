@@ -178,6 +178,7 @@ export interface DefaultAutonomousLoopOptions {
   dir?: string;
   agentId?: string;
   outputDir?: string;
+  explicitLocalModel?: string;
   policy?: ModelTierPolicy;
   enabled?: () => boolean;
   /**
@@ -206,7 +207,7 @@ export async function createDefaultAutonomousLoop(
     ...(opts.dir ? { dir: opts.dir } : {}),
     ...(opts.agentId ? { agentId: opts.agentId } : {}),
   });
-  const tierConfig = await resolveLiveModelTierConfig();
+  const tierConfig = await resolveLiveModelTierConfig(process.env, { explicitLocalModel: opts.explicitLocalModel });
   const executorMode = opts.executorMode ?? (process.env['CODEBUDDY_AUTONOMY_EXECUTOR'] === 'agent' ? 'agent' : 'artifact');
   const executor = executorMode === 'agent'
     ? createAgentTaskExecutor({

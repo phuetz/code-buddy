@@ -723,7 +723,8 @@ export class WideResearchOrchestrator extends EventEmitter {
     const client = new CodeBuddyClient(
       apiKey,
       this.resolveModel(providerConfig),
-      providerConfig?.baseURL as string | undefined
+      providerConfig?.baseURL as string | undefined,
+      { enableFallbacks: false }
     );
 
     const response = await client.chat(
@@ -863,6 +864,7 @@ export class WideResearchOrchestrator extends EventEmitter {
           apiKey,
           this.resolveModel(providerConfig),
           providerConfig?.baseURL as string | undefined,
+          { enableFallbacks: false },
         );
       }
       const sections = request.sections
@@ -1236,7 +1238,7 @@ export class WideResearchOrchestrator extends EventEmitter {
     return {
       llm: async (messages: DeepLlmMessage[]): Promise<string> => {
         const { CodeBuddyClient } = await import('../codebuddy/client.js');
-        const client = new CodeBuddyClient(apiKey, model, baseURL);
+        const client = new CodeBuddyClient(apiKey, model, baseURL, { enableFallbacks: false });
         const response = await client.chat(
           messages.map((m) => ({ role: m.role, content: m.content })),
         );

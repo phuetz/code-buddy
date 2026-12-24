@@ -1,9 +1,4 @@
-/**
- * A Gemini model 404 must build a new GeminiNativeProvider on the fallback
- * model. setModel / this.currentModel alone leave the next call on the old model.
- * The fake server is local. Fetch is redirected off the official hostname so the
- * host check still sees generativelanguage.googleapis.com.
- */
+/** A rejected choice must remain selected until the user picks a different model. */
 import http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -98,7 +93,7 @@ async function closeFake(fake: FakeGemini | undefined): Promise<void> {
   await new Promise<void>((resolve) => fake.server.close(() => resolve()));
 }
 
-describe('Gemini provider recreated after a model 404', () => {
+describe('Gemini preserves the choice after a model 404', () => {
   let fake: FakeGemini | undefined;
 
   beforeEach(() => {
@@ -110,14 +105,18 @@ describe('Gemini provider recreated after a model 404', () => {
     fake = undefined;
   });
 
-  it('builds a new provider on the fallback after a 404 and keeps that model', async () => {
+  it('reports a 404 and accepts an explicit second choice', async () => {
     fake = await listen();
     const client = new CodeBuddyClient('test-gemini-key', 'gemini-2.0-missing', GEMINI_BASE_URL, {
       enableFallbacks: false,
     });
+    await expect(client.chat([{ role: 'user', content: 'ping' }])).rejects.toThrow(/404|not found/);
+    expect(client.getCurrentModel()).toBe('gemini-2.0-missing');
+    expect(fake.requested).toEqual(['gemini-2.0-missing']);
+    client.setModel(FALLBACK_MODEL);
     const first = await client.chat([{ role: 'user', content: 'ping' }]);
     expect(first.choices[0]?.message.content).toBe('ok');
-    expect(constructedModels).toEqual(['gemini-2.0-missing', FALLBACK_MODEL]);
+    expect(constructedModels).toEqual(['gemini-2.0-missing']);
     expect(fake.requested).toEqual(['gemini-2.0-missing', FALLBACK_MODEL]);
     fake.requested.length = 0;
     const second = await client.chat([{ role: 'user', content: 'ping again' }]);
@@ -126,29 +125,37 @@ describe('Gemini provider recreated after a model 404', () => {
     expect(client.getCurrentModel()).toBe(FALLBACK_MODEL);
   });
 
-  it('builds the fallback provider when the constructor model is not a Gemini name', async () => {
+  it('sends an unfamiliar name unchanged', async () => {
     fake = await listen();
     const client = new CodeBuddyClient('test-gemini-key', 'grok-3-latest', GEMINI_BASE_URL, {
       enableFallbacks: false,
     });
-    expect(constructedModels).toEqual(['grok-3-latest', FALLBACK_MODEL]);
+    expect(constructedModels).toEqual(['grok-3-latest']);
+    await expect(client.chat([{ role: 'user', content: 'ping' }])).rejects.toThrow(/404|not found/);
+    expect(fake.requested).toEqual(['grok-3-latest']);
+    fake.requested.length = 0;
+    client.setModel(FALLBACK_MODEL);
     const response = await client.chat([{ role: 'user', content: 'ping' }]);
     expect(response.choices[0]?.message.content).toBe('ok');
     expect(fake.requested).toEqual([FALLBACK_MODEL]);
   });
 
-  it('builds a new provider when a streaming 404 falls through to chat', async () => {
+  it('does not substitute another model on a streaming 404', async () => {
     fake = await listen();
     const client = new CodeBuddyClient('test-gemini-key', 'gemini-2.0-missing', GEMINI_BASE_URL, {
       enableFallbacks: false,
     });
+    await expect(client.chatStream([{ role: 'user', content: 'ping' }]).next()).rejects.toThrow(/404|not found/);
+    expect(fake.requested).toEqual(['gemini-2.0-missing', 'gemini-2.0-missing']);
+    expect(client.getCurrentModel()).toBe('gemini-2.0-missing');
+    client.setModel(FALLBACK_MODEL);
     const chunks: string[] = [];
     for await (const chunk of client.chatStream([{ role: 'user', content: 'ping' }])) {
       const content = chunk.choices[0]?.delta?.content;
       if (typeof content === 'string') chunks.push(content);
     }
     expect(chunks.join('')).toBe('ok');
-    expect(constructedModels).toEqual(['gemini-2.0-missing', FALLBACK_MODEL]);
+    expect(constructedModels).toEqual(['gemini-2.0-missing']);
     expect(fake.requested.at(-1)).toBe(FALLBACK_MODEL);
   });
 });

@@ -1,5 +1,6 @@
 /**
  * VS Code Extension Scaffold
+ * This bridge is a development scaffold. No packaged VS Code extension ships with Code Buddy.
  *
  * Bridge between Code Buddy and VS Code, providing inline diffs,
  * @-mentions, plan review, session history, and remote sessions.

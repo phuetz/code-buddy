@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Live LLM key validation for `buddy doctor` — ZERO tokens consumed.
  *
@@ -72,8 +73,8 @@ async function checkOneKey(
     const timer = setTimeout(() => controller.abort(), LIVE_CHECK_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetchImpl(url, {
-        method: 'GET',
+      response = await guardedModelFetch(fetchImpl)(url, {
+        method: 'GET', redirect: 'manual',
         ...(headers ? { headers } : {}),
         signal: controller.signal,
       });

@@ -34,7 +34,7 @@ export interface QualityGate {
   action: string;
   /** Whether failure blocks the loop (default: false) */
   required: boolean;
-  /** File patterns that trigger this gate (empty = always) */
+  /** File patterns that trigger this gate (empty = any changed file) */
   filePatterns?: RegExp[];
 }
 
@@ -242,6 +242,11 @@ export class QualityGateMiddleware implements ConversationMiddleware {
 
     // Determine which gates to run based on changed files
     const changedFiles = this.extractChangedFiles(context);
+    // Nothing changed, nothing to review: a gate run on no file always failed, and
+    // the answer to its warning took the place of the one the user was waiting for.
+    if (changedFiles.length === 0) {
+      return { action: 'continue' };
+    }
     const applicableGates = this.filterApplicableGates(changedFiles);
 
     if (applicableGates.length === 0) {
@@ -333,10 +338,10 @@ export class QualityGateMiddleware implements ConversationMiddleware {
     // Prefer the authoritative edit set derived from editor tool CALLS
     // (populated by buildMiddlewareContext). Editors emit unified DIFFS in their
     // results, so the legacy verb/`file:` scrape below never matched them and the
-    // gate reviewed an empty set — the whole point of V3.
-    if (context.changedFiles && context.changedFiles.length > 0) {
-      return context.changedFiles;
-    }
+    // gate reviewed an empty set — the whole point of V3. An empty set is an
+    // answer: the scrape would find file names in the text of files just read.
+    const changed = context.turnChangedFiles ?? context.changedFiles;
+    if (changed) return changed;
 
     const files = new Set<string>();
 
@@ -369,7 +374,7 @@ export class QualityGateMiddleware implements ConversationMiddleware {
 
   private filterApplicableGates(changedFiles: string[]): QualityGate[] {
     return this.config.gates.filter(gate => {
-      // No file patterns means always applicable
+      // No file patterns means applicable to any changed file
       if (!gate.filePatterns || gate.filePatterns.length === 0) {
         return true;
       }

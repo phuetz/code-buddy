@@ -2866,6 +2866,8 @@ describe('Hermes CLI commands', () => {
         'Close Hermes Kanban parity',
         '--id',
         'kb-cli',
+        '--status',
+        'in-progress',
         '--priority',
         'high',
         '--tag',
@@ -2880,6 +2882,7 @@ describe('Hermes CLI commands', () => {
       expect(output.kind).toBe('hermes_kanban_create');
       expect(output.card).toMatchObject({
         id: 'kb-cli',
+        status: 'in_progress',
         priority: 'high',
         tags: ['hermes', 'parity'],
       });

@@ -1,3 +1,4 @@
+import { guardedModelFetch } from './address-key.js';
 /**
  * Local LLM Providers
  *
@@ -9,6 +10,7 @@
  * These providers allow Code Buddy to function without cloud API dependencies.
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { EventEmitter } from 'events';
 import fs from 'fs-extra';
 import * as path from 'path';
@@ -157,7 +159,7 @@ export class NodeLlamaCppProvider extends EventEmitter implements LocalLLMProvid
     await fs.ensureDir(this.modelsDir);
 
     // Check if model path exists
-    const modelPath = config.modelPath || path.join(this.modelsDir, 'llama-3.1-8b-q4_k_m.gguf');
+    const modelPath = config.modelPath || path.join(this.modelsDir, fallbackData.embeddedModels.llamaFile);
 
     if (!await fs.pathExists(modelPath)) {
       // Get available models for helpful error message
@@ -167,7 +169,7 @@ export class NodeLlamaCppProvider extends EventEmitter implements LocalLLMProvid
         model: path.basename(modelPath),
         provider: 'local-llama',
         availableModels: availableModels.length > 0 ? availableModels : undefined,
-        downloadCommand: `wget -P ~/.codebuddy/models/ https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf`,
+        downloadCommand: `wget -P ~/.codebuddy/models/ ${fallbackData.embeddedModels.llamaDownload}`,
       });
     }
 
@@ -350,7 +352,7 @@ export class NodeLlamaCppProvider extends EventEmitter implements LocalLLMProvid
  * Usage:
  * ```typescript
  * const provider = new WebLLMProvider();
- * await provider.initialize({ model: 'Llama-3.1-8B-Instruct-q4f16_1-MLC' });
+ * await provider.initialize({ model: fallbackData.embeddedModels.webLlm });
  * const response = await provider.complete([{ role: 'user', content: 'Hello!' }]);
  * ```
  */
@@ -377,7 +379,7 @@ export class WebLLMProvider extends EventEmitter implements LocalLLMProvider {
         });
       }
 
-      const model = config.model || 'Llama-3.1-8B-Instruct-q4f16_1-MLC';
+      const model = config.model || fallbackData.embeddedModels.webLlm;
 
       this.engine = new webllm.MLCEngine() as ChatCompletionEngine;
 
@@ -544,7 +546,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
 
   async isAvailable(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.endpoint}/api/tags`, {
+      const response = await guardedModelFetch()(`${this.endpoint}/api/tags`, {
         method: 'GET',
         signal: AbortSignal.timeout(2000),
       });
@@ -555,7 +557,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
   }
 
   async pullModel(model: string): Promise<void> {
-    const response = await fetch(`${this.endpoint}/api/pull`, {
+    const response = await guardedModelFetch()(`${this.endpoint}/api/pull`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: model, stream: true }),
@@ -629,7 +631,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
     // Use retry with exponential backoff for Ollama API calls
     const response = await retry(
       async () => {
-        const res = await fetch(`${this.endpoint}/api/chat`, {
+        const res = await guardedModelFetch()(`${this.endpoint}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -692,7 +694,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
     // Use retry with exponential backoff for stream initialization
     const response = await retry(
       async () => {
-        const res = await fetch(`${this.endpoint}/api/chat`, {
+        const res = await guardedModelFetch()(`${this.endpoint}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -793,7 +795,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
 
   async getModels(): Promise<string[]> {
     try {
-      const response = await fetch(`${this.endpoint}/api/tags`, {
+      const response = await guardedModelFetch()(`${this.endpoint}/api/tags`, {
         method: 'GET',
       });
 

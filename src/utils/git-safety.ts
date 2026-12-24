@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { execFileSync } from 'node:child_process';
 import { devNull } from 'node:os';
 
@@ -34,6 +35,11 @@ function commandIndex(args: readonly string[]): number {
   return verb;
 }
 
+export function checkGitNetwork(verb?: string): void {
+  if (verb === 'push') checkAutomaticNetwork('Git publishing');
+  if (verb && ['pull', 'fetch', 'clone', 'ls-remote'].includes(verb)) checkAutomaticNetwork('Git downloads');
+}
+
 function filterNeutralizerArgs(names: Iterable<string>): string[] {
   const neutralizers: string[] = [];
   for (const name of names) {
@@ -67,6 +73,7 @@ function gitFilterNeutralizers(cwd: string, prefix: readonly string[] = []): str
 export function withGitSafety(args: readonly string[], context: string | readonly string[] = process.cwd()): string[] {
   const safe = [...args];
   const verb = commandIndex(safe);
+  checkGitNetwork(safe[verb]);
   if (READ_DIFF_COMMANDS.has(safe[verb] ?? '')) {
     safe.splice(verb + 1, 0, '--no-ext-diff', '--no-textconv');
   }
@@ -120,6 +127,7 @@ export function safeGitCommand(command: string, cwd = process.cwd()): string {
   // Preserve shell quoting while locating the verb after options such as -C.
   const words = [...command.matchAll(/(?:[^\s"'\\]+|\\.|"(?:\\.|[^"])*"|'[^']*')+/g)];
   const verb = words[commandIndex(words.slice(1).map(word => word[0])) + 1];
+  checkGitNetwork(verb?.[0]);
   const end = verb ? verb.index + verb[0].length : 0;
   const withDiffGuard = verb && READ_DIFF_COMMANDS.has(verb[0])
     ? `${command.slice(0, end)} --no-ext-diff --no-textconv${command.slice(end)}`

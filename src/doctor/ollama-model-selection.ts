@@ -37,8 +37,14 @@ function isCodingModel(candidate: OllamaModelCandidate): boolean {
 export function selectOllamaModel(
   candidates: readonly OllamaModelCandidate[],
   availableMemoryBytes: number,
-  options: { remote?: boolean } = {},
+  options: { remote?: boolean; preferred?: readonly (string | undefined)[] } = {},
 ): OllamaModelSelection {
+  // The ranking is only for automatic choices. Keep an installed explicit choice.
+  for (const preferred of options.preferred ?? []) {
+    const id = preferred?.trim().toLowerCase();
+    const saved = id && candidates.find(candidate => candidate.name.trim().toLowerCase() === id);
+    if (saved) return { model: saved.name, reason: 'preserving the model already selected in settings' };
+  }
   // A server on another machine loads models in ITS memory: this machine's
   // free RAM says nothing about what fits there.
   if (options.remote) {

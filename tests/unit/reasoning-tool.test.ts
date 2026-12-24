@@ -4,6 +4,7 @@
 
 import { ReasoningTool } from '../../src/tools/reasoning-tool';
 import * as reasoningModule from '../../src/agent/reasoning/index';
+import { setSessionLlmRoute } from '../../src/providers/session-llm-route.js';
 
 // Mock reasoning module
 const mockSolve = jest.fn();
@@ -25,8 +26,10 @@ describe('ReasoningTool', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    setSessionLlmRoute({ apiKey: 'test-key', model: 'modele-session', baseURL: 'http://127.0.0.1:9/v1' });
     tool = new ReasoningTool();
   });
+  afterEach(() => setSessionLlmRoute(null));
 
   describe('execute()', () => {
     it('should solve a problem successfully', async () => {

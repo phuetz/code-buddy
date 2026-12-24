@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, EndpointRefusedError } from '../providers/model-egress.js';
 /**
  * Docker Tool
  *
@@ -18,6 +19,12 @@ async function execDockerSafe(
   cwd: string,
   timeout: number = 30000
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  try {
+    if (args[0] === 'push' || args[0] === 'pull') checkAutomaticNetwork('Docker registry');
+  } catch (error) {
+    if (!(error instanceof EndpointRefusedError)) throw error;
+    return { stdout: '', stderr: error.message, exitCode: 1 };
+  }
   const refusal = await trackedSecretShellRefusal(cwd);
   if (refusal) return { stdout: '', stderr: refusal, exitCode: 1 };
   return new Promise((resolve) => {

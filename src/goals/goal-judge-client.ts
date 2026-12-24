@@ -4,7 +4,7 @@ import {
   CodeBuddyClient,
 } from '../codebuddy/client.js';
 import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
-import { isAuxiliaryLocalOnly } from '../providers/auxiliary-llm.js';
+import { isLocalOnly } from '../providers/address-key.js';
 
 export interface GoalJudgeProviderInfo {
   apiKey: string;
@@ -30,7 +30,7 @@ export function shouldUseStandaloneChatGptJudge(
   agentProvider?: GoalJudgeProviderInfo,
   currentClient?: GoalJudgeClientLike | null
 ): boolean {
-  if (isAuxiliaryLocalOnly()) return false;
+  if (isLocalOnly()) return false;
   if (!isChatGptSubscriptionModel(judgeModel ?? '')) return false;
   if (isChatGptProvider(agentProvider)) return false;
   const currentModel = currentClient?.getCurrentModel?.();

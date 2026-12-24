@@ -51,8 +51,13 @@ describe('MessageHistoryManager', () => {
         m.addMessage({ role: 'user', content: `msg-${i}` });
       }
       const out = m.getMessages();
-      // Trim must have fired (we added 6 messages but the cap is small).
-      expect(out.length).toBeLessThan(6);
+      // A repeated trim must count the replacement summary inside the window.
+      expect(out).toHaveLength(4);
+      expect(out[1]).toMatchObject({ role: 'assistant', content: expect.stringContaining('[Conversation Summary]') });
+      expect(out.slice(2)).toEqual([
+        { role: 'user', content: 'msg-3' },
+        { role: 'user', content: 'msg-4' },
+      ]);
       // System message survives the trim (always at index 0).
       expect(out[0]?.role).toBe('system');
       expect(out[0]?.content).toBe('sys');
@@ -103,7 +108,7 @@ describe('MessageHistoryManager', () => {
       expect(curated.every(msg => msg.role !== 'tool')).toBe(true);
     });
 
-    it('injects synthetic results for tool_calls with no matching tool_result', () => {
+    it('reports missing calls without producing tool evidence', () => {
       const m = new MessageHistoryManager();
       m.addMessage({ role: 'user', content: 'run a tool' });
       m.addMessage({
@@ -119,15 +124,14 @@ describe('MessageHistoryManager', () => {
         tool_call_id: 'tc-1',
         content: 'bash result',
       } as unknown as CodeBuddyMessage);
-      // tc-2 result missing — repair must inject a synthetic stub.
+      // tc-2 result missing — repair must report the loss.
       m.addMessage({ role: 'assistant', content: 'done' });
 
       const curated = m.getCuratedHistory();
-      const synthetic = curated.find(
-        msg => msg.role === 'tool' && (msg as { tool_call_id?: string }).tool_call_id === 'tc-2',
-      );
-      expect(synthetic).toBeDefined();
-      expect(synthetic!.content).toBe('[result lost during compaction]');
+      expect(curated.filter(msg => msg.role === 'tool')).toEqual([
+        { role: 'tool', tool_call_id: 'tc-1', content: 'bash result' },
+      ]);
+      expect(curated[3]).toEqual({ role: 'assistant', content: '[Missing tool result: view_file (tc-2)]' });
     });
 
     it('returns identical content to comprehensive when history is already valid', () => {

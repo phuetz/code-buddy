@@ -193,7 +193,7 @@ describe('resolveInstalledOllamaModel', () => {
     });
     expect(res.substitutionRefused).toBe(true);
     expect(res.model).toBeNull();
-    expect(strictModelRefusalMessage('modele-demande')).toContain('Aucun autre modèle');
+    expect(strictModelRefusalMessage('modele-demande')).toContain('No other model was substituted');
   });
 
   it('reports unreachable when the server is down', async () => {
@@ -224,4 +224,15 @@ describe('buildOllamaPullHint', () => {
     expect(hint).toContain('ollama serve');
     expect(hint).toContain(`ollama pull ${DEFAULT_OLLAMA_MODEL}`);
   });
+});
+
+it('reports a bounded installed list and a repair command without substituting', async () => {
+  const result = await resolveInstalledOllamaModel({
+    baseURL: 'http://localhost:11434', requested: 'absent', strict: true,
+    fetchImpl: fakeFetch({ models: Array.from({ length: 11 }, (_, i) => ({ name: 'local-' + i })) }),
+  });
+  const message = strictModelRefusalMessage('absent', result.installed);
+  expect(message).toContain('Installed: local-0');
+  expect(message).not.toContain('local-5');
+  expect(message).toContain('buddy provider model');
 });

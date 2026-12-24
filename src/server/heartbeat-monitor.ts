@@ -1,3 +1,5 @@
+import { modelFetch } from '../providers/model-egress.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Heartbeat monitor — periodically pings the configured LLM provider's
  * base URL so `/api/health` can report a meaningful `apiHeartbeat`
@@ -71,6 +73,7 @@ function pickProbeUrl(): { url: string; label: string } | null {
 async function probeOnce(): Promise<void> {
   const target = pickProbeUrl();
   if (!target) return; // No provider configured — skip silently.
+  assertAddressAllowed(target.label, target.url, 'heartbeat');
   await probeTarget(target);
 }
 
@@ -91,7 +94,7 @@ async function probeTarget(target: { url: string; label: string }): Promise<void
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5000);
   try {
-    const res = await fetch(target.url, { signal: ctrl.signal });
+    const res = await modelFetch(target.url, { redirect: 'error', signal: ctrl.signal });
     clearTimeout(timer);
     const latencyMs = Date.now() - start;
     // 2xx/3xx/401/403 all prove the service is alive.

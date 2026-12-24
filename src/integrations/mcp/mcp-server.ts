@@ -384,10 +384,8 @@ export class McpServer {
         required: ['prompt'],
       },
       async (args) => {
-        const { CodeBuddyClient } = await import('../../codebuddy/index.js');
-        const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-        const apiKey = resolveActiveProviderApiKey() || '';
-        const client = new CodeBuddyClient(apiKey);
+        const { createRequiredAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+        const client = createRequiredAuxiliaryClient('mcp', { purpose: 'this MCP tool', ownRoleOnly: true });
 
         const userPrompt = args.context
           ? `Context:\n${args.context}\n\nQuestion: ${args.prompt}`
@@ -413,10 +411,8 @@ export class McpServer {
         required: ['code', 'language'],
       },
       async (args) => {
-        const { CodeBuddyClient } = await import('../../codebuddy/index.js');
-        const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-        const apiKey = resolveActiveProviderApiKey() || '';
-        const client = new CodeBuddyClient(apiKey);
+        const { createRequiredAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+        const client = createRequiredAuxiliaryClient('mcp', { purpose: 'this MCP tool', ownRoleOnly: true });
 
         const prompt = `Complete or modify this ${args.language} code${args.instruction ? ` (${args.instruction})` : ''}:
 

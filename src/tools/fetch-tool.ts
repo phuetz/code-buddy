@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
 /**
  * HTTP Fetch Tool
  *
@@ -94,6 +95,7 @@ export class FetchTool {
       }
 
       // Security check — full SSRF guard (Enterprise-grade, replaces basic isInternalUrl)
+      checkRequestAddress(url);
       const ssrfCheck = await assertSafeUrl(url);
       if (!ssrfCheck.safe) {
         return { success: false, error: `SSRF protection: ${ssrfCheck.reason}` };

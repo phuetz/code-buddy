@@ -1,0 +1,7 @@
+{
+  "baseUrl": "http://127.0.0.1:11500",
+  "model": "qwen3:4b-instruct",
+  "timeoutMs": 5000,
+  "contextTokens": 8192,
+  "outputTokens": 512
+}

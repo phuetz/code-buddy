@@ -118,10 +118,10 @@ describe('check-npm-package — faux paquet refusé', () => {
     expect(new Set(rejected.violations.map(violation => violation.file))).toEqual(new Set(neighbors));
   });
 
-  it('inspecte encore les chemins personnels et secrets contenus dans un catalogue autorisé', () => {
+  it.each(['model-prices.json', 'voice-reachy.json'])('inspecte encore les chemins personnels et secrets dans %s', (name) => {
     const dir = tracked(makeFakePackage());
     mkdirSync(join(dir, 'dist', 'config', 'data'), { recursive: true });
-    const file = 'dist/config/data/model-prices.json';
+    const file = `dist/config/data/${name}`;
     // Public AWS documentation example, assembled without another static-key fixture.
     const publicAwsExample = 'AKIA' + 'IOSFODNN7EXAMPLE';
     writeFileSync(join(dir, file), JSON.stringify({ apiKey: publicAwsExample, home: '/home/testuser/.ssh/id_rsa' }));

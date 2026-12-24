@@ -211,7 +211,7 @@ describe('companion-mode', () => {
       provider: 'edge-tts',
       autoSpeak: true,
     }));
-    expect(mocks.settings.setCurrentModel).toHaveBeenCalledWith('gpt-5.6-sol');
+    expect(mocks.settings.setCurrentModel).toHaveBeenCalledWith('gpt-5.6-sol', 'chatgpt');
     expect(result.modelConfigured).toBe(true);
   });
 
@@ -219,9 +219,9 @@ describe('companion-mode', () => {
     process.env.CODEBUDDY_DYNAMIC_MODELS = 'true';
     process.env.CODEBUDDY_MODEL_COMPANION = 'future-companion';
     await setupCompanionMode({ cwd: '/repo', configureVoice: false });
-    expect(mocks.settings.setCurrentModel).toHaveBeenLastCalledWith('future-companion');
+    expect(mocks.settings.setCurrentModel).toHaveBeenLastCalledWith('future-companion', 'chatgpt');
     await setupCompanionMode({ cwd: '/repo', configureVoice: false, model: 'my-explicit-model' });
-    expect(mocks.settings.setCurrentModel).toHaveBeenLastCalledWith('my-explicit-model');
+    expect(mocks.settings.setCurrentModel).toHaveBeenLastCalledWith('my-explicit-model', 'chatgpt');
   });
 
   it('installs Lisa identity when the companion robot name is Lisa', async () => {

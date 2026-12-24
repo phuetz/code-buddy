@@ -59,12 +59,14 @@ function findCronJob(jobs: CronJob[], id: string): CronJob | undefined {
   return jobs.find((j) => j.id === id || j.id.startsWith(id));
 }
 
+function missingCronJob(id: string): never {
+  console.error(`Cron job not found: ${id}`);
+  process.exit(1);
+}
+
 function requireCronJob(jobs: CronJob[], id: string): CronJob {
   const job = findCronJob(jobs, id);
-  if (!job) {
-    console.error(`Cron job not found: ${id}`);
-    process.exit(1);
-  }
+  if (!job) missingCronJob(id);
   return job;
 }
 
@@ -134,7 +136,7 @@ export function registerCronCommands(
     .action(async (id: string, opts: { json?: boolean }) => {
       const scheduler = await getLoadedCronScheduler();
       const job = requireCronJob(scheduler.listJobs(), id);
-      await scheduler.pauseJob(job.id);
+      if (!await scheduler.pauseJob(job.id)) return missingCronJob(id);
       const updated = scheduler.getJob(job.id) ?? job;
       if (opts.json) {
         console.log(JSON.stringify({ action: 'pause', job: updated }, null, 2));
@@ -150,7 +152,7 @@ export function registerCronCommands(
     .action(async (id: string, opts: { json?: boolean }) => {
       const scheduler = await getLoadedCronScheduler();
       const job = requireCronJob(scheduler.listJobs(), id);
-      await scheduler.resumeJob(job.id);
+      if (!await scheduler.resumeJob(job.id)) return missingCronJob(id);
       const updated = scheduler.getJob(job.id) ?? job;
       if (opts.json) {
         console.log(JSON.stringify({ action: 'resume', job: updated }, null, 2));
@@ -235,7 +237,7 @@ export function registerCronCommands(
     .action(async (id: string, opts: CronUpdateOptions) => {
       const scheduler = await getLoadedCronScheduler();
       const job = requireCronJob(scheduler.listJobs(), id);
-      const result = buildCronJobUpdates(job, opts);
+      const result = buildCronJobUpdates(job, opts, { fileReferences: true });
       if ('error' in result) {
         console.error(result.error);
         process.exit(1);
@@ -271,7 +273,7 @@ export function registerCronCommands(
     .option('--deliver <target>', 'delivery target type:id (repeatable)', collectOption, [])
     .option('--format <fmt>', 'delivery body format: full|summary')
     .action(async (name: string, opts: CronAddOptions) => {
-      const result = buildCronJobSpec(name, opts);
+      const result = buildCronJobSpec(name, opts, { fileReferences: true });
       if ('error' in result) {
         console.error(result.error);
         process.exit(1);
@@ -288,7 +290,7 @@ export function registerCronCommands(
     .action(async (id: string) => {
       const scheduler = await getLoadedCronScheduler();
       const job = requireCronJob(scheduler.listJobs(), id);
-      await scheduler.removeJob(job.id);
+      if (!await scheduler.removeJob(job.id)) return missingCronJob(id);
       console.log(`Cron job removed: [${job.id.slice(0, 8)}] ${job.name}`);
     });
 }

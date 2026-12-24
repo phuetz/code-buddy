@@ -72,33 +72,20 @@ export async function handleAITest(
 ): Promise<CommandHandlerResult> {
   const option = args[0]?.toLowerCase();
 
-  // Check for API key
-  const apiKey = process.env.GROK_API_KEY;
-  if (!codebuddyClient && !apiKey) {
-    return {
-      handled: true,
-...failureFlag(`❌ AI Test Failed
-
-No GROK_API_KEY environment variable found.
-Set your API key to run integration tests.`),
-      entry: {
-        type: "assistant",
-        content: `❌ AI Test Failed
-
-No GROK_API_KEY environment variable found.
-Set your API key to run integration tests.`,
-        timestamp: new Date(),
-      },
-    };
-  }
-
-  // Use current client if available, otherwise create new one from env
+  // Use the client of the session, else the configured provider.
   let client = codebuddyClient;
   if (!client) {
-    // Fallback: create client from environment variables
-    const model = process.env.GROK_MODEL || process.env.OPENAI_MODEL;
-    const baseURL = process.env.GROK_BASE_URL || process.env.OPENAI_BASE_URL;
-    client = new CodeBuddyClient(apiKey ?? '', model, baseURL);
+    try {
+      const { createRequiredAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+      client = createRequiredAuxiliaryClient('ai_test', { purpose: 'the integration tests', ownRoleOnly: true });
+    } catch (error) {
+      const content = `❌ AI Test Failed\n\n${error instanceof Error ? error.message : String(error)}`;
+      return {
+        handled: true,
+...failureFlag(content),
+        entry: { type: "assistant", content, timestamp: new Date() },
+      };
+    }
   }
 
   const currentBaseURL = client.getBaseURL();

@@ -81,19 +81,25 @@ describe('evolution notes self-model', () => {
     expect(queryEvolutionNotes(notes, { limit: 1 })[0]?.date).toBe('2026-09-03');
   });
 
+  it('only considers dates for an inclusive since filter', () => {
+    const notes = parseEvolutionNotes(`${fixture}\n## [Unreleased]\n\n### Note sans date\n\n- Un fait.\n`);
+    expect(queryEvolutionNotes(notes).map(note => note.date)).toEqual(['2026-09-03', '2026-09-02', null]);
+    expect(queryEvolutionNotes(notes, { since: '2026-09-03' }).map(note => note.date)).toEqual(['2026-09-03']);
+  });
+
   it('caches under the project config directory and rebuilds when the source changes', async () => {
     const workDir = await fs.mkdtemp(path.join(repoScratchRoot(process.cwd()), '.evo1-test-'));
     temporaryDirectories.push(workDir);
     const changelogPath = path.join(workDir, 'CHANGELOG.md');
     await fs.writeFile(changelogPath, fixture, 'utf8');
 
-    const first = await readEvolutionNotes({ workDir });
+    const first = await readEvolutionNotes({ workDir, changelogPath });
     const cachePath = path.join(workDir, '.codebuddy', 'self-model', 'evolution.json');
     expect(first).toHaveLength(2);
     expect(await fs.stat(cachePath)).toBeTruthy();
 
     await fs.writeFile(changelogPath, `${fixture}\n### Nouvelle note — 2026-09-01\n\n- Un fait.\n`, 'utf8');
-    const second = await readEvolutionNotes({ workDir });
+    const second = await readEvolutionNotes({ workDir, changelogPath });
     expect(second).toHaveLength(3);
   });
 });

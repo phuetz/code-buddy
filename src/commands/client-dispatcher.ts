@@ -4,8 +4,8 @@ import { getEnhancedCommandHandler } from "./enhanced-command-handler.js";
 import { GitWorkflowHandler } from "./workflow/git-workflow.js";
 import { getErrorMessage } from "../types/index.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
-import { isModelCompatibleWithProvider } from "../providers/model-provider-compat.js";
 import { updateCurrentModel } from "../utils/model-config.js";
+import { sessionModelWarning, sessionProvider } from "../config/session-model.js";
 import { setSwitchModelProvider, type SwitchModelProvider } from "./handlers/switch-handler.js";
 
 export interface ClientCommandContext {
@@ -224,6 +224,13 @@ export class ClientCommandDispatcher {
       return true;
     }
 
+    // `/new <model>` changes the running agent, like `/model`.
+    if (token === "__NEW__") {
+      const [model] = originalInput.trim().split(/\s+/).slice(1);
+      if (model) await this.switchModel(model, context);
+      return await this.delegateToEnhanced(token, originalInput, context, []);
+    }
+
     // __CLEAR_CHAT__ needs UI state resets beyond what the handler provides
     if (token === "__CLEAR_CHAT__") {
       const handled = await this.delegateToEnhanced(token, originalInput, context);
@@ -324,16 +331,13 @@ export class ClientCommandDispatcher {
       getAvailableModels: () => context.availableModels.map(option => option.model),
       getCurrentModel: () => agent.getCurrentModel(),
       getSwitchedModel: () => this.switchState.get(agent)?.switched ?? null,
+      getModelWarning: (model) => sessionModelWarning(model, agent.getClient()),
       setSwitchedModel: (model) => {
         const current = state();
         if (model === null) {
           if (current.switched !== null) agent.setModel(current.baseModel);
           this.switchState.delete(agent);
           return;
-        }
-        const provider = agent.getClient().getCurrentProvider?.();
-        if (!isModelCompatibleWithProvider(model, provider)) {
-          throw new Error(`Model ${model} is incompatible with the active provider ${provider}. Choose a model for this connection.`);
         }
         agent.setModel(model);
         current.switched = model;
@@ -356,26 +360,29 @@ export class ClientCommandDispatcher {
       this.finishCommandWithMessage(context, 'Usage: /model <model-name>');
       return;
     }
-    const provider = context.agent.getClient().getCurrentProvider?.();
-    if (!isModelCompatibleWithProvider(model, provider)) {
-      this.finishCommandWithMessage(context, `Model ${model} is incompatible with the active provider ${provider}. Choose a model for this connection.`);
-      return;
-    }
-    // Change the running client and its context/token limits before announcing success.
-    context.agent.setModel(model);
-    // An explicit /model choice becomes the new base for later /switch auto.
-    this.switchState.delete(context.agent);
-    try {
-      updateCurrentModel(model);
-    } catch (error) {
-      this.finishCommandWithMessage(context,
-        `Model active for this session: ${model}. Could not save the preference: ${getErrorMessage(error)}`);
-      return;
-    }
-    context.setChatHistory(prev => [...prev, {
-      type: 'assistant', content: `Switched to model: ${model}`, timestamp: new Date(),
-    }]);
+    await this.switchModel(model, context);
     context.clearInput();
+  }
+
+  /**
+   * The running session first, then the preference: a failed save leaves the choice
+   * active here. A name of another family or an unknown one is accepted with a warning.
+   */
+  private static async switchModel(model: string, context: ClientCommandContext): Promise<void> {
+    const client = context.agent.getClient();
+    // Change the running client and its context/token limits before announcing success.
+    await context.agent.setModel(model);
+    // An explicit choice becomes the new base for later /switch auto.
+    this.switchState.delete(context.agent);
+    let unsaved = '';
+    try {
+      updateCurrentModel(model, sessionProvider(client));
+    } catch (error) {
+      unsaved = `. Could not save the preference: ${getErrorMessage(error)}`;
+    }
+    const warning = sessionModelWarning(model, client);
+    const content = `Switched to model: ${model}${unsaved}${warning ? `\nWarning: ${warning}` : ''}`;
+    context.setChatHistory(prev => [...prev, { type: 'assistant', content, timestamp: new Date() }]);
   }
 
   private static async handleShellBypass(command: string, context: ClientCommandContext) {

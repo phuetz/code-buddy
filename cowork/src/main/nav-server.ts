@@ -4,16 +4,18 @@ import { isLoopbackHostOrAddress } from '../shared/network/loopback.js';
  *
  * CLI-driven UI navigation server (155 lines).
  *
- * Exposes HTTP endpoints on 127.0.0.1:19888 for external tools (e.g. Native Engine)
+ * Exposes HTTP endpoints on 127.0.0.1:19888–19897 for external tools (e.g. Native Engine)
  * to control app page navigation programmatically:
- *   GET /status           → current page state
+ *   GET /status (Bearer)  → current page state
  *   GET /navigate?page=X  → navigate to welcome, settings, or session pages
  *
  * Dependencies: electron (BrowserWindow)
  */
 import * as http from 'http';
 import { URL } from 'url';
-import { BrowserWindow } from 'electron';
+import type { BrowserWindow } from 'electron';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { PublicationError, publishNavCredentials } from './nav-credentials';
 import { log, logError, logWarn } from './utils/logger';
 import { listenOnFreePort, NAV_PORT } from './nav-server-bind';
 
@@ -93,10 +95,13 @@ function execJS(win: BrowserWindow, code: string): Promise<unknown> {
  *   GET /navigate?page=session&id=xxx
  *   GET /status
  */
-export function startNavServer(getMainWindow: () => BrowserWindow | null): void {
+export function startNavServer(getMainWindow: () => BrowserWindow | null, profile: string): void {
   if (server) return;
 
-  server = http.createServer(async (req, res) => {
+  let published = false;
+  const token = randomBytes(32).toString('hex');
+  const expected = Buffer.from('Bearer ' + token);
+  const instance = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', `http://${HOST}:${NAV_PORT}`);
       const pathname = url.pathname;
@@ -164,6 +169,21 @@ export function startNavServer(getMainWindow: () => BrowserWindow | null): void 
       }
 
       if (pathname === '/status') {
+        let authorizationCount = 0;
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          if (req.rawHeaders[i]?.toLowerCase() === 'authorization') authorizationCount++;
+        }
+        const supplied = Buffer.from(req.headers.authorization ?? '');
+        const ready = published && server === instance;
+        if (!ready || authorizationCount !== 1 ||
+            supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+          // A local client can check a stale port before sending its bearer.
+          const nonce = req.headers['x-nav-challenge'];
+          if (ready && authorizationCount === 0 && typeof nonce === 'string' && /^[a-f0-9]{64}$/.test(nonce)) {
+            res.setHeader('X-Nav-Proof', createHmac('sha256', token).update('cowork/status/v1:' + nonce).digest('hex'));
+          }
+          return json(res, 401, { ok: false, error: 'Cowork status requires a valid Bearer token' });
+        }
         const win = getMainWindow();
         if (!win || win.isDestroyed()) {
           return json(res, 503, { ok: false, error: 'No active window' });
@@ -175,6 +195,9 @@ export function startNavServer(getMainWindow: () => BrowserWindow | null): void 
             `JSON.stringify(window.__getNavStatus ? window.__getNavStatus() : {})`
           )) as string;
           const parsed = JSON.parse(state);
+          if (!Number.isSafeInteger(parsed?.sessionCount) || parsed.sessionCount < 0) {
+            return json(res, 503, { ok: false, error: 'Renderer status bridge not ready' });
+          }
           let currentPage = 'welcome';
           if (parsed.showSettings) currentPage = 'settings';
           else if (parsed.activeSessionId) currentPage = 'session';
@@ -201,10 +224,24 @@ export function startNavServer(getMainWindow: () => BrowserWindow | null): void 
   });
 
   // Don't let the server prevent app exit
-  server.unref();
+  server = instance;
+  instance.unref();
 
-  void listenOnFreePort(server, HOST)
-    .then((port) => {
+  void listenOnFreePort(instance, HOST)
+    .then(async (port) => {
+      if (server !== instance) {
+        instance.close();
+        return;
+      }
+      try {
+        await publishNavCredentials(profile, port, token, () => server === instance);
+        if (server !== instance) return;
+        published = true;
+      } catch (error) {
+        if (server !== instance) return;
+        const reason = error instanceof PublicationError ? error.message : 'unexpected failure';
+        logWarn(`[NavServer] Status unavailable during credential publication: ${reason}`);
+      }
       if (port !== NAV_PORT) {
         logWarn(`[NavServer] Port ${NAV_PORT} already in use, listening on ${port}`);
       }
@@ -216,7 +253,7 @@ export function startNavServer(getMainWindow: () => BrowserWindow | null): void 
       } else {
         logError('[NavServer] Failed to start:', err);
       }
-      server = null;
+      if (server === instance) server = null;
     });
 }
 

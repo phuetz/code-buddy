@@ -1,3 +1,4 @@
+import '../security/local-network.js';
 /**
  * Plugin Worker Script
  * This script runs in an isolated Worker Thread and executes plugin code

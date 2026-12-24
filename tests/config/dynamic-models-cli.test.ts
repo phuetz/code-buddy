@@ -25,13 +25,13 @@ it('runs the native ESM CLI from refresh to disk to roles/list without inference
     };
     const run = (...args: string[]) => promisify(execFile)(process.execPath,
       ['node_modules/tsx/dist/cli.mjs', 'src/index.ts', 'models', ...args], { env, timeout: 15000 });
-    expect((await run('refresh')).stdout).toContain('ollama: 1 modèles [network]');
+    expect((await run('refresh')).stdout).toContain('ollama: 1 models [network]');
     const dir = join(home, '.codebuddy/models-cache');
     const paths = await readdir(dir);
     expect(paths).toHaveLength(1);
     expect(JSON.parse(await readFile(join(dir, paths[0]!), 'utf8')).models).toEqual([{ id: 'future-cli:latest' }]);
-    expect((await run('roles')).stdout).toContain('principal: future-cli:latest [ollama; discovered]');
-    expect((await run('list')).stdout).toContain('future-cli:latest [découvert]');
+    expect((await run('roles')).stdout).toContain('primary: future-cli:latest [ollama; discovered]');
+    expect((await run('list')).stdout).toContain('future-cli:latest [discovered]');
     expect(requests).toEqual(['GET /api/tags']);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

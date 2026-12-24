@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * One-click web publish: build → check output → wrangler/netlify CLI.
  *
@@ -46,6 +47,7 @@ function defaultFs(): OneClickFs {
 function defaultExecFile(): OneClickExecFile {
   return async (file, args, options) => {
     try {
+      if (file !== 'which' && file !== 'where') checkAutomaticNetwork('cloud deployment', options?.env);
       const result = await execFileAsync(file, [...args], {
         cwd: options?.cwd,
         env: options?.env as NodeJS.ProcessEnv | undefined,
@@ -322,6 +324,11 @@ export async function runOneClickDeploy(
     rollback: emptyRollback,
   };
 
+  if (!dryRun) {
+    try { checkAutomaticNetwork('cloud deployment', env); }
+    catch (error) { return fail(base, (error as Error).message); }
+  }
+
   const loaded = request.config
     ? { config: request.config }
     : await loadOneClickConfig(projectRoot, fsImpl);
@@ -513,6 +520,7 @@ export async function runOneClickDeploy(
     childEnv.CLOUDFLARE_API_TOKEN = token.value;
   }
 
+  checkAutomaticNetwork('cloud deployment', env);
   const upload = await execFile(cliPath, uploadPlan.args, {
     cwd: projectRoot,
     env: childEnv,

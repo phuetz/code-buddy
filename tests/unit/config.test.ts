@@ -9,6 +9,7 @@
  * - Provider-specific settings
  */
 
+import { trustProjectFixtures } from '../helpers/project-trust.js';
 import { ANTHROPIC_MODEL_CATALOG } from '../../src/config/model-defaults.js';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1053,6 +1054,7 @@ denylist = ["rm -rf /", "sudo .*"]
     });
 
     describe('Config file loading', () => {
+      trustProjectFixtures();
       it('should load flags from config file', () => {
         const configDir = path.join(tempDir, '.codebuddy');
         fs.mkdirSync(configDir, { recursive: true });

@@ -78,6 +78,10 @@ function dirname(path: string): string {
   return index > 0 ? normalized.slice(0, index) : normalized;
 }
 
+function isAbsoluteDestination(value: string): boolean {
+  return /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(value.trim());
+}
+
 function joinPath(base: string, child: string): string {
   const cleanBase = base.trim().replace(/\/+$/g, '');
   return cleanBase ? `${cleanBase}/${child}` : child;
@@ -173,7 +177,14 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
     description: description || prompt,
   };
   const missingVars = requiredVars.filter((key) => !vars[key as keyof typeof vars]?.trim());
-  const canGenerate = Boolean(prompt.trim() && targetDir.trim() && missingVars.length === 0 && !busy);
+  // A relative target resolves under the chosen workspace. Without one it
+  // would land in the install folder (F15): the main process refuses it too.
+  const trimmedTarget = targetDir.trim();
+  const resolvedTarget = isAbsoluteDestination(trimmedTarget)
+    ? trimmedTarget
+    : (trimmedTarget && workingDir.trim() ? joinPath(workingDir, trimmedTarget) : '');
+  const targetIsAbsolute = resolvedTarget !== '';
+  const canGenerate = Boolean(prompt.trim() && targetIsAbsolute && missingVars.length === 0 && !busy);
 
   const handleGenerate = () => {
     const text = prompt.trim();
@@ -181,7 +192,7 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
     onScaffold({
       template,
       prompt: text,
-      targetDir: targetDir.trim(),
+      targetDir: resolvedTarget,
       vars,
       ...(designSystem ? { designSystem } : {}),
       ...(stack ? { stack } : {}),
@@ -191,7 +202,7 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
 
   // AI generation is lighter: it only needs a description + a destination folder
   // (the agent generates freely, no template variables required).
-  const canGenerateAI = Boolean(prompt.trim() && targetDir.trim() && !busy && onGenerateWithAI);
+  const canGenerateAI = Boolean(prompt.trim() && targetIsAbsolute && !busy && onGenerateWithAI);
 
   const handleGenerateWithAI = () => {
     const text = prompt.trim();
@@ -264,7 +275,13 @@ export function StudioComposer({ templates, onScaffold, onGenerateWithAI, onProm
             placeholder={t('studio.composer.destinationFolder', 'Destination folder')}
             className="h-10 rounded-md border border-border bg-background px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
             aria-label={t('studio.composer.destinationFolder', 'Destination folder')}
+            aria-invalid={targetDir.trim() !== '' && !targetIsAbsolute}
           />
+          {targetDir.trim() && !targetIsAbsolute ? (
+            <p role="alert" data-testid="studio-destination-hint" className="text-xs text-warning">
+              {t('studio.composer.destinationNeedsWorkspace', 'Choose a workspace folder first: the destination must be a full path inside it.')}
+            </p>
+          ) : null}
           <div className="flex gap-2">
             <button
               type="button"

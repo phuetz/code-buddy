@@ -47,8 +47,10 @@ describe('buddy spec next', () => {
   let consoleSpy: jest.SpyInstance;
   let consoleErrSpy: jest.SpyInstance;
   let processExitSpy: jest.SpyInstance;
+  let originalExitCode: typeof process.exitCode;
 
   beforeEach(async () => {
+    originalExitCode = process.exitCode;
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'spec-next-'));
     resetSpecStores();
     mockedRun.mockReset();
@@ -65,6 +67,7 @@ describe('buddy spec next', () => {
     consoleSpy.mockRestore();
     consoleErrSpy.mockRestore();
     processExitSpy.mockRestore();
+    process.exitCode = originalExitCode;
     resetSpecStores();
     await fs.remove(tmpDir);
   });
@@ -115,6 +118,7 @@ describe('buddy spec next', () => {
 
     const blocked = getSpecStore(tmpDir).getStory(projectId, storyId);
     expect(blocked?.status).toBe('blocked');
+    expect(process.exitCode).toBe(1);
     expect(blocked?.blockedReason).toMatch(/npm test/);
     expect(blocked?.lineage?.runId).toMatch(/^spec-/); // lineage survives the block transition
   });
@@ -159,6 +163,20 @@ describe('buddy spec next', () => {
     expect(mockedRun).not.toHaveBeenCalled();
     expect(statusOf(projectId, storyId)).toBe('approved');
     expect(logText(consoleSpy)).toMatch(/"repo"/);
+  });
+
+  it('outputs one JSON contract in dry run and one JSON report after execution', async () => {
+    const { projectId, storyId } = seedApproved();
+    const args = ['node', 'buddy', 'next', '--output', 'json'];
+    await createProgram().parseAsync([...args, '--dry-run']);
+    expect(JSON.parse(logText(consoleSpy))).toMatchObject({ output: 'json' });
+    expect(statusOf(projectId, storyId)).toBe('approved');
+
+    consoleSpy.mockClear();
+    mockedRun.mockResolvedValueOnce(report('ready'));
+    await createProgram().parseAsync(args);
+    expect(JSON.parse(logText(consoleSpy))).toMatchObject({ status: 'ready' });
+    expect(statusOf(projectId, storyId)).toBe('in_progress');
   });
 
   it('picks the oldest approved story when --story is omitted', async () => {

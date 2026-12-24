@@ -96,7 +96,9 @@ describe('ModelRegistry', () => {
     it('uses the documented Opus 4.5 rate without borrowing Opus 4 pricing', () => {
       expect(registry.getPricing('claude-opus-4-5')).toEqual({ inputPerMillion: 5, outputPerMillion: 25 });
       expect(registry.getPricing('claude-opus-4-5-20251101')).toEqual({ inputPerMillion: 5, outputPerMillion: 25 });
-      expect(registry.getPricing('claude-opus-4-9')).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
+      // Unknown version: no price to show, and a limit counts at least the rate of its relative.
+      expect(registry.hasPricing('claude-opus-4-9')).toBe(false);
+      expect(registry.getPricing('claude-opus-4-9')).toEqual({ inputPerMillion: 5, outputPerMillion: 25 });
     });
   });
 

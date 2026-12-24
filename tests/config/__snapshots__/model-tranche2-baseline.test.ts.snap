@@ -34,7 +34,7 @@ exports[`preserves tranche 1 capabilities, prices and provider defaults 1`] = `
       "source": "fallback",
     },
     "openai": {
-      "model": "gpt-4o",
+      "model": "gpt-6.1-terra",
       "provider": "openai",
       "source": "fallback",
     },
@@ -294,6 +294,7 @@ exports[`preserves tranche 1 capabilities, prices and provider defaults 1`] = `
     },
     "gpt-5.6-sol": {
       "capabilities": {
+        "acceptsTemperature": false,
         "chatGptContextWindow": 372000,
         "contextWindow": 1050000,
         "maxOutputTokens": 128000,
@@ -701,6 +702,7 @@ exports[`preserves tranche 1 capability resolution for families, tags and the 32
   },
   "gpt-5.5": {
     "capabilities": {
+      "acceptsTemperature": false,
       "chatGptContextWindow": 272000,
       "contextWindow": 200000,
       "maxOutputTokens": 64000,
@@ -727,6 +729,7 @@ exports[`preserves tranche 1 capability resolution for families, tags and the 32
   },
   "gpt-6.1-terra": {
     "capabilities": {
+      "acceptsTemperature": false,
       "contextWindow": 500000,
       "maxOutputTokens": 128000,
       "model": "gpt-6.1-*",

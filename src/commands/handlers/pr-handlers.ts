@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * PR Handlers
@@ -163,6 +164,11 @@ function parsePRArgs(args: string[]): { title: string; draft: boolean } {
  *   /pr --draft Title  — Draft PR with specific title
  */
 export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
+  try { checkAutomaticNetwork('pull request publishing'); }
+  catch (error) {
+    const content = (error as Error).message;
+    return { handled: true, ...failureFlag(content), entry: { type: 'assistant', content, timestamp: new Date() } };
+  }
   const cwd = process.cwd();
 
   // Verify we're in a git repo

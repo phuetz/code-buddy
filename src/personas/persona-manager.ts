@@ -14,7 +14,6 @@
 import { EventEmitter } from 'events';
 import fs from 'fs-extra';
 import * as path from 'path';
-import * as os from 'os';
 import {
   BUDDY_COMPANION_SYSTEM_PROMPT,
   LISA_COMPANION_SYSTEM_PROMPT,
@@ -23,6 +22,7 @@ import { interpolatePersonaName, resolveCompanionPersona } from '../companion/pe
 import { resolveUserName } from '../companion/user-name.js';
 import { readJsonAtomic, writeJsonAtomic, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { logger } from '../utils/logger.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 export interface Persona {
   id: string;
@@ -93,7 +93,7 @@ const DEFAULT_STYLE: PersonaStyle = {
 
 /** Preserve the production custom-persona location while keeping it observable in tests. */
 export function getDefaultPersonasDir(): string {
-  return path.join(os.homedir(), '.codebuddy', 'personas');
+  return getCodeBuddyProfilePath('personas');
 }
 
 // Built-in personas

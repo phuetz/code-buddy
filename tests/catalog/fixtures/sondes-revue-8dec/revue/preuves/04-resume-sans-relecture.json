@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-session",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.111519+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/04-resume-sans-relecture.txt",
+  "sourceDigest": "0ced31cb48e1fc04a63e8b3642a5807866a78710283e6106092db244d96236b5",
+  "summary": "Lecture « sessions lues : 1 », puis suppression de trois sessions.",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques"
+}

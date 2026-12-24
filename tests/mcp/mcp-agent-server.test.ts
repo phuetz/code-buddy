@@ -685,7 +685,7 @@ describe('MCP Agent Intelligence Layer', () => {
       const result = await handler({ message: 'test' });
 
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('No API key found');
+      expect(result.content[0].text).toMatch(/No AI provider is configured.*GROK_API_KEY/);
 
     });
   });

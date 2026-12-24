@@ -41,8 +41,9 @@ const saved: Record<string, string | undefined> = {};
 
 beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-e8-journal-'));
-  for (const key of ['HOME', 'CODEBUDDY_SESSIONS_DIR', 'RAGCHAT_BASE_URL']) saved[key] = process.env[key];
+  for (const key of ['HOME', 'USERPROFILE', 'CODEBUDDY_SESSIONS_DIR', 'RAGCHAT_BASE_URL']) saved[key] = process.env[key];
   process.env.HOME = path.join(tmp, 'home');
+  process.env.USERPROFILE = process.env.HOME;
   process.env.CODEBUDDY_SESSIONS_DIR = path.join(tmp, 'sessions');
   process.env.RAGCHAT_BASE_URL = ORIGIN;
   const catalog = path.join(tmp, 'home', '.codebuddy', 'resources', 'catalog.json');

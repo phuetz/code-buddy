@@ -1,3 +1,4 @@
+import { checkRequestAddress, isLocalOnly } from '../providers/model-egress.js';
 /**
  * Multimodal Input Support
  *
@@ -285,7 +286,8 @@ export class MultimodalInputManager extends EventEmitter {
 
     try {
       // Download using curl
-      await this.execCommand('curl', ['-L', '-o', outputPath, url], TIMEOUT_CONFIG.DEFAULT_DOWNLOAD_TIMEOUT);
+      checkRequestAddress(url);
+      await this.execCommand('curl', [...(isLocalOnly() ? ['-q', '--noproxy', '*'] : ['-L']), '-o', outputPath, url], TIMEOUT_CONFIG.DEFAULT_DOWNLOAD_TIMEOUT);
 
       const image = await this.loadImageFile(outputPath, 'url');
       image.path = url;
@@ -730,6 +732,7 @@ export class MultimodalInputManager extends EventEmitter {
 
   private execCommand(command: string, args: string[], timeout: number = TIMEOUT_CONFIG.DEFAULT_COMMAND_TIMEOUT): Promise<string> {
     return new Promise((resolve, reject) => {
+      if (command === 'curl') checkRequestAddress(args.at(-1)!);
       const proc = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
 
       let stdout = '';

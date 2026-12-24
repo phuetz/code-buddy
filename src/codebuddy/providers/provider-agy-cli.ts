@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 /**
  * Antigravity (`agy`) CLI subprocess provider.
  *
@@ -109,6 +110,7 @@ export class AgyCliProvider implements Provider {
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2 ** 31 - 1) {
       throw new Error('agy-cli: invalid request timeout');
     }
+    checkAutomaticNetwork('agy CLI');
     const child = spawn(this.binaryPath, [
       '--print', formatMessagesForAgy(messages),
       '--mode', 'plan', '--sandbox',

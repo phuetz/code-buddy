@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/address-key.js';
 /**
  * Voice Input Support (Aider inspired)
  *
@@ -96,7 +97,9 @@ export async function recordAudio(
         return new Promise((resolve, reject) => {
           logger.info('Recording... Press Enter to stop.');
 
-          const child = spawn('sh', ['-c', cmd.replace(durationSeconds.toString(), '30')], {
+          // `cmd` already omits any duration here: rewriting "0" would corrupt `tempFile`.
+          // `exec`: SIGINT must reach the recorder, not only the shell, which would leave it running.
+          const child = spawn('sh', ['-c', `exec ${cmd}`], {
             stdio: ['ignore', 'ignore', 'ignore'],
           });
 
@@ -141,7 +144,7 @@ export async function transcribeWithWhisperAPI(
     form.append('language', language);
   }
 
-  const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+  const response = await guardedModelFetch()('https://api.openai.com/v1/audio/transcriptions', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,

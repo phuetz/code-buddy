@@ -9,6 +9,10 @@ import {
   getAcceptedFileNames,
 } from '../../src/context/project-context.js';
 import { clearContextConfigCache, clearExcludesCache } from '../../src/context/instruction-excludes.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 let root: string;
 let home: string;

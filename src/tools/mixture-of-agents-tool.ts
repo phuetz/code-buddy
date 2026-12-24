@@ -1,3 +1,4 @@
+import { guardedModelFetch, keyForAddress } from '../providers/address-key.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import type { ToolResult } from '../types/index.js';
 
@@ -297,8 +298,13 @@ function resolveRuntimeConfig(
   input: Record<string, unknown>,
   options: MixtureOfAgentsOptions,
 ): RuntimeConfig {
-  const apiKey =
-    options.apiKey ?? process.env.OPENROUTER_API_KEY ?? process.env.CODEBUDDY_MOA_API_KEY;
+  const configured = normalizeBaseUrl(process.env.CODEBUDDY_MOA_BASE_URL
+    ?? process.env.OPENROUTER_BASE_URL ?? DEFAULT_BASE_URL);
+  const baseUrl = normalizeBaseUrl(options.baseUrl ?? configured);
+  const apiKey = keyForAddress(baseUrl, {
+    explicit: options.apiKey,
+    found: { baseURL: configured, apiKey: process.env.CODEBUDDY_MOA_API_KEY },
+  });
   if (!apiKey) {
     throw new Error('mixture_of_agents requires OPENROUTER_API_KEY or CODEBUDDY_MOA_API_KEY.');
   }
@@ -320,12 +326,7 @@ function resolveRuntimeConfig(
 
   return {
     apiKey,
-    baseUrl: normalizeBaseUrl(
-      options.baseUrl
-      ?? process.env.CODEBUDDY_MOA_BASE_URL
-      ?? process.env.OPENROUTER_BASE_URL
-      ?? DEFAULT_BASE_URL,
-    ),
+    baseUrl,
     useCase,
     referenceModels,
     aggregatorModel,
@@ -446,7 +447,7 @@ async function postChatCompletion(input: {
       body.temperature = input.temperature;
     }
 
-    const response = await fetch(`${input.config.baseUrl}/chat/completions`, {
+    const response = await guardedModelFetch()(`${input.config.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${input.config.apiKey}`,

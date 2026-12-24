@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MCP_MARKETPLACE_REGISTRY, getRegistryById } from '../mcp/marketplace-registry.js';
@@ -299,7 +300,7 @@ export function createMCPCommand(): Command {
             return;
           }
           const configPath = path.join(process.cwd(), '.codebuddy', 'mcp.json');
-          const existing = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown> : {};
+          const existing = fs.existsSync(configPath) ? JSON.parse(previewText(configPath)) as Record<string, unknown> : {};
           if (!existing || typeof existing !== 'object' || Array.isArray(existing)) throw new Error('Invalid MCP configuration');
           const key = existing.mcpServers ? 'mcpServers' : existing.servers ? 'servers' : 'mcpServers';
           const servers = existing[key] ?? {};

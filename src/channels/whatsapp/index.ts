@@ -6,6 +6,8 @@
  * Baileys is installed separately by the operator and loaded dynamically at runtime.
  */
 
+import os from 'os';
+import { isProjectConfigTrusted } from '../../security/project-trust.js';
 import type {
   ChannelConfig,
   InboundMessage,
@@ -154,7 +156,9 @@ export class WhatsAppChannel extends BaseChannel {
     super('whatsapp', config);
     // Apply defaults
     if (!config.sessionDataPath) {
-      (this.config as WhatsAppConfig).sessionDataPath = path.join(process.cwd(), '.codebuddy', 'whatsapp-session');
+      // The session is an account: a repository must not bring its own.
+      const root = isProjectConfigTrusted(process.cwd()) ? process.cwd() : os.homedir();
+      (this.config as WhatsAppConfig).sessionDataPath = path.join(root, '.codebuddy', 'whatsapp-session');
     }
     if (config.qrTimeout === undefined) {
       (this.config as WhatsAppConfig).qrTimeout = 60000;

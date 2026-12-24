@@ -28,15 +28,16 @@ describe('user-settings.json empty-file repair', () => {
     removeTestDir(tmpDir);
   });
 
-  it('rewrites an empty user-settings.json with defaults, once, and logs it', () => {
+  it('rewrites an empty user-settings.json with an empty object and restores runtime defaults once, and logs it', () => {
     fs.writeFileSync(userSettingsPath, '');
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     const manager = getSettingsManager({ userSettingsPath, projectSettingsPath });
     const loaded = manager.loadUserSettings();
     expect(loaded.defaultModel).toBeTruthy();
     const rewritten = fs.readFileSync(userSettingsPath, 'utf8');
-    expect(rewritten.trim().length).toBeGreaterThan(2);
-    expect(JSON.parse(rewritten)).toMatchObject({ defaultModel: loaded.defaultModel });
+    expect(JSON.parse(rewritten)).toEqual({});
+    expect(manager.loadUserSettings().defaultModel).toBe(loaded.defaultModel);
+    expect(fs.readFileSync(userSettingsPath, 'utf8')).toBe(rewritten);
     const repairLogs = warn.mock.calls.filter((call) =>
       String(call[0]).includes('restored defaults once'),
     );

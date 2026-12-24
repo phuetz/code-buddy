@@ -690,14 +690,8 @@ export class InterpreterService extends EventEmitter {
   private async getLLMClient(): Promise<import('../codebuddy/client.js').CodeBuddyClient> {
     if (this.llmClient) return this.llmClient;
 
-    const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-    const apiKey = resolveActiveProviderApiKey();
-    if (!apiKey) {
-      throw new Error('No AI provider is configured. Set ChatGPT OAuth or an API key such as GROK_API_KEY.');
-    }
-
-    const { CodeBuddyClient } = await import('../codebuddy/client.js');
-    this.llmClient = new CodeBuddyClient(apiKey);
+    const { createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+    this.llmClient = createRequiredAuxiliaryClient('interpreter', { purpose: 'the interpreter', ownRoleOnly: true });
     return this.llmClient;
   }
 
@@ -730,7 +724,10 @@ export class InterpreterService extends EventEmitter {
       messages.push({ role: 'user', content: message });
 
       // Call the LLM
-      const model = this.state.activeProfile.model;
+      // A profile model of another provider must not be sent to this one.
+      const { isModelServedAt } = await import('../providers/auxiliary-llm.js');
+      const profileModel = this.state.activeProfile.model;
+      const model = isModelServedAt(profileModel, client.getBaseURL?.()) ? profileModel : client.getCurrentModel();
       const response = await client.chat(messages, [], {
         model,
         temperature: this.state.activeProfile.temperature,
@@ -748,7 +745,7 @@ export class InterpreterService extends EventEmitter {
       };
 
       // Calculate cost using existing method
-      const cost = this.calculateCost(model || 'grok-3-mini', tokens);
+      const cost = this.calculateCost(model, tokens);
 
       // Extract tool calls if present
       const toolCalls = choice?.message?.tool_calls?.map(tc => ({

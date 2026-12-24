@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, modelFetch } from './model-egress.js';
 /**
  * ChatGPT Codex OAuth — Authorization Code + PKCE flow.
  *
@@ -29,7 +30,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCodexProfileAuthPath, usesDistinctCodexProfile } from './codex-auth-file.js';
 
 /** OpenAI's public OAuth client id for the Codex CLI. Not a secret —
  *  identifies the application to the IdP, paired with PKCE for security.
@@ -165,7 +167,7 @@ function parseOauthErrorBody(body: string): { code?: string; detail?: string } {
   return text ? { detail: text } : {};
 }
 
-/** Classify a fetch() rejection without leaking its payload. */
+/** Classify a modelFetch() rejection without leaking its payload. */
 function classifyFetchError(err: unknown): ChatGptRefreshError {
   const name = err instanceof Error ? err.name : '';
   if (name === 'TimeoutError' || name === 'AbortError') {
@@ -295,8 +297,8 @@ async function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const AUTH_FILE_PATH = path.join(os.homedir(), '.codebuddy', 'codex-auth.json');
-const CODEX_CLI_AUTH_PATH = path.join(os.homedir(), '.codex', 'auth.json');
+const AUTH_FILE_PATH = getCodexProfileAuthPath();
+const CODEX_CLI_AUTH_PATH = usesDistinctCodexProfile() ? undefined : path.join(os.homedir(), '.codex', 'auth.json');
 
 /** Token bundle returned by `https://auth.openai.com/oauth/token`. */
 interface OauthTokens {
@@ -337,9 +339,9 @@ function loadAuthFile(allowCliFallback = true): CodexAuthDotJson | null {
   try {
     const primary = readJsonAtomicSync<CodexAuthDotJson | null>(AUTH_FILE_PATH, null);
     if (primary?.tokens?.access_token) return primary;
-    if (allowCliFallback && fs.existsSync(CODEX_CLI_AUTH_PATH)) {
-      const fallback = readJsonAtomicSync<CodexAuthDotJson | null>(CODEX_CLI_AUTH_PATH, null);
-      if (fallback?.tokens?.access_token) return fallback;
+    if (allowCliFallback && CODEX_CLI_AUTH_PATH) {
+      const fallback = readJsonAtomicSyncReadOnly<CodexAuthDotJson | null>(CODEX_CLI_AUTH_PATH);
+      if (fallback.status === 'ok' && fallback.value?.tokens?.access_token) return fallback.value;
     }
     return primary;
   } catch (err) {
@@ -371,20 +373,9 @@ export function clearCodexCredentials(): void {
   }
 }
 
-/** Whether a non-empty auth file exists. Used by `src/index.ts` for
- *  provider auto-detection (no token loading, just file presence). */
+/** Whether the selected profile, or the default profile's read-only Codex fallback, can authenticate. */
 export function hasCodexCredentials(): boolean {
-  try {
-    const parsed = readJsonAtomicSync<CodexAuthDotJson | null>(AUTH_FILE_PATH, null);
-    if (parsed?.tokens?.access_token) return true;
-    if (fs.existsSync(CODEX_CLI_AUTH_PATH)) {
-      const fallback = readJsonAtomicSync<CodexAuthDotJson | null>(CODEX_CLI_AUTH_PATH, null);
-      return Boolean(fallback?.tokens?.access_token);
-    }
-    return false;
-  } catch {
-    return false;
-  }
+  return Boolean(loadAuthFile()?.tokens?.access_token);
 }
 
 /** Absolute path to the auth file. Exposed for doctor / debug. */
@@ -497,7 +488,7 @@ async function exchangeCodeForTokens(
     code_verifier: codeVerifier,
   });
 
-  const response = await fetch(`${tokenIssuer()}/oauth/token`, {
+  const response = await modelFetch(`${tokenIssuer()}/oauth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -518,7 +509,7 @@ async function exchangeCodeForTokens(
 async function refreshTokens(refreshToken: string): Promise<OauthTokens> {
   let response: Response;
   try {
-    response = await fetch(`${tokenIssuer()}/oauth/token`, {
+    response = await modelFetch(`${tokenIssuer()}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -627,7 +618,7 @@ export const __test = new Proxy({} as ReturnType<typeof __getTestExports>, {
  */
 async function pingCancelEndpoint(port: number): Promise<boolean> {
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/cancel?if_idle=1`, {
+    const response = await modelFetch(`http://127.0.0.1:${port}/cancel?if_idle=1`, {
       method: 'GET',
       signal: AbortSignal.timeout(500),
     });
@@ -734,6 +725,7 @@ async function bindCallbackServer(
  * email/plan immediately. Throws on failure / timeout (5 minutes).
  */
 export function loginInteractive(openUrl?: (url: string) => void | Promise<void>): Promise<ChatGptAuth> {
+  checkAutomaticNetwork('browser login');
   const pkce = generatePkce();
   const state = randomState();
 

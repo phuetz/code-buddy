@@ -168,9 +168,10 @@ buddy exchange rank [--json]
 ```
 
 Fleet peers can discover the active contract with
-`peer.mission-exchange.describe`. Inbound `peer.mission-exchange.offer` is
-fail-closed unless `CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1` is set on the
-receiving peer. The remote peer must echo the exact goal and intent revision;
+`peer.mission-exchange.describe` and read the ranking with
+`peer.mission-exchange.rank`. Both say nothing, and inbound
+`peer.mission-exchange.offer` is refused, unless
+`CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1` is set on the receiving peer. The remote peer must echo the exact goal and intent revision;
 the bridge never exposes the objective text.
 
 ### Shadow Twin and settlement

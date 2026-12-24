@@ -7,9 +7,9 @@ import { extractMediaPaths, toFileUrl } from './media-attachments-model.js';
 
 describe('extractMediaPaths', () => {
   it('extracts the MEDIA: marker form the video tool replies with', () => {
-    const text = 'Vidéo créée :\nMEDIA:/home/pat/.codebuddy/media-generation/videos/video-123.mp4';
+    const text = 'Vidéo créée :\nMEDIA:/home/user/.codebuddy/media-generation/videos/video-123.mp4';
     expect(extractMediaPaths(text)).toEqual([
-      { kind: 'video', path: '/home/pat/.codebuddy/media-generation/videos/video-123.mp4' },
+      { kind: 'video', path: '/home/user/.codebuddy/media-generation/videos/video-123.mp4' },
     ]);
   });
 
@@ -34,6 +34,6 @@ describe('extractMediaPaths', () => {
 
 describe('toFileUrl', () => {
   it('encodes spaces and accents per segment', () => {
-    expect(toFileUrl('/home/pat/mes vidéos/clip.mp4')).toBe('file:///home/pat/mes%20vid%C3%A9os/clip.mp4');
+    expect(toFileUrl('/home/user/mes vidéos/clip.mp4')).toBe('file:///home/user/mes%20vid%C3%A9os/clip.mp4');
   });
 });

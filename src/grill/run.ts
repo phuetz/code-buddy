@@ -2,25 +2,26 @@ import fs from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { GrillSession, type GrillClient, type GrillEvent } from './session.js';
+import type { ModelAccess } from '../providers/model-access.js';
 import type { GrillLanguage } from './protocol.js';
-import { approvedPlanFile } from './protocol.js';
+import { parsePlanApproval } from './protocol.js';
 import { redactGrillProse } from './redaction.js';
 
 export interface GrillRunOptions {
   answers?: string;
   lang?: string;
-  model?: string;
-  apiKey?: string;
-  baseURL?: string;
+  access?: ModelAccess;
   cwd?: string;
 }
 
-export async function createGrillClient(options: Pick<GrillRunOptions, 'model' | 'apiKey' | 'baseURL'> = {}): Promise<GrillClient> {
+/** `access`: decided at launch. Without it (a surface with no session), the provider of one-shot commands. */
+export async function createGrillClient(access?: ModelAccess): Promise<GrillClient> {
+  if (access?.refusal) throw new Error(access.refusal);
   const { resolveCommandProvider } = await import('../commands/llm-provider-resolution.js');
-  const provider = resolveCommandProvider({ explicitModel: options.model });
-  if (!provider && !options.apiKey) throw new Error('Aucun fournisseur / No provider configured: buddy onboard');
+  const provider = access ?? resolveCommandProvider();
+  if (!provider?.apiKey) throw new Error('Aucun fournisseur / No provider configured: buddy onboard');
   const { CodeBuddyClient } = await import('../codebuddy/client.js');
-  return new CodeBuddyClient(options.apiKey || provider!.apiKey, options.model || provider?.model, options.baseURL || provider?.baseURL);
+  return new CodeBuddyClient(provider.apiKey, provider.model, provider.baseURL);
 }
 
 export function grillLanguage(value?: string): GrillLanguage {
@@ -46,7 +47,7 @@ export async function runGrill(
     : undefined;
   const sink = dependencies.output ?? (value => process.stdout.write(`${value}\n`));
   const output = (value: string) => sink(redactGrillProse(value));
-  const session = new GrillSession(dependencies.client ?? await createGrillClient(options),
+  const session = new GrillSession(dependencies.client ?? await createGrillClient(options.access),
     idea, options.cwd ?? process.cwd(), language, dependencies.onEvent);
   let reader: ReturnType<typeof createInterface> | undefined;
   const input = dependencies.input ?? process.stdin;
@@ -86,10 +87,10 @@ export async function runGrill(
         return false;
       }
       if (answers && session.phase === 'approval' && index < answers.length
-        && approvedPlanFile(answer)) {
+        && parsePlanApproval(answer)) {
         throw new Error('Réponses après accord final / Answers after final approval');
       }
-      await attempt(() => session.respond(answer));
+      await attempt(() => session.respond(answer, { requireDigest: Boolean(answers) }));
     }
     if (answers && index !== answers.length) throw new Error('Réponses inutilisées / Unused answers');
     return session.phase === 'approved';

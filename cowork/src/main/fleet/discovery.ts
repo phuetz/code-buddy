@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * Fleet — cross-machine peer discovery (Fleet P6).
  *
@@ -225,7 +226,7 @@ async function isHealthEndpointAlive(host: string, port: number): Promise<boolea
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), HEALTH_TIMEOUT_MS);
-    const res = await fetch(`http://${host}:${port}/api/health`, {
+    const res = await modelFetch(`http://${host}:${port}/api/health`, {
       signal: ctrl.signal,
     });
     clearTimeout(timer);

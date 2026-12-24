@@ -24,11 +24,12 @@ it('does no asynchronous filesystem work in the browser constructor', () => {
   expect(ensure).not.toHaveBeenCalled();
 });
 
-it('persists and reloads internal history outside the workspace without opening document writes', async () => {
-  const persistPath = path.join(dir, 'state', 'operation-history.json');
+it.each(['state', 'state~1'])('persists and reloads internal history outside the workspace without opening document writes (%s)', async state => {
+  const persistPath = path.join(dir, state, 'operation-history.json');
   const history = new OperationHistory({ persistPath });
   await history.initialize();
   const id = await history.record('fixture', [], []);
+  expect(fs.existsSync(persistPath)).toBe(true);
   const restored = new OperationHistory({ persistPath });
   await restored.initialize();
   expect(restored.getHistory()).toMatchObject([{ id, description: 'fixture' }]);

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireBashGrammar } from '../helpers/require-bash-grammar.js';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import nodePath from 'path';
@@ -11,6 +12,9 @@ import { ExecuteCodeTool } from '../../src/tools/registry/execute-code-tools.js'
 import { CodeExecTool } from '../../src/tools/code-exec-tool.js';
 import { InteractiveBashTool } from '../../src/tools/interactive-bash.js';
 import { bashExecutable, hasBash } from '../setup/platform-fixtures.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
+
+beforeAll(requireBashGrammar);
 
 vi.mock('../../src/utils/shell-configuration.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/utils/shell-configuration.js')>();
@@ -183,7 +187,8 @@ describeWithBash('scripts de skills importés : inertes, lancement soumis à con
     expect(ran()).toBe(false);
   });
 
-  it('script sur la liste blanche (empreinte du fichier courant) : pas de confirmation', async () => {
+  it('script sur la liste blanche (empreinte du fichier courant) : pas de confirmation', async context => {
+    if (process.platform === 'linux') requireLinuxSandbox(context);
     const entry = { source: 'src1', path: 'cat/probe/scripts/run.sh', sha256: sha(writer()) };
     await installProbe({ 'scripts/run.sh': writer() }, [entry]);
     const file = path.join(os.tmpdir(), `pf14-allow-${process.pid}.json`);
@@ -325,7 +330,8 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
     await expectGuarded(`D=${skill}; bash "$D/scripts/run.sh"`);
   });
 
-  it('pas de faux positif : variables, find sans -exec, xargs/make hors du skill, skill sans script', async () => {
+  it('pas de faux positif : variables, find sans -exec, xargs/make hors du skill, skill sans script', async context => {
+    if (process.platform === 'linux') requireLinuxSandbox(context);
     refuse();
     expect((await run('D=/tmp; ls "$D"; echo $HOME')).success).toBe(true);
     await installProbe({ 'scripts/run.sh': writer() });

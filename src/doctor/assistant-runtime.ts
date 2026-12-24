@@ -1,3 +1,4 @@
+import { checkRequestAddress, modelFetch, guardedModelFetch } from '../providers/model-egress.js';
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
@@ -107,7 +108,7 @@ interface HttpResponseLike {
 }
 
 export interface AssistantRuntimeDoctorDependencies {
-  fetchImpl?: (url: string, init: { signal: AbortSignal }) => Promise<HttpResponseLike>;
+  fetchImpl?: (url: string, init: { signal: AbortSignal; redirect?: RequestRedirect }) => Promise<HttpResponseLike>;
   tcpProbe?: (host: string, port: number, timeoutMs: number) => Promise<boolean>;
   services?: UserServiceController;
   repairStateStore?: AssistantRepairStateStore;
@@ -246,7 +247,7 @@ async function probeHttp(
   const controller = new AbortController();
   try {
     const response = await withTimeout(
-      fetchImpl(spec.url, { signal: controller.signal }),
+      guardedModelFetch(fetchImpl)(spec.url, { redirect: 'manual', signal: controller.signal }),
       timeoutMs,
       () => controller.abort(),
     );
@@ -301,6 +302,7 @@ async function markAbsentOptionalOrgans(
 
 async function defaultTcpProbe(host: string, port: number, timeoutMs: number): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {
+    checkRequestAddress(`http://${host}:${port}`);
     const socket = createConnection({ host, port });
     let settled = false;
     const finish = (value: boolean): void => {
@@ -616,7 +618,7 @@ export async function runAssistantRuntimeDoctor(
   dependencies: AssistantRuntimeDoctorDependencies = {},
 ): Promise<AssistantRuntimeDoctorReport> {
   const now = dependencies.now ?? Date.now;
-  const fetchImpl = dependencies.fetchImpl ?? ((url, init) => fetch(url, init));
+  const fetchImpl = dependencies.fetchImpl ?? ((url, init) => modelFetch(url, init));
   const tcpProbe = dependencies.tcpProbe ?? defaultTcpProbe;
   const platform = dependencies.platform ?? process.platform;
   const services = dependencies.services ?? new SystemdUserServiceController(platform);

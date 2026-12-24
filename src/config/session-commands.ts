@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import bundled from './data/session-commands.json' with { type: 'json' };
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { logger } from '../utils/logger.js';
 
 export type SessionCommandsConfig = typeof bundled;
@@ -71,7 +72,7 @@ export function loadSessionCommandsConfig(env: NodeJS.ProcessEnv = process.env):
   try {
     text = readFileSync(file, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaults;
+    if (isMissingConfigFile(file, error)) return defaults;
     if (!warned) { warned = true; logger.warn(`session-commands: ${file} illisible, valeurs livrées utilisées`); }
     return defaults;
   }

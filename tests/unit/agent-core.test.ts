@@ -14,6 +14,7 @@
 // MOCKS - Must be defined before imports (Jest hoists jest.mock() calls)
 // =============================================================================
 
+import { mockContextConfig } from '../helpers/context-manager-config.js';
 import { vi } from 'vitest';
 import path from 'path';
 
@@ -521,22 +522,25 @@ jest.mock("../../src/utils/autonomy-manager.js", () => ({
 
 // Mock context manager
 jest.mock("../../src/context/context-manager-v2.js", () => ({
-  createContextManager: jest.fn().mockReturnValue({
-    getStats: jest.fn().mockReturnValue({
-      totalTokens: 1000,
-      maxTokens: 100000,
-      usagePercent: 1,
-      isNearLimit: false,
-      isCritical: false,
-      messageCount: 5,
-      summarizedSessions: 0,
-    }),
-    addMessage: jest.fn(),
-    getMessages: jest.fn().mockReturnValue([]),
-    dispose: jest.fn(),
-    updateConfig: jest.fn(),
-    prepareMessages: mockPrepareMessages,
-    shouldWarn: mockShouldWarn,
+  ContextCompactionError: class ContextCompactionError extends Error {},
+  createContextManager: jest.fn().mockImplementation((model: string, maxTokens?: number, _cwd?: string, baseURL?: string) => {
+    return {
+      getStats: jest.fn().mockReturnValue({
+        totalTokens: 1000,
+        maxTokens: 100000,
+        usagePercent: 1,
+        isNearLimit: false,
+        isCritical: false,
+        messageCount: 5,
+        summarizedSessions: 0,
+      }),
+      addMessage: jest.fn(),
+      getMessages: jest.fn().mockReturnValue([]),
+      dispose: jest.fn(),
+      ...mockContextConfig(model, maxTokens, baseURL),
+      prepareMessages: mockPrepareMessages,
+      shouldWarn: mockShouldWarn,
+    };
   }),
   ContextManagerV2: jest.fn(),
 }));

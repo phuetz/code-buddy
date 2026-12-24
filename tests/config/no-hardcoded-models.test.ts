@@ -4,9 +4,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   compareWithBaseline,
   countByFile,
+  findCapabilityNumbers,
+  findFixedProviderFallbacks,
   findModelLiterals,
   listSourceFiles,
+  measure,
   parseBaseline,
+  parseBaselines,
   tightenBaseline,
 } from '../../scripts/check-no-hardcoded-models.js';
 import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
@@ -16,6 +20,9 @@ describe('garde des identifiants de modèles', () => {
     const source = `const ids = ['kimi-coding', 'kimi-coding-cn', 'kimi-cn', 'minimax-cn', 'command-safe', 'command-network', 'command-system', 'command-destructive', 'command-routing.js', 'kimi-k3', 'minimax-m3', 'command-r', 'command-r-plus-v1:0', 'command-a-reasoning-08-2025'];`;
     expect(findModelLiterals('src/example.ts', source).map(item => item.value)).toEqual(['kimi-k3', 'minimax-m3', 'command-r', 'command-r-plus-v1:0', 'command-a-reasoning-08-2025']);
   });
+
+  it.each(['gemma-4-9b-it', 'llama-3.3-70b-versatile', 'phi-4', 'mixtral-8x7b', 'codestral-latest', 'qwen-2.5-72b', 'qwq-32b'])(
+    'détecte %s, écrit avec un tiret', name => expect(findModelLiterals('src/a.ts', `const m = '${name}';`)).toHaveLength(1));
 
   it.each([
     'command-a-vision-07-2025',
@@ -139,5 +146,82 @@ describe('cliquet de la garde', () => {
     expect(() => parseBaseline('{"total":0,"files":{"src/a.ts":0}}')).toThrow(/src\/a\.ts/);
     expect(() => parseBaseline('{"total":1,"files":{"src\\\\a.ts":1}}')).toThrow(/src\\a\.ts/);
     expect(() => parseBaseline('[]')).toThrow();
+  });
+});
+
+describe('replis vers un fournisseur fixe', () => {
+  const values = (source: string) => findFixedProviderFallbacks('src/a.ts', source).map(item => item.value);
+
+  it.each([
+    ["const m = process.env.GROK_MODEL || 'grok-3-latest';", 'GROK_MODEL || …'],
+    ["const m = config.model || process.env.GROK_MODEL?.trim() || DEFAUT;", 'GROK_MODEL || …'],
+    ["const m = env['GROK_MODEL'] ?? fallbackData.offlineGrokDefault;", 'GROK_MODEL || …'],
+    ['const m = profile.model || MODEL_DEFAULTS.xai;', 'MODEL_DEFAULTS.xai'],
+    ["const p = settings.provider || 'grok';", "|| 'grok'"],
+    ['const k = resolveActiveProviderApiKey();', 'resolveActiveProviderApiKey()'],
+    ['const c = new CodeBuddyClient(apiKey);', 'new CodeBuddyClient without an address'],
+    ['const c = new CodeBuddyClient(apiKey, model);', 'new CodeBuddyClient without an address'],
+    ['const m = chosen || fallbackData.roleModels.videoAnalysis;', 'fallbackData.roleModels.videoAnalysis'],
+    ['const m = chosen || (MODEL_DEFAULTS.openai);', 'MODEL_DEFAULTS.openai'],
+    ["const m = chosen ?? fallbackData.peerChatDefaults['chatgpt-oauth'];", "fallbackData.peerChatDefaults['chatgpt-oauth']"],
+  ])('refuse %s', (source, expected) => expect(values(source)).toEqual([expected]));
+
+  it.each([
+    'const c = new CodeBuddyClient(endpoint.apiKey, endpoint.model, endpoint.baseURL);',
+    "const label = process.env.GROK_MODEL || 'unknown';",
+    "const color = theme || 'grok';",
+    'const { apiKey, baseURL, model } = requireAuxiliaryEndpoint("hooks");',
+  ])('accepte %s', source => expect(values(source)).toEqual([]));
+});
+
+describe('contextes, sorties et prix écrits en nombres', () => {
+  const values = (source: string) => findCapabilityNumbers('src/a.ts', source).map(item => item.value);
+
+  it.each([
+    ['const cfg = { contextWindow: 200_000 };', ['contextWindow: 200000']],
+    ['const cfg = { contextWindow: found?.contextWindow ?? 32768, maxOutputTokens: 4096 };', ['contextWindow: 32768', 'maxOutputTokens: 4096']],
+    ['const DEFAULT_CONTEXT_WINDOW = 8192;', ['DEFAULT_CONTEXT_WINDOW: 8192']],
+    ['const size = model.contextWindow || 131072;', ['contextWindow: 131072']],
+    ['const price = { inputPer1M: 3, outputPer1M: 15 };', ['inputPer1M: 3', 'outputPer1M: 15']],
+    ['const window = { contextWindow: long ? 1_050_000 : 200_000 };', ['contextWindow: 1050000']],
+  ])('refuse %s', (source, expected) => expect(values(source)).toEqual(expected));
+
+  it.each([
+    'const cfg = { contextWindow: model.contextWindow, maxOutputTokens: data.maxOutputTokens };',
+    'await client.chat(messages, [], { maxTokens: 80 });',
+    'const total = { inputCost: 0, outputCost: 0 };',
+  ])('accepte %s', source => expect(values(source)).toEqual([]));
+});
+
+describe('garde complète', () => {
+  it('mesure les deux arbres, sans les essais de Cowork, et refuse un cas fabriqué', () => {
+    const root = makeTmpDir('garde-complete-');
+    try {
+      const write = (file: string, text: string) => {
+        mkdirSync(join(root, file, '..'), { recursive: true });
+        writeFileSync(join(root, file), text);
+      };
+      write('src/a.ts', "export const m = process.env.GROK_MODEL || 'grok-3';\n");
+      write('cowork/src/b.tsx', "export const c = { id: 'gpt-4o', contextWindow: 128000 };\n");
+      write('cowork/src/b.test.tsx', "export const c = { id: 'gpt-4o', contextWindow: 128000 };\n");
+      const found = measure(root);
+      expect(Object.fromEntries(Object.entries(found).map(([name, items]) => [name, countByFile(items)]))).toEqual({
+        src: { 'src/a.ts': 1 },
+        cowork: { 'cowork/src/b.tsx': 1 },
+        fallbacks: { 'src/a.ts': 1 },
+        numbers: { 'cowork/src/b.tsx': 1 },
+      });
+      const empty = { total: 0, files: {} };
+      for (const items of Object.values(found)) expect(compareWithBaseline(countByFile(items), empty).exceeded).toHaveLength(1);
+    } finally {
+      removeTestDir(root);
+    }
+  });
+
+  it('refuse un plafond absent ou un chemin hors des deux arbres', () => {
+    const empty = { total: 0, files: {} };
+    expect(parseBaselines(JSON.stringify({ ...empty, cowork: empty, fallbacks: empty, numbers: empty })).cowork).toEqual(empty);
+    expect(() => parseBaselines(JSON.stringify({ ...empty, cowork: empty, fallbacks: empty }))).toThrow(/invalide/);
+    expect(() => parseBaselines(JSON.stringify({ ...empty, cowork: { total: 1, files: { 'src/a.ts': 1 } }, fallbacks: empty, numbers: empty }))).toThrow(/src\/a\.ts/);
   });
 });

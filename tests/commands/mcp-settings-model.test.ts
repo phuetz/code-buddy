@@ -3,6 +3,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { SettingsManager } from '../../src/utils/settings-manager.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 let dir: string | undefined;
 afterEach(() => {

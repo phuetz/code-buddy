@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../../../../src/providers/model-egress.js';
 import { withGitSafety } from '../../../../src/utils/git-safety.js';
 /**
  * One-click "Push to GitHub" for App Studio (G3).
@@ -97,6 +98,7 @@ export class GithubService {
 
   /** Detect a usable, authenticated `gh` CLI. Returns the binary or null. */
   async detectGh(): Promise<string | null> {
+    if (isLocalOnly()) return null;
     try {
       await this.exec(whichCommand(), ['gh']);
     } catch {
@@ -140,6 +142,7 @@ export class GithubService {
   }
 
   async push(request: GithubPushRequest): Promise<GithubPushResult> {
+    if (isLocalOnly()) return { ok: false, error: 'Local-only mode refuses GitHub publishing' };
     const root = safeResolve(request.root);
     if (!root) return { ok: false, error: 'Invalid project root' };
     if (!(await pathExists(root))) return { ok: false, error: 'Project directory does not exist' };

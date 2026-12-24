@@ -10,10 +10,11 @@
  * - PDF:  pdfkit
  */
 
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
-import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { sessionDirectory, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { logger } from '../utils/logger.js';
 import { importOptionalPeer, PPTXGENJS_PEER } from '../utils/optional-peer.js';
 import type { ToolResult } from '../types/index.js';
@@ -230,11 +231,12 @@ function resolveLocalImagePath(imagePath: string, outputPath: string): string | 
     ? [unquoted]
     : [
         path.resolve(path.dirname(outputPath), unquoted),
-        path.resolve(process.cwd(), unquoted),
+        path.resolve(sessionDirectory(), unquoted),
       ];
 
+  // An image outside the workspace would leave the machine inside the document.
   return candidates.find(candidate =>
-    !checkSecretFileAccess(candidate, 'read').secret && fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
+    validateWorkspacePath(candidate, 'generate_document', 'read').valid && fs.existsSync(candidate) && fs.statSync(candidate).isFile(),
   ) ?? null;
 }
 
@@ -456,6 +458,7 @@ async function generatePptx(title: string, sections: MarkdownSection[], outputPa
     }
   }
 
+  prepareOutput(outputPath);
   await pptx.writeFile({ fileName: outputPath });
 }
 
@@ -643,6 +646,7 @@ async function generateDocx(
 
   const doc = new Document({ sections: [{ children }] });
   const buffer = await Packer.toBuffer(doc);
+  prepareOutput(outputPath);
   fs.writeFileSync(outputPath, buffer);
   return embeddedImages;
 }
@@ -672,6 +676,7 @@ async function generateXlsx(title: string, content: string, outputPath: string):
   }
 
   XLSX.utils.book_append_sheet(wb, ws, title.slice(0, 31)); // Sheet name max 31 chars
+  prepareOutput(outputPath);
   XLSX.writeFile(wb, outputPath);
   return rows.length;
 }
@@ -682,6 +687,7 @@ async function generateXlsx(title: string, content: string, outputPath: string):
 
 async function generatePdf(title: string, sections: MarkdownSection[], outputPath: string): Promise<void> {
   const PDFDocument = (await import('pdfkit')).default;
+  prepareOutput(outputPath);
 
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 50, size: 'A4' });
@@ -724,6 +730,20 @@ async function generatePdf(title: string, sections: MarkdownSection[], outputPat
 // Main Entry Point
 // ============================================================================
 
+/** Last step before the file exists: a cancelled turn leaves no folder either. */
+function prepareOutput(outputPath: string): void {
+  if (isTurnCancelled()) throw new Error(TURN_CANCELLED_FEEDBACK);
+  fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
+}
+
+/** Same write gate as the file tools: workspace, protected project paths, symlinks. */
+function outputRefusal(outputPath: string): string | null {
+  const outputVerdict = checkSecretFileAccess(outputPath, 'write');
+  if (outputVerdict.secret) return formatSecretRefusal(outputPath, outputVerdict);
+  const checked = validateWorkspacePath(outputPath, 'generate_document', 'write');
+  return checked.valid ? null : `Document output refused: ${checked.error ?? 'invalid output path'}`;
+}
+
 export async function generateDocument(input: DocumentGeneratorInput): Promise<DocumentResult> {
   const { type, title, content, outputPath, theme } = input;
 
@@ -735,18 +755,8 @@ export async function generateDocument(input: DocumentGeneratorInput): Promise<D
         error: `outputPath must end with ${expectedExt} for ${type.toUpperCase()} documents`
       };
     }
-    const outputVerdict = checkSecretFileAccess(outputPath, 'write');
-    if (outputVerdict.secret) return { success: false, error: formatSecretRefusal(outputPath, outputVerdict) };
-    // The path comes from the model: same write gate as the file tools
-    // (workspace, protected project paths, symlinks).
-    const checkedOutput = validateWorkspacePath(outputPath, 'generate_document', 'write');
-    if (!checkedOutput.valid) {
-      return { success: false, error: `Document output refused: ${checkedOutput.error ?? 'invalid output path'}` };
-    }
-
-    // Ensure output directory exists
-    const outDir = path.dirname(path.resolve(outputPath));
-    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+    const refusal = outputRefusal(outputPath);
+    if (refusal) return { success: false, error: refusal };
 
     const sections = parseMarkdownSections(content);
 
@@ -866,13 +876,10 @@ export async function* executeGenerateDocumentStreaming(args: {
     if (path.extname(outputPath).toLowerCase() !== expectedExt) {
       return { success: false, error: `outputPath must end with ${expectedExt} for ${label} documents` };
     }
-    const outputVerdict = checkSecretFileAccess(outputPath, 'write');
-    if (outputVerdict.secret) return { success: false, error: formatSecretRefusal(outputPath, outputVerdict) };
+    const refusal = outputRefusal(outputPath);
+    if (refusal) return { success: false, error: refusal };
 
     yield `📄 Preparing ${label} "${title}"…\n`;
-    const outDir = path.dirname(path.resolve(outputPath));
-    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
-
     yield `📑 Parsing content…\n`;
     const sections = parseMarkdownSections(content);
     yield `   parsed ${sections.length} section(s)\n`;
@@ -883,6 +890,7 @@ export async function* executeGenerateDocumentStreaming(args: {
       : type === 'docx' ? 'Building document'
       : 'Rendering pages';
     yield `🧩 ${buildLabel}…\n`;
+    if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
 
     let embeddedImages: GeneratedDocumentImage[] | undefined;
     let rowCount = 0;

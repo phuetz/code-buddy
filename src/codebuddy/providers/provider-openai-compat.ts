@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * OpenAI-compatible provider — Vague 2 Phase C2.
  *
@@ -72,6 +73,11 @@ import {
 } from '../../providers/anthropic-compat.js';
 import type { Provider } from './provider-interface.js';
 import type { ActiveTurnMetrics, TurnMetricsRecorder } from '../../observability/turn-metrics.js';
+import {
+  buildRequestBody as buildResponsesRequestBody,
+  convertMessages as convertMessagesToResponses,
+  parseSseStream as parseResponsesSseStream,
+} from './provider-chatgpt-responses.js';
 
 /** Chat completion request payload — OpenAI-shaped with a few provider-specific fields. */
 interface ChatRequestPayload extends Omit<ChatCompletionCreateParamsNonStreaming, 'tools' | 'tool_choice'> {
@@ -111,18 +117,30 @@ function streamUsageRequested(): boolean {
   return raw !== 'false' && raw !== '0' && raw !== 'off';
 }
 
+function isOfficialOpenAIEndpoint(baseURL: string): boolean {
+  try {
+    const hostname = new URL(baseURL).hostname.toLowerCase();
+    return hostname === 'openai.com' || hostname.endsWith('.openai.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * OpenAI `/v1/chat/completions` rejects function tools on GPT-5.6 / GPT-6+
+ * models unless `reasoning_effort` is `'none'` (and `gpt-6.2-sol` rejects
+ * `'none'` altogether). Routing official OpenAI tool calls for those families
+ * to `/v1/responses` preserves reasoning and function calling cleanly.
+ */
+function requiresOpenAIResponsesForTools(baseURL: string, model: string, useTools: boolean): boolean {
+  return useTools && isOfficialOpenAIEndpoint(baseURL) && /^(?:gpt-5\.6|gpt-(?:[6-9]|\d{2,}))(?:$|[.-])/i.test(model);
+}
+
 function adaptPayloadForOpenAIReasoningModel<T extends ReasoningCompatiblePayload>(
   payload: T,
   baseURL: string,
 ): T {
-  let hostname: string;
-  try {
-    hostname = new URL(baseURL).hostname.toLowerCase();
-  } catch {
-    return payload;
-  }
-  const officialOpenAI = hostname === 'openai.com' || hostname.endsWith('.openai.com');
-  if (!officialOpenAI || !/^(?:o\d|gpt-(?:[5-9]|\d{2,}))/i.test(payload.model)) {
+  if (!isOfficialOpenAIEndpoint(baseURL) || !/^(?:o\d|gpt-(?:[5-9]|\d{2,}))/i.test(payload.model)) {
     return payload;
   }
 
@@ -291,11 +309,17 @@ export class OpenAICompatProvider implements Provider {
     this.getCircuitBreakerConfig = opts.getCircuitBreakerConfig;
     const extraHeaders = resolveLlmExtraHeaders();
     this.client = new OpenAI({
+      fetch: modelFetch,
       apiKey: this.apiKey,
       baseURL: this.baseURL,
       timeout: 360000,
       ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
     });
+  }
+
+  /** Output asked when a call names none. */
+  setDefaultMaxTokens(value: number): void {
+    this.defaultMaxTokens = value;
   }
 
   setModel(model: string): void {
@@ -737,7 +761,7 @@ export class OpenAICompatProvider implements Provider {
     payload: OpenAiChatPayload,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const numCtx = resolveOllamaNumCtx(payload.model);
+    const numCtx = resolveOllamaNumCtx(payload.model, this.baseURL);
     const body = toOllamaNativeRequest(payload, numCtx);
     logger.debug('Ollama native chat', {
       source: 'OpenAICompatProvider',
@@ -746,7 +770,7 @@ export class OpenAICompatProvider implements Provider {
       stream: payload.stream === true,
     });
 
-    const response = await fetch(ollamaNativeChatUrl(this.baseURL), {
+    const response = await modelFetch(ollamaNativeChatUrl(this.baseURL), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -956,11 +980,16 @@ export class OpenAICompatProvider implements Provider {
         finalMessages = injectAnthropicCacheBreakpoints(finalMessages) as CodeBuddyMessage[];
       }
 
+      const activeModel = opts.model || this.currentModel;
+      if (requiresOpenAIResponsesForTools(this.baseURL, activeModel, useTools)) {
+        return await this.chatViaOpenAIResponses(finalMessages, tools ?? [], opts, activeModel);
+      }
+
       const requestPayload: ChatRequestPayload = {
-        model: opts.model || this.currentModel,
+        model: activeModel,
         messages: finalMessages,
         ...(useTools ? { tools, tool_choice: 'auto' as const } : {}),
-        ...(getModelToolConfig(opts.model || this.currentModel).acceptsTemperature === false
+        ...(getModelToolConfig(activeModel).acceptsTemperature === false
           ? {} : { temperature: opts.temperature ?? 0.7 }),
         max_tokens: opts.maxTokens ?? this.defaultMaxTokens,
       };
@@ -1181,11 +1210,21 @@ export class OpenAICompatProvider implements Provider {
         }
       }
 
+      const activeModel = opts.model || this.currentModel;
+      if (requiresOpenAIResponsesForTools(this.baseURL, activeModel, useTools)) {
+        for await (const chunk of this.streamViaOpenAIResponses(finalMessages, tools ?? [], opts, activeModel)) {
+          observeChunk(chunk);
+          yield chunk;
+        }
+        markMessageComplete();
+        return;
+      }
+
       const requestPayload = {
-        model: opts.model || this.currentModel,
+        model: activeModel,
         messages: finalMessages,
         ...(useTools ? { tools, tool_choice: opts.tool_choice ?? 'auto' } : {}),
-        ...(getModelToolConfig(opts.model || this.currentModel).acceptsTemperature === false
+        ...(getModelToolConfig(activeModel).acceptsTemperature === false
           ? {} : { temperature: opts.temperature ?? 0.7 }),
         max_tokens: opts.maxTokens ?? this.defaultMaxTokens,
       };
@@ -1367,6 +1406,134 @@ export class OpenAICompatProvider implements Provider {
           outputTokens,
         });
       }
+    }
+  }
+
+  private async chatViaOpenAIResponses(
+    messages: CodeBuddyMessage[],
+    tools: CodeBuddyTool[],
+    opts: ChatOptions,
+    model: string,
+  ): Promise<CodeBuddyResponse> {
+    let content = '';
+    const toolCalls: CodeBuddyToolCall[] = [];
+    let finishReason: string | undefined;
+    let truncated = false;
+    let actualModel: string | undefined;
+    let usage: CodeBuddyResponse['usage'] | undefined;
+
+    for await (const chunk of this.streamViaOpenAIResponses(messages, tools, opts, model)) {
+      if (chunk.model) actualModel = chunk.model;
+      const delta = chunk.choices[0]?.delta;
+      if (delta?.content) content += delta.content;
+      if (delta?.tool_calls) {
+        for (const tc of delta.tool_calls) {
+          if (tc.id && tc.function?.name) {
+            toolCalls.push({
+              id: tc.id,
+              type: 'function',
+              function: {
+                name: tc.function.name,
+                arguments: tc.function.arguments ?? '',
+              },
+            });
+          }
+        }
+      }
+      if (chunk.choices[0]?.finish_reason) {
+        finishReason = chunk.choices[0].finish_reason;
+      }
+      if ((chunk as ChatCompletionChunk & { truncated?: boolean }).truncated) {
+        truncated = true;
+      }
+      if (chunk.usage) {
+        const chunkUsage = chunk.usage as typeof chunk.usage & { cached_tokens?: number };
+        this.trackPromptCache(chunkUsage);
+        usage = {
+          prompt_tokens: chunkUsage.prompt_tokens,
+          completion_tokens: chunkUsage.completion_tokens,
+          total_tokens: chunkUsage.total_tokens,
+          ...(chunkUsage.cached_tokens !== undefined ? { cached_tokens: chunkUsage.cached_tokens } : {}),
+        };
+      }
+    }
+
+    const finalFinishReason =
+      toolCalls.length > 0 && (!finishReason || finishReason === 'stop')
+        ? 'tool_calls'
+        : (finishReason ?? 'stop');
+
+    return {
+      model: actualModel ?? model,
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: content || null,
+          ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+        },
+        finish_reason: finalFinishReason,
+      }],
+      ...(truncated ? { truncated: true } : {}),
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  private async *streamViaOpenAIResponses(
+    messages: CodeBuddyMessage[],
+    tools: CodeBuddyTool[],
+    opts: ChatOptions,
+    model: string,
+  ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
+    const { instructions, input } = convertMessagesToResponses(messages);
+    const baseBody = buildResponsesRequestBody({
+      model,
+      instructions,
+      input,
+      tools,
+    });
+    const responsesBody: Record<string, unknown> = {
+      ...baseBody,
+      tool_choice: opts.tool_choice ?? 'auto',
+      max_output_tokens: opts.maxTokens ?? this.defaultMaxTokens,
+      ...(opts.service_tier ? { service_tier: opts.service_tier } : {}),
+    };
+
+    const url = `${this.baseURL.replace(/\/+$/, '')}/responses`;
+    const extraHeaders = resolveLlmExtraHeaders();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
+      ...(extraHeaders ?? {}),
+    };
+
+    const response = await modelFetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(responsesBody),
+      signal: opts.signal,
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      const err = new Error(
+        `OpenAI Responses API error (${response.status}): ${errorText || response.statusText}`,
+      ) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
+
+    if (!response.body) {
+      throw new Error('OpenAI Responses API returned an empty response body');
+    }
+
+    const rateLimits = parseRateLimitHeaders(Object.fromEntries(response.headers.entries()));
+    if (rateLimits) {
+      storeRateLimitInfo(rateLimits);
+    }
+
+    for await (const chunk of parseResponsesSseStream(response.body, model)) {
+      yield chunk;
     }
   }
 }

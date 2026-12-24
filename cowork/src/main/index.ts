@@ -1,3 +1,5 @@
+import { installLocalNetworkGuard } from '../../../src/security/local-network';
+import { isLocalOnly, isOnDeviceAddress } from '../../../src/providers/model-egress';
 import { isPathWithinRoot } from './utils/path-containment.js';
 /**
  * @module main/index
@@ -181,7 +183,8 @@ import { registerDiffIpcHandlers } from './ipc/diff-ipc';
 import { registerServerIpcHandlers } from './ipc/server-ipc';
 import { registerHooksIpcHandlers } from './ipc/hooks-ipc';
 import { registerReasoningIpcHandlers } from './ipc/reasoning-ipc';
-import { getModelCapabilities } from './config/model-capability-bridge';
+import { FALLBACK as UNKNOWN_CAPABILITIES, getModelCapabilities } from './config/model-capability-bridge';
+import { listLiveModels } from './config/live-models';
 import { TemplateService } from './project/template-service';
 import { WorkflowBridge } from './workflows/workflow-bridge';
 import { MissionBridge } from './missions/mission-bridge';
@@ -231,6 +234,7 @@ import {
   type AppTheme,
   type CreateConfigSetPayload,
 } from './config/config-store';
+import { probeKey } from './config/model-address';
 import { runConfigApiTest } from './config/config-test-routing';
 import { resolveEngineRuntimeConfig } from './config/engine-runtime-config';
 import { listLmStudioModels } from './config/lmstudio-api';
@@ -423,6 +427,7 @@ process.on('uncaughtException', (err) => {
 // Load env files — precedence and rationale in env-files.ts.
 for (const envPath of resolveEnvFileCandidates(__dirname, app.getPath('home'))) {
   const dotenvResult = config({ path: envPath });
+  installLocalNetworkGuard();
   if (dotenvResult.error) {
     log('[dotenv] Skipped (not found):', envPath);
   } else {
@@ -989,6 +994,14 @@ function applyNativeThemePreference(theme: AppTheme): void {
   nativeTheme.themeSource = theme === 'system' ? 'system' : resolveEffectiveTheme(theme);
 }
 
+function isAllowedExternalUrl(url: string): boolean {
+  try {
+    return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
 function createWindow() {
   const savedTheme = getSavedThemePreference();
   applyNativeThemePreference(savedTheme);
@@ -1111,7 +1124,7 @@ function createWindow() {
       return { action: 'deny' };
     }
     if (isExternalUrl(url)) {
-      void shell.openExternal(url);
+      if (isAllowedExternalUrl(url)) void shell.openExternal(url);
       return { action: 'deny' };
     }
     return { action: 'allow' };
@@ -1126,7 +1139,7 @@ function createWindow() {
     }
     if (isExternalUrl(url)) {
       event.preventDefault();
-      void shell.openExternal(url);
+      if (isAllowedExternalUrl(url)) void shell.openExternal(url);
     }
   });
 
@@ -1427,6 +1440,15 @@ app
       configStore.applyToEnv();
     }
 
+    installLocalNetworkGuard();
+    if (isLocalOnly()) {
+      // Electron's default Chromium session does not use Node sockets.
+      session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+        (details, callback) => callback({ cancel: !isOnDeviceAddress(details.url) }),
+      );
+      await session.defaultSession.setProxy({ mode: 'direct' });
+    }
     meetingDisplayAudioBroker.install(session.defaultSession, desktopCapturer);
     // Media permission is confined to the canonical Cowork renderer. Preview
     // webviews share defaultSession but must never inherit microphone or
@@ -2255,7 +2277,7 @@ app
     }
 
     if (!isE2E) {
-      startNavServer(() => mainWindow);
+      startNavServer(() => mainWindow, app.getPath('userData'));
     }
 
     const scheduledTaskStore = createScheduledTaskStore(db);
@@ -2599,7 +2621,11 @@ app.on('web-contents-created', (_event, contents) => {
   // and refuse non-http(s) sources before the guest is even created.
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInWorker = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
     delete (webPreferences as { preload?: string }).preload;
     if (params.src && !/^https?:\/\//i.test(String(params.src))) {
       logError('[webview] blocked attach with non-http(s) src:', params.src);
@@ -2723,7 +2749,15 @@ ipcMain.handle('workspace.readDir', async (_event, dirPath: string) => {
     if (typeof dirPath !== 'string' || dirPath.length === 0 || dirPath.includes('\0') || dirPath.includes('..')) {
       return [];
     }
-    const resolvedDir = resolve(dirPath);
+    // Use the same main-process root as diff.revertHunks. Resolve links before
+    // checking containment and list the verified directory, not the alias.
+    const workspace = projectManager?.getActive()?.workspacePath ?? currentWorkingDir;
+    if (!workspace) return [];
+    const [root, resolvedDir] = await Promise.all([
+      fs.promises.realpath(workspace),
+      fs.promises.realpath(dirPath),
+    ]);
+    if (!isPathWithinRoot(root, resolvedDir)) return [];
     const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
     return entries
       .filter((e) => !e.name.startsWith('.'))
@@ -2856,7 +2890,9 @@ registerCommandRunnerIpc(ipcMain, new CommandRunner(), () => getMainWindow()?.we
     return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
   }
 });
-registerScaffoldIpc(ipcMain, new ScaffoldService());
+// Même règle de confiance que l'aperçu : refus avant toute écriture hors des
+// espaces de travail admis (F15/F16).
+registerScaffoldIpc(ipcMain, new ScaffoldService({ trustedRoots: () => creativeWorkspaceRoots() }));
 // Preview health probe: a vite build pass + a hidden, sandboxed window on the
 // loopback preview, so the auto-fix loop sees errors the dev server hides.
 registerPreviewProbeIpc(
@@ -3638,18 +3674,8 @@ ipcMain.handle('system.getTheme', () => {
 });
 
 ipcMain.handle('shell.openExternal', async (_event, url: string) => {
-  if (!url) {
-    return false;
-  }
-
-  try {
-    const parsed = new URL(url);
-    if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
-      logWarn('[shell.openExternal] Blocked URL with disallowed protocol:', parsed.protocol);
-      return false;
-    }
-  } catch {
-    logWarn('[shell.openExternal] Blocked invalid URL:', url);
+  if (!isAllowedExternalUrl(url)) {
+    logWarn('[shell.openExternal] Blocked invalid URL or disallowed protocol');
     return false;
   }
 
@@ -4037,7 +4063,8 @@ ipcMain.handle(
     if (payload.provider === 'lmstudio') {
       return listLmStudioModels(payload);
     }
-    return [];
+    const saved = configStore.getAll();
+    return listLiveModels(payload, { apiKey: saved.apiKey, baseUrl: saved.baseUrl, model: saved.model });
   }
 );
 
@@ -4047,7 +4074,7 @@ ipcMain.handle('config.diagnose', async (_event, payload: DiagnosticInput) => {
     const storedConfig = configStore.getAll();
     return await runDiagnostics({
       ...payload,
-      apiKey: payload.apiKey?.trim() || storedConfig.apiKey,
+      apiKey: probeKey(payload, storedConfig),
     });
   } catch (error) {
     logError('[Config] Error running diagnostics:', error);
@@ -5964,17 +5991,10 @@ registerBookmarksIpcHandlers({ getBookmarksService: () => bookmarksService });
 // Model capabilities lookup — Claude Cowork parity Phase 3 step 3
 ipcMain.handle('model.capabilities', async (_event, model: string) => {
   try {
-    return await getModelCapabilities(model ?? '');
+    return await getModelCapabilities(model ?? '', configStore.get('baseUrl'));
   } catch (err) {
     logError('[model.capabilities] failed:', err);
-    return {
-      model,
-      supportsVision: false,
-      supportsReasoning: false,
-      supportsToolCalls: true,
-      contextWindow: 128000,
-      maxOutputTokens: 8192,
-    };
+    return { ...UNKNOWN_CAPABILITIES, model };
   }
 });
 

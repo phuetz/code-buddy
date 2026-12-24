@@ -149,9 +149,10 @@ buddy explain [path] [--out <f.md|.html>] [--depth <quick|deep>] [--html]       
 
 ```bash
 buddy daemon start [--detach] [--install-daemon] [--foreground]
-buddy daemon stop | restart | status [--json] | logs [--lines N]
+buddy daemon stop | restart [--port N] | status [--json] | logs [--lines N]
 buddy heartbeat start | stop | status [--json] | tick
-buddy trigger list | add | remove
+buddy trigger list | remove                    # event triggers saved by earlier versions; `add` is refused (never evaluated)
+buddy trigger add-webhook | list-webhooks       # run by `buddy server` / `buddy daemon`; `remove <id>` covers both
 buddy channels status [--json] [--config <path>]
 buddy cron list [--json] | show <id> | pause <id> | resume <id> | run <id> [--json] | remove <id>
 buddy cron add <name> --every <ms>|--cron <expr>|--at <iso> \
@@ -200,6 +201,10 @@ starting the daemon tick loop. `CODEBUDDY_CRON_HOME` can point CLI smoke tests
 at an isolated cron store.
 The same persisted scheduler is available to agents through the built-in
 `cronjob` tool for list/show/create/pause/resume/run/remove.
+In a session limited to a project other than the directory Code Buddy was started
+from (Cowork, an ACP editor, a resumed session), that tool is refused: the jobs
+belong to the whole machine. Use `buddy cron` in a terminal instead. An approved
+`cd` to another project has the same effect, until the session comes back.
 The REST cron job list and trigger endpoints load the same persisted job store
 before responding, so Cowork sees the jobs authored by `buddy cron`.
 
@@ -772,7 +777,7 @@ own local operator review draft.
 | `--version` | `-V` | Show version | - |
 | `--directory <dir>` | `-d` | Set working directory | `.` |
 | `--api-key <key>` | `-k` | API key | - |
-| `--base-url <url>` | `-u` | API base URL | - |
+| `--base-url <url>` | `-u` | API base URL. A key found on the machine is only used with its own service: add `-k`, or `-m` alone for a local or private server | - |
 | `--model <model>` | `-m` | AI model | auto-detect |
 | `--prompt <prompt>` | `-p` | Single prompt (headless mode) | - |
 | `--profile <name>` | | Named config profile | - |

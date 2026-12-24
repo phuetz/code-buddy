@@ -57,6 +57,8 @@ class DocsContextProvider {
   private _loaded = false;
   private _loadedAt = 0;
   private _docsDir = '';
+  /** Project the loaded pages describe. */
+  get projectRoot(): string { return path.dirname(path.dirname(this._docsDir)); }
 
   get isLoaded(): boolean { return this._loaded; }
 

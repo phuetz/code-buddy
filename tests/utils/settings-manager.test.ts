@@ -22,6 +22,10 @@ import {
   SettingsManager,
   getSettingsManager,
 } from '../../src/utils/settings-manager.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 // Reset singleton between tests
 function resetSettingsManager(): void {

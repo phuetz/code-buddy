@@ -27,6 +27,19 @@ buddy server --port 3000 --no-auth             # ONLY behind a trusted network
 | `CODEBUDDY_TRUSTED_PROXIES` | unset | csv of reverse-proxy addresses/subnets (or `loopback`). Only then is `X-Forwarded-For` honoured for `req.ip` and the rate limit; unset ⇒ the socket address is used |
 | `--no-auth` | auth on | Disables JWT. Loopback only: on a non-loopback host (`0.0.0.0`, LAN, tailnet) the server **refuses to start** (`SERVER_UNAUTHENTICATED_NETWORK_BIND`) unless the service environment sets `CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` — anonymous network callers would hold the `admin` scope on `/api/a2a` |
 
+Without JWT, being on the machine is the only credential:
+
+- a web page is accepted only when the server itself served it. To let the page
+  of another local program in, name it with its port:
+  `CORS_ORIGINS=http://localhost:5173` (a port wildcard or `*` is not enough);
+- **never put a TCP tunnel or a silent proxy in front of it** (`ssh -R`,
+  `socat`, a port forward, a proxy that adds no `X-Forwarded-For`): the server
+  sees a local connection and cannot tell that it comes from elsewhere.
+  Enable authentication instead.
+
+The mobile supervision pairing (`/api/mobile`) stays reserved to the machine
+even with JWT. The second point applies to it too.
+
 `buddy daemon start` launches its internal HTTP server without JWT on
 `127.0.0.1` only. Remote clients must use an authenticated `buddy server`
 with an explicit `--host` address.
@@ -264,7 +277,9 @@ server {
 ```
 
 Remember to declare the proxy as trusted (see checklist §3) so client
-IPs and origins are evaluated correctly.
+IPs and origins are evaluated correctly. Keep the `X-Forwarded-For` lines: they
+are also how the server knows that a request is not local. A TCP tunnel cannot
+add them; do not expose `/api/mobile` through one.
 
 ---
 

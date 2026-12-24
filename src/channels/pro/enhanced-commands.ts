@@ -1,4 +1,5 @@
-import { safeGitCommand } from '../../utils/git-safety.js';
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
+import { safeGitCommand, withGitSafety } from '../../utils/git-safety.js';
 /**
  * Enhanced Commands
  *
@@ -7,7 +8,7 @@ import { safeGitCommand } from '../../utils/git-safety.js';
  * for formatters to render.
  */
 
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import type { ScopedAuthManager } from './scoped-auth.js';
 import type { ContextPin, RepoInfo, BranchInfo, PRInfo, PRSummary } from './types.js';
 
@@ -66,6 +67,10 @@ export class EnhancedCommands {
     _chatId: string,
     branchName?: string
   ): { success: true; data: BranchInfo } | { success: false; error: string } {
+    // An option-like or blank-containing name is never a branch.
+    if (branchName && /^-|\s/.test(branchName)) {
+      return { success: false, error: 'Invalid branch name.' };
+    }
     try {
       const cwd = process.cwd();
       const branch = branchName || this.execGit(safeGitCommand('git branch --show-current'), cwd);
@@ -76,9 +81,11 @@ export class EnhancedCommands {
       let commitsBehind = '0';
 
       try {
-        diffStat = this.execGit(safeGitCommand(`git diff ${mainBranch}...${branch} --stat`), cwd);
-        commitsBehind = this.execGit(safeGitCommand(`git rev-list --count ${branch}..${mainBranch}`), cwd).trim();
-        commitsAhead = this.execGit(safeGitCommand(`git rev-list --count ${mainBranch}..${branch}`), cwd).trim();
+        // One argument each, no shell: the name comes from the channel.
+        const options = { cwd, encoding: 'utf-8', timeout: 10000 } as const;
+        diffStat = execFileSync('git', withGitSafety(['diff', `${mainBranch}...${branch}`, '--stat'], cwd), options).trim();
+        commitsBehind = execFileSync('git', withGitSafety(['rev-list', '--count', `${branch}..${mainBranch}`], cwd), options).trim();
+        commitsAhead = execFileSync('git', withGitSafety(['rev-list', '--count', `${mainBranch}..${branch}`], cwd), options).trim();
       } catch {
         // Could not compare with main branch
       }
@@ -102,14 +109,19 @@ export class EnhancedCommands {
     _chatId: string,
     prNumber?: string
   ): { success: true; data: PRInfo } | { success: true; list: PRSummary[] } | { success: false; error: string } {
+    if (prNumber && !/^\d+$/.test(prNumber)) {
+      return { success: false, error: 'Invalid PR number. Usage: /pr <number>' };
+    }
     try {
       const cwd = process.cwd();
 
       if (prNumber) {
-        const prJson = this.execGit(
-          `gh pr view ${prNumber} --json title,state,author,body,url,additions,deletions,changedFiles`,
-          cwd
-        );
+        checkAutomaticNetwork('GitHub CLI');
+        const prJson = execFileSync(
+          'gh',
+          ['pr', 'view', prNumber, '--json', 'title,state,author,body,url,additions,deletions,changedFiles'],
+          { cwd, encoding: 'utf-8', timeout: 10000 },
+        ).trim();
         const pr = JSON.parse(prJson);
 
         return {
@@ -174,6 +186,12 @@ export class EnhancedCommands {
   ): { text: string } {
     if (!this.authManager) {
       return { text: 'Auth manager not configured.' };
+    }
+
+    // Full access can only be opened by someone who already holds the top scope.
+    const decision = this.authManager.checkScope(userId, 'deploy');
+    if (!decision.allowed) {
+      return { text: `Permission denied: ${decision.reason}` };
     }
 
     const minutes = parseInt(minutesStr || '10', 10);
@@ -250,7 +268,9 @@ export class EnhancedCommands {
     this.yoloTimers.clear();
   }
 
+  /** Constant commands only. */
   private execGit(cmd: string, cwd: string): string {
+    if (cmd.startsWith('gh ')) checkAutomaticNetwork('GitHub CLI');
     return execSync(cmd, { cwd, encoding: 'utf-8', timeout: 10000 }).trim();
   }
 

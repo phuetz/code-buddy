@@ -1,3 +1,4 @@
+import { runDetached } from '../../providers/session-llm-route.js';
 import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Fleet tick handler — Phase (d).18 (Autonomous Fleet Protocol v0.1).
@@ -37,10 +38,13 @@ import { withGitSafety } from '../../utils/git-safety.js';
  * @module src/agent/autonomous/fleet-tick-handler
  */
 
+import { isLocalOnly, isOnThisComputer, localOnlyMessage } from '../../providers/address-key.js';
+import { resolveAuxiliaryLlm } from '../../providers/auxiliary-llm.js';
 import * as childProcess from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { fallbackData } from '../../config/model-fallbacks.js';
 import { logger } from '../../utils/logger.js';
 import { readJsonAtomic, writeJsonAtomic } from '../../utils/atomic-write.js';
 import {
@@ -76,7 +80,9 @@ export interface ResolvedTickProvider {
   apiKey: string;
   baseUrl: string;
   /** Why this provider was chosen — useful for debugging and audit. */
-  reason: 'preferLocal' | 'config:cloud' | 'config:auto' | 'config:explicit' | 'fallback';
+  reason: 'preferLocal' | 'config:cloud' | 'config:auto' | 'config:explicit' | 'fallback' | 'unconfigured';
+  /** Why nothing may be sent, when it is not a missing setting. */
+  refusal?: string;
 }
 
 export type AutonomousLlmProvider = 'cloud' | 'auto' | PeerChatProviderId;
@@ -125,7 +131,7 @@ export interface FleetTickOptions {
 function buildGrokEnvProvider(reason: ResolvedTickProvider['reason']): ResolvedTickProvider {
   return {
     provider: 'grok',
-    model: process.env.GROK_MODEL || 'grok-3',
+    model: process.env.GROK_MODEL || fallbackData.peerChatDefaults.grok,
     isLocal: false,
     apiKey: process.env.GROK_API_KEY || '',
     baseUrl: process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
@@ -138,15 +144,28 @@ function buildGrokEnvProvider(reason: ResolvedTickProvider['reason']): ResolvedT
  *
  * Priority cascade:
  *   1. `task.preferLocal=true` AND `OLLAMA_HOST` set → ollama
- *   2. `llm_provider='cloud'` (default V0.1) → GROK env
+ *   2. `llm_provider='cloud'`, or nothing chosen with an xAI key → GROK env;
+ *      nothing chosen without one → the session or the configured provider
  *   3. `llm_provider='auto'` → factory auto-detect (Ollama → grok → ...)
  *   4. `llm_provider='<id>'` → force that provider via factory
- *   5. Fallback (factory failed): GROK env (V0.1 behavior)
+ *   5. 'auto' without any provider → GROK env (V0.1 behavior, no key)
+ *
+ * A provider chosen by name is never replaced by another one: without its
+ * settings the task is blocked with a message.
  *
  * Pure function. Logs at warn level when fallthrough happens so users
  * can spot misconfigs without losing the task to a hard error.
  */
 export function resolveTickProvider(
+  task: Pick<FleetTask, 'preferLocal'>,
+  configProvider: AutonomousLlmProvider | undefined,
+): ResolvedTickProvider {
+  const chosen = chooseTickProvider(task, configProvider);
+  if (!chosen.baseUrl || !isLocalOnly() || isOnThisComputer(chosen.provider, chosen.baseUrl)) return chosen;
+  return { ...chosen, apiKey: '', reason: 'unconfigured', refusal: localOnlyMessage(chosen.baseUrl, 'the fleet task') };
+}
+
+function chooseTickProvider(
   task: Pick<FleetTask, 'preferLocal'>,
   configProvider: AutonomousLlmProvider | undefined,
 ): ResolvedTickProvider {
@@ -165,7 +184,14 @@ export function resolveTickProvider(
       '[fleet-tick] task.preferLocal=true but OLLAMA_HOST is not set — falling through to host config',
     );
   }
-  // 2. cloud (default)
+  // 2. nothing chosen and no xAI key: the provider of the session or of this machine
+  if (!configProvider && !process.env.GROK_API_KEY?.trim()) {
+    const current = resolveAuxiliaryLlm({ role: 'fleet_tick', ownRoleOnly: true });
+    if (current.status === 'resolved') {
+      const { provider, defaultModel, apiKey, baseURL } = current.provider;
+      return { provider, model: defaultModel, isLocal: isOnThisComputer(provider, baseURL), apiKey, baseUrl: baseURL, reason: 'config:auto' };
+    }
+  }
   const cfg = configProvider ?? 'cloud';
   if (cfg === 'cloud') {
     return buildGrokEnvProvider('config:cloud');
@@ -178,7 +204,11 @@ export function resolveTickProvider(
     return { ...r, reason: cfg === 'auto' ? 'config:auto' : 'config:explicit' };
   }
   // 4. fallback
-  logger.warn(`[fleet-tick] llm_provider="${cfg}" could not resolve — falling back to GROK env`);
+  if (cfg !== 'auto') {
+    logger.warn(`[fleet-tick] llm_provider="${cfg}" is not configured — the task will be blocked`);
+    return { provider: cfg, model: '', isLocal: cfg === 'ollama', apiKey: '', baseUrl: '', reason: 'unconfigured' };
+  }
+  logger.warn('[fleet-tick] llm_provider="auto" found no provider — using the GROK env');
   return buildGrokEnvProvider('fallback');
 }
 
@@ -470,7 +500,12 @@ async function defaultAgentRun(
   // calling defaultAgentRun directly without going through runFleetTick),
   // use the GROK env that V0.1 used.
   const p = provider ?? buildGrokEnvProvider('config:cloud');
-  const agent = new CodeBuddyAgent(p.apiKey, p.baseUrl, p.model, 50, false);
+  if (p.reason === 'unconfigured') {
+    throw new Error(
+      p.refusal ?? `llm_provider = "${p.provider}" is not configured on this machine. Set its address or its key, or choose llm_provider = "auto".`,
+    );
+  }
+  const agent = runDetached(() => new CodeBuddyAgent(p.apiKey, p.baseUrl, p.model, 50, false));
 
   let timedOut = false;
   let timer: NodeJS.Timeout | undefined;
@@ -496,6 +531,8 @@ async function defaultAgentRun(
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
+    if (timedOut) agent.abortCurrentOperation();
+    agent.releaseInstanceResources();
   }
 }
 
@@ -561,6 +598,7 @@ export async function runFleetTick(opts: FleetTickOptions): Promise<FleetTickOut
   }
 
   // 2. git pull --rebase (F2 doctrine)
+  if (isLocalOnly()) return { kind: 'pull_failed', error: 'Local-only mode refuses fleet sync' };
   const pull = await git(['pull', '--rebase'], repoPath);
   if (pull.code !== 0) {
     logger.error('[fleet-tick] pull --rebase failed', { stderr: pull.stderr });
@@ -620,7 +658,7 @@ export async function runFleetTick(opts: FleetTickOptions): Promise<FleetTickOut
   logger.info('[fleet-tick] claimed task', { taskId: task.id, priority: task.priority });
 
   // 6. Resolve LLM provider for THIS task (Phase d.20).
-  //    Cascade: task.preferLocal → llm_provider config → fallback GROK.
+  //    Cascade: task.preferLocal → llm_provider config → never another provider than the named one.
   const provider = resolveTickProvider(task, opts.llmProvider);
   logger.info('[fleet-tick] resolved LLM', {
     provider: provider.provider,

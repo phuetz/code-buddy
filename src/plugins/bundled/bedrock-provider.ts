@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * AWS Bedrock Provider Plugin (Bundled)
  *
@@ -189,7 +190,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
         const url = `${getBedrockManagementUrl(region)}/foundation-models`;
         const headers = await createAwsAuthHeaders('GET', url, '', region, 'bedrock');
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           headers,
           signal: AbortSignal.timeout(10000),
         });
@@ -209,7 +210,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
         const url = `${getBedrockManagementUrl(region)}/foundation-models`;
         const headers = await createAwsAuthHeaders('GET', url, '', region, 'bedrock');
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           headers,
           signal: AbortSignal.timeout(15000),
         });
@@ -307,7 +308,7 @@ export function createBedrockProvider(): PluginProvider | null {
 
       const headers = await createAwsAuthHeaders('POST', url, body, region, 'bedrock');
 
-      const response = await fetch(url, {
+      const response = await modelFetch(url, {
         method: 'POST',
         headers,
         body,

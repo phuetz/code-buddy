@@ -411,7 +411,6 @@ function makeWorkspace(): string {
   writeFileSync(path.join(root, 'tests', 'unit', 'clipboard-manager.test.ts'), '');
   writeFileSync(path.join(root, 'tests', 'unit', 'browser-commands.test.ts'), '');
   writeFileSync(path.join(root, 'tests', 'unit', 'config.test.ts'), '');
-  writeFileSync(path.join(root, 'tests', 'unit', 'config-loader.test.ts'), '');
   writeFileSync(path.join(root, 'tests', 'unit', 'config-migrator.test.ts'), '');
   writeFileSync(path.join(root, 'tests', 'unit', 'config-mutator.test.ts'), '');
   writeFileSync(path.join(root, 'tests', 'unit', 'jsonc-config.test.ts'), '');

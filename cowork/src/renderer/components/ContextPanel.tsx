@@ -1,3 +1,4 @@
+import { fileTreeDirectory } from '../utils/file-tree-directory';
 import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store';
@@ -25,7 +26,7 @@ import {
   getDocumentWorkshopReadiness,
 } from '../utils/document-workshop-progress';
 import { useIPC } from '../hooks/useIPC';
-import { useSessionCheckpointTimeline } from '../store/selectors';
+import { useActiveProject, useSessionCheckpointTimeline } from '../store/selectors';
 import { describeCheckpointResult, refreshSessionCheckpoints, runCheckpointOp } from '../commands/checkpoint-actions';
 import { CheckpointPanel } from './CheckpointPanel';
 import { DiffViewer } from './DiffViewer';
@@ -76,7 +77,8 @@ function toPanelTimeline(timeline: SessionCheckpointTimeline | null): Checkpoint
   if (!timeline) return null;
   let currentIndex = -1;
   timeline.turns.forEach((turn, index) => {
-    if (turn.state !== 'undone') currentIndex = index;
+    if (turn.state === 'recovery-required') currentIndex = -1;
+    else if (turn.state !== 'undone') currentIndex = index;
   });
   return {
     snapshots: timeline.turns.map((turn) => ({
@@ -342,6 +344,8 @@ export function ContextPanel() {
   const ss = activeSessionId ? sessionStates[activeSessionId] : undefined;
   const steps = ss?.traceSteps ?? EMPTY_STEPS;
   const activeSession = activeSessionId ? sessions.find((s) => s.id === activeSessionId) : null;
+  // workspace.readDir is confined to the active project, independently of session.cwd.
+  const fileTreeRoot = fileTreeDirectory(useActiveProject()?.workspacePath, workingDir);
   const currentWorkingDir = activeSession?.cwd || workingDir;
   const { displayArtifactSteps } = getArtifactSteps(steps);
   const canShowItemInFolder =
@@ -1057,8 +1061,8 @@ export function ContextPanel() {
 
       {/* Tab content */}
       <div className="flex-1 overflow-y-auto">
-        {activeTab === 'files' && currentWorkingDir && <FileTree rootPath={currentWorkingDir} />}
-        {activeTab === 'files' && !currentWorkingDir && (
+        {activeTab === 'files' && fileTreeRoot && <FileTree rootPath={fileTreeRoot} />}
+        {activeTab === 'files' && !fileTreeRoot && (
           <div className="px-4 py-4 text-xs text-text-muted">{t('git.noWorkingDir')}</div>
         )}
 

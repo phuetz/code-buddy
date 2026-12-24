@@ -15,6 +15,7 @@
  * @module tools/video/describe-frame
  */
 
+import { fallbackData } from '../../config/model-fallbacks.js';
 import { logger } from '../../utils/logger.js';
 import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
 
@@ -51,11 +52,15 @@ async function defaultAnalyze(
   try {
     const { loadImageFromFile, buildMultimodalContent } = await import('../image-input.js');
     const { CodeBuddyClient } = await import('../../codebuddy/client.js');
+    const { requireKeyForAddress } = await import('../../providers/address-key.js');
     const img = await loadImageFromFile(imagePath);
     const content = buildMultimodalContent(prompt, [img]);
-    const model = visionModel || process.env.CODEBUDDY_VISION_MODEL || 'moondream';
+    const model = visionModel || process.env.CODEBUDDY_VISION_MODEL || fallbackData.roleModels.vision;
     const baseURL = visionBaseURL || process.env.CODEBUDDY_VISION_BASE_URL || getOllamaV1BaseUrl();
-    const client = new CodeBuddyClient(process.env.OLLAMA_API_KEY || 'ollama', model, baseURL);
+    const apiKey = requireKeyForAddress(baseURL, 'the frame description', 'CODEBUDDY_VISION_API_KEY', {
+      explicit: process.env.CODEBUDDY_VISION_API_KEY,
+    });
+    const client = new CodeBuddyClient(apiKey, model, baseURL, { enableFallbacks: false });
     const resp = await client.chat([{ role: 'user', content } as never], [], { signal: controller.signal });
     return (resp?.choices?.[0]?.message?.content ?? '').trim();
   } catch (err) {

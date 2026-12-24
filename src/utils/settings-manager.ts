@@ -1,5 +1,12 @@
+import { isModelIdentifier, MAX_MODEL_ID_LENGTH } from '../config/model-identifier.js';
+import { findRuntimeProvider, savedProviderAddress } from '../providers/provider-catalog.js';
+import { chooseSavedModel, isReplaceable, savedConnection, UNKNOWN_SERVER, withModel, type OwnedModel } from '../config/model-owner.js';
+import { previewText, readForEdit } from '../security/project-file.js';
+import { randomBytes } from 'node:crypto';
 import { fallbackData, MODEL_DEFAULTS } from '../config/model-fallbacks.js';
-import bundledFallbacks from '../config/data/fallbacks.json' with { type: 'json' };
+import { approvedProjectSettings } from '../security/project-settings.js';
+import { isProjectConfigTrusted } from '../security/project-trust.js';
+import bundledModels from '../config/data/provider-models.json' with { type: 'json' };
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -41,6 +48,7 @@ export interface UserSettings {
   models?: string[]; // Available models list
   provider?: string; // Active AI provider (grok, claude, openai, gemini)
   model?: string; // Current model override
+  providerModels?: Record<string, string>; // Overrides chosen while a different provider is saved
   connection?: ConnectionConfig; // Connection profiles configuration
 }
 
@@ -50,6 +58,7 @@ export interface UserSettings {
  */
 export interface ProjectSettings {
   model?: string; // Current model for this project
+  modelProvider?: string; // Provider `model` was chosen for; absent when it was named alone
   mcpServers?: Record<string, unknown>; // MCP server configurations
   thinkingLevel?: 'off' | 'minimal' | 'low' | 'medium' | 'high'; // Gemini 3.x thinking depth
   goals?: {
@@ -85,6 +94,27 @@ const DEFAULT_USER_SETTINGS: Partial<UserSettings> = {
 };
 
 const repairedEmptyUserSettings = new Set<string>();
+
+/** The address of a provider saved without one: its own, none for a program (`claude-cli://local`). */
+function providerDefaultAddress(provider: string | undefined): string | undefined {
+  const address = findRuntimeProvider(provider)?.defaultBaseURL || DEFAULT_BASE_URL;
+  return /^https?:\/\//i.test(address) ? address : undefined;
+}
+
+/** A hand-written value of the wrong type is no choice. The file keeps it. */
+function readableChoices(raw: UserSettings): UserSettings {
+  if (!raw || typeof raw !== 'object') return {};
+  const settings: UserSettings = { ...raw };
+  for (const key of ['provider', 'baseURL', 'model', 'defaultModel', 'apiKey'] as const) {
+    if (settings[key] !== undefined && typeof settings[key] !== 'string') delete settings[key];
+  }
+  if (settings.providerModels !== undefined) {
+    const models = settings.providerModels;
+    const entries = models && typeof models === 'object' ? Object.entries(models).filter(([, model]) => typeof model === 'string') : [];
+    settings.providerModels = Object.fromEntries(entries);
+  }
+  return settings;
+}
 
 /**
  * Default values for project settings
@@ -147,6 +177,10 @@ export class SettingsManager {
     return SettingsManager.instance;
   }
 
+  private projectDir(): string {
+    return path.dirname(path.dirname(this.projectSettingsPath));
+  }
+
   /**
    * Ensure directory exists for a given file path
    */
@@ -178,37 +212,38 @@ export class SettingsManager {
       if (!fs.existsSync(this.userSettingsPath)) {
         // Reading settings (including doctor) must not persist an unselected
         // cloud provider on a fresh local installation. Setup owns writes.
-        return { ...DEFAULT_USER_SETTINGS };
+        return preserveMissingModelFields ? {} : { ...DEFAULT_USER_SETTINGS };
       }
 
-      const rawSettings = readJsonAtomicSync<unknown | null>(this.userSettingsPath, null, { mode: 0o600 });
+      const rawSettings = readJsonAtomicSync<unknown | null>(this.userSettingsPath, null, { persistRecovery: false });
       if (rawSettings === null) {
         if (preserveMissingModelFields) return {};
+        // Reading must not destroy what a damaged file still holds (a stray
+        // comma after a manual edit). Only an empty file is filled again.
+        if (this.settingsText(this.userSettingsPath)?.trim()) return { ...DEFAULT_USER_SETTINGS };
         if (!repairedEmptyUserSettings.has(this.userSettingsPath)) {
           repairedEmptyUserSettings.add(this.userSettingsPath);
           logger.warn('user-settings.json was empty or unreadable; restored defaults once', {
             path: this.userSettingsPath,
           });
         }
-        this.saveUserSettings(DEFAULT_USER_SETTINGS);
+        this.saveUserSettings({});
         return { ...DEFAULT_USER_SETTINGS };
       }
-      const omitDefaultModel = preserveMissingModelFields && !Object.hasOwn(Object(rawSettings), 'defaultModel');
+      const raw = readableChoices(rawSettings as UserSettings);
+      const provider = findRuntimeProvider(raw.provider);
+      const baseURL = savedProviderAddress(raw.provider, raw.baseURL)
+        ?? (preserveMissingModelFields ? undefined : providerDefaultAddress(raw.provider));
+      const defaultModel = raw.defaultModel ?? (preserveMissingModelFields ? undefined : provider?.defaultModel ?? DEFAULT_USER_SETTINGS.defaultModel);
 
       // Validate with Zod schema
       const validator = getZodConfigValidator();
       const result = validator.validate<ZodUserSettings>(rawSettings, 'user-settings.json');
 
       if (result.valid && result.data) {
-        // Ensure legacy defaults remain populated (baseURL isn't defaulted in schema).
-        return {
-          apiKey: result.data.apiKey,
-          baseURL: result.data.baseURL ?? DEFAULT_USER_SETTINGS.baseURL,
-          defaultModel: omitDefaultModel ? undefined : result.data.defaultModel ?? DEFAULT_USER_SETTINGS.defaultModel,
-          models: result.data.models ?? DEFAULT_USER_SETTINGS.models,
-          provider: result.data.provider,
-          model: result.data.model,
-        };
+        if (preserveMissingModelFields) return { ...raw };
+        const { apiKey, models, model, provider: id, providerModels } = result.data;
+        return { apiKey, baseURL, defaultModel, models, provider: id, model, providerModels };
       }
 
       // Log validation errors but still use the file with defaults
@@ -217,9 +252,8 @@ export class SettingsManager {
       }
 
       // Merge with defaults to ensure all required fields exist
-      const merged = { ...DEFAULT_USER_SETTINGS, ...(rawSettings as object) };
-      if (omitDefaultModel) merged.defaultModel = undefined;
-      return merged as UserSettings;
+      if (preserveMissingModelFields) return { ...raw };
+      return { ...DEFAULT_USER_SETTINGS, ...raw, baseURL, defaultModel };
     } catch (error) {
       logger.warn(
         "Failed to load user settings",
@@ -227,6 +261,32 @@ export class SettingsManager {
       );
       return preserveMissingModelFields ? {} : { ...DEFAULT_USER_SETTINGS };
     }
+  }
+
+  private settingsText(filePath: string): string | undefined {
+    try {
+      return previewText(filePath);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Before a write replaces a file that is damaged but not empty, keep its
+   * content next to it. A failed copy stops the write.
+   */
+  private keepUnreadableCopy(filePath: string): void {
+    const text = this.settingsText(filePath);
+    if (!text?.trim()) return;
+    try {
+      const value: unknown = JSON.parse(text);
+      if (value && typeof value === 'object' && !Array.isArray(value)) return;
+    } catch {
+      // Damaged: copied below.
+    }
+    const copy = `${filePath}.corrupt.${Date.now()}.${randomBytes(4).toString('hex')}`;
+    fs.writeFileSync(copy, text, { mode: 0o600, flag: 'wx' });
+    logger.warn('Unreadable settings file; its content was kept in a copy', { path: copy });
   }
 
   /**
@@ -237,7 +297,10 @@ export class SettingsManager {
       this.ensureDirectoryExists(this.userSettingsPath);
 
       // Read existing settings directly to avoid recursion
-      let existingSettings: UserSettings = { ...DEFAULT_USER_SETTINGS };
+      // The legacy model defaults are read-time fallbacks, not user choices.
+      let existingSettings: UserSettings = {};
+      // First: reading may put a recovery copy in the place of the damaged file.
+      this.keepUnreadableCopy(this.userSettingsPath);
       if (fs.existsSync(this.userSettingsPath)) {
         try {
           const parsed = readJsonAtomicSync<Record<string, unknown> | null>(this.userSettingsPath, null, {
@@ -246,7 +309,7 @@ export class SettingsManager {
               value && typeof value === 'object' && !Array.isArray(value),
             ),
           });
-          if (parsed) existingSettings = { ...DEFAULT_USER_SETTINGS, ...parsed };
+          if (parsed) existingSettings = { ...existingSettings, ...parsed };
         } catch (_error) {
           // If file is corrupted, use defaults
           logger.warn("Corrupted user settings file, using defaults");
@@ -329,16 +392,21 @@ export class SettingsManager {
 
   /**
    * Load project settings from .codebuddy/settings.json
-   * Uses Zod validation for type safety and defaults
+   * Uses Zod validation for type safety and defaults. `forEditing`: the content
+   * of the file, not what is in effect in a folder nobody approved.
    */
-  public loadProjectSettings(): ProjectSettings {
+  public loadProjectSettings(forEditing = false): ProjectSettings {
     try {
       if (!fs.existsSync(this.projectSettingsPath)) {
         return { ...DEFAULT_PROJECT_SETTINGS };
       }
 
-      const rawSettings = readJsonAtomicSync<unknown | null>(this.projectSettingsPath, null, { mode: 0o600 });
+      const rawSettings = readForEdit<unknown>(this.projectSettingsPath, null, { persistRecovery: false });
       if (rawSettings === null) return { ...DEFAULT_PROJECT_SETTINGS };
+      if (!forEditing && typeof rawSettings === 'object') {
+        const approved = approvedProjectSettings(this.projectDir(), 'settings.json', rawSettings);
+        if (approved !== rawSettings) return approved;
+      }
 
       // Validate with Zod schema
       const validator = getZodConfigValidator();
@@ -382,9 +450,10 @@ export class SettingsManager {
 
       // Read existing settings directly to avoid recursion
       let existingSettings: ProjectSettings = preserveAbsentModel ? {} : { ...DEFAULT_PROJECT_SETTINGS };
+      this.keepUnreadableCopy(this.projectSettingsPath);
       if (fs.existsSync(this.projectSettingsPath)) {
         try {
-          const parsed = readJsonAtomicSync<Record<string, unknown> | null>(this.projectSettingsPath, null, {
+          const parsed = readForEdit<Record<string, unknown> | null>(this.projectSettingsPath, null, {
             mode: 0o600,
             isValid: (value): value is Record<string, unknown> => Boolean(
               value && typeof value === 'object' && !Array.isArray(value),
@@ -432,44 +501,57 @@ export class SettingsManager {
   }
 
   /**
-   * Get the current model with proper fallback logic:
-   * 1. Project-specific model setting
-   * 2. User's explicit model override
-   * 3. User's default model
-   * 4. System default
+   * The model of the saved connection, chosen like the one of a session:
+   * 1. the one the approved project names for it, or alone
+   * 2. the one of the user
+   * 3. the default of its provider, else of the system
    */
-  public getCurrentModel(): string {
-    // Prefer explicit project model only when it meaningfully overrides user settings.
-    // Older defaults can pin new workspaces to Grok unintentionally.
-    if (fs.existsSync(this.projectSettingsPath)) {
-      const projectModel = this.getProjectSetting("model");
-      if (projectModel) {
-        const userModel = this.getUserSetting("model");
-        const isDefaultProjectModel = projectModel === DEFAULT_PROJECT_SETTINGS.model
-          || projectModel === bundledFallbacks.defaults.xai;
-        if (!isDefaultProjectModel || !userModel) {
-          return projectModel;
-        }
-      }
-    }
-
-    const userModel = this.getUserSetting("model");
-    if (userModel) {
-      return userModel;
-    }
-
-    const userDefaultModel = this.getUserSetting("defaultModel");
-    if (userDefaultModel) {
-      return userDefaultModel;
-    }
-
-    return DEFAULT_PROJECT_SETTINGS.model || MODEL_DEFAULTS.xai;
+  public getCurrentModel(saved?: UserSettings): string {
+    const settings = saved ?? this.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+    const connection = savedConnection(settings);
+    const project = this.getProjectModel();
+    // While no connection is saved, the model of a provider says nothing about the default one.
+    const choice = chooseSavedModel(connection || !project?.provider ? project : undefined, settings);
+    if (choice) return choice.model;
+    return findRuntimeProvider(connection === UNKNOWN_SERVER ? undefined : connection)?.defaultModel || MODEL_DEFAULTS.xai;
   }
 
   /**
-   * Set the current model for the project
+   * The model the approved project chooses, with the provider it was chosen for:
+   * the one written next to it, or the saved one when it is also the model of the
+   * user. The default that older versions wrote there is no choice.
    */
-  public setCurrentModel(model: string): void {
+  public getProjectModel(): OwnedModel | undefined {
+    if (!fs.existsSync(this.projectSettingsPath)) return undefined;
+    const { model, modelProvider } = this.loadProjectSettings();
+    if (typeof model !== 'string' || !model.trim()) return undefined;
+    const isOldDefault = model === DEFAULT_PROJECT_SETTINGS.model || model === bundledModels.grok.defaultModel;
+    if (isOldDefault && !modelProvider) return undefined;
+    const saved = this.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+    if (typeof modelProvider === 'string' && modelProvider) return { model, provider: modelProvider, isChoice: true };
+    const provider = model === (saved?.model || saved?.defaultModel) ? saved?.provider : undefined;
+    return { model, ...(provider ? { provider } : {}) };
+  }
+
+  /**
+   * A provider command replaces the model an approved project already names when
+   * it would win over the new choice. The model of another provider stays, and so
+   * does any model with an owner when `provider` is not known.
+   * Returns whether it did.
+   */
+  public replaceProjectModel(model: string, provider?: string): boolean {
+    const current = this.getProjectModel();
+    if (!current || !isReplaceable(current, provider)) return false;
+    this.saveProjectSettings({ model, modelProvider: provider }, true);
+    return true;
+  }
+
+  /**
+   * Set the current model, for the provider in use when it is known: in the
+   * approved project, else for the user. The model of another provider stays:
+   * without a provider, a choice that would take its place is refused.
+   */
+  public setCurrentModel(model: string, provider?: string): void {
     // Validate model
     if (!model || typeof model !== 'string') {
       throw new Error('Model name is required and must be a non-empty string');
@@ -477,10 +559,20 @@ export class SettingsManager {
     if (model.trim().length === 0) {
       throw new Error('Model name cannot be empty or whitespace only');
     }
-    if (model.length > 100) {
-      throw new Error('Model name must not exceed 100 characters');
+    if (!isModelIdentifier(model)) {
+      throw new Error(`Invalid model name (maximum ${MAX_MODEL_ID_LENGTH} characters)`);
     }
-    this.updateProjectSetting("model", model);
+    const saved = this.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+    const owners = [savedConnection(saved), ...Object.keys(saved?.providerModels ?? {})].filter(Boolean);
+    if (!provider && owners.length > 0) {
+      throw new Error(`the provider of this session is not known, and the saved model is the one of ${owners.join(', ')}`);
+    }
+    // Written in a project that is not approved, it would be ignored there on the next launch.
+    if (isProjectConfigTrusted(this.projectDir()) && isReplaceable(this.getProjectModel(), provider)) {
+      this.saveProjectSettings({ model, modelProvider: provider });
+      return;
+    }
+    this.saveUserSettings(provider ? withModel(saved, provider, model) : { model });
   }
 
   /**
@@ -523,7 +615,20 @@ export class SettingsManager {
       }
     }
 
-    // Then check user settings
+    return this.getSavedBaseURL() ?? DEFAULT_BASE_URL;
+  }
+
+  /** The provider written in the user settings, without the default of `loadUserSettings`. */
+  public getSavedProvider(): string | undefined {
+    const settings = readJsonAtomicSync<{ provider?: unknown } | null>(this.userSettingsPath, null, { persistRecovery: false });
+    return typeof settings?.provider === 'string' ? settings.provider : undefined;
+  }
+
+  /**
+   * The base URL of the user settings, or the one of the saved provider; the
+   * environment does not count. A provider run as a program has none.
+   */
+  public getSavedBaseURL(): string | undefined {
     const userBaseURL = this.getUserSetting("baseURL");
     if (userBaseURL) {
       try {
@@ -535,7 +640,7 @@ export class SettingsManager {
       }
     }
 
-    return DEFAULT_USER_SETTINGS.baseURL || DEFAULT_BASE_URL;
+    return providerDefaultAddress(this.getSavedProvider());
   }
 
   // ============================================================================
@@ -547,7 +652,7 @@ export class SettingsManager {
    */
   private getResolver(): ConfigResolver {
     if (!this.configResolver) {
-      const settings = this.loadUserSettings();
+      const settings = this.readUserSettingsIfPresent({ preserveMissingModelFields: true }) ?? {};
 
       // Check if migration is needed
       if (needsMigration(settings) && !settings.connection) {
@@ -629,7 +734,7 @@ export class SettingsManager {
       } else {
         settings.connection.activeProfileId = profileId;
       }
-      this.saveUserSettings(settings);
+      this.saveUserSettings({ connection: settings.connection });
     }
 
     return success;
@@ -645,7 +750,7 @@ export class SettingsManager {
     // Persist to user settings
     const settings = this.loadUserSettings();
     settings.connection = resolver.toConfig();
-    this.saveUserSettings(settings);
+    this.saveUserSettings({ connection: settings.connection });
   }
 
   /**
@@ -659,7 +764,7 @@ export class SettingsManager {
       // Persist to user settings
       const settings = this.loadUserSettings();
       settings.connection = resolver.toConfig();
-      this.saveUserSettings(settings);
+      this.saveUserSettings({ connection: settings.connection });
     }
 
     return success;
@@ -676,7 +781,7 @@ export class SettingsManager {
       // Persist to user settings
       const settings = this.loadUserSettings();
       settings.connection = resolver.toConfig();
-      this.saveUserSettings(settings);
+      this.saveUserSettings({ connection: settings.connection });
     }
 
     return success;
@@ -719,7 +824,7 @@ export class SettingsManager {
     // Persist to user settings
     const settings = this.loadUserSettings();
     settings.connection = mergedConfig;
-    this.saveUserSettings(settings);
+    this.saveUserSettings({ connection: settings.connection });
   }
 
   /**
@@ -729,7 +834,7 @@ export class SettingsManager {
     this.configResolver = null; // Force re-initialization
     const settings = this.loadUserSettings();
     delete settings.connection;
-    this.saveUserSettings(settings);
+    this.saveUserSettings({ connection: settings.connection });
   }
 }
 

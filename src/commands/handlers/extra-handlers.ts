@@ -36,23 +36,34 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
     // File-editing tools checkpoint into the in-process manager
     // (tool-handler -> service container -> getCheckpointManager()); the
     // persistent manager below is only a fallback for older checkpoints.
-    const { getCheckpointManager } = await import('../../checkpoints/checkpoint-manager.js');
+    const { getCheckpointManager, describeConflictReason } = await import('../../checkpoints/checkpoint-manager.js');
     const toolCheckpoints = getCheckpointManager();
     const lastToolCheckpoint = toolCheckpoints.getCheckpoints().at(-1);
     if (lastToolCheckpoint) {
       const result = toolCheckpoints.undoLast();
       const files = (list: string[]) => list.map((f) => `  - ${path.relative(process.cwd(), f)}`).join('\n');
-      const header = [
+      const headerLines = [
         'Reverting to checkpoint:',
         `  ID: ${lastToolCheckpoint.id}`,
         `  Description: ${lastToolCheckpoint.description}`,
         `  Time: ${new Date(lastToolCheckpoint.timestamp).toLocaleString()}`,
-        '',
-      ].join('\n');
+      ];
+      if (result.safetyCheckpointId) {
+        headerLines.push(`  Safety checkpoint: ${result.safetyCheckpointId}`);
+      }
+      headerLines.push('');
+      const header = headerLines.join('\n');
       if (result.success) {
         // undoLast consumes this checkpoint and preserves its redo snapshot.
         const content = `${header}\nUndo successful. Files restored:\n${files(result.restored)}`;
         return { handled: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+      }
+      if (result.conflicts && result.conflicts.length > 0) {
+        const conflictLines = result.conflicts
+          .map(c => `  - ${c.relativePath} (${describeConflictReason(c.reason)})`)
+          .join('\n');
+        const content = `${header}\nUndo rejected: conflict with external changes.\nConflicting files (preserved untouched):\n${conflictLines}`;
+        return { handled: true, failed: true, entry: { type: 'assistant', content, timestamp: new Date() } };
       }
       const content = `${header}\nUndo failed: ${result.errors.join(', ')}`;
       return { handled: true, failed: true, entry: { type: 'assistant', content, timestamp: new Date() } };

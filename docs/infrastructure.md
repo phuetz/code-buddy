@@ -107,8 +107,9 @@ Features:
 ## Cron and Scheduling
 
 ```bash
-buddy trigger add time:*/30 action:run-tests    # Run tests every 30 min
-buddy trigger add webhook:deploy action:notify   # Notify on deploy webhook
+buddy cron add run-tests --every 1800000 --message "Run the tests"   # Every 30 min
+buddy trigger add-webhook --source github --events issues.opened \
+  --action "Triage: {{event.title}}" --secret "$WEBHOOK_SECRET"       # On a GitHub event
 ```
 
 Session binding: `sessionTarget: 'current'|'new'|<id>` binds cron jobs to specific sessions.

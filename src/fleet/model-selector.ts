@@ -1,3 +1,4 @@
+import { keyForAddress, isLocalOnly, isOnThisComputer } from '../providers/address-key.js';
 /**
  * Latency-aware LLM selector — picks the LLM best suited to a task, with a
  * latency objective for real-time use (the voice loop, where a 16s reply kills
@@ -140,14 +141,13 @@ async function listCandidates(env: NodeJS.ProcessEnv): Promise<LlmCandidate[]> {
       if (seen.has(key)) continue;
       seen.add(key);
       const isLmStudio = m.provider === 'lm-studio';
+      const baseURL = isLmStudio ? getFleetLmStudioBaseURL(env) : ollamaBaseURL(env);
       const pricing = getModelPricing(isLmStudio ? 'lmstudio' : 'ollama');
       out.push({
         provider: isLmStudio ? 'lmstudio' : 'ollama',
         model: m.id,
-        apiKey: env.OLLAMA_API_KEY || 'ollama',
-        baseURL: isLmStudio
-          ? getFleetLmStudioBaseURL(env)
-          : ollamaBaseURL(env),
+        apiKey: keyForAddress(baseURL, { env }) || 'local',
+        baseURL,
         isLocal: true,
         costInputUsdPerMtok: pricing.inputPerMillion,
         costOutputUsdPerMtok: pricing.outputPerMillion,
@@ -235,6 +235,7 @@ export async function selectFastestModel(
 
     let candidates = opts.candidates ?? (await listCandidates(env));
     candidates = candidates.filter((c) => c.apiKey && passesChatFloor(c));
+    if (isLocalOnly(env) || isLocalOnly()) candidates = candidates.filter(c => isOnThisComputer(c.provider, c.baseURL));
     if (opts.localOnly) candidates = candidates.filter((c) => c.isLocal);
     if (opts.freeOnly) {
       candidates = candidates.filter((c) => c.costInputUsdPerMtok === 0 &&

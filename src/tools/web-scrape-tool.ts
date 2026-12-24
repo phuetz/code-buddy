@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
@@ -83,6 +84,7 @@ export class WebScrapeTool {
   async execute(input: WebScrapeInput): Promise<ToolResult> {
     try {
       const normalized = normalizeInput(input, this.runtime.env ?? process.env);
+      checkRequestAddress(normalized.url);
       const check = await (this.runtime.checkUrl ?? assertSafeUrl)(normalized.url);
       if (!check.safe) {
         return {

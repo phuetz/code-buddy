@@ -207,7 +207,9 @@ describe('independent review regressions', () => {
     const output: string[] = [];
     const answers = path.join(cwd, 'answers.json');
     fs.unlinkSync(path.join(cwd, 'PLAN.md'));
-    fs.writeFileSync(answers, JSON.stringify(['Q1: bearer token: opaque', 'j’approuve le plan']));
+    const digest = preview.match(/SHA-256 ([0-9a-f]{64})/)?.[1];
+    expect(digest).toBeDefined();
+    fs.writeFileSync(answers, JSON.stringify(['Q1: bearer token: opaque', `j’approuve le plan ${digest}`]));
     expect(await runGrill(idea, { cwd, answers }, { client: fake(reply(), reply()), output: value => output.push(value) })).toBe(true);
     expect(output[0]).toContain('token: JWT');
     expect(output.join('\n')).not.toContain('REDACTED');

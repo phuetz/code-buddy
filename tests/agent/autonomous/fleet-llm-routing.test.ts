@@ -7,7 +7,7 @@
  *   3. llm_provider='cloud' (default V0.1) → GROK env
  *   4. llm_provider='auto' → factory auto-detect
  *   5. llm_provider='<id>' → force that provider via factory
- *   6. Factory failure → fallback to GROK env
+ *   6. 'auto' without any provider → GROK env; a named provider is never replaced
  *   7. preferLocal overrides llm_provider config
  *   8. Worklog entry includes provider + model fields (smoke test)
  */
@@ -117,12 +117,11 @@ describe('resolveTickProvider — priority cascade', () => {
     expect(r.reason).toBe('config:explicit');
   });
 
-  it('llm_provider="ollama" without OLLAMA_HOST → fallback GROK env', () => {
+  it('llm_provider="ollama" without OLLAMA_HOST → no other provider takes the task', () => {
     // No OLLAMA_HOST configured. Factory.resolve('ollama') returns null.
     process.env.GROK_API_KEY = 'sk-grok';
     const r = resolveTickProvider(taskBase(), 'ollama');
-    expect(r.provider).toBe('grok');
-    expect(r.reason).toBe('fallback');
+    expect(r).toMatchObject({ provider: 'ollama', reason: 'unconfigured', apiKey: '', baseUrl: '' });
   });
 
   it('llm_provider="auto" with no providers configured → fallback GROK env (empty)', () => {

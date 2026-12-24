@@ -95,3 +95,18 @@ describe('doctor Ollama selection on a remote server', () => {
     expect(selectOllamaModel(candidates, 20 * gibibyte).model).toBe('qwen3.8:27b');
   });
 });
+
+it('does not adopt a tag stored for a different server', () => {
+  const versions = ['first', 'second'];
+  const settings = { provider: 'vllm', model: 'second', defaultModel: 'second' };
+  expect(isOllamaSelectionCurrent(versions, settings)).toBe(false);
+  expect(resolveOllamaModel(versions, settings)).toBe('first');
+});
+
+it('accepts the Ollama tag kept next to another saved provider', () => {
+  const settings = { provider: 'grok', defaultModel: 'grok-4-latest', providerModels: { ollama: 'qwen3:4b-instruct' } };
+  expect(isOllamaSelectionCurrent(['qwen3:4b-instruct'], settings)).toBe(true);
+  expect(isOllamaSelectionCurrent(['other:8b'], settings)).toBe(false);
+  expect(isOllamaSelectionCurrent(['qwen3:4b-instruct'], { providerModels: settings.providerModels })).toBe(true);
+  expect(resolveOllamaModel(['other:8b', 'qwen3:4b-instruct'], { providerModels: settings.providerModels })).toBe('qwen3:4b-instruct');
+});

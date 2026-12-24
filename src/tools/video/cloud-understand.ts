@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/model-egress.js';
 /**
  * Phase 3 — cloud video understanding via Gemini (OPT-IN, never default).
  *
@@ -24,10 +25,10 @@
 
 import { readFile as realReadFile } from 'fs/promises';
 import { existsSync as realExistsSync } from 'fs';
-import { isAbsolute, resolve as resolvePath, extname } from 'path';
+import { extname } from 'path';
 import { logger } from '../../utils/logger.js';
-import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secret-files.js';
-import { isYoutubeUrl } from './youtube-captions.js';
+import { resolveVideoSource, videoFileRefusal, type VideoSource } from './video-source.js';
+import { assertAddressAllowed, keyForAddress } from '../../providers/address-key.js';
 import { resolveModelRole } from '../../config/model-role-resolver.js';
 
 /** Explicit privacy warning attached to every cloud result — the video went to Google. */
@@ -106,16 +107,16 @@ interface CloudConfig {
 }
 
 /** Resolve the Gemini config from env, config-driven like `media-generation-tool.ts`.
- *  Returns `null` (no throw) when no API key is available → clean degradation. */
-function resolveCloudConfig(env: NodeJS.ProcessEnv): CloudConfig | null {
-  const apiKey = (
-    env.CODEBUDDY_VIDEO_CLOUD_API_KEY ??
-    env.GEMINI_API_KEY ??
-    env.GOOGLE_API_KEY ??
-    ''
-  ).trim();
-  if (!apiKey) return null;
+ *  Throws when no key belongs to this address: the caller degrades cleanly. */
+function resolveCloudConfig(env: NodeJS.ProcessEnv): CloudConfig {
   const baseUrl = (env.CODEBUDDY_VIDEO_CLOUD_BASE_URL ?? DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+  assertAddressAllowed('gemini', baseUrl, 'the cloud video', env);
+  const apiKey = keyForAddress(baseUrl, {
+    explicit: env.CODEBUDDY_VIDEO_CLOUD_API_KEY,
+    found: { apiKey: env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY, baseURL: DEFAULT_BASE_URL },
+    env,
+  });
+  if (!apiKey) throw new Error(`aucune clé API pour ${baseUrl} (CODEBUDDY_VIDEO_CLOUD_API_KEY, ou GEMINI_API_KEY chez Google)`);
   const model = resolveModelRole('video', { provider: 'gemini', env, explicit: env.CODEBUDDY_VIDEO_CLOUD_MODEL, baseURL: baseUrl }).model;
   return { apiKey, baseUrl, model };
 }
@@ -157,23 +158,26 @@ function buildPrompt(question?: string): string {
   );
 }
 
-/** Resolve the source to Gemini media parts. Returns a soft failure for anything we can't send. */
+/** Turn the source, already identified, into Gemini media parts. Returns a soft failure for anything we can't send. */
 async function buildMediaPart(
-  source: string,
+  source: VideoSource,
   deps: CloudUnderstandDeps,
 ): Promise<{ part: GeminiPart; kind: CloudSourceKind } | { reason: string }> {
   // YouTube URL → fileData.fileUri (Gemini fetches it natively).
-  if (isYoutubeUrl(source)) {
-    return { part: { fileData: { fileUri: source } }, kind: 'youtube' };
+  if (source.kind === 'youtube') {
+    return { part: { fileData: { fileUri: source.location } }, kind: 'youtube' };
+  }
+
+  // Direct http(s) URL → fileData.fileUri with a best-effort MIME (Gemini may or may not fetch it).
+  if (source.kind === 'url') {
+    return { part: { fileData: { fileUri: source.location, mimeType: mimeFromPath(source.location) } }, kind: 'url' };
   }
 
   // Local file → inline base64 (never re-encode; bounded so we stay within the request limit).
-  const existsSync = deps.existsSync ?? realExistsSync;
-  const localPath = isAbsolute(source) ? source : resolvePath(deps.cwd ?? process.cwd(), source);
-  if (existsSync(source) || existsSync(localPath)) {
-    const filePath = existsSync(source) ? source : localPath;
-    const secret = checkSecretFileAccess(filePath, 'read');
-    if (secret.secret) return { reason: formatSecretRefusal(filePath, secret) };
+  const filePath = source.location;
+  if ((deps.existsSync ?? realExistsSync)(filePath)) {
+    const refusal = videoFileRefusal(filePath);
+    if (refusal) return { reason: refusal };
     const readFile = deps.readFile ?? realReadFile;
     const maxBytes = deps.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES;
     let bytes: Buffer;
@@ -196,12 +200,7 @@ async function buildMediaPart(
     };
   }
 
-  // Direct http(s) URL → fileData.fileUri with a best-effort MIME (Gemini may or may not fetch it).
-  if (/^https?:\/\//i.test(source)) {
-    return { part: { fileData: { fileUri: source, mimeType: mimeFromPath(source) } }, kind: 'url' };
-  }
-
-  return { reason: `source cloud introuvable (ni YouTube, ni fichier local, ni URL) : ${source}` };
+  return { reason: `source cloud introuvable (ni YouTube, ni fichier local, ni URL) : ${filePath}` };
 }
 
 /** Default Gemini HTTP call — native `generateContent`, mirroring GeminiNativeProvider. */
@@ -211,7 +210,7 @@ async function defaultCallGemini(req: GeminiVideoRequest, ctx: GeminiCallContext
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), ctx.timeoutMs);
   try {
-    const res = await ctx.fetch(url, {
+    const res = await guardedModelFetch(ctx.fetch)(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': ctx.apiKey },
       body: JSON.stringify(body),
@@ -239,26 +238,32 @@ async function defaultCallGemini(req: GeminiVideoRequest, ctx: GeminiCallContext
 /**
  * Understand a video via Gemini (opt-in cloud). Never throws — every failure path returns a
  * soft `{ ok: false, reason }` for clean degradation to the local transcript.
+ * The orchestrator passes the source it has identified; a plain text is identified here.
  */
 export async function understandVideoCloud(
-  source: string,
+  source: string | VideoSource,
   question: string | undefined,
   deps: CloudUnderstandDeps = {},
 ): Promise<CloudUnderstandOutcome> {
   try {
-    const src = source?.trim();
-    if (!src) return { ok: false, reason: 'source vide' };
+    const given = typeof source === 'string' ? source.trim() : source;
+    if (!given) return { ok: false, reason: 'source vide' };
 
     const env = deps.env ?? process.env;
-    const config = resolveCloudConfig(env);
-    if (!config) {
-      return {
-        ok: false,
-        reason: 'aucune clé API Gemini (GEMINI_API_KEY / CODEBUDDY_VIDEO_CLOUD_API_KEY)',
-      };
+    let config: CloudConfig;
+    try {
+      config = resolveCloudConfig(env);
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : String(err) };
     }
 
-    const media = await buildMediaPart(src, deps);
+    let identified: VideoSource;
+    try {
+      identified = typeof given === 'string' ? resolveVideoSource(given, deps) : given;
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+    const media = await buildMediaPart(identified, deps);
     if ('reason' in media) return { ok: false, reason: media.reason };
 
     const parts: GeminiPart[] = [media.part, { text: buildPrompt(question) }];

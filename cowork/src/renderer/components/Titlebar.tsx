@@ -302,7 +302,7 @@ function VoiceOverlayButton({ showButton = true }: { showButton?: boolean }) {
 
 /**
  * Power button + dot indicator for the Code Buddy HTTP server. Click to
- * toggle (start uses default ports 3000/3001 + WS). Polls every 5s while
+ * toggle (start uses port 3000 with /ws). Polls every 5s while
  * idle so the UI stays in sync if the server is stopped from elsewhere.
  */
 function RemoteBackendIndicator() {
@@ -417,7 +417,7 @@ function ServerToggle() {
           error: status.error,
           defaultValue: 'Start Code Buddy server — last error: {{error}}',
         })
-      : t('titlebar.server.tooltipStopped', 'Start Code Buddy server (port 3000 + WS gateway 3001) — right-click for dashboard');
+      : t('titlebar.server.tooltipStopped', 'Start Code Buddy server (port 3000, WebSocket /ws) — right-click for dashboard');
 
   return (
     <>

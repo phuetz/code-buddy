@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * ChatGPT Codex Responses provider — Phase d.23.
  *
@@ -41,6 +42,7 @@ import {
   CHATGPT_OAUTH_SAFE_FALLBACK_MODEL,
   getChatGptOAuthFallbackModels,
   isChatGptModelCompatibilityError,
+  findChatGptModel,
   isChatGptSubscriptionModel,
   modelUsesResponsesLite,
   normalizeChatGptOAuthModel,
@@ -49,6 +51,8 @@ import {
   type ChatGptCodexModelCatalog,
   type ChatGptModelCatalogProvider,
 } from '../../providers/chatgpt-models.js';
+import { isNamedModel } from '../../config/named-models.js';
+import { mayBeChatGptModel } from '../../providers/model-provider-compat.js';
 import { logger } from '../../utils/logger.js';
 import { preserveProviderErrorMetadata } from '../provider-error-classifier.js';
 import {
@@ -126,14 +130,18 @@ export function stableProjectPromptCacheKey(projectDir: string): string {
  *  this: a secondary call inheriting a classic `gpt-4o` default (F7), and the
  *  agent's task-router handing back a `grok-*` coding model on a ChatGPT session
  *  (which otherwise 400s, then falls back to gpt-5.2 and 400s again → crash).
- *  An explicit `--model` is always respected. (cross-vendor fix, 2026-06-21) */
+ *  An explicit `--model` is always respected, and so is a name that someone chose,
+ *  that the account lists, or that may have come out since this version: only the
+ *  service refuses it. (cross-vendor fix, 2026-06-21) */
 export function resolveCodexModel(
   model: string,
   hasExplicitModel: boolean,
   configuredModel?: string,
+  catalog?: ChatGptCodexModelCatalog | null,
 ): string {
   const normalized = normalizeChatGptOAuthModel(model);
-  if (hasExplicitModel || isChatGptSubscriptionModel(normalized)) return normalized;
+  if (hasExplicitModel || isNamedModel(normalized) || mayBeChatGptModel(normalized)
+    || findChatGptModel(catalog, normalized)) return normalized;
   const target =
     configuredModel && isChatGptSubscriptionModel(configuredModel)
       ? normalizeChatGptOAuthModel(configuredModel)
@@ -279,7 +287,7 @@ interface ChatGptRequestControl {
 /**
  * One transport controller spans auth retries, model fallbacks and SSE body
  * consumption. Keeping the parent listener past response headers is essential:
- * a Responses request can stream for minutes after `fetch()` itself resolves.
+ * a Responses request can stream for minutes after `modelFetch()` itself resolves.
  */
 function createChatGptRequestControl(parent?: AbortSignal): ChatGptRequestControl {
   const controller = new AbortController();
@@ -348,9 +356,9 @@ export class ChatGptResponsesProvider implements Provider {
   /** The model this provider was constructed with (the user's configured
    *  session model). Never mutated by per-call overrides or fallback, so it is
    *  the safe remap target when a mis-routed / non-Codex model arrives. */
-  private readonly configuredModel: string;
+  private configuredModel: string;
   /** True when `configuredModel` came from an explicit user choice (`-m`/`--model`). */
-  private readonly explicitModel: boolean;
+  private explicitModel: boolean;
   /** The model actually sent to the Codex backend on the last request (after
    *  the non-servable → servable remap and catalog selection). Read by the
    *  client so headless output reports the EFFECTIVE model (MODELLABEL1). */
@@ -368,8 +376,12 @@ export class ChatGptResponsesProvider implements Provider {
     this.defaultReasoningEffort = opts.defaultReasoningEffort;
   }
 
-  setModel(model: string): void {
+  setModel(model: string, explicit = true): void {
     this.currentModel = normalizeChatGptOAuthModel(model);
+    if (explicit) {
+      this.configuredModel = this.currentModel;
+      this.explicitModel = true;
+    }
   }
 
   /** Model actually served on the last request, if any request was made. */
@@ -490,8 +502,9 @@ export class ChatGptResponsesProvider implements Provider {
         opts.model ?? this.currentModel,
         hasExplicitModel,
         this.configuredModel,
+        catalog,
       );
-      if (!hasExplicitModel) {
+      if (!hasExplicitModel && !isNamedModel(model) && (isChatGptSubscriptionModel(model) || findChatGptModel(catalog, model))) {
         const selected = selectChatGptOAuthModel(model, catalog);
         if (selected !== model) {
           logger.warn(`[chatgpt-responses] "${model}" absent du catalogue ChatGPT ; repli sur "${selected}".`);
@@ -504,7 +517,7 @@ export class ChatGptResponsesProvider implements Provider {
       ) {
         const available = catalog.models.map((entry) => entry.slug).join(', ');
         logger.warn(
-          `[chatgpt-responses] Modèle explicite "${model}" absent du catalogue ChatGPT (${available}) ; envoyé tel quel au backend.`,
+          `[chatgpt-responses] Modèle ${hasExplicitModel ? 'explicite ' : ''}"${model}" absent du catalogue ChatGPT (${available}) ; envoyé tel quel au backend.`,
         );
       }
       this.lastEffectiveModel = model;
@@ -591,7 +604,7 @@ export class ChatGptResponsesProvider implements Provider {
         );
       }
 
-      this.currentModel = request.body.model;
+      if (opts.model == null && !hasExplicitModel) this.currentModel = request.body.model;
       // The fallback loop may have switched models: record the one that served.
       this.lastEffectiveModel = request.body.model;
 
@@ -606,9 +619,13 @@ export class ChatGptResponsesProvider implements Provider {
     // with the model that actually served the response.
       const capturedReasoning: ResponsesReasoningItem[] = [];
       try {
-        yield* parseSseStream(response.body, request.body.model, (item) => {
+        for await (const chunk of parseSseStream(response.body, request.body.model, (item) => {
           capturedReasoning.push(item);
-        });
+        })) {
+          // The client prefers getEffectiveModel(): keep it on the model the backend announces.
+          this.lastEffectiveModel = chunk.model;
+          yield chunk;
+        }
       } finally {
         // Whatever we captured (even partially on error) replaces the
         // previous turn's blobs — fresher data is always more correct.
@@ -693,7 +710,7 @@ export class ChatGptResponsesProvider implements Provider {
     connectTimer.unref?.();
     try {
       throwIfAborted(requestControl.signal);
-      return await fetch(RESPONSES_URL, {
+      return await modelFetch(RESPONSES_URL, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -1080,6 +1097,9 @@ export async function* parseSseStream(
   // 100+ char call_id the Responses backend rejects (max 64) on the next turn.
   let functionCallIndex = 0;
   const customCalls = new Map<string, { callId?: string; name?: string; input: string }>();
+  // The backend reports the model it actually serves on response.* events.
+  let servedModel = model;
+  let servedModelReported = false;
 
   const makeChunk = (
     delta: DeltaWithReasoning,
@@ -1090,7 +1110,7 @@ export async function* parseSseStream(
     id: `chatcmpl-codex-${chunkIndex++}`,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
-    model,
+    model: servedModel,
     choices: [{
       index: 0,
       delta: delta as ChatCompletionChunk['choices'][0]['delta'],
@@ -1176,6 +1196,7 @@ export async function* parseSseStream(
             summary?: unknown;
           };
           response?: {
+            model?: unknown;
             error?: { code?: string; message?: string };
             incomplete_details?: { reason?: string };
             usage?: {
@@ -1193,6 +1214,15 @@ export async function* parseSseStream(
         }
 
         const type = parsed.type;
+        const reportedModel = parsed.response?.model;
+        if (typeof reportedModel === 'string' && reportedModel.trim()) {
+          const reported = reportedModel.trim();
+          if (!servedModelReported || reported !== servedModel) {
+            logger.debug(`[chatgpt-responses] served model=${reported} (requested ${model})`);
+          }
+          servedModel = reported;
+          servedModelReported = true;
+        }
 
         if (type === 'error') {
           throw new Error(

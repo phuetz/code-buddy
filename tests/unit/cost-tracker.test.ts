@@ -24,6 +24,11 @@ jest.mock('../../src/utils/atomic-write.js', () => ({
   writeJsonAtomicSync: mockWriteJsonAtomicSync,
 }));
 
+// The mocked home does not exist: the lock only has to run the update.
+jest.mock('../../src/utils/file-lock.js', () => ({
+  withFileLockSync: (_file: string, update: () => unknown) => update(),
+}));
+
 // Mock the analytics repository
 jest.mock('../../src/database/repositories/analytics-repository.js', () => ({
   getAnalyticsRepository: jest.fn().mockReturnValue({
@@ -416,10 +421,14 @@ describe('CostTracker', () => {
       expect(handler).toHaveBeenCalledWith(usage);
     });
 
-    it('should save history periodically when using JSON storage', () => {
-      const jsonTracker = new CostTracker({ useSQLite: false, trackHistory: true });
+    it.each([false, true])('should save history on every request (useSQLite=%s)', (useSQLite) => {
+      const jsonTracker = new CostTracker({ useSQLite, trackHistory: true });
+      let stored: unknown = null;
+      mockReadJsonAtomicSync.mockImplementation(() => stored);
+      mockWriteJsonAtomicSync.mockImplementation((_path: unknown, value: unknown) => {
+        stored = value;
+      });
 
-      // Record 10 usages to trigger save
       for (let i = 0; i < 10; i++) {
         jsonTracker.recordUsage(100, 50, 'grok-3-latest');
       }
@@ -429,9 +438,9 @@ describe('CostTracker', () => {
       const historyCalls = mockWriteJsonAtomicSync.mock.calls.filter(
         (call) => call[0] === historyPath
       );
-      expect(historyCalls).toHaveLength(1);
+      expect(historyCalls).toHaveLength(10);
 
-      const [, entries, options] = historyCalls[0]!;
+      const [, entries, options] = historyCalls[9]!;
       expect(options).toEqual({ mode: 0o600 });
       expect(Array.isArray(entries)).toBe(true);
       expect(entries).toHaveLength(10);
@@ -721,9 +730,9 @@ describe('CostTracker', () => {
       const historyCalls = mockWriteJsonAtomicSync.mock.calls.filter(
         (call) => call[0] === historyPath
       );
-      expect(historyCalls).toHaveLength(1);
-      expect(historyCalls[0]![1]).toEqual([]);
-      expect(historyCalls[0]![2]).toEqual({ mode: 0o600 });
+      expect(historyCalls).toHaveLength(2);
+      expect(historyCalls[1]![1]).toEqual([]);
+      expect(historyCalls[1]![2]).toEqual({ mode: 0o600 });
     });
 
     it('should clear all history entries', () => {
@@ -1078,4 +1087,16 @@ describe('CostTracker', () => {
       });
     });
   });
+});
+
+it('does not enter an unsent request in session, ledger or SQLite', () => {
+  const tracker = new CostTracker({ useSQLite: true, trackHistory: true });
+  const repository = getAnalyticsRepository();
+  vi.clearAllMocks();
+  expect(tracker.calculateCostExtended(0, 0, 'gpt-6.1-terra')).toMatchObject({ total: 0, estimated: false });
+  tracker.recordUsage(0, 0, 'unknown-price');
+  expect(tracker.getSessionUsage()).toEqual([]);
+  expect(tracker.modelsWithoutPrice()).toEqual([]);
+  expect(repository.recordAnalytics).not.toHaveBeenCalled();
+  expect(mockWriteJsonAtomicSync).not.toHaveBeenCalled();
 });

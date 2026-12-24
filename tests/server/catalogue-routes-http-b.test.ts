@@ -4,7 +4,7 @@
  */
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 
 import { WebChatChannel } from '../../src/channels/webchat/index.js';
@@ -37,15 +37,16 @@ const FORBIDDEN_ADMIN = {
   message: 'Required scope(s): admin',
   status: 403,
 };
-const FORBIDDEN_READ = {
-  code: 'FORBIDDEN',
-  message: 'Required scope(s): read',
-  status: 403,
-};
-
 let ctx: CatalogueServer;
 let webchat: WebChatChannel;
 let webchatBase: string;
+
+async function waitForHistory(conversation: string): Promise<void> {
+  await vi.waitFor(async () => {
+    const history = await httpCall(webchatBase, WEBCHAT_TOKEN, 'GET', `/api/history?conversation=${conversation}`);
+    expect(history.text).toContain('catalogue-webchat-preuve');
+  });
+}
 
 beforeAll(async () => {
   ctx = await startCatalogueServer();
@@ -209,7 +210,11 @@ describe('catalogue HTTP partie B', () => {
       card: { skills: [{ id: 'catalogue-skill' }] },
     });
     expect(chatRegister.status, 'jeton chat accepté sur register').toBe(403);
-    expect(parseJson(chatRegister.text, 'register avec jeton chat')).toEqual(FORBIDDEN_READ);
+    const readRegister = await httpCall(ctx.baseUrl, READ_TOKEN, 'POST', '/api/a2a/agents/register', {
+      name: REMOTE_NAME, url: REMOTE_URL, card: { skills: [{ id: 'catalogue-skill' }] },
+    });
+    expect(readRegister.status, 'jeton read accepté sur register').toBe(403);
+    expect(parseJson(chatRegister.text, 'register avec jeton chat')).toEqual(FORBIDDEN_ADMIN);
 
     const chatBeat = await httpCall(
       ctx.baseUrl,
@@ -218,13 +223,13 @@ describe('catalogue HTTP partie B', () => {
       `/api/a2a/agents/${REMOTE_NAME}/heartbeat`,
     );
     expect(chatBeat.status, 'jeton chat accepté sur heartbeat').toBe(403);
-    expect(parseJson(chatBeat.text, 'heartbeat avec jeton chat')).toEqual(FORBIDDEN_READ);
+    expect(parseJson(chatBeat.text, 'heartbeat avec jeton chat')).toEqual(FORBIDDEN_ADMIN);
 
     const chatDelete = await httpCall(ctx.baseUrl, CHAT_TOKEN, 'DELETE', `/api/a2a/agents/${REMOTE_NAME}`);
     expect(chatDelete.status, 'jeton chat accepté sur delete').toBe(403);
-    expect(parseJson(chatDelete.text, 'delete avec jeton chat')).toEqual(FORBIDDEN_READ);
+    expect(parseJson(chatDelete.text, 'delete avec jeton chat')).toEqual(FORBIDDEN_ADMIN);
 
-    const registered = await httpCall(ctx.baseUrl, READ_TOKEN, 'POST', '/api/a2a/agents/register', {
+    const registered = await httpCall(ctx.baseUrl, ctx.token, 'POST', '/api/a2a/agents/register', {
       name: REMOTE_NAME,
       url: REMOTE_URL,
       card: { skills: [{ id: 'catalogue-skill' }] },
@@ -248,7 +253,7 @@ describe('catalogue HTTP partie B', () => {
 
     const beat = await httpCall(
       ctx.baseUrl,
-      READ_TOKEN,
+      ctx.token,
       'POST',
       `/api/a2a/agents/${REMOTE_NAME}/heartbeat`,
     );
@@ -266,7 +271,7 @@ describe('catalogue HTTP partie B', () => {
     expect(updated.lastHeartbeat).toEqual(expect.any(Number));
     expect(updated.lastHeartbeat as number).toBeGreaterThanOrEqual(heartbeatBefore);
 
-    const removed = await httpCall(ctx.baseUrl, READ_TOKEN, 'DELETE', `/api/a2a/agents/${REMOTE_NAME}`);
+    const removed = await httpCall(ctx.baseUrl, ctx.token, 'DELETE', `/api/a2a/agents/${REMOTE_NAME}`);
     expect(removed.status).toBe(200);
     expect(parseJson(removed.text, 'delete')).toEqual({ status: 'unregistered', agent: REMOTE_NAME });
 
@@ -387,7 +392,7 @@ describe('catalogue HTTP partie B', () => {
     second.close();
   });
 
-  it('webchat refuse un message anonyme, puis diffuse et archive', async () => {
+  it('webchat refuse un message anonyme, puis archive la conversation pour son auteur', async () => {
     const healthBefore = await fetch(`${webchatBase}/api/health`, { signal: AbortSignal.timeout(8_000) });
     expect(healthBefore.status).toBe(200);
     const healthBody = asRecord(parseJson(await healthBefore.text(), 'webchat health'), 'webchat health');
@@ -415,7 +420,8 @@ describe('catalogue HTTP partie B', () => {
       });
     });
 
-    const again = await openSocket(webchatBase.replace('http://', 'ws://'));
+    const conversation = 'c0'.repeat(16);
+    const again = await openSocket(`${webchatBase.replace('http://', 'ws://')}/?conversation=${conversation}`);
     again.ws.send(JSON.stringify({ type: 'auth', token: WEBCHAT_TOKEN }));
     const welcomeA = await again.next('bienvenue A');
     expect(welcomeA.type).toBe('system');
@@ -435,10 +441,11 @@ describe('catalogue HTTP partie B', () => {
       id: 'catalogue-webchat-1',
       content: 'catalogue-webchat-preuve',
     }));
-    const delivered = await peer.next('message diffusé');
+    await waitForHistory(conversation);
+    await webchat.send({ channelId: '*', content: 'annonce commune' });
+    const delivered = await peer.next('annonce diffusée');
     expect(delivered.type).toBe('message');
-    expect(delivered.content).toBe('catalogue-webchat-preuve');
-    expect(delivered.id).toBe('catalogue-webchat-1');
+    expect(delivered.content, 'message privé reçu par un autre client').toBe('annonce commune');
 
     const anonymousHistory = await httpCall(webchatBase, WEBCHAT_TOKEN, 'GET', '/api/history', undefined, false);
     expect(anonymousHistory.status, 'historique anonyme malgré authToken').toBe(401);
@@ -448,11 +455,15 @@ describe('catalogue HTTP partie B', () => {
     expect(wrongHistory.status, 'mauvais jeton accepté').toBe(401);
     expect(wrongHistory.text, 'fuite du message avec un mauvais jeton').not.toContain('catalogue-webchat-preuve');
 
-    const history = await httpCall(webchatBase, WEBCHAT_TOKEN, 'GET', '/api/history');
+    const others = await httpCall(webchatBase, WEBCHAT_TOKEN, 'GET', '/api/history');
+    expect(others.status).toBe(200);
+    expect(others.text, 'conversation privée dans l\'historique commun').not.toContain('catalogue-webchat-preuve');
+
+    const history = await httpCall(webchatBase, WEBCHAT_TOKEN, 'GET', `/api/history?conversation=${conversation}`);
     expect(history.status).toBe(200);
     const historyBody = asRecord(parseJson(history.text, 'historique'), 'historique');
     const messages = asArray(historyBody.messages, 'historique.messages');
-    expect(messages).toHaveLength(1);
+    expect(messages).toHaveLength(2);
     expect(asRecord(messages[0], 'message archivé').content).toBe('catalogue-webchat-preuve');
 
     const page = await httpCall(webchatBase, WEBCHAT_TOKEN, 'GET', '/', undefined, false);

@@ -8,6 +8,9 @@ import { StrategyImprovementEngine } from '../../../src/agent/self-improvement/s
 import { HeuristicStrategyProposer } from '../../../src/agent/self-improvement/strategy-proposer.js';
 import { STRATEGY_LIMITS } from '../../../src/agent/self-improvement/strategy-types.js';
 import type { Experience } from '../../../src/agent/self-improvement/types.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 describe('AUDIT-STRAT1 Point 2: Mesure du Gaming du Rejeu Contrefactuel', () => {
   let workDir: string;

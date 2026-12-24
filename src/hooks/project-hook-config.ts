@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 /** Single disk entry point for hook configurations, independent of format. */
 import fs from 'fs';
 import os from 'os';
@@ -40,7 +41,7 @@ function remember(value: unknown, source: HookSource): void {
 export function loadHookConfig<T>(directory: string, file = path.join(directory, '.codebuddy', 'hooks.json')): T | null {
   if (!fs.existsSync(file) || !canExecuteHooksAt(directory, file) || instructionFileRefusal(file, directory, false)) return null;
   try {
-    const config: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const config: unknown = JSON.parse(previewText(file));
     if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
     remember(config, { directory, file });
     return config as T;

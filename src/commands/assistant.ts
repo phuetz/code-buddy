@@ -8,6 +8,7 @@
  *
  * @module commands/assistant
  */
+import { fallbackData } from '../config/model-fallbacks.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, unlinkSync } from 'node:fs';
 import type { Command } from 'commander';
@@ -744,7 +745,7 @@ export function registerAssistantCommand(program: Command): void {
             model ||
             process.env.CODEBUDDY_SENSORY_SPEAK_MODEL?.trim() ||
             process.env.GROK_MODEL?.trim() ||
-            'qwen3.6:35b-a3b-q4_K_M';
+            fallbackData.autonomyDefaults.toolCapableExample;
           provider = 'ollama';
           generate = createOllamaConversationGenerator({
             host: ollamaHost,

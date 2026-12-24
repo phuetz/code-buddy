@@ -5,6 +5,7 @@
  * action operations.
  */
 
+import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secret-files.js';
 import type { ToolResult } from '../../types/index.js';
 import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { executeLspRename } from '../lsp-rename-tool.js';
@@ -128,6 +129,9 @@ export class LspCodeActionExecuteTool implements ITool {
     const startChar = input.start_character as number;
     const endLine = (input.end_line as number | undefined) ?? startLine;
     const endChar = (input.end_character as number | undefined) ?? startChar;
+
+    const secret = checkSecretFileAccess(filePath, 'read');
+    if (secret.secret) return { success: false, error: formatSecretRefusal(filePath, secret) };
 
     const client = getLSPClient();
     const range: LSPRange = {

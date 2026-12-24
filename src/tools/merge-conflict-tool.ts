@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
+import { sessionDirectory, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import type { ToolResult } from '../types/index.js';
 
 // ============================================================================
@@ -217,14 +218,16 @@ export async function executeResolveConflicts(args: {
   scan_only?: boolean;
 }): Promise<ToolResult> {
   try {
-    const cwd = process.cwd();
+    const cwd = sessionDirectory();
 
     // If no file specified, scan for all conflicted files
     if (!args.file_path || args.scan_only) {
       return scanForConflicts(cwd);
     }
 
-    const filePath = path.resolve(cwd, args.file_path);
+    const checked = validateWorkspacePath(path.resolve(cwd, args.file_path), 'resolve_conflicts', 'write');
+    if (!checked.valid) return { success: false, error: checked.error };
+    const filePath = checked.resolved;
     assertNotSecretConflictFile(filePath);
 
     if (!fs.existsSync(filePath)) {

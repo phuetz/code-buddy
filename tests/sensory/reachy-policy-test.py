@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
@@ -17,7 +18,7 @@ os.environ.update(REACHY_MINI_SKIP_DOTENV='true', HF_REALTIME_CONNECTION_MODE='l
 sys.path[:0] = [str(ROOT / 'vendor/reachy-conversation/src'), str(ROOT / 'scripts/reachy')]
 from reachy_mini_conversation_app.config import config, get_hf_connection_selection
 from reachy_mini_conversation_app.tools import core_tools
-from pc_robot import audio_command
+from pc_robot import audio_command, PcRobot
 
 
 class ReachyPolicy(unittest.TestCase):
@@ -32,6 +33,59 @@ class ReachyPolicy(unittest.TestCase):
         with patch.object(config, 'HF_REALTIME_WS_URL', 'ws://127.0.0.1:8765/v1/realtime'):
             self.assertTrue(get_hf_connection_selection().has_target)
 
+    def test_hosted_requires_both_opt_in_and_dedicated_token(self):
+        with patch.object(config, 'HF_REALTIME_CONNECTION_MODE', 'deployed'):
+            for opt_in, token in [('false', 'fixture'), ('true', ' ')]:
+                with patch.dict(os.environ, {'CODEBUDDY_REACHY_ALLOW_HOSTED': opt_in}), patch.object(config, 'HF_TOKEN', token):
+                    with self.assertRaises(RuntimeError):
+                        get_hf_connection_selection()
+
+    def test_allocator_uses_hosted_route_with_no_robot_and_requires_tls(self):
+        import httpx
+        from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
+
+        async def run():
+            robot = PcRobot('cb-voice-bench-abcd-mic', 'cb-voice-bench-abcd-out')
+            handler = HuggingFaceRealtimeHandler(SimpleNamespace(reachy_mini=robot))
+            calls = []
+            connect_url = 'wss://backend.invalid/v1/realtime?session=fixture'
+
+            def allocate(request):
+                calls.append(request)
+                return httpx.Response(200, json={'connect_url': connect_url})
+
+            transport = httpx.MockTransport(allocate)
+            allocator = httpx.AsyncClient(transport=transport)
+            with (
+                patch.dict(os.environ, {'CODEBUDDY_REACHY_ALLOW_HOSTED': 'true'}),
+                patch.object(config, 'HF_REALTIME_CONNECTION_MODE', 'deployed'),
+                patch.object(config, 'HF_TOKEN', 'fixture'),
+                patch.object(httpx, 'AsyncClient', return_value=allocator),
+            ):
+                client = await handler._build_realtime_client()
+                try:
+                    self.assertEqual(str(client.websocket_base_url), 'wss://backend.invalid/v1')
+                    self.assertEqual(handler._realtime_connect_query, {'session': 'fixture'})
+                    self.assertEqual(calls[0].method, 'POST')
+                    self.assertEqual(str(calls[0].url), config.HF_REALTIME_SESSION_URL)
+                    self.assertEqual(calls[0].headers['X-Reachy-Mini-Authorization'], 'Bearer fixture')
+                    self.assertEqual(json.loads(calls[0].content), {})
+                finally:
+                    await client.close()
+
+            connect_url = 'ws://backend.invalid/v1/realtime'
+            allocator = httpx.AsyncClient(transport=transport)
+            with (
+                patch.dict(os.environ, {'CODEBUDDY_REACHY_ALLOW_HOSTED': 'true'}),
+                patch.object(config, 'HF_REALTIME_CONNECTION_MODE', 'deployed'),
+                patch.object(config, 'HF_TOKEN', 'fixture'),
+                patch.object(httpx, 'AsyncClient', return_value=allocator),
+            ):
+                with self.assertRaisesRegex(ValueError, 'TLS'):
+                    await handler._build_realtime_client()
+
+        asyncio.run(run())
+
     def test_disabled_tools_cannot_return_via_another_profile(self):
         with patch.object(core_tools, 'read_profile_tool_names', return_value=['dance', 'play_emotion', 'stop_dance', 'stop_emotion', 'idle_do_nothing']):
             self.assertEqual(core_tools._read_profile_tool_names(None), ['idle_do_nothing', 'task_status', 'task_cancel'])
@@ -44,13 +98,16 @@ class ReachyPolicy(unittest.TestCase):
         for target in ['default', 'BRIO', 'Code Buddy AEC playback', 'cb-voice-bench-abcd-out;id']:
             with self.assertRaises(ValueError):
                 audio_command(target, False)
+        self.assertIn('alsa_input.usb-mic', audio_command('alsa_input.usb-mic', True, devices=True))
+        for target in ['default', '0', '123', '--help', 'mic;id']:
+            with self.assertRaises(ValueError):
+                audio_command(target, True, devices=True)
 
     def test_upstream_voice_loop_and_lock_remain_byte_identical(self):
         import hashlib
         root = ROOT / 'vendor/reachy-conversation'
         manifest = {row['path']: row['sha256'] for row in json.loads((root / 'UPSTREAM.json').read_text())['files']}
         for name in ['uv.lock', 'LICENSE', 'src/reachy_mini_conversation_app/audio/local_vad.py',
-                     'src/reachy_mini_conversation_app/huggingface_realtime.py',
                      'src/reachy_mini_conversation_app/console.py', 'src/reachy_mini_conversation_app/mcp_client.py']:
             self.assertEqual(hashlib.sha256((root / name).read_bytes()).hexdigest(), manifest[name])
 

@@ -14,7 +14,6 @@ import numpy as np
 from openai import AsyncOpenAI
 from pydantic import Field, BaseModel
 from numpy.typing import NDArray
-from huggingface_hub import get_token
 from typing_extensions import Literal, TypedDict
 from openai.types.realtime import (
     AudioTranscriptionParam,
@@ -1275,7 +1274,8 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
         if direct_realtime_url:
             logger.info("HF_REALTIME_CONNECTION_MODE=deployed; ignoring HF_REALTIME_WS_URL.")
 
-        bearer_token = configured_bearer_token or (get_token() or "").strip()
+        # modifié par Agile Up, 2026 : le jeton du lanceur est exigé par la sélection.
+        bearer_token = configured_bearer_token
         allocator_headers = {"User-Agent": "reachy-mini-conversation-app"}
         if bearer_token:
             allocator_headers["X-Reachy-Mini-Authorization"] = f"Bearer {bearer_token}"
@@ -1295,11 +1295,12 @@ class HuggingFaceRealtimeHandler(ConversationHandler):
 
         connect_url = payload.get("connect_url")
         if not isinstance(connect_url, str) or not connect_url:
-            raise RuntimeError(f"Session allocator response did not contain a valid connect_url: {payload!r}")
+            raise RuntimeError("Session allocator response did not contain a valid connect_url")
 
+        # modifié par Agile Up, 2026 : ne transmettre le jeton et l'audio que sous TLS.
         parsed_connect_url = parse_hf_realtime_url(connect_url)
-        if not parsed_connect_url.has_realtime_path:
-            raise ValueError(f"Expected realtime connect URL ending with /realtime, got: {connect_url}")
+        if not parsed_connect_url.has_realtime_path or not parsed_connect_url.websocket_base_url.startswith("wss://"):
+            raise ValueError("Expected a TLS realtime connect URL ending with /realtime")
 
         logger.info("Allocated realtime session %s", payload.get("session_id") or "<unknown>")
         client, connect_query = _build_openai_compatible_client_from_realtime_url(

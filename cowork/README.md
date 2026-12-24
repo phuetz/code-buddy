@@ -162,3 +162,48 @@ Electron app (Node ≥ 22.23.4, Vite + React + better-sqlite3) wrapping the Code
 - [x] Workspace sandbox (path guard; WSL2 / Lima VM isolation)
 - [ ] Packaged installers (Linux AppImage · macOS `.dmg` · Windows `.exe`)
 - [ ] Screen/window recording for real-time machine context (see Code Buddy roadmap)
+
+## Local navigation status
+
+Run the following command from `cowork/` with Node 24. Pass the absolute path of
+the running instance's Electron `userData` profile. The optional second argument
+selects a specific port when several instances share a profile.
+
+```sh
+node scripts/nav-status.mjs "$PROFILE"
+node scripts/nav-status.mjs "$PROFILE" 19889
+```
+
+The client tries ports 19888 through 19897 in order and prints the first
+authenticated state. Exit 1 means no usable instance was found. Check the
+profile path, file permissions and running instance. Leave NODE_DEBUG unset.
+Never paste the token into a URL, shell argument, log, error or renderer.
+
+Each server writes `nav-status-<port>.json` in the profile after binding.
+It contains the numeric port and a fresh 256-bit hex token. The file is
+published by atomic rename with mode 0600 on Linux and macOS or a private
+Windows ACL. Use a real directory owned by the user, without group or public
+write access on Unix. A group-writable profile (0775, for example under
+umask 0002) allows other group members to replace directory entries even
+when they cannot read the 0600 file. Use a private profile such as 0700.
+
+On Windows the server verifies the ACL asynchronously before writing the
+token. While publication is pending or if it fails, status returns 401
+without a proof. The log identifies the failed step. Failed staging files
+are truncated and moved aside under a unique temporary directory.
+Shutdown invalidates the token. An expired file may remain after exit or a
+crash and is replaced when the port is reused.
+
+Native tools can follow the client implementation. Send a random 64-character
+lowercase hex nonce in X-Nav-Challenge on GET /status at 127.0.0.1. Check the
+401 response's X-Nav-Proof against hex HMAC-SHA256 of `cowork/status/v1:` followed by the nonce using the
+token string as the UTF-8 key. Only then send GET /status with the
+Authorization header using the Bearer scheme. Never follow redirects.
+The 200 body retains ok, page, activeSessionId and sessionCount.
+Missing, duplicate or invalid credentials yield 401 before window access.
+While the renderer bridge is starting, authenticated requests return 503.
+The smoke check retries until the response contains a valid session count.
+
+Other processes running under the same account can read the file. The
+unauthenticated /navigate endpoint still allows local programs to change
+the displayed page. Host and origin checks continue to apply to both routes.

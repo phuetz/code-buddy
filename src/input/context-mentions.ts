@@ -1,7 +1,7 @@
+import { modelHttp } from '../providers/model-http.js';
 import { safeGitCommand } from '../utils/git-safety.js';
 import fs from "fs-extra";
 import * as path from "path";
-import axios from "axios";
 import { exec, execFile } from "child_process";
 import { promisify } from "util";
 import { getErrorMessage } from "../types/index.js";
@@ -256,7 +256,7 @@ export class ContextMentionParser {
     }
 
     try {
-      const response = await axios.get(url, {
+      const response = await modelHttp.get(url, {
         timeout: 10000,
         maxContentLength: this.maxUrlSize,
         headers: {
@@ -376,7 +376,7 @@ export class ContextMentionParser {
       // Try Brave Search if API key available, otherwise fallback to DuckDuckGo HTML
       const braveKey = process.env.BRAVE_API_KEY;
       if (braveKey) {
-        const response = await axios.get('https://api.search.brave.com/res/v1/web/search', {
+        const response = await modelHttp.get('https://api.search.brave.com/res/v1/web/search', {
           params: { q: query, count: 5 },
           headers: { 'X-Subscription-Token': braveKey, 'Accept': 'application/json' },
           timeout: 10000,
@@ -394,7 +394,7 @@ export class ContextMentionParser {
       }
 
       // Fallback: use DuckDuckGo instant answer API
-      const response = await axios.get('https://api.duckduckgo.com/', {
+      const response = await modelHttp.get('https://api.duckduckgo.com/', {
         params: { q: query, format: 'json', no_html: 1, skip_disambig: 1 },
         timeout: 10000,
       });

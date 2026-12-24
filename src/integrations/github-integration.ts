@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Advanced GitHub/GitLab Integration
@@ -96,6 +97,11 @@ export class GitHubIntegration extends EventEmitter {
   private config: GitHubConfig;
   private bash: BashTool;
   private repoInfo: { owner: string; repo: string } | null = null;
+
+  private runHosted(command: string) {
+    checkAutomaticNetwork('GitHub or GitLab CLI');
+    return this.bash.execute(command);
+  }
 
   constructor(config: Partial<GitHubConfig> = {}) {
     super();
@@ -263,7 +269,7 @@ export class GitHubIntegration extends EventEmitter {
       cmd += ` --reviewer "${reviewers.join(',')}"`;
     }
 
-    const result = await this.bash.execute(cmd);
+    const result = await this.runHosted(cmd);
 
     if (result.success && result.output) {
       // Parse PR URL from output
@@ -317,7 +323,7 @@ export class GitHubIntegration extends EventEmitter {
       cmd += ` --label "${labels.join(',')}"`;
     }
 
-    const result = await this.bash.execute(cmd);
+    const result = await this.runHosted(cmd);
 
     if (result.success && result.output) {
       const urlMatch = result.output.match(/https:\/\/gitlab[^\s]+/);
@@ -350,10 +356,10 @@ export class GitHubIntegration extends EventEmitter {
    */
   async getPRDiff(prNumber: number): Promise<string | null> {
     if (this.config.provider.type === 'github') {
-      const result = await this.bash.execute(`gh pr diff ${prNumber}`);
+      const result = await this.runHosted(`gh pr diff ${prNumber}`);
       return result.success ? result.output || null : null;
     } else {
-      const result = await this.bash.execute(`glab mr diff ${prNumber}`);
+      const result = await this.runHosted(`glab mr diff ${prNumber}`);
       return result.success ? result.output || null : null;
     }
   }
@@ -363,7 +369,7 @@ export class GitHubIntegration extends EventEmitter {
    */
   async getPRDetails(prNumber: number): Promise<PullRequest | null> {
     if (this.config.provider.type === 'github') {
-      const result = await this.bash.execute(`gh pr view ${prNumber} --json number,title,body,state,author,headRefName,baseRefName,url,createdAt,updatedAt,labels,reviewRequests,isDraft`);
+      const result = await this.runHosted(`gh pr view ${prNumber} --json number,title,body,state,author,headRefName,baseRefName,url,createdAt,updatedAt,labels,reviewRequests,isDraft`);
 
       if (result.success && result.output) {
         try {
@@ -398,10 +404,10 @@ export class GitHubIntegration extends EventEmitter {
    */
   async addPRComment(prNumber: number, body: string): Promise<boolean> {
     if (this.config.provider.type === 'github') {
-      const result = await this.bash.execute(`gh pr comment ${prNumber} --body "${body.replace(/"/g, '\\"')}"`);
+      const result = await this.runHosted(`gh pr comment ${prNumber} --body "${body.replace(/"/g, '\\"')}"`);
       return result.success;
     } else {
-      const result = await this.bash.execute(`glab mr comment ${prNumber} --message "${body.replace(/"/g, '\\"')}"`);
+      const result = await this.runHosted(`glab mr comment ${prNumber} --message "${body.replace(/"/g, '\\"')}"`);
       return result.success;
     }
   }
@@ -430,7 +436,7 @@ export class GitHubIntegration extends EventEmitter {
           cmd += ' --comment';
       }
 
-      const result = await this.bash.execute(cmd);
+      const result = await this.runHosted(cmd);
       return result.success;
     }
 
@@ -442,7 +448,7 @@ export class GitHubIntegration extends EventEmitter {
    */
   async listOpenPRs(): Promise<PullRequest[]> {
     if (this.config.provider.type === 'github') {
-      const result = await this.bash.execute('gh pr list --json number,title,author,headRefName,baseRefName,url,createdAt,labels,isDraft --limit 20');
+      const result = await this.runHosted('gh pr list --json number,title,author,headRefName,baseRefName,url,createdAt,labels,isDraft --limit 20');
 
       if (result.success && result.output) {
         try {
@@ -504,7 +510,7 @@ export class GitHubIntegration extends EventEmitter {
         cmd += ` --assignee "${assignees.join(',')}"`;
       }
 
-      const result = await this.bash.execute(cmd);
+      const result = await this.runHosted(cmd);
 
       if (result.success && result.output) {
         const urlMatch = result.output.match(/https:\/\/github\.com\/[^\s]+/);
@@ -542,7 +548,7 @@ export class GitHubIntegration extends EventEmitter {
         cmd += ` --label "${labels.join(',')}"`;
       }
 
-      const result = await this.bash.execute(cmd);
+      const result = await this.runHosted(cmd);
 
       if (result.success && result.output) {
         try {
@@ -595,7 +601,7 @@ export class GitHubIntegration extends EventEmitter {
       if (!resolved.success || !commit || !/^[a-f0-9]{40,64}$/.test(commit)) {
         return { state: 'unknown', checks: [] };
       }
-      const result = await this.bash.execute(`gh run list --commit ${commit} --json status,conclusion,name --limit 10`);
+      const result = await this.runHosted(`gh run list --commit ${commit} --json status,conclusion,name --limit 10`);
 
       if (result.success && result.output) {
         try {
@@ -741,7 +747,7 @@ ${diff}
         cmd += ' --delete-branch';
       }
 
-      const result = await this.bash.execute(cmd);
+      const result = await this.runHosted(cmd);
       return result.success;
     }
 

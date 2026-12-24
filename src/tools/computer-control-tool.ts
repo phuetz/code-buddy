@@ -10,6 +10,7 @@
  * - Permission management
  */
 
+import { existsSync } from 'node:fs';
 import { ToolResult } from '../types/index.js';
 import { execFile } from 'child_process';
 import { mkdir, writeFile, readFile } from 'fs/promises';
@@ -29,7 +30,7 @@ import {
 import { getActiveRunStore } from '../observability/run-store.js';
 import { getPermissionModeManager } from '../security/permission-modes.js';
 import { logger } from '../utils/logger.js';
-import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { getWorkspaceIsolation, sessionDirectory, sessionOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { resolveUserName } from '../companion/user-name.js';
 import { ObservedDesktop, isObservedDesktopOperation, type ObservedDesktopAction, type DesktopExpectation } from '../desktop-automation/observed-desktop.js';
 import { readWindowEvidence, sameWindow } from '../desktop-automation/window-evidence.js';
@@ -252,6 +253,58 @@ export type ComputerAction =
   | 'network_info'
   | 'check_permission';
 
+/**
+ * What an action does with `filePath`:
+ * - `write`: it saves the document.
+ * - `read`: it opens it. Office creates a document that is absent, so opening one
+ *   is a write as well.
+ * - `name`: only the name is used, to find the window.
+ * - `none`: it has no file. The steps of a macro are judged one by one.
+ */
+export type ActionFileAccess = 'write' | 'read' | 'name' | 'none';
+
+export const ACTION_FILE_ACCESS: Readonly<Record<ComputerAction, ActionFileAccess>> = {
+  save_app_document: 'write',
+  excel_set_cell: 'write',
+  excel_save_workbook: 'write',
+  powerpoint_add_slide: 'write',
+  powerpoint_set_text: 'write',
+  powerpoint_save_presentation: 'write',
+  word_type_text: 'write',
+  word_save_document: 'write',
+  open_app: 'read',
+  excel_open_workbook: 'read',
+  excel_get_cell: 'read',
+  powerpoint_open_presentation: 'read',
+  word_open_document: 'read',
+  focus_app: 'name',
+  read_app_text: 'name',
+  observe: 'none', act: 'none', snapshot: 'none', snapshot_with_screenshot: 'none', get_element: 'none',
+  find_elements: 'none', click_element_by_name: 'none', click_button: 'none', click_link: 'none',
+  fill_text_field: 'none', clear_and_type: 'none', select_dropdown_option: 'none', select_radio: 'none',
+  activate_tab: 'none', select_list_item: 'none', open_menu_item: 'none', toggle_checkbox: 'none',
+  set_slider_value: 'none', select_tree_item: 'none', expand_tree_item: 'none', collapse_tree_item: 'none',
+  assert_text_visible: 'none', assert_element_visible: 'none', inspect_dialog: 'none', click_dialog_button: 'none',
+  handle_dialog: 'none', list_app_profiles: 'none', get_app_profile: 'none', use_app_workflow: 'none', macro: 'none',
+  click_text: 'none', save_macro: 'none', play_macro: 'none', list_macros: 'none', delete_macro: 'none',
+  wait_for_text: 'none', speak: 'none', click: 'none', left_click: 'none', middle_click: 'none',
+  double_click: 'none', right_click: 'none', move_mouse: 'none', drag: 'none', scroll: 'none',
+  cursor_position: 'none', wait: 'none', type: 'none', key: 'none', key_down: 'none', key_up: 'none', hotkey: 'none',
+  get_windows: 'none', get_window: 'none', list_window_matches: 'none', wait_for_window: 'none',
+  focus_window: 'none', close_window: 'none', get_active_window: 'none', minimize_window: 'none',
+  maximize_window: 'none', restore_window: 'none', move_window: 'none', resize_window: 'none', set_window: 'none',
+  act_on_best_window: 'none', get_audit_log: 'none', clear_audit_log: 'none', export_audit_log: 'none',
+  set_pilot_mode: 'none', get_pilot_mode: 'none', get_volume: 'none', set_volume: 'none', get_brightness: 'none',
+  set_brightness: 'none', notify: 'none', lock: 'none', sleep: 'none', start_recording: 'none',
+  stop_recording: 'none', recording_status: 'none', system_info: 'none', battery_info: 'none', network_info: 'none',
+  check_permission: 'none',
+};
+
+/** With `saveAsPath`, these write the copy only; `filePath` is just opened. */
+const SAVES_A_COPY: ReadonlySet<ComputerAction> = new Set([
+  'excel_save_workbook', 'powerpoint_save_presentation', 'word_save_document',
+]);
+
 export interface ComputerControlInput {
   action: ComputerAction;
   operation?: ObservedDesktopAction['operation'];
@@ -422,6 +475,24 @@ export class ComputerControlTool {
   private lastVisualContextProof: VisualContextProof | null = null;
 
   /**
+   * Make the documents of an action absolute, or throw when it may not touch them.
+   * The host project follows the same rule as a limited session, the one of
+   * `view_file`: the approval before the call does not show the paths of a macro.
+   * An Office action that writes also opens the document, and leaves it open for
+   * the next one: it needs both accesses. `save_app_document` only writes.
+   */
+  private resolveDocumentPaths(input: ComputerControlInput): void {
+    const allowed = (requested: string, access: 'read' | 'write'): string =>
+      getWorkspaceIsolation().resolveOrThrow(path.resolve(sessionDirectory(), requested), 'computer_control', access);
+    if (input.saveAsPath) input.saveAsPath = allowed(input.saveAsPath, 'write');
+    const access = input.saveAsPath && SAVES_A_COPY.has(input.action) ? 'read' : ACTION_FILE_ACCESS[input.action];
+    if (!input.filePath || access === 'none' || access === 'name') return;
+    const readable = input.action === 'save_app_document' ? undefined : allowed(input.filePath, 'read');
+    input.filePath = access === 'read' && readable !== undefined && existsSync(readable)
+      ? readable : allowed(input.filePath, 'write');
+  }
+
+  /**
    * Execute a computer control action
    */
   async execute(input: ComputerControlInput): Promise<ToolResult> {
@@ -435,6 +506,8 @@ export class ComputerControlTool {
     logger.debug('Computer control action', { action, input: enrichedInput });
 
     try {
+      // Here and not only at the entry of the tool: a recorded macro brings its own paths.
+      this.resolveDocumentPaths(enrichedInput);
       const argumentError = action === 'act' ? this.observedPolicyArgumentError(enrichedInput) : null;
       if (argumentError) {
         return this.finalizeActionResult(action, enrichedInput, {
@@ -3165,8 +3238,8 @@ if ($clickButtonName) {
     const now = new Date();
     const fileName = `computer-control-audit-${now.toISOString().replace(/[:.]/g, '-')}.json`;
     const outputPath = input.exportAuditPath
-      ? path.resolve(input.exportAuditPath)
-      : path.resolve('.codebuddy', 'audit', fileName);
+      ? path.resolve(sessionOutputPath(input.exportAuditPath))
+      : path.resolve(sessionDirectory(), '.codebuddy', 'audit', fileName);
 
     const checked = validateWorkspacePath(outputPath, 'computer_control', 'write');
     if (!checked.valid) {
@@ -5814,7 +5887,7 @@ $value.SetValue($targetText)
       try {
         const { UnifiedVfsRouter } = await import('../services/vfs/unified-vfs-router.js');
         const path = await import('path');
-        const tempDir = path.join(process.cwd(), '.codebuddy', 'temp');
+        const tempDir = path.join(sessionDirectory(), '.codebuddy', 'temp');
         try { await UnifiedVfsRouter.Instance.ensureDir(tempDir); } catch { /* best-effort */ }
         const snapshotPath = path.join(tempDir, `ocr_snapshot_${Date.now()}.png`);
         
@@ -5906,7 +5979,7 @@ $value.SetValue($targetText)
     // 1. Take snapshot
     const { UnifiedVfsRouter } = await import('../services/vfs/unified-vfs-router.js');
     const path = await import('path');
-    const tempDir = path.join(process.cwd(), '.codebuddy', 'temp');
+    const tempDir = path.join(sessionDirectory(), '.codebuddy', 'temp');
     try { await UnifiedVfsRouter.Instance.ensureDir(tempDir); } catch { /* best-effort */ }
     const snapshotPath = path.join(tempDir, `ocr_snapshot_${Date.now()}.png`);
     const { ScreenshotTool } = await import('./screenshot-tool.js');

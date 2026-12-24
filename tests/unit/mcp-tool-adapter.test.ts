@@ -269,6 +269,7 @@ describe('HttpTransport', () => {
       expect(axios.create).toHaveBeenCalledWith({
         baseURL: 'http://localhost:8080',
         maxRedirects: 0,
+        proxy: false,
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer token',

@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Model Hub Integration
  *
@@ -361,7 +362,7 @@ export class ModelHub extends EventEmitter {
     for (const pattern of patterns) {
       const url = `${baseUrl}/${pattern}`;
       try {
-        const response = await fetch(url, { method: "HEAD" });
+        const response = await modelFetch(url, { method: "HEAD" });
         if (response.ok) {
           return url;
         }
@@ -373,7 +374,7 @@ export class ModelHub extends EventEmitter {
     // Fallback to listing files API
     try {
       const listUrl = `https://huggingface.co/api/models/${model.huggingFaceRepo}/tree/main`;
-      const response = await fetch(listUrl);
+      const response = await modelFetch(listUrl);
 
       if (response.ok) {
         const files = await response.json();
@@ -408,7 +409,7 @@ export class ModelHub extends EventEmitter {
       headers["Authorization"] = `Bearer ${this.config.hfToken}`;
     }
 
-    const response = await fetch(url, { headers });
+    const response = await modelFetch(url, { headers });
 
     if (!response.ok) {
       throw new Error(`Download failed: ${response.status} ${response.statusText}`);

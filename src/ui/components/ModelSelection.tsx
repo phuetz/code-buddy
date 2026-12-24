@@ -10,6 +10,8 @@ interface ModelSelectionProps {
   selectedIndex: number;
   isVisible: boolean;
   currentModel: string;
+  /** New models, or why the list may be old. */
+  notice?: string;
 }
 
 // Memoized individual model item to prevent re-renders
@@ -37,6 +39,7 @@ export const ModelSelection = React.memo(function ModelSelection({
   selectedIndex,
   isVisible,
   currentModel,
+  notice,
 }: ModelSelectionProps) {
   // Early return for invisible state
   if (!isVisible) return null;
@@ -50,6 +53,7 @@ export const ModelSelection = React.memo(function ModelSelection({
       <Box marginBottom={1}>
         <Text color="cyan">{headerText}</Text>
       </Box>
+      {notice ? <Text color="gray">{notice}</Text> : null}
       {visibleModels.map((modelOption, index) => (
         <ModelItem
           key={modelOption.model}

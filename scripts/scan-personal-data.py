@@ -18,11 +18,13 @@ import tempfile
 from urllib.parse import unquote
 
 IDENTITY = 'pat' + 'ri(?:ce)?'
+PATH_IDENTITY = 'pat' + '(?:ri(?:ce)?)?'
 # Les motifs restent découpés. Les recoller dans CE script en ferait lui-même
 # un résultat du balayage (réserve 4). On ne les reconstitue pas.
 PATTERNS = {
     'chemin-prive': re.compile(
-        rf'(?:/(?:home|data|users|media)/|/mnt/[a-z]/users/|[a-z]:/users/){IDENTITY}(?:/|\b)'),
+        rf'(?:/(?:home|data|users|media)/|/mnt/[a-z]/users/|[a-z]:/users/){PATH_IDENTITY}(?:/|\b)'),
+    'domaine-prive': re.compile('pat' + 'rice' + 'hu' + r'etz\.fr'),
     'partage': re.compile('videos' + '/partage'),
     'lecteur-partage': re.compile('z:/' + 'partage'),
     'workspace': re.compile('cascade' + 'projects'),

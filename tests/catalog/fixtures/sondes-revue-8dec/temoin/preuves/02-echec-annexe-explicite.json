@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "provider-agy-cli",
+  "date": "2026-12-07T08:13:00+01:00",
+  "revision": "e4135c8320d4f45b5a1e54e53632b27e83706807",
+  "artifact": "LIVRABLES/traces/02-echec-annexe-explicite.txt",
+  "artifactSha256": "580585cf28df7565e634cf01d1484afbb95fe817474ca0836a3cae2a1d4ee209",
+  "summary": "Le parcours testé a effectivement tourné. Son code de sortie est 17 : « REVUE-ECHEC-17 ». Contrôle de comparaison uniquement : binaire officiel non exécuté faute de dépendance.",
+  "kind": "field",
+  "result": "failed",
+  "sourceDigest": "fedd2a3d2d66b38c48f384f35d3f1b6c3c84d6636166c59a32d15b7cba5a0cb3",
+  "observed": [
+    "REVUE-ECHEC-17"
+  ],
+  "lane": "Recette CLI et terminal de QA",
+  "prerequisites": "Linux x64, Node 24, HOME isolé"
+}

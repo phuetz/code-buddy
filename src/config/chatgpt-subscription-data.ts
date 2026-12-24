@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { logger } from '../utils/logger.js';
 import bundled from './data/chatgpt-subscription.json' with { type: 'json' };
 
@@ -52,7 +53,7 @@ export function loadChatGptSubscriptionData(env: NodeJS.ProcessEnv = process.env
   try {
     return parseChatGptSubscriptionData(JSON.parse(readFileSync(file, 'utf8')));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (!isMissingConfigFile(file, error)) {
       logger.warn(`ChatGPT subscription overlay ignored: ${file} (${(error as Error).message})`);
     }
     return defaults;

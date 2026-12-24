@@ -6,7 +6,7 @@ import { getStartupProviderModels } from './provider-model-data.js';
  * Provides validation, documentation, and a CLI summary.
  */
 
-import { MODEL_DEFAULTS } from './model-fallbacks.js';
+import { fallbackData, MODEL_DEFAULTS } from './model-fallbacks.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 import { hasCodexCredentials } from '../providers/codex-oauth.js';
 import {
@@ -88,6 +88,10 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   { name: 'CODEBUDDY_VOICE_REACHY_CONFIG', type: 'string', category: 'voice', description: 'Chemin du JSON Reachy validé : python, stateDir, realtimeUrl, inputNode, outputNode, tools.' },
   { name: 'CODEBUDDY_VOICE_REACHY_URL', type: 'string', category: 'voice', description: 'Surcharge Realtime ; ws://127.0.0.1 exclusivement.' },
   { name: 'CODEBUDDY_VOICE_REACHY_TOKEN', type: 'string', category: 'voice', sensitive: true, description: 'Jeton dédié tools:execute du serveur local, si authentification active.' },
+  { name: 'CODEBUDDY_VOICE_REACHY_ENGINE', type: 'string', category: 'voice', description: 'Surcharge du moteur Reachy : local ou hosted. Le mode hosted envoie l’audio sur Internet.' },
+  { name: 'CODEBUDDY_VOICE_REACHY_HF_TOKEN', type: 'string', category: 'voice', sensitive: true, description: 'Jeton Hugging Face dédié, exigé et transmis uniquement en mode hosted.' },
+  { name: 'CODEBUDDY_ROBOT_GPU_BUDGET', type: 'boolean', default: 'false', category: 'voice', description: 'Active l’admission VRAM des processus Lisa volontaires.' },
+  { name: 'CODEBUDDY_ROBOT_GPU_UUID', type: 'string', category: 'voice', description: 'UUID NVIDIA complet du GPU soumis à l’admission Lisa.' },
   // ---- Core ----
   {
     name: 'GROK_API_KEY',
@@ -140,6 +144,33 @@ export const ENV_SCHEMA: EnvVarDef[] = [
     category: 'core',
     min: 1,
     max: 1000000,
+  },
+  {
+    name: 'CODEBUDDY_MODEL_DISCOVERY',
+    type: 'string',
+    default: 'on',
+    description: 'Read the model list of the current provider when a model menu opens (`off` to disable)',
+    category: 'core',
+  },
+  {
+    name: 'CODEBUDDY_NEW_MODELS_NOTICE',
+    type: 'string',
+    default: 'on',
+    description: 'Show one line when the provider lists new models (`off` to hide it)',
+    category: 'core',
+  },
+  {
+    name: 'CODEBUDDY_MODEL_CATALOG',
+    type: 'string',
+    default: 'on',
+    description: 'Refresh the public model catalogue (models.dev) once a day when a model menu opens (`off` to disable)',
+    category: 'core',
+  },
+  {
+    name: 'CODEBUDDY_MODEL_CATALOG_URL',
+    type: 'string',
+    description: 'Address of the public model catalogue',
+    category: 'core',
   },
   {
     name: 'CODEBUDDY_MAX_CONTEXT',
@@ -316,7 +347,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
     name: 'CODEBUDDY_LOCAL_ONLY',
     type: 'boolean',
     default: 'false',
-    description: 'Restrict declared provider failover to local runtimes (Ollama / LM Studio / Lemonade)',
+    description: 'Keep model requests on this computer, including the main model, discovery and fallback',
     category: 'core',
   },
   {
@@ -581,7 +612,7 @@ export const ENV_SCHEMA: EnvVarDef[] = [
   {
     name: 'OPENROUTER_MODEL',
     type: 'string',
-    default: 'openai/gpt-4o',
+    default: getStartupProviderModels().openrouter.defaultModel, // what the runtime uses
     description: 'Default OpenRouter model',
     category: 'provider',
   },

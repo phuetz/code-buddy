@@ -34,7 +34,7 @@ export class OperationHistory {
 
   constructor(config: Partial<HistoryConfig> = {}) {
     this.config = { ...DEFAULT_HISTORY_CONFIG, ...config };
-    this.persistPath = this.config.persistPath.replace("~", os.homedir());
+    this.persistPath = this.config.persistPath.replace(/^~(?=[/\\]|$)/, () => os.homedir());
   }
 
   /**

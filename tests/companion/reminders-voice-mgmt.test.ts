@@ -3,7 +3,7 @@
  * "supprime le rappel du train" instead of needing the CLI. Parse + fuzzy match + spoken summary are
  * pure; handleReminderVoiceCommand is proven end-to-end with injected store seams (no real store).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   parseReminderCommand,
   isReminderVoiceCommand,
@@ -12,6 +12,15 @@ import {
   handleReminderVoiceCommand,
   type Reminder,
 } from '../../src/companion/reminders.js';
+
+beforeEach(() => {
+  // Horloge fixe : ces essais citent une date lointaine, qui devient « demain » le moment venu.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 6, 2, 12, 0, 0) });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function rem(id: string, label: string, over: Partial<Reminder> = {}): Reminder {
   return { id, label, time: '09:00', enabled: true, createdAt: '2026-07-02T00:00:00Z', ...over };

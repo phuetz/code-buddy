@@ -1,3 +1,5 @@
+import '../security/local-network.js';
+import { runDetached } from '../providers/session-llm-route.js';
 /**
  * MCP Server - expose Code Buddy's real tool registry over stdio.
  *
@@ -447,7 +449,7 @@ export class CodeBuddyMCPServer {
   private writeAccessInitialized = false;
 
   private agent: import('../agent/codebuddy-agent.js').CodeBuddyAgent | null = null;
-  private agentInitPromise: Promise<import('../agent/codebuddy-agent.js').CodeBuddyAgent> | null = null;
+  private agentTarget?: string;
   private guardedHandler: import('../agent/tool-handler.js').ToolHandler | null = null;
   private guardedHandlerPromise: Promise<import('../agent/tool-handler.js').ToolHandler> | null = null;
 
@@ -593,43 +595,35 @@ export class CodeBuddyMCPServer {
 
   private async ensureAgent(): Promise<import('../agent/codebuddy-agent.js').CodeBuddyAgent> {
     await this.ensureWriteAccess();
-    if (this.agent) return this.agent;
-    if (this.agentInitPromise) return this.agentInitPromise;
-
-    this.agentInitPromise = (async () => {
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const injected = this.agentModelClient;
-      const apiKey = injected ? 'local-model' : (resolveActiveProviderApiKey() || '');
-
-      if (!apiKey) {
-        throw new Error(
-          'No API key found. Set GROK_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.',
-        );
-      }
-
-      const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
-      this.agent = new CodeBuddyAgent(
-        injected ? 'local-model' : apiKey,
-        process.env.GROK_BASE_URL,
-        process.env.GROK_MODEL,
-        undefined,
-        true,
-        undefined,
-        this.workingDirectory,
-        undefined,
-        undefined,
-        {
-          mcpToolContext: {
-            workspaceRoot: this.workingDirectory,
-            refuseUnconfinedShellEscalation: true,
-          },
-          ...(injected ? { modelClient: injected } : {}),
+    const injected = this.agentModelClient;
+    const { requireAuxiliaryEndpoint, endpointIdentity } = await import('../providers/auxiliary-llm.js');
+    const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
+    const endpoint = injected ? undefined : requireAuxiliaryEndpoint('mcp_agent', { purpose: 'the MCP agent tools', ownRoleOnly: true });
+    const target = endpoint && endpointIdentity(endpoint);
+    // Compare and replace synchronously after imports, including concurrent first calls.
+    if (this.agent && this.agentTarget === target) return this.agent;
+    this.agent?.dispose();
+    this.agent = null;
+    this.agent = runDetached(() => new CodeBuddyAgent(
+      endpoint?.apiKey ?? 'local-model',
+      endpoint ? endpoint.baseURL : process.env.GROK_BASE_URL,
+      endpoint ? endpoint.model : process.env.GROK_MODEL,
+      undefined,
+      true,
+      undefined,
+      this.workingDirectory,
+      undefined,
+      undefined,
+      {
+        mcpToolContext: {
+          workspaceRoot: this.workingDirectory,
+          refuseUnconfinedShellEscalation: true,
         },
-      );
-      return this.agent;
-    })();
-
-    return this.agentInitPromise;
+        ...(injected ? { modelClient: injected } : {}),
+      },
+    ));
+    this.agentTarget = target;
+    return this.agent;
   }
 
   private registerAgentLayer(): void {
@@ -764,7 +758,7 @@ export class CodeBuddyMCPServer {
         // Best-effort shutdown: the transport must still be closed.
       }
       this.agent = null;
-      this.agentInitPromise = null;
+      this.agentTarget = undefined;
     }
     this.guardedHandler = null;
     this.guardedHandlerPromise = null;

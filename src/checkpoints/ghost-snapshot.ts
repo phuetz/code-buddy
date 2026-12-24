@@ -30,7 +30,7 @@ import { withGitSafety } from '../utils/git-safety.js';
 
 import { execFile } from 'child_process';
 import { existsSync, realpathSync } from 'fs';
-import { mkdtemp, readdir, rm, rmdir } from 'fs/promises';
+import { copyFile, lstat, rename, mkdir, writeFile, mkdtemp, readdir, rm, rmdir } from 'fs/promises';
 import { homedir, tmpdir } from 'os';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'path';
 import { promisify } from 'util';
@@ -65,6 +65,8 @@ const PATH_CHUNK = 200;
 // ============================================================================
 
 export interface GhostSnapshot {
+  /** Absent on legacy snapshots whose blobs were normalized by Git. */
+  rawBytes?: boolean;
   /** Unique snapshot ID (ISO timestamp) */
   id: string;
   /** Git commit hash */
@@ -84,7 +86,7 @@ export interface CreateSnapshotOptions {
   sessionId?: string;
 }
 
-export type SessionTurnState = 'running' | 'applied' | 'undone';
+export type SessionTurnState = 'running' | 'applied' | 'undone' | 'recovery-required';
 
 /** Public view of one session turn. */
 export interface SessionTurn {
@@ -233,19 +235,13 @@ export class GhostSnapshotManager {
     const desc = rawDesc.substring(0, 200).replace(/[\x00-\x1f\x7f]/g, '');
 
     try {
-      // The common case between turns is a clean workspace. Check it before
-      // touching any index so large repositories avoid an unnecessary
-      // `git add -A` on the first-token critical path.
-      const status = await this.git(['status', '--porcelain', '--untracked-files=normal']);
-      let hash = !status.trim() ? (await this.tryGit(['rev-parse', 'HEAD']))?.trim() || null : null;
-      if (!hash) {
-        // Changes to capture, or a repository without any commit yet.
-        hash = await this.captureCommit(`[ghost] ${desc}`);
-        await this.git(['update-ref', `${GHOST_REF_PREFIX}${id}`, hash]);
-      }
+      // Even a clean tree can have different bytes from HEAD (eol, ident,
+      // encoding or filters). Snapshot the actual worktree on every turn.
+      const hash = await this.captureCommit(`[ghost] ${desc}`);
+      await this.git(['update-ref', `${GHOST_REF_PREFIX}${id}`, hash]);
 
       const snapshot: GhostSnapshot = {
-        id, commitHash: hash, description: desc,
+        id, commitHash: hash, description: desc, rawBytes: true,
         timestamp: new Date(), turn,
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
       };
@@ -316,8 +312,8 @@ export class GhostSnapshotManager {
       try {
         const after = await this.captureCommit(`[ghost] after ${record.description}`);
         await this.git(['update-ref', `${GHOST_REF_PREFIX}${record.id}-after`, after]);
-        record.after = after;
         record.files = await this.changedPaths(record.before, after);
+        record.after = after;
       } catch (err) {
         logger.debug(`Ghost turn completion failed: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -381,13 +377,13 @@ export class GhostSnapshotManager {
           await this.git(['update-ref', `${GHOST_REF_PREFIX}${target.id}-pre-undo`, current]);
           const conflicts = await this.changedPaths(target.after, current, target.files);
           if (conflicts.length > 0) return { ok: false, op: 'undo', reason: 'conflict', turn: view, files: conflicts };
-          await this.applyFiles(target.before, target.files);
+          await this.applyFiles(target, current, target.before);
         }
         target.state = 'undone';
         logger.info(`Undid session turn ${target.id} (${target.files.length} file(s))`);
         return { ok: true, op: 'undo', turn: toTurnView(target), files: [...target.files] };
       } catch (err) {
-        return turnFailure('undo', 'error', view, err instanceof Error ? err.message : String(err));
+        return turnFailure('undo', 'error', toTurnView(target), err instanceof Error ? err.message : String(err));
       }
     });
   }
@@ -408,13 +404,13 @@ export class GhostSnapshotManager {
           const current = await this.captureCommit(`[ghost] before redo ${target.description}`);
           const conflicts = await this.changedPaths(target.before, current, target.files);
           if (conflicts.length > 0) return { ok: false, op: 'redo', reason: 'conflict', turn: view, files: conflicts };
-          await this.applyFiles(target.after, target.files);
+          await this.applyFiles(target, current, target.after);
         }
         target.state = 'applied';
         logger.info(`Redid session turn ${target.id} (${target.files.length} file(s))`);
         return { ok: true, op: 'redo', turn: toTurnView(target), files: [...target.files] };
       } catch (err) {
-        return turnFailure('redo', 'error', view, err instanceof Error ? err.message : String(err));
+        return turnFailure('redo', 'error', toTurnView(target), err instanceof Error ? err.message : String(err));
       }
     });
   }
@@ -462,7 +458,8 @@ export class GhostSnapshotManager {
    * it, whatever repository it belongs to — make the attribution of a turn's files unreliable: one
    * still running (it would absorb the revert), or one that overlapped the turn in time.
    */
-  private guard(target: TurnRecord): 'workspace-busy' | 'concurrent-turn' | null {
+  private guard(target: TurnRecord): SessionTurnFailure | null {
+    if (this.turns.some(t => t.state === 'recovery-required')) return 'turn-incomplete';
     const others = [..._managers]
       .filter((member) => workspacesOverlap(member.cwd, this.cwd))
       .flatMap((member) => member.turns)
@@ -477,23 +474,50 @@ export class GhostSnapshotManager {
   // Git plumbing (never touches the user's index, HEAD or branch)
   // ==========================================================================
 
-  /** Commit of the whole worktree (tracked + untracked, minus ignored), built on a temporary index. */
-  private async captureCommit(message: string): Promise<string> {
+  /** Give this operation its own highest-priority info/attributes, leaving
+   * the repository's rules intact. Reuse its object database, config and
+   * ignore rules. No checkout or modification of the real index is needed. */
+  private async rawIndex<T>(run: (env: NodeJS.ProcessEnv, root: string, head?: string) => Promise<T>): Promise<T> {
     const scratch = await mkdtemp(path.join(tmpdir(), 'codebuddy-ghost-'));
     try {
-      // Start from HEAD, never from the user's staged index (which may be
-      // conflicted, sparse or split). Session undo uses the same isolation.
-      const env = { GIT_INDEX_FILE: path.join(scratch, 'index') };
-      const root = (await this.git(['rev-parse', '--show-toplevel'])).trim();
-      const head = (await this.tryGit(['rev-parse', '--verify', 'HEAD']))?.trim();
-      await this.git(head ? ['read-tree', head] : ['read-tree', '--empty'], env);
+      // One fresh lookup per operation. --revs-only omits HEAD on unborn
+      // branches. No cache survives a checkout, worktree move or repo change.
+      const metadata = await this.git(['rev-parse', '--path-format=absolute',
+        '--show-toplevel', '--git-common-dir', '--git-path', 'objects', '--revs-only', 'HEAD']);
+      const [root, common, objects, head, extra] = metadata.trimEnd().split(/\r?\n/);
+      if (!root || !common || !objects || extra || containsHome(root)) {
+        throw new Error('Invalid snapshot workspace');
+      }
+      const info = join(scratch, 'info');
+      await mkdir(info);
+      await mkdir(join(scratch, 'refs'));
+      await writeFile(join(scratch, 'HEAD'), 'ref: refs/heads/ghost\n');
+      await writeFile(join(info, 'attributes'), '* -text -crlf -filter -ident !eol !working-tree-encoding\n');
+      const exclude = join(common, 'info', 'exclude');
+      if (existsSync(exclude)) await copyFile(exclude, join(info, 'exclude'));
+      const config = join(common, 'config').replaceAll('\\', '/');
+      await writeFile(join(scratch, 'config'), '[include]\npath = ' + JSON.stringify(config) + '\n');
+      return await run({
+        GIT_DIR: scratch,
+        GIT_WORK_TREE: root,
+        GIT_INDEX_FILE: join(scratch, 'index'),
+        GIT_OBJECT_DIRECTORY: objects,
+        GIT_LITERAL_PATHSPECS: '1',
+      }, root, head);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+
+  /** Commit of the whole worktree (tracked + untracked, minus ignored), built on a temporary index. */
+  private async captureCommit(message: string): Promise<string> {
+    return this.rawIndex(async (env, root, head) => {
+      if (head) await this.git(['read-tree', head], env);
       await this.git(['-C', root, 'add', '--all', '--', '.'], env);
       const tree = (await this.git(['write-tree'], env)).trim();
       const args = ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', message];
       return (await this.git(args, GHOST_IDENTITY_ENV)).trim();
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
+    });
   }
 
   /** Paths (relative to the workspace, inside it) that differ between two commits. */
@@ -502,45 +526,109 @@ export class GhostSnapshotManager {
     if (!limit) return splitNul(await this.git(base));
     const out: string[] = [];
     for (let i = 0; i < limit.length; i += PATH_CHUNK) {
-      out.push(...splitNul(await this.git([...base, '--', ...limit.slice(i, i + PATH_CHUNK)])));
+      out.push(...splitNul(await this.git([...base, '--', ...limit.slice(i, i + PATH_CHUNK)], { GIT_LITERAL_PATHSPECS: '1' })));
     }
     return out;
   }
 
-  /**
-   * Write `files` as they are in `commit` (removing those absent from it). Refuses before writing
-   * anything if a path would leave the workspace, and checks that every removal really happened:
-   * an undo never reports success while a file it should have deleted is still there.
-   */
-  private async applyFiles(commit: string, files: string[]): Promise<void> {
-    const outside = files.filter((f) => !isInside(resolve(this.cwd, f), this.cwd));
-    if (outside.length > 0) throw new Error(`path outside the workspace: ${outside.join(', ')}`);
-    const present = new Set<string>();
+  /** Materialize the destination privately. Journal each rename so that an
+   * interrupted checkout can be reversed without another Git operation. */
+  private async applyFiles(target: TurnRecord, current: string, commit: string): Promise<void> {
+    const { files } = target;
+    const paths = new Set(files);
+    const remove = new Set<string>();
+    const restore = new Set<string>();
     for (let i = 0; i < files.length; i += PATH_CHUNK) {
-      const chunk = files.slice(i, i + PATH_CHUNK);
-      for (const p of splitNul(await this.git(['ls-tree', '-r', '-z', '--name-only', commit, '--', ...chunk]))) present.add(p);
-    }
-    const restore = files.filter((f) => present.has(f));
-    if (restore.length > 0) {
-      const tmp = tempIndexPath();
-      try {
-        const env = { GIT_INDEX_FILE: tmp };
-        await this.git(['read-tree', commit], env);
-        for (let i = 0; i < restore.length; i += PATH_CHUNK) {
-          await this.git(['checkout-index', '-f', '--', ...restore.slice(i, i + PATH_CHUNK)], env);
+      const changes = splitNul(await this.git([
+        'diff', '--name-status', '--no-renames', '--relative', '-z', current, commit,
+        '--', ...files.slice(i, i + PATH_CHUNK),
+      ], { GIT_LITERAL_PATHSPECS: '1' }));
+      for (let j = 0; j < changes.length; j += 2) {
+        const status = changes[j];
+        const file = changes[j + 1]!;
+        if (!paths.has(file)) continue; // a directory pathspec can match siblings
+        if (!isInside(resolve(this.cwd, file), this.cwd) || !status || !/^[ADMT]$/.test(status)) {
+          throw new Error('Invalid snapshot change');
         }
-      } finally {
-        await rm(tmp, { force: true }).catch(() => undefined);
+        if (status !== 'A') remove.add(file);
+        if (status !== 'D') restore.add(file);
       }
     }
-    const removed = files.filter((f) => !present.has(f));
-    for (const file of removed) {
-      const abs = resolve(this.cwd, file);
-      await rm(abs, { force: true });
-      await this.pruneEmptyDirs(dirname(abs));
+    const scratch = await mkdtemp(join(this.cwd, '.codebuddy-restore-'));
+    const backup = join(scratch, 'before');
+    const staged = join(scratch, 'after');
+    const saved: string[] = [];
+    const installed: string[] = [];
+    let keepBackup = false;
+    try {
+      if (restore.size) {
+        await this.rawIndex(async (env, root) => {
+          const prefix = staged.split(sep).join('/') + '/';
+          const names = [...restore];
+          await this.git(['read-tree', commit], env);
+          for (let i = 0; i < names.length; i += PATH_CHUNK) {
+            await this.git(['checkout-index', '--prefix=' + prefix, '--', ...names.slice(i, i + PATH_CHUNK)], env);
+          }
+          // checkout-index prefixes repository-relative paths, even from a subdirectory.
+          const source = join(staged, relative(root, this.cwd));
+          for (const file of names) {
+            if ((await lstat(join(source, file))).isDirectory()) throw new Error('Cannot restore a submodule');
+          }
+          await this.replaceFiles(remove, restore, source, backup, saved, installed);
+        });
+      } else {
+        await this.replaceFiles(remove, restore, staged, backup, saved, installed);
+      }
+    } catch (error) {
+      try {
+        for (const file of installed.reverse()) {
+          const dest = join(this.cwd, file);
+          await rename(dest, join(scratch, randomUUID()));
+          await this.pruneEmptyDirs(dirname(dest));
+        }
+        for (const file of saved.reverse()) {
+          const dest = join(this.cwd, file);
+          await mkdir(dirname(dest), { recursive: true });
+          await rename(join(backup, file), dest);
+        }
+      } catch (rollback) {
+        keepBackup = true;
+        target.state = 'recovery-required';
+        throw new Error(`Rollback incomplete. Snapshot backup: ${scratch}. ${String(rollback)}`);
+      }
+      throw error;
+    } finally {
+      if (!keepBackup) await rm(scratch, { recursive: true, force: true }).catch(err =>
+        logger.warn('Could not clean up snapshot staging directory', { scratch, error: String(err) }));
     }
-    const left = removed.filter((f) => existsSync(resolve(this.cwd, f)));
-    if (left.length > 0) throw new Error(`still present after removal: ${left.join(', ')}`);
+  }
+
+  private async replaceFiles(
+    remove: Set<string>, restore: Set<string>, source: string, backup: string,
+    saved: string[], installed: string[],
+  ): Promise<void> {
+    for (const file of remove) {
+      const dest = join(this.cwd, file);
+      if ((await lstat(dest)).isDirectory()) throw new Error('Cannot move a workspace directory');
+      await mkdir(dirname(join(backup, file)), { recursive: true });
+      await rename(dest, join(backup, file));
+      saved.push(file);
+      await this.pruneEmptyDirs(dirname(dest));
+    }
+    for (const file of restore) {
+      const dest = join(this.cwd, file);
+      // A file ignored by Git can still obstruct the destination. Never
+      // overwrite it or follow a directory symlink outside the workspace.
+      if (canonicalWorkspace(dirname(dest)) !== dirname(dest)) throw new Error('Unexpected parent link');
+      const existing = await lstat(dest).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== 'ENOENT') throw err;
+        return undefined;
+      });
+      if (existing) throw new Error(`Occupied snapshot destination: ${file}`);
+      await mkdir(dirname(dest), { recursive: true });
+      await rename(join(source, file), dest);
+      installed.push(file);
+    }
   }
 
   /** Remove directories left empty by a reverted creation, up to (excluding) the workspace. */
@@ -582,8 +670,15 @@ export class GhostSnapshotManager {
     }
 
     try {
-      // Checkout the ghost commit's tree onto the working directory
-      await this.git(['restore', '--source', snapshot.commitHash, '--worktree', '--', '.']);
+      const args = ['restore', '--source', snapshot.commitHash, '--worktree', '--', '.'];
+      if (snapshot.rawBytes) {
+        await this.rawIndex(async env => {
+          await this.git(['read-tree', snapshot.commitHash], env);
+          await this.git(args, env);
+        });
+      } else {
+        await this.git(args);
+      }
       logger.info(`Restored ghost snapshot: ${snapshotId} (turn ${snapshot.turn})`);
       return true;
     } catch (err) {
@@ -704,10 +799,6 @@ function splitNul(out: string): string[] {
   return out.split('\0').filter((p) => p.length > 0);
 }
 
-function tempIndexPath(): string {
-  return join(tmpdir(), `codebuddy-ghost-${process.pid}-${randomUUID()}.index`);
-}
-
 /**
  * `true` when `target` is strictly inside `root`. Only the PARENT SEGMENT `..` leaves `root`: a name
  * that merely starts with two dots (`..inner`, `..result.txt`) is inside (E8, reprise 3).
@@ -759,7 +850,9 @@ function containsHome(root: string): boolean {
 }
 
 export function canonicalWorkspace(cwd: string): string {
-  const raw = isAbsolute(cwd) ? cwd : `${process.cwd()}${sep}${cwd}`;
+  // Win32 collapses parent components before resolving junctions, including
+  // for nonexistent descendants. POSIX follows the link first.
+  const raw = process.platform === 'win32' ? resolve(cwd) : isAbsolute(cwd) ? cwd : `${process.cwd()}${sep}${cwd}`;
   try {
     return realpathSync.native(raw);
   } catch {

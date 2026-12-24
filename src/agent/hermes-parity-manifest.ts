@@ -21,6 +21,8 @@ export interface HermesParityManifest {
     docs: string;
     inspectedCommit: string;
     latestTagObserved: string;
+    auditDate: string;
+    openClawVersion: string;
     auditDocument: string;
   };
   summary: {
@@ -706,6 +708,8 @@ export function buildHermesParityManifest(generatedAt: string = new Date().toISO
       // (see notes dated 2026-07-03). Prior anchor: 5921d667 / v2026.5.29.2.
       inspectedCommit: '1c4cc00f7',
       latestTagObserved: 'v2026.7.1',
+      auditDate: '2026-07-06',
+      openClawVersion: '2026.6.11',
       auditDocument: 'docs/hermes-openclaw-parity.md',
     },
     summary,
@@ -794,8 +798,11 @@ export function buildHermesParityTodo(options: {
 }
 
 export function renderHermesParityManifestMarkdown(manifest: HermesParityManifest): string {
+  const { auditDate, latestTagObserved, openClawVersion } = manifest.officialSource;
   const lines = [
     '# Hermes Official Parity Manifest',
+    '',
+    `> **Frozen audit (${auditDate}) · Hermes ${latestTagObserved} · OpenClaw ${openClawVersion}**`,
     '',
     `- Schema version: \`${manifest.schemaVersion}\``,
     `- Generated: \`${manifest.generatedAt}\``,

@@ -13,6 +13,10 @@ import {
   resetTelemetryCache,
 } from '../../src/utils/telemetry-config.js';
 import { SettingsSchema } from '../../src/utils/config-validation/schema.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 describe('telemetry opt-in (défaut désactivé)', () => {
   const originalCwd = process.cwd();

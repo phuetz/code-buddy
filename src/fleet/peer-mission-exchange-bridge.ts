@@ -37,20 +37,25 @@ function requiredNumber(params: Record<string, unknown>, key: string, max = Numb
   return value;
 }
 
+/** The operator opened the mission to the fleet: its contract, its offers and their ranking. */
+function exchangeOpen(): boolean {
+  return process.env.CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS === '1';
+}
+
 /**
- * Fleet bridge for remote capability offers. Inbound writes are disabled by
- * default and require CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1 in addition to the
+ * Fleet bridge for remote capability offers. Closed by default, reading
+ * included: CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1 is needed in addition to the
  * normal authenticated peer:invoke scope.
  */
 export function wirePeerMissionExchangeBridge(): void {
   if (wired) return;
 
   registerPeerMethod('peer.mission-exchange.describe', async () => {
-    const mission = currentMission();
+    const mission = exchangeOpen() ? currentMission() : null;
     if (!mission) return { active: false, acceptsBids: false };
     return {
       active: true,
-      acceptsBids: process.env.CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS === '1',
+      acceptsBids: true,
       goalId: mission.state.goalId,
       intentRevision: mission.graph.contractRevision,
       criterionIds: intentCriterionIds(mission.graph),
@@ -59,7 +64,7 @@ export function wirePeerMissionExchangeBridge(): void {
   });
 
   registerPeerMethod('peer.mission-exchange.offer', async (params, ctx) => {
-    if (process.env.CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS !== '1') {
+    if (!exchangeOpen()) {
       throw new Error('FLEET_BIDS_DISABLED: set CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1 on this peer');
     }
     const mission = currentMission();
@@ -108,7 +113,7 @@ export function wirePeerMissionExchangeBridge(): void {
   });
 
   registerPeerMethod('peer.mission-exchange.rank', async () => {
-    const mission = currentMission();
+    const mission = exchangeOpen() ? currentMission() : null;
     if (!mission) return [];
     return mission.exchange.rank(mission.graph, mission.constitution, mission.shadow.list(1000));
   });

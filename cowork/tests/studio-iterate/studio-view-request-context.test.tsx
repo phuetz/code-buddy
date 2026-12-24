@@ -201,7 +201,7 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
 
   afterEach(() => {
     cleanup();
-    rmSync(base, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   async function openPreview(): Promise<string> {
@@ -383,7 +383,8 @@ describe.skipIf(!hasGit())('StudioView — élément ciblé, journaux, image, co
     expect(prompt).not.toContain(SECRET);
     expect(prompt).toContain('[secret masqué]');
     expect(title).not.toContain(SECRET);
-    expect(redactSpy).toHaveBeenCalledWith(path.join(base, 'app'), expect.any(String));
+    expect(redactSpy.mock.calls.map(([directory, content]) => [path.normalize(directory), content]))
+      .toContainEqual([root, expect.any(String)]);
   }, 30_000);
 
   it("secrets : une clé tapée dans le chat n'entre ni dans le commit de version ni dans le DOM de l'onglet Versions", async () => {

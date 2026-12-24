@@ -41,20 +41,24 @@ it('shows eight lines and restores the complete committed tool result on demand'
   }));
   const entries = [entry, short, diff, ...tail];
   const output = Object.assign(new PassThrough(), { columns: 100, rows: 40 });
-  let frames = '';
-  output.on('data', chunk => { frames += chunk; });
-  const app = render(<ChatHistory entries={entries} />, { stdout: output as unknown as NodeJS.WriteStream, debug: false, patchConsole: false });
+  const frames: string[] = [];
+  output.on('data', chunk => { frames.push(String(chunk)); });
+  // Ink buffers dynamic output until unmount in CI unless debug snapshots are enabled.
+  const app = render(<ChatHistory entries={entries} />, { stdout: output as unknown as NodeJS.WriteStream, debug: true, patchConsole: false });
   try {
-    await vi.waitFor(() => expect(frames).toContain('… +4 lignes (ctrl+o)'));
-    expect(frames).not.toContain('ligne-9');
-    expect(frames).toContain('⎿ ligne-1');
-    await vi.waitFor(() => expect(frames).toContain('suite 2'));
-    await new Promise(resolve => setTimeout(resolve, 50));
-    frames = '';
+    await vi.waitFor(() => {
+      expect(frames.at(-1)).toContain('… +4 lignes (ctrl+o)');
+      expect(frames.at(-1)).toContain('suite 2');
+    });
+    expect(frames.at(-1)).not.toContain('ligne-9');
+    expect(frames.at(-1)).toContain('⎿ ligne-1');
     app.rerender(<ChatHistory entries={entries} expandedTools />);
-    await vi.waitFor(() => expect(frames).toContain('ligne-12'));
-    expect(frames).toContain('Détail des sorties repliées');
-    expect(frames).not.toContain(short.content);
-    expect(frames).not.toContain('Updated fichier');
+    const title = 'Détail des sorties repliées';
+    await vi.waitFor(() => expect(frames.at(-1)).toContain(title));
+    // Debug snapshots include the original static scrollback before the details.
+    const details = frames.at(-1)!.split(title)[1];
+    expect(details).toContain('ligne-12');
+    expect(details).not.toContain(short.content);
+    expect(details).not.toContain('Updated fichier');
   } finally { app.unmount(); output.destroy(); vi.unstubAllEnvs(); }
 });

@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/address-key.js';
 import { logger } from '../utils/logger.js';
 
 export interface OmniParserElement {
@@ -97,7 +98,7 @@ export class OmniParserRunner {
         headers['Authorization'] = `Bearer ${this.apiKey}`;
       }
 
-      const response = await fetch(this.parseUrl, {
+      const response = await guardedModelFetch()(this.parseUrl, {
         method: 'POST',
         headers,
         // OmniParser v2 ParseRequest expects the field `base64_image`.
@@ -169,7 +170,7 @@ export class OmniParserRunner {
       if (this.apiKey) {
         headers['Authorization'] = `Bearer ${this.apiKey}`;
       }
-      const response = await fetch(this.probeUrl, {
+      const response = await guardedModelFetch()(this.probeUrl, {
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(this.timeoutMs),

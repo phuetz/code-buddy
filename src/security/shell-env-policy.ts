@@ -80,6 +80,8 @@ const DEFAULT_EXCLUDE_PATTERNS = [
   'AZURE_*', 'DIGITALOCEAN_*', 'HETZNER_*',
   'GROK_API*', 'MORPH_API*', 'EXA_API*', 'BRAVE_API*',
   'PERPLEXITY_API*', 'OPENROUTER_API*', 'PICOVOICE_*',
+  // Cluster and container configuration can grant access to credentials.
+  'KUBECONFIG', 'KUBE_CONFIG_*', 'DOCKER_CONFIG',
   // Databases
   'DATABASE_URL', 'MONGO_*', 'REDIS_*', 'POSTGRES_*', 'MYSQL_*',
   'SUPABASE_*',

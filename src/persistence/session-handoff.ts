@@ -10,16 +10,16 @@
  * - every turn goes through the data-redaction engine; secrets become
  *   placeholders and are counted, never copied;
  * - the file is written atomically with mode 0600 in the CLI sessions dir
- *   (CODEBUDDY_SESSIONS_DIR or ~/.codebuddy/sessions); the id is deterministic
+ *   (CODEBUDDY_SESSIONS_DIR or the profile's sessions directory); the id is deterministic
  *   (`cowork-<source id>`) so a later export refreshes the same terminal session;
  * - the returned command carries no credential.
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { getDataRedactionEngine } from '../security/data-redaction.js';
 import { writeJsonAtomic } from '../utils/atomic-write.js';
+import { getCliSessionsDir as cliSessionsDir } from '../utils/codebuddy-home.js';
 
 export interface HandoffTurn {
   role: string;
@@ -87,9 +87,7 @@ export function buildHandoffSession(input: HandoffInput, now = new Date()) {
   return { session, redactions };
 }
 
-export function cliSessionsDir(): string {
-  return path.resolve(process.env.CODEBUDDY_SESSIONS_DIR || path.join(os.homedir(), '.codebuddy', 'sessions'));
-}
+export { cliSessionsDir };
 
 export async function writeHandoffSession(input: HandoffInput, options: { dir?: string; now?: Date } = {}): Promise<HandoffResult> {
   const { session, redactions } = buildHandoffSession(input, options.now);

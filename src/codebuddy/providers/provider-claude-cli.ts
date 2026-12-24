@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 /** Claude subscription conversation bridge. No native, MCP or Code Buddy tools. */
 import { spawn } from 'node:child_process';
 import { advisorEnvironment, childStopper } from './advisor-process.js';
@@ -116,6 +117,7 @@ export class ClaudeCliProvider implements Provider {
   /** One lifecycle for both output formats; timeout also covers stdout EOF → close. */
   private async *run(messages: CodeBuddyMessage[], stream: boolean, opts?: ChatOptions): AsyncGenerator<string> {
     if (opts?.signal?.aborted) throw abortError(opts.signal);
+    checkAutomaticNetwork('claude CLI');
     const env = buildClaudeCliEnvironment(process.env, this.config.extraEnv);
     const child = (this.config.spawn ?? spawn)(
       this.config.binaryPath || process.env.CODEBUDDY_CLAUDE_CLI_PATH || 'claude', this.args(stream, opts),

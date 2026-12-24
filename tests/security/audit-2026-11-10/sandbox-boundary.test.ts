@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isSandboxBoundaryFailure } from '../../../src/tools/bash/execution-policy.js';
 import { BashTool } from '../../../src/tools/bash/bash-tool.js';
-import { OSSandbox } from '../../../src/sandbox/os-sandbox.js';
+import { OSSandbox, setSandboxCapabilityProbe } from '../../../src/sandbox/os-sandbox.js';
 import { ConfirmationService } from '../../../src/utils/confirmation-service.js';
 import { TOOL_GROUPS } from '../../../src/security/tool-policy/tool-groups.js';
 import { initializeGitFixture } from '../../helpers/git-fixture.js';
@@ -22,6 +22,7 @@ beforeEach(() => {
 afterEach(() => {
   process.chdir(previousCwd);
   fs.rmSync(fixture, { recursive: true, force: true });
+  setSandboxCapabilityProbe(null);
   vi.restoreAllMocks();
 });
 
@@ -36,15 +37,18 @@ describe('audit 10 novembre — sortie du bac', () => {
   });
 
   it.each([1, 2])('BL-2/BL-10 : un refus de statut %i impose forcePrompt', async (exitCode) => {
-    vi.spyOn(OSSandbox.prototype, 'isAvailable').mockResolvedValue(true);
+    setSandboxCapabilityProbe(() => ({
+      landlock: false, bubblewrap: true, seatbelt: false, docker: false, recommended: 'bubblewrap',
+    }));
     const attempt = vi.spyOn(OSSandbox.prototype, 'execShellTracked').mockResolvedValue({
       exitCode, stdout: '', stderr: 'Read-only file system', duration: 1,
       timedOut: false, backend: 'bubblewrap', sandboxed: true,
     });
     const service = ConfirmationService.getInstance();
     const prompt = vi.spyOn(service, 'requestConfirmation').mockResolvedValue({ confirmed: false });
-    await new BashTool().execute('echo canary');
+    const result = await new BashTool().execute('echo canary');
     expect(attempt).toHaveBeenCalled();
+    expect(result.success).toBe(false);
     expect(prompt).toHaveBeenCalledWith(expect.objectContaining({
       operation: 'Run command outside the workspace sandbox', forcePrompt: true,
     }), 'bash');

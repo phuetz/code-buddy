@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * Sandbox Tool Executor - Secure tool execution using SandboxAdapter
  *
@@ -317,7 +318,7 @@ export class SandboxToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(parsed.toString(), {
+      response = await modelFetch(parsed.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(15000),
       });
@@ -364,7 +365,7 @@ export class SandboxToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(searchUrl.toString(), {
+      response = await modelFetch(searchUrl.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(10000),
       });

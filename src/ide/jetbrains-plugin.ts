@@ -1,5 +1,6 @@
 /**
  * JetBrains Plugin Scaffold
+ * The companion demo in jetbrains-plugin/ targets IntelliJ builds 241–243.
  *
  * Bridge between Code Buddy and JetBrains IDEs (IntelliJ IDEA, PyCharm,
  * WebStorm, GoLand, etc). Provides diff viewing, selection sharing,

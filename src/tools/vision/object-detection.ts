@@ -266,7 +266,10 @@ function spawnWithTimeout(
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      reject(new Error(`Failed to start YOLO runtime (${command}): ${error.message}`));
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+      reject(new Error(missing
+        ? `YOLO Python interpreter not found: ${command}. Set CODEBUDDY_YOLO_PYTHON or python_path to an interpreter with Ultralytics installed.`
+        : `Failed to start YOLO runtime (${command}): ${error.message}`));
     });
     child.on('close', (code, signal) => {
       if (finished) return;
@@ -277,6 +280,10 @@ function spawnWithTimeout(
         return;
       }
       if (code !== 0) {
+        if (/ModuleNotFoundError: No module named ['"]ultralytics['"]/.test(stderr)) {
+          reject(new Error(`Ultralytics is missing from the YOLO Python environment (${command}). Install it in that environment or select another interpreter with CODEBUDDY_YOLO_PYTHON or python_path.`));
+          return;
+        }
         reject(new Error(`YOLO runtime exited with code ${code ?? 'unknown'}${signal ? ` signal ${signal}` : ''}: ${stderr || stdout}`.slice(0, 1200)));
         return;
       }
@@ -320,7 +327,8 @@ function resolveDevice(env: NodeJS.ProcessEnv): { device?: string } {
 function resolveOptionalOutputPath(rootDir: string, outputPath: string | undefined, fallback: string): string {
   const trimmed = outputPath?.trim();
   if (!trimmed) return fallback;
-  return resolvePathMaybeRelative(rootDir, expandHome(trimmed));
+  // Unlike a model, a bare name is a file: `sortie.png` belongs to the project.
+  return path.resolve(rootDir, expandHome(trimmed));
 }
 
 function resolvePathMaybeRelative(rootDir: string, value: string): string {

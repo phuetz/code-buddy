@@ -336,8 +336,8 @@ describe("PREDEFINED_SUBAGENTS", () => {
       expect(config.systemPrompt).toContain("code reviewer");
     });
 
-    it("should use grok-3-latest model", () => {
-      expect(config.model).toBe("grok-3-latest");
+    it("names no model: a subagent uses the one of the session", () => {
+      for (const preset of Object.values(PREDEFINED_SUBAGENTS)) expect(preset.model).toBeUndefined();
     });
   });
 });

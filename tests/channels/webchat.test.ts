@@ -880,7 +880,7 @@ describe('WebChatChannel', () => {
       expect(msg.commandArgs).toEqual(['arg1']);
     });
 
-    it('should broadcast incoming message to other clients', async () => {
+    it('keeps an incoming message out of the other conversations', async () => {
       channel = new WebChatChannel(createConfig());
       await channel.connect();
 
@@ -890,18 +890,17 @@ describe('WebChatChannel', () => {
 
       ws1.emit('message', Buffer.from(JSON.stringify({
         type: 'message',
-        content: 'for ws2',
+        content: 'private',
       })));
 
       await new Promise(resolve => setTimeout(resolve, 50));
 
-      // ws2 should have received the echo
       const calls = ws2.send.mock.calls;
       const echoPayload = calls.find((call: any) => {
         const p = JSON.parse(call[0]);
-        return p.type === 'message' && p.content === 'for ws2';
+        return p.type === 'message' && p.content === 'private';
       });
-      expect(echoPayload).toBeDefined();
+      expect(echoPayload).toBeUndefined();
     });
   });
 

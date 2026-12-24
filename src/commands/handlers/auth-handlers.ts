@@ -33,7 +33,7 @@ import {
 import { loginChatGptWithBrowser } from '../login-chatgpt.js';
 import { isXaiLoginProvider, loginXai, XAI_LOGIN_FAILED } from '../login-xai.js';
 import { announcesSlashFailure, failureFlag } from '../slash-failure.js';
-import { formatXaiConnectionLine } from '../whoami-status.js';
+import { chatGptProfileLoginHint, formatXaiConnectionLine } from '../whoami-status.js';
 
 function makeEntry(content: string): ChatEntry {
   return {
@@ -199,6 +199,8 @@ export async function handleWhoami(): Promise<CommandHandlerResult> {
 
   if (!hasCodexCredentials()) {
     lines.push('ChatGPT: not connected (run `/login chatgpt`)');
+    const hint = chatGptProfileLoginHint();
+    if (hint) lines.push(hint);
   } else {
     try {
       const auth = await getChatGptAuth();

@@ -80,7 +80,7 @@ afterEach(() => {
 describe('E8 — tours A/B intercalés dans deux dossiers, mêmes noms de fichiers', () => {
   const FILES = ['app.txt', 'src/neuf.txt'];
 
-  it('annuler B puis rétablir B ne touche jamais les fichiers de A', async () => {
+  it('annuler B puis rétablir B ne touche jamais les fichiers de A', { timeout: process.platform === 'win32' ? 12_000 : undefined }, async () => {
     const rootA = repo('A', { 'app.txt': 'A v0\n' });
     const rootB = repo('B', { 'app.txt': 'B v0\n' });
     const a = getGhostSnapshotManager(rootA);
@@ -146,7 +146,7 @@ describe('E8 — sémantique d’un tour', () => {
     expect(hashes(root, ['app.txt', 'neuf.txt'])).toEqual(after);
   });
 
-  it('deux tours : annuler recule d’UN tour, puis du précédent ; rétablir dans l’ordre', async () => {
+  it('deux tours : annuler recule d’UN tour, puis du précédent ; rétablir dans l’ordre', { timeout: process.platform === 'win32' ? 12_000 : undefined }, async () => {
     const root = repo('deux', { 'app.txt': 'v0\n' });
     const m = getGhostSnapshotManager(root);
     await turn(m, 's', () => write(root, 'app.txt', 'v1\n'));
@@ -165,7 +165,7 @@ describe('E8 — sémantique d’un tour', () => {
     expect(await m.redoSessionTurn('s')).toMatchObject({ ok: false, reason: 'nothing-to-redo' });
   });
 
-  it('réécritures rapides à taille égale (cas « racy git ») : chaque contenu est capturé', async () => {
+  it('réécritures rapides à taille égale (cas « racy git ») : chaque contenu est capturé', { timeout: process.platform === 'win32' ? 30_000 : undefined }, async () => {
     // Index d'origine et écritures dans la même seconde, même taille : sans la date d'origine sur la
     // copie de l'index, git croyait le fichier inchangé et capturait l'ancien contenu.
     for (let i = 0; i < 8; i++) {
@@ -556,7 +556,8 @@ describe('E8 reprise 2 — dépôts git imbriqués et lien suivi de « .. »', (
   function linkToSub(): { real: string; alias: string } {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'e8-lien-pp-')));
     roots.push(base);
-    const real = join(base, 'real');
+    // Windows resolves .. lexically before following a junction.
+    const real = process.platform === 'win32' ? base : join(base, 'real');
     mkdirSync(join(real, 'sub'), { recursive: true });
     git(real, 'init', '-q');
     git(real, 'config', 'user.email', 'e8@example.invalid');
@@ -566,7 +567,7 @@ describe('E8 reprise 2 — dépôts git imbriqués et lien suivi de « .. »', (
     git(real, 'add', '-A');
     git(real, 'commit', '-q', '-m', 'real');
     const alias = join(base, 'alias');
-    symlinkSync(join(real, 'sub'), alias);
+    symlinkSync(join(real, 'sub'), alias, process.platform === 'win32' ? 'junction' : 'dir');
     return { real, alias };
   }
 
@@ -591,7 +592,7 @@ describe('E8 reprise 2 — dépôts git imbriqués et lien suivi de « .. »', (
     expect(canonicalWorkspace(cwd)).toBe(before);
   });
 
-  it.each(['neuf\\dossier', '..\\local'])('dossier absent « %s » : respecter les séparateurs natifs avant et après création', async (name) => {
+  it.each(['neuf\\dossier', process.platform === 'win32' ? 'neuf\\..\\local' : '..\\local'])('dossier absent « %s » : respecter les séparateurs natifs avant et après création', async (name) => {
     const { real, alias } = linkToSub();
     const cwd = `${alias}/../${name}`;
     const expected = join(real, name);
@@ -682,7 +683,9 @@ describe('E8 reprise 3 — noms qui commencent par « .. » (dossier ..inner, fi
 
 describe('E8 reprise 3 — classe des noms qui ressemblent au segment parent', () => {
   // Noms valides sous Linux qui commencent comme « .. » sans être le segment parent.
-  const NAMES = ['...', '.. espace', '..\\anti', '..inner', '..a..b'];
+  // Trailing dots and backslashes cannot be literal Windows directory names.
+  const NAMES = [process.platform === 'win32' ? '...dots' : '...', '.. espace',
+    process.platform === 'win32' ? '..anti' : '..\\anti', '..inner', '..a..b'];
 
   it.each(NAMES)('sous-dossier « %s », tours chevauchés avec la racine : refus, rien ne bouge', async (name) => {
     const root = repo('classe', { [`${name}/a.txt`]: 'a0\n', [`${name}/b.txt`]: 'b0\n' });

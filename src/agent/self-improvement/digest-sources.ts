@@ -60,7 +60,7 @@ export class EvolutionNotesExperienceSource {
     let notes: EvolutionNote[];
     try {
       notes = queryEvolutionNotes(
-        await (this.options.readNotes ?? (() => readEvolutionNotes({ workDir })))(),
+        await (this.options.readNotes ?? readEvolutionNotes)(),
         { limit: Math.max(1, Math.min(20, this.options.limit ?? 10)) },
       );
     } catch (error) {

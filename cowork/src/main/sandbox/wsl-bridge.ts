@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 /**
  * WSL Bridge - Communication bridge between Windows and WSL2
  *
@@ -354,6 +355,7 @@ export class WSLBridge implements SandboxExecutor {
    * Note: Prefers nvm (no sudo required) over apt (requires sudo)
    */
   static async installNodeInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing Node.js in WSL...');
 
@@ -414,6 +416,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install Node.js via nvm (no sudo required)
    */
   static async installNodeViaNvm(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing Node.js via nvm (no sudo required)...');
 
@@ -474,6 +477,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install Python in WSL
    */
   static async installPythonInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing Python in WSL...');
 
@@ -552,6 +556,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install Python packages commonly needed by skills (PDF, PPTX, etc.)
    */
   static async installSkillDependencies(distro: string): Promise<void> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing skill dependencies (markitdown, pypdf, etc.)...');
 
@@ -598,6 +603,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install pip in WSL (when Python exists but pip doesn't)
    */
   static async installPipInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing pip in WSL...');
 
@@ -660,6 +666,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install claude-code in WSL
    */
   static async installClaudeCodeInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing claude-code in WSL...');
 
@@ -1121,6 +1128,7 @@ export class WSLBridge implements SandboxExecutor {
       env?: Record<string, string>;
     } = {}
   ): Promise<AsyncIterable<unknown>> {
+    checkAutomaticNetwork('Claude CLI');
     if (!this.isInitialized) {
       throw new Error('WSL bridge not initialized');
     }

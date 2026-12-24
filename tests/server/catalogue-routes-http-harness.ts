@@ -207,7 +207,7 @@ export async function httpCall(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(process.platform === 'win32' ? 24_000 : 8_000),
   });
   const text = await response.text();
   return { status: response.status, text };

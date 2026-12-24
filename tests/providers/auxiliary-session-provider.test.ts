@@ -14,10 +14,10 @@ import { proposeLessonsFromSession } from '../../src/agent/lesson-auto-proposer.
 import { runSessionEndFlush } from '../../src/agent/session-end-flush.js';
 import { proposeMemoryCandidatesFromSession } from '../../src/memory/memory-auto-proposer.js';
 import {
-  clearSessionLlmRouteIfMatches,
   setSessionLlmRoute,
 } from '../../src/providers/session-llm-route.js';
 import type { ChatEntry } from '../../src/agent/types.js';
+import { getCodeBuddyProfilePath } from '../../src/utils/codebuddy-home.js';
 
 const SESSION_URL = 'https://openrouter.ai/api/v1';
 const SESSION_MODEL = 'deepseek/deepseek-v4.1-flash';
@@ -56,7 +56,8 @@ function history(): ChatEntry[] {
 }
 
 function writeFakeOAuth(): void {
-  const dir = path.join(os.homedir(), '.codebuddy');
+  // Le login ChatGPT ambiant est celui du profil choisi (CODEBUDDY_HOME jetable sous Vitest).
+  const dir = getCodeBuddyProfilePath();
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(
     path.join(dir, 'codex-auth.json'),
@@ -96,7 +97,6 @@ describe('fournisseur auxiliaire = session, jamais ChatGPT par défaut', () => {
   });
 
   afterEach(() => {
-    clearSessionLlmRouteIfMatches(SESSION_URL, 'sk-test-session');
     setSessionLlmRoute(null);
     vi.restoreAllMocks();
     delete process.env.CODEBUDDY_LOCAL_ONLY;

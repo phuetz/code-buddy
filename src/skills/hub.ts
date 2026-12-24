@@ -12,9 +12,9 @@ import { EventEmitter } from 'events';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 import * as yaml from 'yaml';
 import { logger } from '../utils/logger.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 import { readJsonAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { generateDiff } from '../utils/diff-generator.js';
 import { parseSkillFile, validateSkill } from './parser.js';
@@ -467,11 +467,11 @@ function noRegistryConfiguredMessage(): string {
 function defaultHubConfig(): HubConfig {
   return {
     registryUrl: (process.env[SKILLS_HUB_URL_ENV] ?? '').trim(),
-    cacheDir: path.join(os.homedir(), '.codebuddy', 'hub', 'cache'),
-    skillsDir: path.join(os.homedir(), '.codebuddy', 'skills', 'managed'),
-    lockfilePath: path.join(os.homedir(), '.codebuddy', 'hub', 'lock.json'),
-    tapsPath: path.join(os.homedir(), '.codebuddy', 'hub', 'taps.json'),
-    trustedKeysPath: path.join(os.homedir(), '.codebuddy', 'hub', 'trusted-keys.json'),
+    cacheDir: getCodeBuddyProfilePath('hub', 'cache'),
+    skillsDir: getCodeBuddyProfilePath('skills', 'managed'),
+    lockfilePath: getCodeBuddyProfilePath('hub', 'lock.json'),
+    tapsPath: getCodeBuddyProfilePath('hub', 'taps.json'),
+    trustedKeysPath: getCodeBuddyProfilePath('hub', 'trusted-keys.json'),
     requireSignedInstalls: false,
     githubApiBaseUrl: 'https://api.github.com',
     githubRawBaseUrl: 'https://raw.githubusercontent.com',

@@ -13,6 +13,7 @@ import type { ChatEntry } from '../types.js';
 import type { CodeBuddyMessage } from '../../codebuddy/client.js';
 import { logger } from '../../utils/logger.js';
 import { repairToolCallPairs } from '../../context/transcript-repair.js';
+import { groupStart, partitionHistory, recentStart } from '../../context/turn-boundary.js';
 
 /**
  * Configuration for history size limits
@@ -211,7 +212,14 @@ export class MessageHistoryManager {
    * Set the entire messages array
    */
   setMessages(messages: CodeBuddyMessage[]): void {
-    this.messages = messages;
+    // A parallel call may already have some results and still be in flight.
+    const start = groupStart(messages, messages.length - 1);
+    const assistant = messages[start];
+    const results = new Set(messages.slice(start + 1).flatMap(message =>
+      message.role === 'tool' ? [message.tool_call_id] : []));
+    const pending = assistant?.role === 'assistant' &&
+      assistant.tool_calls?.some(call => call?.id && !results.has(call.id));
+    this.messages = pending ? messages : repairToolCallPairs(messages);
     // Only the LLM window: replacing messages must not cut the chat history
     // (a resumed session would then persist truncated entries on next save).
     this.trimMessages();
@@ -313,24 +321,19 @@ export class MessageHistoryManager {
    * Trim LLM messages, preserving system message
    */
   private trimMessages(): void {
-    const systemMessage = this.messages[0];
-
-    if (systemMessage !== undefined && systemMessage.role === 'system') {
-      const conversationMessages = this.messages.slice(1);
-      if (conversationMessages.length > this.config.maxMessagesSize) {
-        const trimCount = conversationMessages.length - this.config.maxMessagesSize;
-        const recentMessages = conversationMessages.slice(-this.config.maxMessagesSize);
-        this.messages = [systemMessage, ...recentMessages];
-        logger.debug(`Trimmed ${trimCount} old LLM messages (system message preserved)`);
-      }
-      return;
-    }
-
-    if (this.messages.length > this.config.maxMessagesSize) {
-      const trimCount = this.messages.length - this.config.maxMessagesSize;
-      this.messages = this.messages.slice(trimCount);
-      logger.debug(`Trimmed ${trimCount} old LLM messages`);
-    }
+    if (this.messages.length <= this.config.maxMessagesSize) return;
+    // This buffer also holds calls in flight. Move the cut, never synthesize results here.
+    const { system, conversation, restoreCompacted } = partitionHistory(this.messages);
+    const size = this.config.maxMessagesSize;
+    if (this.messages.length - system.length <= size) return;
+    const boundary = recentStart(conversation, size);
+    // The summary consumes a slot too. An atomic group crossing the original
+    // boundary or a longer active turn still takes precedence over this cap.
+    const start = conversation.length - boundary > size
+      ? boundary : recentStart(conversation, Math.max(1, size - 1));
+    if (!start) return;
+    this.messages = restoreCompacted(conversation.slice(start));
+    logger.debug(`Trimmed ${start} old LLM messages`);
   }
 
   /**

@@ -17,9 +17,11 @@
  * @module review/apply-transaction
  */
 
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getCheckpointManager, type Checkpoint } from '../checkpoints/checkpoint-manager.js';
+import { recordAgentFileModification } from '../checkpoints/agent-write-ledger.js';
 import { detectConflicts } from './diff-model.js';
 import type { ApplyMode, ApplyReport, ProposedDiff, ReviewVerdict } from './types.js';
 
@@ -98,6 +100,12 @@ export function applyReviewedDiff(
     }
   }
 
+  if (isTurnCancelled()) {
+    report.errors.push(TURN_CANCELLED_FEEDBACK);
+    report.skippedFiles = diff.files.map((f) => f.path);
+    return report;
+  }
+
   // Snapshot BEFORE the first write, then all-or-nothing.
   const checkpoints = opts.checkpoints ?? getCheckpointManager();
   const absolutePaths = candidates.map((f) => path.join(diff.workDir, f.path));
@@ -114,6 +122,7 @@ export function applyReviewedDiff(
         fs.writeFileSync(abs, file.newContent, 'utf-8');
       }
       report.appliedFiles.push(file.path);
+      recordAgentFileModification(abs);
     }
     report.applied = true;
     return report;

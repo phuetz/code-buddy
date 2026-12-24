@@ -1,6 +1,8 @@
+import { allowProjectConfig } from '../security/project-trust.js';
+import { readProjectFile } from '../security/project-file.js';
 import fs from 'fs';
 import path from 'path';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 export interface MCPProfile {
   name: string;
@@ -27,8 +29,7 @@ export function getMCPProfilesPath(cwd: string = process.cwd()): string {
 }
 
 export function loadMCPProfiles(cwd?: string): MCPProfilesConfig {
-  const filePath = getMCPProfilesPath(cwd);
-  const parsed = readJsonAtomicSync<Partial<MCPProfilesConfig>>(filePath, {});
+  const parsed = readProjectFile<Partial<MCPProfilesConfig>>(cwd ?? process.cwd(), 'mcp-profiles.json') ?? {};
   const profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {};
   return {
     version: 1,
@@ -39,6 +40,9 @@ export function loadMCPProfiles(cwd?: string): MCPProfilesConfig {
 
 export function saveMCPProfiles(config: MCPProfilesConfig, cwd?: string): string {
   const filePath = getMCPProfilesPath(cwd);
+  if (!allowProjectConfig(cwd ?? process.cwd(), '.codebuddy/mcp-profiles.json')) {
+    throw new Error('Trust this project before editing MCP profiles');
+  }
   writeJsonAtomicSync(filePath, config);
   return filePath;
 }

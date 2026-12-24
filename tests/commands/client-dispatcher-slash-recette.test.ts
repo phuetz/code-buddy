@@ -116,14 +116,29 @@ describe('slash commands through the conversation-loop dispatcher', () => {
     expect(visible(context)).toContain('Active model: qwen3:4b-instruct');
   });
 
-  it('/switch refuses a model incompatible with the active provider', async () => {
+  it('/switch accepts any model named by the user, like /model', async () => {
     const context = createContext();
     context.agent.getClient.mockReturnValue({ getCurrentProvider: () => 'chatgpt' });
 
     await ClientCommandDispatcher.dispatch('/switch gpt-4o', context);
 
-    expect(context.agent.setModel).not.toHaveBeenCalled();
-    expect(visible(context)).toContain('Model switch failed: Model gpt-4o is incompatible');
+    expect(context.agent.setModel).toHaveBeenCalledWith('gpt-4o');
+    expect(visible(context)).toContain('Model switched to: gpt-4o');
+    expect(visible(context)).toContain('Warning: gpt-4o looks like a model of OpenAI');
+  });
+
+  it.each([
+    ['o3', ['o3-mini']],
+    ['gpt-6', ['gpt-6-sol', 'gpt-6-luna']],
+  ])('/switch %s keeps the name as typed next to %j', async (typed, listed) => {
+    const context = createContext();
+    context.availableModels.splice(0, context.availableModels.length, ...listed.map(model => ({ model })));
+
+    await ClientCommandDispatcher.dispatch(`/switch ${typed}`, context);
+
+    expect(context.agent.setModel).toHaveBeenCalledTimes(1);
+    expect(context.agent.setModel).toHaveBeenCalledWith(typed);
+    expect(visible(context)).toContain(`Model switched to: ${typed}\n`);
   });
 
   it('/starter list lists packs instead of looking for a pack named "list"', async () => {

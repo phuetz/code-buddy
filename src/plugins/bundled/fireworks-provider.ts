@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Fireworks AI Provider Plugin (Bundled)
  *
@@ -41,7 +42,7 @@ function buildOnboardingHooks(apiKey: string): ProviderOnboardingHooks {
   return {
     async auth() {
       try {
-        const response = await fetch(`${FIREWORKS_BASE_URL}/models`, {
+        const response = await modelFetch(`${FIREWORKS_BASE_URL}/models`, {
           headers: { 'Authorization': `Bearer ${apiKey}` },
           signal: AbortSignal.timeout(5000),
         });
@@ -56,7 +57,7 @@ function buildOnboardingHooks(apiKey: string): ProviderOnboardingHooks {
     },
 
     async 'discovery.run'() {
-      const response = await fetch(`${FIREWORKS_BASE_URL}/models`, {
+      const response = await modelFetch(`${FIREWORKS_BASE_URL}/models`, {
         headers: { 'Authorization': `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(10000),
       });
@@ -120,7 +121,7 @@ export function createFireworksProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      const response = await fetch(`${FIREWORKS_BASE_URL}/chat/completions`, {
+      const response = await modelFetch(`${FIREWORKS_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

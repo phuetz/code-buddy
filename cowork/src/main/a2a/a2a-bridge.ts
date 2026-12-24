@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * A2ABridge — Claude Cowork parity Phase 3 step 19 + GAP 1 (task polling)
  *
@@ -169,7 +170,7 @@ export class A2ABridge {
         return { success: false, error: verdict.error ?? 'URL refused' };
       }
       const cardUrl = verdict.cardUrl;
-      const res = await fetch(cardUrl, {
+      const res = await modelFetch(cardUrl, {
         method: 'GET',
         headers: { accept: 'application/json' },
         redirect: 'error',
@@ -260,7 +261,7 @@ export class A2ABridge {
 
     try {
       const base = agent.url.replace(/\/$/, '');
-      const res = await fetch(`${base}/tasks/send`, {
+      const res = await modelFetch(`${base}/tasks/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -312,7 +313,7 @@ export class A2ABridge {
     const tracked = this.tasks.get(taskId);
     try {
       const base = agent.url.replace(/\/$/, '');
-      const res = await fetch(`${base}/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      const res = await modelFetch(`${base}/tasks/${encodeURIComponent(taskId)}/cancel`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
       });
@@ -353,7 +354,7 @@ export class A2ABridge {
     const poll = async () => {
       if (!this.tasks.has(taskId)) return; // removed
       try {
-        const res = await fetch(
+        const res = await modelFetch(
           `${tracked.agentUrl}/tasks/${encodeURIComponent(taskId)}`
         );
         if (!res.ok) {
@@ -406,7 +407,7 @@ export class A2ABridge {
 
     void (async () => {
       try {
-        const res = await fetch(
+        const res = await modelFetch(
           `${tracked.agentUrl}/tasks/${encodeURIComponent(taskId)}/stream`,
           {
             headers: { accept: 'text/event-stream' },

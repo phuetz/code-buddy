@@ -9,6 +9,7 @@ import {
   type ChangelogCommit,
 } from '../git/changelog.js';
 import {
+  PRODUCT_CHANGELOG_PATH,
   queryEvolutionNotes,
   readEvolutionNotes,
   type EvolutionNote,
@@ -288,8 +289,8 @@ function parseSelfLimit(value: string | undefined): number {
 export function createChangelogCommand(dependencies: ChangelogCommandDependencies = {}): Command {
   const command = new Command('changelog')
     .description('Generate release notes from Conventional Commits')
-    .option('--self', 'read evolution notes from CHANGELOG.md instead of Git history')
-    .option('--since <tag|YYYY-MM-DD|ref>', 'Exclusive start of the range, or YYYY-MM-DD date')
+    .option('--self', "read evolution notes from Code Buddy's packaged CHANGELOG.md")
+    .option('--since <tag|YYYY-MM-DD|ref>', 'Exclusive Git start, or inclusive YYYY-MM-DD with --self (dated notes only)')
     .option('--to <ref>', 'Inclusive end of the Git range', 'HEAD')
     .option('--subject <subject>', 'filter evolution notes by subject (with --self)')
     .option('--limit <n>', 'maximum evolution notes (with --self)', '5')
@@ -309,14 +310,18 @@ export function createChangelogCommand(dependencies: ChangelogCommandDependencie
         }
         if (options.since !== undefined) validateDate(options.since.trim());
         const cwd = path.resolve(dependencies.cwd ?? process.cwd());
-        const notes = await (dependencies.readEvolutionNotes ?? (async (workDir: string) => readEvolutionNotes({ workDir })))(cwd);
+        const notes = await (dependencies.readEvolutionNotes?.(cwd) ?? readEvolutionNotes());
         const selected = queryEvolutionNotes(notes, {
           ...(options.since ? { since: options.since.trim() } : {}),
           ...(options.subject ? { subject: options.subject } : {}),
           limit: parseSelfLimit(options.limit),
         });
         if (options.json) {
-          writeStdout(JSON.stringify({ kind: 'self_evolution', notes: selected }, null, 2), dependencies.stdout);
+          writeStdout(JSON.stringify({
+            kind: 'self_evolution',
+            ...(!dependencies.readEvolutionNotes ? { source: PRODUCT_CHANGELOG_PATH } : {}),
+            notes: selected,
+          }, null, 2), dependencies.stdout);
         } else {
           writeStdout(renderEvolutionNotesMarkdown(selected), dependencies.stdout);
         }

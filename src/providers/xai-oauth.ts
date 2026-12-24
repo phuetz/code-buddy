@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, modelFetch } from './model-egress.js';
 /**
  * xAI / Grok OAuth — Authorization Code + PKCE flow (subscription login).
  *
@@ -376,7 +377,7 @@ async function fetchDiscovery(): Promise<XaiDiscovery> {
     token_endpoint: FALLBACK_TOKEN_ENDPOINT,
   };
   try {
-    const response = await fetch(DISCOVERY_URL, {
+    const response = await modelFetch(DISCOVERY_URL, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
@@ -444,7 +445,7 @@ async function exchangeCodeForTokens(
     code_challenge_method: 'S256',
   });
 
-  const response = await fetch(tokenEndpoint, {
+  const response = await modelFetch(tokenEndpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -472,7 +473,7 @@ async function refreshTokens(
     refresh_token: refreshToken,
   });
 
-  const response = await fetch(tokenEndpoint, {
+  const response = await modelFetch(tokenEndpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -613,6 +614,7 @@ function clearPending(): void {
  * browser and later calls `completeLogin(code)` with the in-page code.
  */
 export async function beginLogin(): Promise<{ authorizeUrl: string; redirectUri: string }> {
+  checkAutomaticNetwork('browser login');
   const discovery = await fetchDiscovery();
   const pkce = generatePkce();
   const state = randomHex();
@@ -645,6 +647,7 @@ export async function beginLogin(): Promise<{ authorizeUrl: string; redirectUri:
  * pending file. Throws when there's no pending login or the exchange fails.
  */
 export async function completeLogin(rawCode: string): Promise<XaiAuth> {
+  checkAutomaticNetwork('browser login');
   const pending = loadPending();
   if (!pending) {
     throw new Error('No pending xAI login. Run `buddy login xai` first to open the browser.');
@@ -691,6 +694,7 @@ export async function completeLogin(rawCode: string): Promise<XaiAuth> {
  * minimal `XaiAuth`. Rejects on failure / timeout (5 minutes).
  */
 export function loginInteractive(openUrl?: (url: string) => void | Promise<void>): Promise<XaiAuth> {
+  checkAutomaticNetwork('browser login');
   const pkce = generatePkce();
   const state = randomHex();
   const nonce = randomHex();

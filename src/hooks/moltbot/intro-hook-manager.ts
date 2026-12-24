@@ -1,3 +1,4 @@
+import { integrationFetch } from '../../providers/model-egress.js';
 /**
  * Intro Hook Manager
  *
@@ -113,7 +114,7 @@ export class IntroHookManager extends EventEmitter {
         if (!source.url) return null;
 
         try {
-          const response = await fetch(source.url);
+          const response = await integrationFetch(globalThis.fetch)(source.url);
           if (!response.ok) return null;
           return await response.text();
         } catch {

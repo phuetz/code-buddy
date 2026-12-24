@@ -1,3 +1,5 @@
+import { readProjectFile } from '../security/project-file.js';
+import { allowProjectConfig } from '../security/project-trust.js';
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -67,9 +69,9 @@ export class MCPClient extends EventEmitter {
    */
   loadConfig(): MCPServerConfig[] {
     // Check project-level config first
-    if (fs.existsSync(this.configPath)) {
+    if (fs.existsSync(this.configPath) && allowProjectConfig(path.dirname(path.dirname(this.configPath)), '.codebuddy/mcp-servers.json')) {
       try {
-        const config = readJsonAtomicSync<{ servers?: unknown } | null>(this.configPath, null);
+        const config = readProjectFile<{ servers?: unknown }>(path.dirname(path.dirname(this.configPath)), 'mcp-servers.json');
         if (!config) return [];
         if (!Array.isArray(config.servers)) {
           logger.warn(`Invalid MCP config in ${this.configPath}: 'servers' must be an array, returning empty list`);

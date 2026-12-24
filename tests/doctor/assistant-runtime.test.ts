@@ -104,13 +104,13 @@ describe('assistant runtime doctor', () => {
 
   // Revue Astra du 19/11 : Pocket TTS répondait HTTP 503 sans unité systemd
   // chargée, et la sonde affichait « not-installed » avec un état général vert.
-  it('keeps the HTTP error of an optional organ that answered, even without its unit', async () => {
+  it.each([503, 302])('keeps the HTTP %i error of an optional organ that answered, even without its unit', async status => {
     const services = createServiceController();
     services.isLoaded.mockImplementation(async (service: string) => service !== 'codebuddy-pocket-tts');
     const report = await runAssistantRuntimeDoctor(
       {},
       {
-        fetchImpl: vi.fn(async (url: string) => ({ ok: !url.includes(':8766'), status: 503 })),
+        fetchImpl: vi.fn(async (url: string) => ({ ok: !url.includes(':8766'), status: url.includes(':8766') ? status : 200 })),
         tcpProbe: openTcp,
         services,
         now: () => 0,
@@ -120,7 +120,7 @@ describe('assistant runtime doctor', () => {
 
     expect(report.probes.find((probe) => probe.id === 'pocket-tts')).toMatchObject({
       status: 'unhealthy',
-      detail: 'http-503',
+      detail: `http-${status}`,
     });
     expect(report.status).toBe('degraded');
   });

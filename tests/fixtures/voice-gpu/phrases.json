@@ -1,0 +1,8 @@
+[
+  { "file": "01.wav", "text": "Quelle heure est-il à Paris en ce moment ?" },
+  { "file": "02.wav", "text": "Peux-tu ouvrir le fichier de configuration du projet ?" },
+  { "file": "03.wav", "text": "Lance les tests et dis-moi s'il y a des erreurs." },
+  { "file": "04.wav", "text": "Combien font douze multiplié par quatorze ?" },
+  { "file": "05.wav", "text": "Résume en une phrase les derniers changements de la branche principale, puis propose le prochain commit." },
+  { "file": "06.wav", "text": "Merci beaucoup, c'est parfait, à bientôt." }
+]

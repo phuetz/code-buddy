@@ -18,6 +18,7 @@
 
 import { Router, Request, Response } from 'express';
 import { requireScope, asyncHandler, ApiServerError, validateRequired } from '../middleware/index.js';
+import { privateStoreId } from '../middleware/resource-access.js';
 import type {
   Memory,
   MemoryCategory,
@@ -26,36 +27,14 @@ import type {
 } from '../../memory/persistent-memory.js';
 import type { MemoryStats } from '../types.js';
 
-// Context manager interface for server routes
-interface ContextManagerAPI {
-  getStats?(): {
-    currentTokens?: number;
-    maxTokens?: number;
-    utilization?: number;
-    compressionEnabled?: boolean;
-    lastCompression?: string;
-  };
-  getContextWindow?(): unknown[];
-  compress?(): Promise<void>;
-}
-
-// Lazy load the context manager
-let contextManagerInstance: ContextManagerAPI | null = null;
-async function getContextManager(): Promise<ContextManagerAPI> {
-  if (!contextManagerInstance) {
-    const { ContextManagerV3 } = await import('../../context/context-manager-v3.js');
-    contextManagerInstance = new ContextManagerV3() as unknown as ContextManagerAPI;
-  }
-  return contextManagerInstance!;
-}
-
 // The real persistent store, initialized once per manager instance. A WeakSet
 // (not a boolean) so resetMemoryManagerForTests() → new instance is
 // re-initialized instead of silently served uninitialized.
 const initializedManagers = new WeakSet<PersistentMemoryManager>();
-async function getStore(): Promise<PersistentMemoryManager> {
+
+async function getStore(req: Request): Promise<PersistentMemoryManager> {
   const { getMemoryManager } = await import('../../memory/persistent-memory.js');
-  const manager = getMemoryManager();
+  const manager = getMemoryManager(undefined, privateStoreId(req));
   if (!initializedManagers.has(manager)) {
     await manager.initialize();
     initializedManagers.add(manager);
@@ -124,7 +103,7 @@ router.get(
     const limitParam = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 100;
     const offsetParam = typeof req.query.offset === 'string' ? parseInt(req.query.offset, 10) : 0;
 
-    const store = await getStore();
+    const store = await getStore(req);
     let entries = allEntries(store, scope);
     if (category) entries = entries.filter((e) => e.category === category);
 
@@ -161,7 +140,7 @@ router.post(
         : `mem_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     const entryScope = parseScope(scope) ?? 'project';
 
-    const store = await getStore();
+    const store = await getStore(req);
     const result = await rejectOn400(() =>
       store.remember(entryKey, String(content), {
         scope: entryScope,
@@ -206,7 +185,7 @@ router.get(
     }
 
     const queryLower = query.toLowerCase();
-    const store = await getStore();
+    const store = await getStore(req);
     let entries = allEntries(store, scope);
     if (category) entries = entries.filter((e) => e.category === category);
     entries = entries.filter(
@@ -235,8 +214,8 @@ router.get(
 router.get(
   '/stats',
   requireScope('memory'),
-  asyncHandler(async (_req: Request, res: Response) => {
-    const store = await getStore();
+  asyncHandler(async (req: Request, res: Response) => {
+    const store = await getStore(req);
     const entries = allEntries(store);
 
     const byCategory = new Map<string, number>();
@@ -272,7 +251,7 @@ router.post(
       );
     }
     const scope = parseScope(rawScope);
-    const store = await getStore();
+    const store = await getStore(req);
 
     let cleared = 0;
     if (typeof olderThanDays === 'number' && olderThanDays > 0) {
@@ -294,57 +273,6 @@ router.post(
 );
 
 /**
- * GET /api/memory/context
- * Get current context window info
- */
-router.get(
-  '/context',
-  requireScope('memory'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const contextManager = await getContextManager();
-
-    const stats = contextManager.getStats?.() || {};
-    const contextWindow = contextManager.getContextWindow?.() || [];
-
-    res.json({
-      currentTokens: stats.currentTokens || 0,
-      maxTokens: stats.maxTokens || 0,
-      utilization: stats.utilization || 0,
-      messageCount: contextWindow.length,
-      compressionEnabled: stats.compressionEnabled || false,
-      lastCompression: stats.lastCompression,
-    });
-  })
-);
-
-/**
- * POST /api/memory/context/compress
- * Trigger context compression
- */
-router.post(
-  '/context/compress',
-  requireScope('memory:write'),
-  asyncHandler(async (req: Request, res: Response) => {
-    const contextManager = await getContextManager();
-
-    if (!contextManager.compress) {
-      throw ApiServerError.badRequest('Context compression not available');
-    }
-
-    const beforeSize = contextManager.getStats?.().currentTokens || 0;
-    await contextManager.compress();
-    const afterSize = contextManager.getStats?.().currentTokens || 0;
-
-    res.json({
-      beforeTokens: beforeSize,
-      afterTokens: afterSize,
-      tokensReclaimed: beforeSize - afterSize,
-      compressionRatio: beforeSize > 0 ? ((beforeSize - afterSize) / beforeSize * 100).toFixed(2) + '%' : '0%',
-    });
-  })
-);
-
-/**
  * POST /api/memory/import
  * Import memory entries into the persistent store.
  */
@@ -361,7 +289,7 @@ router.post(
       throw ApiServerError.badRequest('Maximum 1000 entries per import');
     }
 
-    const store = await getStore();
+    const store = await getStore(req);
     let imported = 0;
     let skipped = 0;
 
@@ -403,8 +331,8 @@ router.post(
 router.get(
   '/export',
   requireScope('memory'),
-  asyncHandler(async (_req: Request, res: Response) => {
-    const store = await getStore();
+  asyncHandler(async (req: Request, res: Response) => {
+    const store = await getStore(req);
     res.setHeader('Content-Disposition', 'attachment; filename="memory-export.json"');
     res.json({
       exportedAt: new Date().toISOString(),
@@ -424,7 +352,7 @@ router.get(
   requireScope('memory'),
   asyncHandler(async (req: Request, res: Response) => {
     const key = req.params.id as string;
-    const store = await getStore();
+    const store = await getStore(req);
     const entry = store.get(key, parseScope(req.query.scope));
     if (!entry) {
       throw ApiServerError.notFound(`Memory entry '${key}'`);
@@ -444,7 +372,7 @@ router.put(
     const key = req.params.id as string;
     const { content, category, tags } = (req.body ?? {}) as Record<string, unknown>;
 
-    const store = await getStore();
+    const store = await getStore(req);
     const existing = store.get(key, parseScope(req.query.scope));
     if (!existing) {
       throw ApiServerError.notFound(`Memory entry '${key}'`);
@@ -472,7 +400,7 @@ router.delete(
   requireScope('memory:write'),
   asyncHandler(async (req: Request, res: Response) => {
     const key = req.params.id as string;
-    const store = await getStore();
+    const store = await getStore(req);
     const existing = store.get(key, parseScope(req.query.scope));
     if (!existing) {
       throw ApiServerError.notFound(`Memory entry '${key}'`);

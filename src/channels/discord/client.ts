@@ -525,8 +525,7 @@ export class DiscordChannel extends BaseChannel {
       allowedUsers: this.config.allowedUsers,
       identities: [msg.author.id, msg.author.username, msg.author.username ? `@${msg.author.username}` : undefined],
       pairingRequired: getDMPairing().requiresPairing('discord'),
-      pairingApproved: getDMPairing().isApproved('discord', msg.author.id)
-        && !getDMPairing().isBlocked(`discord:${msg.author.id}`),
+      pairingApproved: await this.isPairedSender('discord', msg.author.id),
       isDirect: !msg.guild_id,
     });
     if (access === 'ignore') return;
@@ -590,34 +589,14 @@ export class DiscordChannel extends BaseChannel {
     if (interaction.type === 2 && interaction.data) {
       const user = interaction.member?.user ?? interaction.user;
 
-      if (!user || !this.isUserAllowed(user.id)) {
+      // Whether this sender may act is decided by acceptInteraction below.
+      if (!user) {
         await this.respondToInteraction(
           interaction.id,
           interaction.token,
           'You are not authorized to use this bot.'
         );
         return;
-      }
-
-      // Same fail-closed sender decision as an ordinary message: an empty
-      // allowlist must not let a stranger reach the AI through a slash command.
-      if (user) {
-        const access = resolveInboundSenderAccess({
-          allowedUsers: this.config.allowedUsers,
-          identities: [user.id, user.username, user.username ? `@${user.username}` : undefined],
-          pairingRequired: getDMPairing().requiresPairing('discord'),
-          pairingApproved: getDMPairing().isApproved('discord', user.id)
-            && !getDMPairing().isBlocked(`discord:${user.id}`),
-          isDirect: !interaction.guild_id,
-        });
-        if (access === 'ignore' || access === 'refuse') {
-          try {
-            await this.respondToInteraction(interaction.id, interaction.token, UNPAIRED_SENDER_REPLY);
-          } catch {
-            /* refuse must not throw */
-          }
-          return;
-        }
       }
 
       // Build command arguments
@@ -636,6 +615,8 @@ export class DiscordChannel extends BaseChannel {
           id: interaction.channel_id ?? 'unknown',
           type: 'discord',
           name: 'slash-command',
+          isDM: !interaction.guild_id,
+          isGroup: !!interaction.guild_id,
         },
         sender: user ? this.convertUser(user) : { id: 'unknown' },
         content: `/${interaction.data.name} ${args.join(' ')}`.trim(),
@@ -646,6 +627,7 @@ export class DiscordChannel extends BaseChannel {
         commandArgs: args,
         raw: interaction,
       };
+      if (!(await this.acceptInteraction(interaction, message))) return;
 
       // Attach session key for session isolation
       message.sessionKey = getSessionKey(message);
@@ -673,6 +655,8 @@ export class DiscordChannel extends BaseChannel {
         channel: {
           id: interaction.channel_id ?? 'unknown',
           type: 'discord',
+          isDM: !interaction.guild_id,
+          isGroup: !!interaction.guild_id,
         },
         sender: user ? this.convertUser(user) : { id: 'unknown' },
         content: interaction.data.custom_id ?? '',
@@ -683,6 +667,7 @@ export class DiscordChannel extends BaseChannel {
         commandArgs: [interaction.data.custom_id ?? ''],
         raw: interaction,
       };
+      if (!(await this.acceptInteraction(interaction, message))) return;
 
       // Attach session key for session isolation
       message.sessionKey = getSessionKey(message);
@@ -690,6 +675,22 @@ export class DiscordChannel extends BaseChannel {
       if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
     }
+  }
+
+  /** Slash commands and buttons follow the sender rules of a text message. */
+  private async acceptInteraction(interaction: DiscordInteraction, message: InboundMessage): Promise<boolean> {
+    const username = message.sender.username;
+    const access = await this.checkInteractionAccess(
+      message, [message.sender.id, username, username ? `@${username}` : undefined]);
+    if (access.allowed) return true;
+    try {
+      // Discord shows an error when an interaction gets no answer; only the sender sees this one.
+      await this.respondToInteraction(
+        interaction.id, interaction.token, access.reply ?? UNPAIRED_SENDER_REPLY, { ephemeral: true });
+    } catch {
+      /* refuse must not throw */
+    }
+    return false;
   }
 
   /**

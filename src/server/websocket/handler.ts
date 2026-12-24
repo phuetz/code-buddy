@@ -11,7 +11,7 @@ import type { WebSocket, WebSocketServer, RawData } from 'ws';
 import type { ServerConfig, WebSocketMessage, WebSocketResponse } from '../types.js';
 import { validateApiKey } from '../auth/api-keys.js';
 import { logger } from "../../utils/logger.js";
-import { isOriginAllowed } from '../origin-check.js';
+import { NAME_LOCAL_PAGE_HINT, isOriginAllowed, isOwnLocalPage, namedLocalOrigins, originEntries } from '../origin-check.js';
 import { verifyToken } from '../auth/jwt.js';
 import { APPROVAL_SCOPE, hasApprovalAuthority } from '../auth/approval-scope.js';
 import { getDeviceAuthStore } from '../auth/device-store.js';
@@ -74,9 +74,12 @@ export function shouldTerminateIdleWs(
 }
 import {
   createServerAgent,
+  executeServerTool,
   streamAgentDeltas,
   type ServerAgent,
 } from '../agent-adapter.js';
+import { configuredOwner, isHostOwner } from '../middleware/resource-access.js';
+import { mayReceiveBroadcast, mayUseMessage, OWNER_ONLY } from '../middleware/owner-gate.js';
 import { isMobilePwaEnabled } from '../mobile/index.js';
 import { connections, getConnectionStats } from './connection-stats.js';
 import type { Session } from '../../persistence/session-store.js';
@@ -100,6 +103,7 @@ import { sniffImageMime } from '../../companion/companion-photo.js';
 import { unwireMobileConfirmationBridge, wireMobileConfirmationBridge } from './confirmation-bridge.js';
 import { getAvatarRendererRegistry } from '../../avatar/avatar-renderer-registry.js';
 import type { CompanionHistoryTurn } from '../../companion/companion-turn.js';
+import type { CompanionIdentity } from '../../companion/companion-identity.js';
 import {
   appendCompanionHistory,
   loadMobileCompanionHistory,
@@ -130,9 +134,15 @@ const RATE_LIMITS = {
 export interface ConnectionState {
   id: string;
   authenticated: boolean;
+  /** Who authenticated, with the kind of identity: a user, a key and a device may bear the same name. */
+  principal?: string;
+  /** Server without authentication, reached directly from its own machine: the owner's. */
+  localOwner?: boolean;
   bmpSession?: BmpSession;
   userId?: string;
   keyId?: string;
+  /** User that the API key of this connection was made for. */
+  keyUserId?: string;
   /** Paired device id when authenticated via the device-pairing flow. */
   deviceId?: string;
   /** Signed Android identity, available to companion extensions. */
@@ -343,12 +353,18 @@ function cleanupWebSocketExtensions(state: ConnectionState): void {
   listeners.clear();
 }
 
-function resetWebSocketExtensionsForIdentityChange(state: ConnectionState, deviceIdentity = false): void {
-  if (deviceIdentity || state.profile !== undefined) {
+/** `next` is the new principal (`kind:id`): the same person renewing a token keeps the conversation. */
+function resetWebSocketExtensionsForIdentityChange(state: ConnectionState, next: string, deviceIdentity = false): void {
+  const samePerson = state.authenticated && state.principal === next;
+  state.principal = next;
+  state.localOwner = false;
+  if (!samePerson) releaseConnectionSharedSession(state);
+  if (!samePerson || deviceIdentity || state.profile !== undefined) {
     state.agent?.dispose?.();
     state.agent = undefined;
     state.agentInitializing = undefined;
   }
+  state.keyUserId = undefined;
   state.profile = undefined;
   state.identity = undefined;
   state.amr = undefined;
@@ -369,6 +385,40 @@ function sessionIdentityClaims(state: ConnectionState) {
     ...(state.identity ? { identity: state.identity } : {}),
     ...(state.amr ? { amr: state.amr } : {}),
   };
+}
+
+/** Who is speaking, for the owner check. Without authentication, nobody, except on the machine itself. */
+function principalOf(state: ConnectionState): Parameters<typeof isHostOwner>[0] {
+  if (!state.authenticated || state.anonymousRemote) return {};
+  return {
+    userId: state.userId ?? state.keyUserId,
+    scopes: state.scopes,
+    identity: state.localOwner ? 'owner' : state.identity,
+  };
+}
+
+/** The agent of this connection, created once. */
+async function connectionAgent(state: ConnectionState): Promise<ServerAgent> {
+  if (!state.agent) {
+    state.agentInitializing ??= (async () => {
+      try {
+        state.agent = await createServerAgent();
+        state.agent.setRecoverySessionId?.(state.id);
+      } catch (err) {
+        state.agentInitializing = undefined;
+        throw err;
+      }
+    })();
+    await state.agentInitializing;
+  }
+  if (!state.agent) throw new Error('Agent initialization failed');
+  return state.agent;
+}
+
+/** The confirmations are about the owner's agent: they alone see and answer them. */
+function mayAnswerConfirmations(state: ConnectionState): boolean {
+  return hasApprovalAuthority({ scopes: state.scopes, profile: state.profile, identity: state.identity })
+    && isHostOwner(principalOf(state));
 }
 
 function deviceSessionIsActive(state: ConnectionState): boolean {
@@ -408,6 +458,11 @@ export function registerWebSocketExtension(
     }
     if (registration.bypassLane) laneBypassMessageTypes.delete(registration.type);
   };
+}
+
+/** Every type of message that `/ws` answers now. */
+export function registeredMessageTypes(): string[] {
+  return [...messageHandlers.keys()];
 }
 
 /**
@@ -607,7 +662,8 @@ export interface GatewayStatusInput {
     uptimeMs: number;
     pairingRequired: boolean;
   };
-  connections: { total: number; authenticated: number; streaming: number };
+  /** Of the whole server: for its owner. */
+  connections?: { total: number; authenticated: number; streaming: number };
 }
 
 /**
@@ -618,7 +674,7 @@ export interface GatewayStatusInput {
  */
 export function buildGatewayStatus(input: GatewayStatusInput): WebSocketResponse {
   const c = input.connection;
-  const notice = peekUserFacingFailoverNotice();
+  const notice = input.connections ? peekUserFacingFailoverNotice() : undefined;
   return {
     type: 'status',
     payload: {
@@ -635,7 +691,7 @@ export function buildGatewayStatus(input: GatewayStatusInput): WebSocketResponse
         protocolVersion: input.server.protocolVersion,
         uptimeMs: input.server.uptimeMs,
         pairingRequired: input.server.pairingRequired,
-        connections: input.connections,
+        ...(input.connections ? { connections: input.connections } : {}),
       },
       ...(notice
         ? { failoverNotice: notice.text, failoverNoticeKind: notice.kind }
@@ -807,14 +863,15 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
   if (apiKey) {
     const key = validateApiKey(apiKey);
     if (key) {
-      resetWebSocketExtensionsForIdentityChange(state);
+      resetWebSocketExtensionsForIdentityChange(state, `key:${key.id}`);
       state.authenticated = true;
       state.keyId = key.id;
+      state.keyUserId = key.userId;
       state.userId = undefined;
       state.deviceId = undefined;
       state.scopes = key.scopes;
       state.anonymousRemote = false;
-      if (approvalCapable === true && hasApprovalAuthority({ scopes: state.scopes })) {
+      if (approvalCapable === true && mayAnswerConfirmations(state)) {
         state.approvalCapable = true;
       }
       send(ws, {
@@ -830,7 +887,7 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
     const { authenticateBmpToken } = await import('../bmp/auth.js');
     const identity = authenticateBmpToken(token);
     if (identity) {
-      resetWebSocketExtensionsForIdentityChange(state);
+      resetWebSocketExtensionsForIdentityChange(state, `bmp:${identity.aud}`);
       state.agent?.dispose?.();
       state.agent = undefined;
       state.agentInitializing = undefined;
@@ -870,9 +927,11 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
         sendError(ws, 'AUTH_FAILED', 'Invalid credentials');
         return;
       }
-      resetWebSocketExtensionsForIdentityChange(state, decoded.profile !== undefined);
+      const subject = decoded.userId ?? decoded.sub;
+      resetWebSocketExtensionsForIdentityChange(state,
+        `${isDevice ? 'device' : decoded.type === 'api_key' ? 'key' : 'user'}:${subject}`, decoded.profile !== undefined);
       state.authenticated = true;
-      state.userId = decoded.userId ?? decoded.sub;
+      state.userId = subject;
       state.keyId = undefined;
       state.deviceId = isDevice ? decoded.sub : undefined;
       state.deviceAuthExpiresAt = isDevice ? decoded.exp * 1000 : undefined;
@@ -882,11 +941,7 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
       state.amr = Array.isArray(decoded.amr) ? Object.freeze(decoded.amr.filter((method): method is string => typeof method === 'string')) : undefined;
       state.scopes = decoded.scopes || ['chat'];
       state.anonymousRemote = false;
-      if (approvalCapable === true && hasApprovalAuthority({
-        scopes: state.scopes,
-        profile: state.profile,
-        identity: state.identity,
-      })) {
+      if (approvalCapable === true && mayAnswerConfirmations(state)) {
         state.approvalCapable = true;
       }
       if (state.profile === 'agent') {
@@ -916,14 +971,14 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
     ...(auth.requestedScopes ? { requestedScopes: auth.requestedScopes } : {}),
   });
   if (deviceOutcome.outcome === 'authenticated') {
-    resetWebSocketExtensionsForIdentityChange(state);
+    resetWebSocketExtensionsForIdentityChange(state, `paired:${deviceOutcome.deviceId}`);
     state.authenticated = true;
     state.deviceId = deviceOutcome.deviceId;
     state.userId = undefined;
     state.keyId = undefined;
     state.scopes = deviceOutcome.scopes ?? [];
     state.anonymousRemote = false;
-    if (approvalCapable === true && hasApprovalAuthority({ scopes: state.scopes })) {
+    if (approvalCapable === true && mayAnswerConfirmations(state)) {
       state.approvalCapable = true;
     }
     send(ws, {
@@ -961,6 +1016,10 @@ export async function produceCompanionReply(
     /** Photos the phone attached — already validated by `validateChatAttachments`. */
     attachments?: ValidatedChatAttachment[];
     userId?: string;
+    /** Already known, for a speaker without a user id. */
+    identity?: CompanionIdentity;
+    /** The speaker is not the owner: see RunCompanionTurnOptions. */
+    withoutOwnerData?: boolean;
     /** Per-turn `<location_context>`; system prompt only, never remembered. */
     locationContext?: string;
   } = {},
@@ -973,6 +1032,8 @@ export async function produceCompanionReply(
     confirmationService: ConfirmationService.getInstance(),
     includeImageBytes: true,
     ...(options.userId ? { userId: options.userId } : {}),
+    ...(options.identity ? { identity: options.identity } : {}),
+    ...(options.withoutOwnerData ? { withoutOwnerData: true } : {}),
     ...(options.history ? { history: options.history } : {}),
     ...(options.attachments?.length ? { attachments: options.attachments } : {}),
     ...(options.locationContext ? { turnContext: options.locationContext } : {}),
@@ -993,7 +1054,20 @@ export async function produceCompanionReply(
 
 /** Persistence identity for this connection, or undefined (memory-only). */
 function companionHistoryIdentity(state: ConnectionState): string | undefined {
+  // A paired device chooses its name: it must not open the conversation of the user who bears it.
+  if (!state.userId && state.deviceId && configuredOwner()) return `paired:${state.deviceId}`;
   return state.userId ?? state.deviceId ?? state.keyId;
+}
+
+/** Who the companion is speaking to. The owner is the same person with a token, a key or on the machine itself. */
+function companionSpeaker(state: ConnectionState): { userId?: string; identity?: CompanionIdentity } {
+  const owner = configuredOwner();
+  if (owner && (state.localOwner || state.identity === 'owner' || state.keyUserId === owner)) return { userId: owner };
+  // Without a configured owner, everyone who may enter is the owner, as with a token (companion-identity.ts).
+  if (!owner && !state.userId && (state.localOwner || state.keyUserId)) {
+    return { identity: { role: 'owner', channel: 'pwa', confidence: 'high', reason: 'pwa_local_or_key_default_owner' } };
+  }
+  return { userId: state.userId };
 }
 
 /**
@@ -1205,6 +1279,11 @@ messageHandlers.set('chat', async (ws, state, payload) => {
   const assistant = state.profile === 'agent' ? 'agent'
     : typeof assistantRaw === 'string' ? assistantRaw.trim() : state.profile ?? 'agent';
   const peerId = typeof peerIdRaw === 'string' ? peerIdRaw.trim() : '';
+  // The companion has no tool for another user, and answers without the owner's data (below).
+  if (assistant !== 'companion' && !isHostOwner(principalOf(state))) {
+    sendError(ws, 'FORBIDDEN', OWNER_ONLY);
+    return;
+  }
 
   // Photos are accepted only for the companion; every other assistant keeps the
   // exact payload contract it had.
@@ -1276,7 +1355,8 @@ messageHandlers.set('chat', async (ws, state, payload) => {
           const history = companionHistoryFor(state);
           const produced = await produceCompanionReply(userText, {
             history,
-            userId: state.userId,
+            ...companionSpeaker(state),
+            withoutOwnerData: !isHostOwner(principalOf(state)),
             ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
             ...(locationContext ? { locationContext } : {}),
           });
@@ -1329,25 +1409,7 @@ messageHandlers.set('chat', async (ws, state, payload) => {
     }
 
     const runBoundAgentTurn = async (): Promise<void> => {
-      // Lazy load agent (with mutex to prevent duplicate creation)
-      if (!state.agent) {
-        if (!state.agentInitializing) {
-          state.agentInitializing = (async () => {
-            try {
-              state.agent = await createServerAgent();
-              state.agent.setRecoverySessionId?.(state.id);
-            } catch (err) {
-              state.agentInitializing = undefined;
-              throw err;
-            }
-          })();
-        }
-        await state.agentInitializing;
-      }
-      const agent = state.agent;
-      if (!agent) {
-        throw new Error('Agent initialization failed');
-      }
+      const agent = await connectionAgent(state);
       // A stop/close can arrive while the lazy agent is being constructed. In
       // that case deliver the abort as soon as the agent exists and never start
       // a provider turn.
@@ -1385,6 +1447,12 @@ messageHandlers.set('chat', async (ws, state, payload) => {
           timestamp: new Date().toISOString(),
         });
         sendChatAck(ws, 'read', clientMsgId);
+        const sendChunk = (delta: string) => send(ws, {
+          type: 'stream_chunk',
+          id: messageId,
+          payload: { delta },
+          timestamp: new Date().toISOString(),
+        });
 
         const streamGen = streamAgentDeltas(agent, userText, {
           model,
@@ -1397,12 +1465,7 @@ messageHandlers.set('chat', async (ws, state, payload) => {
 
           if (delta) {
             assistantText += delta;
-            send(ws, {
-              type: 'stream_chunk',
-              id: messageId,
-              payload: { delta },
-              timestamp: new Date().toISOString(),
-            });
+            sendChunk(delta);
           }
         }
 
@@ -1535,26 +1598,8 @@ messageHandlers.set('execute_tool', async (ws, state, payload) => {
   }
 
   try {
-    if (!state.agent) {
-      if (!state.agentInitializing) {
-        state.agentInitializing = (async () => {
-          try {
-            state.agent = await createServerAgent();
-            state.agent.setRecoverySessionId?.(state.id);
-          } catch (err) {
-            state.agentInitializing = undefined;
-            throw err;
-          }
-        })();
-      }
-      await state.agentInitializing;
-    }
-    const agent = state.agent;
-    if (!agent) {
-      throw new Error('Agent initialization failed');
-    }
-
-    const result = await agent.executeToolByName(name, parameters || {});
+    const agent = await connectionAgent(state);
+    const result = await executeServerTool(agent, name, parameters || {});
 
     send(ws, {
       type: 'tool_result',
@@ -1599,11 +1644,7 @@ messageHandlers.set('status', async (ws, state, payload) => {
     && !Array.isArray(payload)
     && (payload as { approvalCapable?: unknown }).approvalCapable === true
   ) {
-    if (state.authenticated && !state.anonymousRemote && hasApprovalAuthority({
-      scopes: state.scopes,
-      profile: state.profile,
-      identity: state.identity,
-    })) {
+    if (state.authenticated && !state.anonymousRemote && mayAnswerConfirmations(state)) {
       state.approvalCapable = true;
     } else {
       state.approvalCapable = false;
@@ -1644,7 +1685,7 @@ messageHandlers.set('status', async (ws, state, payload) => {
       uptimeMs: serverStartedAt ? Date.now() - serverStartedAt : 0,
       pairingRequired: isDevicePairingRequired(),
     },
-    connections: getConnectionStats(),
+    ...(isHostOwner(principalOf(state)) ? { connections: getConnectionStats() } : {}),
   }));
 });
 
@@ -1927,6 +1968,13 @@ async function processMessage(ws: WebSocket, state: ConnectionState, data: RawDa
       sendError(ws, 'AUTH_FAILED', 'Invalid credentials', id);
       return;
     }
+    // Closed unless listed in owner-gate.ts, once an owner is configured.
+    if (!mayUseMessage(principalOf(state), type)) {
+      if (!state.authenticated) sendError(ws, 'UNAUTHORIZED', 'Authentication required', id);
+      else if (state.anonymousRemote) sendError(ws, 'REMOTE_AUTH_REQUIRED', 'Remote access requires authentication', id);
+      else sendError(ws, 'FORBIDDEN', OWNER_ONLY, id);
+      return;
+    }
     const run = () => handler(ws, state, payload ?? {}, envelope);
     const withIdentity = () => state.profile || state.identity || state.amr
       ? withDeviceSessionIdentity({
@@ -2039,16 +2087,12 @@ export async function setupWebSocket(
         cb(true);
         return;
       }
-      const allowedOrigins: string[] = Array.isArray(config.corsOrigins)
-        ? config.corsOrigins
-        : typeof config.corsOrigins === 'string'
-          ? config.corsOrigins.split(',')
-          : [];
-      if (allowedOrigins.includes('*') || isOriginAllowed(origin, allowedOrigins)) {
+      const allowedOrigins = config.authEnabled ? originEntries(config.corsOrigins) : namedLocalOrigins(config);
+      if (isOriginAllowed(origin, allowedOrigins) || isOwnLocalPage(origin, info.req.headers.host)) {
         cb(true);
         return;
       }
-      logger.warn(`[ws] Rejected WebSocket connection from disallowed origin: ${origin}`);
+      logger.warn(`[ws] Rejected WebSocket connection from disallowed origin: ${origin}. ${NAME_LOCAL_PAGE_HINT}`);
       cb(false, 403, 'Forbidden origin');
     },
   });
@@ -2062,7 +2106,7 @@ export async function setupWebSocket(
 
   wss.on('connection', (ws: WebSocket, req) => {
     const now = Date.now();
-    const loopback = isDirectLoopbackRequest(req.socket.remoteAddress, req.headers);
+    const loopback = isDirectLoopbackRequest(req.socket.remoteAddress, req.headers, namedLocalOrigins(config));
     const state: ConnectionState = {
       id: generateConnectionId(),
       authenticated: !config.authEnabled, // Auto-auth if auth disabled
@@ -2075,10 +2119,10 @@ export async function setupWebSocket(
           'tools',
           'sessions',
           'memory',
-          'avatar:read',
-          'avatar:write',
           ...(loopback
             ? [
+              'avatar:read',
+              'avatar:write',
               APPROVAL_SCOPE,
               'cognition:write',
               'cognition:write-local',
@@ -2090,6 +2134,7 @@ export async function setupWebSocket(
             : []),
         ],
       anonymousRemote: !config.authEnabled && !loopback,
+      localOwner: !config.authEnabled && loopback,
       loopback,
       secure: Boolean((req.socket as typeof req.socket & { encrypted?: boolean }).encrypted),
       lastActivity: now,
@@ -2119,11 +2164,11 @@ export async function setupWebSocket(
     // be dropped (connected is what clients wait on before authenticate).
     send(ws, buildConnectedGreeting({
       connectionId: state.id,
-      authRequired: config.authEnabled,
+      authRequired: config.authEnabled || Boolean(state.anonymousRemote),
       pairingRequired: isDevicePairingRequired(),
       serverVersion: gatewayServerVersion(),
       protocolVersion: GATEWAY_PROTOCOL_VERSION,
-      methods: Array.from(messageHandlers.keys()),
+      methods: registeredMessageTypes(),
     }));
 
     // Protocol pings must count as activity. /fleet listen is receive-only
@@ -2246,11 +2291,7 @@ export function collectApprovalSurfaceIds(): string[] {
     if (!state.authenticated) continue;
     if (state.anonymousRemote) continue;
     if (state.approvalCapable !== true) continue;
-    if (!hasApprovalAuthority({
-      scopes: state.scopes,
-      profile: state.profile,
-      identity: state.identity,
-    })) continue;
+    if (!mayAnswerConfirmations(state)) continue;
     if (!deviceSessionIsActive(state)) continue;
     ids.push(state.id);
   }
@@ -2268,6 +2309,7 @@ export function broadcast(
     if (!state.authenticated) continue;
     if (!deviceSessionIsActive(state)) continue;
     if (scopeFilter && !state.scopes.includes(scopeFilter)) continue;
+    if (!mayReceiveBroadcast(principalOf(state), message.type)) continue;
     if (targetFilter && !targetFilter(toBroadcastTarget(state))) continue;
 
     if (ws.bufferedAmount > limit) {

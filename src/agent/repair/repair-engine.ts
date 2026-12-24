@@ -16,6 +16,7 @@ import { EventEmitter } from "events";
 import { logger } from '../../utils/logger.js';
 import { getErrorMessage } from "../../types/index.js";
 import { CodeBuddyClient, CodeBuddyMessage } from "../../codebuddy/client.js";
+import { requireModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import {
   Fault,
   RepairConfig,
@@ -106,7 +107,12 @@ export class RepairEngine extends EventEmitter {
     this.config = { ...DEFAULT_REPAIR_CONFIG, ...config };
 
     if (apiKey) {
-      this.client = new CodeBuddyClient(apiKey, process.env.GROK_MODEL || "grok-3-latest", baseURL);
+      try {
+        this.client = new CodeBuddyClient(apiKey, requireModelForEndpoint(baseURL, 'automatic repair'), baseURL, { enableFallbacks: false });
+      } catch (error) {
+        // The built-in repair templates still work without a model.
+        logger.warn(`Automatic repair runs without AI: ${getErrorMessage(error)}`);
+      }
     }
 
     this.faultLocalizer = createFaultLocalizer(

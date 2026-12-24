@@ -125,6 +125,7 @@ export class SelfImprovementEngine {
       ...base,
       selectedScenarioId: target.id,
       proposalId: proposal.id,
+      lesson: proposal.lesson,
       gate,
       scoreAfter,
       applied,

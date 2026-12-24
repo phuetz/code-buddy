@@ -11,7 +11,8 @@
  * - on a loopback listener, `Host` must name the loopback (any port) —
  *   the DNS-rebinding defence; a network listener relies on its credential;
  * - an `Origin` must be the server itself or an allowed CORS origin
- *   (`null` is refused);
+ *   (`null` is refused); a page on another local port counts only when the
+ *   operator named that port;
  * - without `Origin`, a browser's `Sec-Fetch-Site` must be `same-origin` or
  *   `none` (typed URL).
  *
@@ -22,7 +23,7 @@
  */
 import type { IncomingHttpHeaders } from 'http';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { DEFAULT_LOCALHOST_ORIGINS, isLoopbackHost, isOriginAllowed } from '../origin-check.js';
+import { NAME_LOCAL_PAGE_HINT, isLoopbackHost, isOriginAllowed, originEntries, withoutLocalWildcards } from '../origin-check.js';
 
 function hostnameOf(hostHeader: string): string | null {
   try {
@@ -46,11 +47,7 @@ export function browserRequestRefusal(
   headers: IncomingHttpHeaders,
   options: AnonymousBrowserGuardOptions = {},
 ): string | null {
-  const allowedOrigins: string[] = Array.isArray(options.corsOrigins)
-    ? options.corsOrigins
-    : typeof options.corsOrigins === 'string'
-      ? options.corsOrigins.split(',')
-      : DEFAULT_LOCALHOST_ORIGINS;
+  const allowedOrigins = originEntries(options.corsOrigins);
   const bindHost = options.bindHost?.trim().toLowerCase().replace(/^\[|\]$/g, '');
   // DNS rebinding only matters for a loopback listener: a network listener
   // (0.0.0.0, a LAN address or name) is reached under any Host its clients
@@ -82,13 +79,14 @@ export function browserRequestRefusal(
 }
 
 export function createAnonymousBrowserGuard(options: AnonymousBrowserGuardOptions = {}): RequestHandler {
+  const named = { ...options, corsOrigins: withoutLocalWildcards(options.corsOrigins) };
   return (req: Request, res: Response, next: NextFunction) => {
-    const reason = browserRequestRefusal(req.headers, options);
+    const reason = browserRequestRefusal(req.headers, named);
     if (!reason) return next();
     return res.status(403).json({
       error: 'Forbidden',
       code: 'BROWSER_REQUEST_REFUSED',
-      message: `${reason} This server runs without authentication: only local, non-browser clients and its own pages may call it.`,
+      message: `${reason} This server runs without authentication: only local, non-browser clients and its own pages may call it. ${NAME_LOCAL_PAGE_HINT}`,
     });
   };
 }

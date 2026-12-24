@@ -602,7 +602,6 @@ async def test_build_realtime_client_local_uses_explicit_hf_token_only(
     monkeypatch.setattr(config, "HF_REALTIME_CONNECTION_MODE", "local")
     monkeypatch.setattr(config, "HF_REALTIME_SESSION_URL", "https://lb.example.test/session")
     monkeypatch.setattr(config, "HF_TOKEN", hf_token)
-    monkeypatch.setattr(hf_mod, "get_token", lambda: "hf-cached")
     monkeypatch.setattr(
         config,
         "HF_REALTIME_WS_URL",
@@ -623,7 +622,6 @@ async def test_build_realtime_client_local_uses_explicit_hf_token_only(
 @pytest.mark.parametrize(
     (
         "hf_token",
-        "cached_token",
         "hardware_id",
         "status_error",
         "expected_header",
@@ -633,7 +631,6 @@ async def test_build_realtime_client_local_uses_explicit_hf_token_only(
     [
         (
             "hf-secret",
-            "hf-cached",
             "0123456789abcdef",
             None,
             {
@@ -644,25 +641,25 @@ async def test_build_realtime_client_local_uses_explicit_hf_token_only(
             {"hardware_id": "0123456789abcdef"},
         ),
         (
-            None,
-            "hf-cached",
+            "hf-secret",
             None,
             None,
             {
                 "User-Agent": "reachy-mini-conversation-app",
-                "X-Reachy-Mini-Authorization": "Bearer hf-cached",
+                "X-Reachy-Mini-Authorization": "Bearer hf-secret",
             },
-            "hf-cached",
+            "hf-secret",
             {},
         ),
-        (None, None, None, None, {"User-Agent": "reachy-mini-conversation-app"}, "DUMMY", {}),
         (
-            None,
-            None,
+            "hf-secret",
             None,
             TimeoutError("status unavailable"),
-            {"User-Agent": "reachy-mini-conversation-app"},
-            "DUMMY",
+            {
+                "User-Agent": "reachy-mini-conversation-app",
+                "X-Reachy-Mini-Authorization": "Bearer hf-secret",
+            },
+            "hf-secret",
             {},
         ),
     ],
@@ -672,7 +669,6 @@ async def test_build_realtime_client_deployed_resolves_hf_token(
     monkeypatch: Any,
     caplog: pytest.LogCaptureFixture,
     hf_token: str | None,
-    cached_token: str | None,
     hardware_id: str | None,
     status_error: Exception | None,
     expected_header: dict[str, str],
@@ -690,7 +686,8 @@ async def test_build_realtime_client_deployed_resolves_hf_token(
     # A stale local URL must be ignored in deployed mode.
     monkeypatch.setattr(config, "HF_REALTIME_WS_URL", "ws://127.0.0.1:8765/v1/realtime")
     monkeypatch.setattr(config, "HF_TOKEN", hf_token)
-    monkeypatch.setattr(hf_mod, "get_token", lambda: cached_token)
+    # modifié par Agile Up, 2026 : le lanceur autorise le mode hébergé avec un jeton dédié.
+    monkeypatch.setenv("CODEBUDDY_REACHY_ALLOW_HOSTED", "true")
 
     reachy_mini = MagicMock()
     reachy_mini.client.get_status.return_value.hardware_id = hardware_id

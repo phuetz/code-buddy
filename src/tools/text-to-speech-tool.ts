@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, isLocalOnly, modelFetch } from '../providers/model-egress.js';
 import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
@@ -91,6 +92,7 @@ export async function synthesizeTextToSpeech(
     return { kind: 'text_to_speech_result', ok: true, provider: result.engine as 'piper' | 'pocket' | 'voicebox', outputPath: result.outputPath, mediaPath: `MEDIA:${result.outputPath}`, format: input.format ?? 'wav', textLength: text.length, generatedAt: (options.now ?? (() => new Date()))().toISOString(), sizeBytes: result.sizeBytes, selection: result };
   }
   const provider = await resolveProvider(input.provider ?? 'auto', options);
+  if (provider === 'edge-tts') checkAutomaticNetwork('Edge TTS');
   const format = resolveOutputFormat(input.format, provider, input.outputPath);
   validateProviderFormat(provider, format);
   const rootDir = path.resolve(options.rootDir ?? process.cwd());
@@ -146,7 +148,7 @@ export async function listAvailableTextToSpeechProviders(options: TextToSpeechOp
   if (platform === 'darwin' && await commandExists('say', { platform })) {
     providers.push('say');
   }
-  if (await commandExists('edge-tts', { platform })) {
+  if (!isLocalOnly() && await commandExists('edge-tts', { platform })) {
     providers.push('edge-tts');
   }
   if (await commandExists('espeak', { platform })) {
@@ -183,7 +185,7 @@ async function resolveProvider(
   if (resolvePiperModel() && await commandExists(resolvePiperBin(), { platform })) {
     return 'piper';
   }
-  if (await commandExists('edge-tts', { platform })) {
+  if (!isLocalOnly() && await commandExists('edge-tts', { platform })) {
     return 'edge-tts';
   }
   if (await commandExists('espeak', { platform })) {
@@ -311,7 +313,7 @@ function buildProviderCommand(
       return {
         kind: 'node',
         run: async () => {
-          const response = await fetch('http://localhost:8000/v1/audio/speech', {
+          const response = await modelFetch('http://localhost:8000/v1/audio/speech', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -376,6 +378,7 @@ function runCommand(
   },
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (command === 'edge-tts') checkAutomaticNetwork('Edge TTS');
     const child = options.spawnImpl(command, args, {
       env: options.env,
       windowsHide: true,

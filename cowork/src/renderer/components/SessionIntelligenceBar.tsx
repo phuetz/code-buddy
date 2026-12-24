@@ -187,6 +187,9 @@ export function SessionIntelligenceBar() {
 
       {!newShellEnabled && <ModelSwitcher
         currentModel={model}
+        provider={configSet?.provider ?? appConfig.provider}
+        baseUrl={configSet?.profiles[configSet.activeProfileKey]?.baseUrl ?? appConfig.baseUrl}
+        apiKey={configSet?.profiles[configSet.activeProfileKey]?.apiKey ?? appConfig.apiKey}
         onModelChange={(nextModel) => persist({ cacheState: 'invalidated' }, nextModel)}
       />}
     </div>

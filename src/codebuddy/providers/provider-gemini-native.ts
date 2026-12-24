@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 import { isInterleavedContext } from '../../prompts/system-message.js';
 import { CLIENT_RUNTIME as clientRuntime } from '../../config/client-runtime.js';
 /**
@@ -91,7 +92,7 @@ interface LinkedRequestAbortControl {
 /**
  * Link a caller cancellation to one Gemini fetch while retaining the provider's
  * existing per-request timeout. The parent listener deliberately remains live
- * until the response body is consumed; `fetch()` resolving only means headers
+ * until the response body is consumed; `modelFetch()` resolving only means headers
  * arrived, not that `response.json()` or an SSE stream has finished.
  */
 function createLinkedRequestAbortControl(
@@ -213,6 +214,11 @@ export class GeminiNativeProvider implements Provider {
     this.defaultThinkingLevel = opts.defaultThinkingLevel;
     this.defaultGoogleSearch = opts.defaultGoogleSearch;
     logger.info('Using native Gemini API');
+  }
+
+  /** Output asked when a call names none. */
+  setDefaultMaxTokens(value: number): void {
+    this.defaultMaxTokens = value;
   }
 
   setModel(model: string): void {
@@ -511,7 +517,7 @@ export class GeminiNativeProvider implements Provider {
             const control = createLinkedRequestAbortControl(opts?.signal, requestTimeoutMs);
             try {
               if (opts?.signal?.aborted) throw abortErrorForSignal(opts.signal);
-              const res = await fetch(url, {
+              const res = await modelFetch(url, {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
@@ -918,7 +924,7 @@ export class GeminiNativeProvider implements Provider {
 
       let res: Response;
       try {
-        res = await this.withCircuitBreaker(opts?.circuitBreaker, () => fetch(streamUrl, {
+        res = await this.withCircuitBreaker(opts?.circuitBreaker, () => modelFetch(streamUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

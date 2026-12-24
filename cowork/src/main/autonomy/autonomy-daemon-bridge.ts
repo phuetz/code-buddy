@@ -17,6 +17,7 @@
  * @module main/autonomy/autonomy-daemon-bridge
  */
 
+import { AUTONOMY_LOCAL_MODEL } from '../../shared/model-data';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import os from 'os';
@@ -25,7 +26,7 @@ import { loadCoreModule, resolveCoreEntry } from '../utils/core-loader';
 
 export const AUTONOMY_SERVICE_NAME = 'codebuddy-autonomy';
 
-const DEFAULT_MODEL = 'qwen2.5:7b-instruct';
+const DEFAULT_MODEL = AUTONOMY_LOCAL_MODEL;
 const DEFAULT_OLLAMA_URL = 'http://localhost:11434/v1';
 const DEFAULT_INTERVAL_MS = 60000;
 const RUN_TICK_TIMEOUT_MS = 180_000;

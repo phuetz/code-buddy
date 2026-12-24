@@ -231,7 +231,12 @@ describe('agent-task-executor', () => {
       const alive = (pid: number) => {
         try { return !/^\S+ \(.*\) [ZX]/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
       };
-      if (process.platform === 'linux') expect(pids.filter(alive)).toEqual([]);
+      if (process.platform === 'linux') {
+        // A killed process closes its pipes just before the kernel marks it Z: bounded wait,
+        // far below the 30 s sleep, so a real survivor still fails.
+        for (let i = 0; i < 200 && pids.some(alive); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(pids.filter(alive)).toEqual([]);
+      }
     } finally {
       removeTestDir(repo);
     }

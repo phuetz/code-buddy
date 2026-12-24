@@ -1,12 +1,13 @@
 import { Command } from 'commander';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildCatalog, currentCatalogSourceDigest, renderCatalogMarkdown, STALE_PROOF_REASON } from '../../src/catalog/status.js';
-import { registerCatalogCommands } from '../../src/commands/cli/catalog-command.js';
+import { checkoutRevision, installedPackageVersion, registerCatalogCommands } from '../../src/commands/cli/catalog-command.js';
 
 const REVISION = 'a'.repeat(40);
 const OLD_REVISION = 'b'.repeat(40);
@@ -41,11 +42,25 @@ function fixture(): string {
   return root;
 }
 
+function sha(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+/** A tool's structured result. */
+function labeled(text: string): string {
+  return `${JSON.stringify({ result: { content: text } })}\n`;
+}
+
+const PASS_LINE = 'PASS: feature status reaches the command';
+const PROOF_TRACE = labeled(`${PASS_LINE}\n`);
+
+/** A verified proof: the digest binds it to its trace and its excerpt is read again in an output. */
 function proof(root: string, revision = REVISION, result = 'passed', date = '2026-09-26T12:00:00Z'): void {
-  put(root, 'docs/preuves/trace.log', 'PASS: feature status reaches the command\n');
+  put(root, 'docs/preuves/trace.log', PROOF_TRACE);
   put(root, 'docs/preuves/feature.json', JSON.stringify({
     schemaVersion: 1, featureId: 'feature', kind: 'integration',
     result, date, revision, artifact: 'docs/preuves/trace.log',
+    artifactSha256: sha(PROOF_TRACE), observed: [PASS_LINE],
     summary: 'Real command output checked',
   }));
 }
@@ -226,22 +241,26 @@ describe('catalog states and evidence', () => {
     const root = fixture();
     proof(root, REVISION, 'failed');
     expect(buildCatalog({ root, revision: REVISION }).features[0]!.states.testedInSituation).toBe('faux');
+    // Digest and excerpt of a real trace: only the path escaping the root refuses it.
     put(root, 'docs/preuves/feature.json', JSON.stringify({
       schemaVersion: 1, featureId: 'feature', kind: 'integration', result: 'passed',
       date: '2026-09-26T12:00:00Z', revision: REVISION, artifact: '../outside.log',
-      summary: 'Forged passing trace',
+      artifactSha256: sha(PROOF_TRACE), observed: [PASS_LINE], summary: 'Forged passing trace',
     }));
-    expect(buildCatalog({ root, revision: REVISION }).features[0]!.states.testedInSituation).toBe('inconnu');
+    const catalog = buildCatalog({ root, revision: REVISION });
+    expect(catalog.features[0]!.states.testedInSituation).toBe('inconnu');
+    expect(catalog.warnings).toEqual(['Preuve ignorée (docs/preuves/feature.json) : schéma, date, révision ou trace invalide.']);
   });
 
   it('retains the last passing proof when a newer current run failed', () => {
     const root = fixture();
     proof(root, REVISION);
-    put(root, 'docs/preuves/failure.log', 'FAIL: feature status\n');
+    const failure = labeled('FAIL: feature status\n');
+    put(root, 'docs/preuves/failure.log', failure);
     put(root, 'docs/preuves/failure.json', JSON.stringify({
       schemaVersion: 1, featureId: 'feature', kind: 'integration', result: 'failed',
       date: '2026-09-26T13:00:00Z', revision: REVISION,
-      artifact: 'docs/preuves/failure.log', summary: 'Later failing run',
+      artifact: 'docs/preuves/failure.log', artifactSha256: sha(failure), observed: ['FAIL: feature status'], summary: 'Later failing run',
     }));
     const feature = buildCatalog({ root, revision: REVISION }).features[0]!;
     expect(feature.states.testedInSituation).toBe('faux');
@@ -251,12 +270,14 @@ describe('catalog states and evidence', () => {
 
   it('accepts a dated execution proof declared in the inventory', () => {
     const root = fixture();
-    put(root, 'tests/integration/feature.log', 'PASS: feature\n');
+    const trace = labeled('PASS: feature\n');
+    put(root, 'tests/integration/feature.log', trace);
     const inventoryPath = path.join(root, 'docs/catalog/inventory.json');
     const inventory = JSON.parse(readFileSync(inventoryPath, 'utf8'));
     inventory.features[0].proofs = [{
       kind: 'integration', result: 'passed', date: '2026-09-26T12:00:00Z',
-      revision: REVISION, artifact: 'tests/integration/feature.log', summary: 'Integration run',
+      revision: REVISION, artifact: 'tests/integration/feature.log', artifactSha256: sha(trace), observed: ['PASS: feature'],
+      summary: 'Integration run',
     }];
     writeFileSync(inventoryPath, JSON.stringify(inventory));
     expect(buildCatalog({ root, revision: REVISION }).features[0]!.states.testedInSituation).toBe('vrai');
@@ -267,12 +288,16 @@ describe('catalog states and evidence', () => {
     proof(root);
     put(root, 'docs/preuves/trace.log', '');
     expect(buildCatalog({ root, revision: REVISION }).features[0]!.states.testedInSituation).toBe('inconnu');
+    // Digest of the unrelated file itself: only its place and its content refuse it.
     put(root, 'docs/preuves/feature.json', JSON.stringify({
       schemaVersion: 1, featureId: 'feature', kind: 'integration', result: 'passed',
       date: '2026-09-26T12:00:00Z', revision: REVISION,
-      artifact: 'package.json', summary: 'Unrelated file',
+      artifact: 'package.json', artifactSha256: sha(readFileSync(path.join(root, 'package.json'), 'utf8')),
+      observed: [PASS_LINE], summary: 'Unrelated file',
     }));
-    expect(buildCatalog({ root, revision: REVISION }).features[0]!.states.testedInSituation).toBe('inconnu');
+    const catalog = buildCatalog({ root, revision: REVISION });
+    expect(catalog.features[0]!.states.testedInSituation).toBe('inconnu');
+    expect(catalog.warnings).toEqual(['Preuve ignorée (docs/preuves/feature.json) : schéma, date, révision ou trace invalide.']);
   });
 
   it('does not claim deployment without installation evidence, and rejects an older installed version', () => {
@@ -313,5 +338,76 @@ describe('catalog states and evidence', () => {
     registerCatalogCommands(defaultProgram, { root, revision: REVISION });
     await defaultProgram.parseAsync(['node', 'buddy', 'catalog']);
     expect(output.mock.calls.map((call) => call.join(' ')).join('\n')).toContain('CODÉE');
+  });
+});
+
+describe('installed package detection', () => {
+  function installedPackage(): string {
+    const base = mkdtempSync(path.join(tmpdir(), 'catalog-installed-'));
+    roots.push(base);
+    const root = path.join(base, 'node_modules', '@phuetz', 'code-buddy');
+    put(root, 'package.json', JSON.stringify({ name: '@phuetz/code-buddy', version: '2.4.0' }));
+    put(root, 'dist/cli-boot.js', "await import('./index.js');");
+    put(root, 'dist/index.js', 'export {};');
+    put(root, 'dist/other.js', 'export {};');
+    return root;
+  }
+
+  it('confirms the installed version from the declared bin and from the program module a launcher executes', () => {
+    const root = installedPackage();
+    expect(installedPackageVersion(root, path.join(root, 'dist', 'cli-boot.js'))).toBe('2.4.0');
+    expect(installedPackageVersion(root, path.join(root, 'dist', 'index.js'))).toBe('2.4.0');
+  });
+
+  it('confirms the version when the package root is reached through a symbolic link (macOS tmpdir)', () => {
+    const root = installedPackage();
+    const linkBase = mkdtempSync(path.join(tmpdir(), 'catalog-link-'));
+    roots.push(linkBase);
+    const base = path.resolve(root, '..', '..', '..');
+    const link = path.join(linkBase, 'via-link');
+    symlinkSync(base, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const linkedRoot = path.join(link, 'node_modules', '@phuetz', 'code-buddy');
+    expect(installedPackageVersion(linkedRoot, path.join(linkedRoot, 'dist', 'index.js'))).toBe('2.4.0');
+    expect(installedPackageVersion(linkedRoot, path.join(root, 'dist', 'cli-boot.js'))).toBe('2.4.0');
+    expect(installedPackageVersion(linkedRoot, path.join(linkedRoot, 'dist', 'other.js'))).toBeNull();
+  });
+
+  it('does not confirm another module, a checkout or another package', () => {
+    const root = installedPackage();
+    expect(installedPackageVersion(root, path.join(root, 'dist', 'other.js'))).toBeNull();
+    const checkout = fixture();
+    put(checkout, 'dist/index.js', 'export {};');
+    expect(installedPackageVersion(checkout, path.join(checkout, 'dist', 'index.js'))).toBeNull();
+    put(root, 'package.json', JSON.stringify({ name: 'other', version: '2.4.0' }));
+    expect(installedPackageVersion(root, path.join(root, 'dist', 'index.js'))).toBeNull();
+  });
+});
+
+describe('source revision detection', () => {
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgSign=false', ...args],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  }
+
+  it('reads HEAD of the checkout whose top level is the catalogue root', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'catalog-revision-'));
+    roots.push(root);
+    git(root, 'init', '-q');
+    put(root, 'package.json', '{}');
+    git(root, 'add', 'package.json');
+    git(root, 'commit', '-q', '-m', 'init');
+    expect(checkoutRevision(root)).toBe(git(root, 'rev-parse', 'HEAD'));
+  });
+
+  it('does not borrow the revision of a repository that contains an installed package', () => {
+    const project = mkdtempSync(path.join(tmpdir(), 'catalog-project-'));
+    roots.push(project);
+    git(project, 'init', '-q');
+    put(project, 'README.md', 'project');
+    git(project, 'add', 'README.md');
+    git(project, 'commit', '-q', '-m', 'project');
+    const installed = path.join(project, 'node_modules', '@phuetz', 'code-buddy');
+    put(installed, 'package.json', JSON.stringify({ name: '@phuetz/code-buddy', version: '2.4.0' }));
+    expect(checkoutRevision(installed)).toBeNull();
   });
 });

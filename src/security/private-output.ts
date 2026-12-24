@@ -104,7 +104,7 @@ export function createPrivateOutputStream(file: string): fs.WriteStream {
 }
 
 /** Exclusive staging and fsync before rename; append never truncates an original. */
-export function writePrivateOutput(file: string, data: string, append = false): void {
+export function writePrivateOutput(file: string, data: string | Buffer, append = false): void {
   let dirFd: number | undefined;
   let fd: number | undefined;
   let temporary: string | undefined;

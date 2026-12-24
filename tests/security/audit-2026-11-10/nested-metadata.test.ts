@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandboxConfigForMode, generateSeatbeltProfile, OSSandbox } from '../../../src/sandbox/os-sandbox.js';
 import { initializeGitFixture } from '../../helpers/git-fixture.js';
+import { canonical } from '../../helpers/shell-path.js';
 
 describe('BL-10 — métadonnées imbriquées', () => {
   let repo: string;
@@ -17,10 +18,8 @@ describe('BL-10 — métadonnées imbriquées', () => {
     const nested = path.join(repo, 'packages', 'app', '.codebuddy');
     fs.mkdirSync(nested, { recursive: true });
     const config = await createSandboxConfigForMode('workspace-write', repo);
-    const expectedRepo = fs.realpathSync(repo);
-    const expectedNested = fs.realpathSync(nested);
-    expect(config.readOnlyPaths).toContain(expectedNested);
-    expect(config.readWritePaths).toContain(expectedRepo);
+    expect(config.readOnlyPaths?.filter(candidate => fs.existsSync(candidate)).map(canonical)).toContain(canonical(nested));
+    expect(config.readWritePaths?.map(canonical)).toContain(canonical(repo));
   });
 
   it('le profil macOS refuse les chemins .codebuddy même créés pendant la commande', async () => {

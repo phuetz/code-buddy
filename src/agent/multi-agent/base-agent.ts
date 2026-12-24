@@ -9,6 +9,7 @@ import { EventEmitter } from "events";
 import { randomUUID } from "crypto";
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyTool } from "../../codebuddy/client.js";
 import { formatToolResultForRecovery } from "../../context/restorable-compression.js";
+import { requireModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import { getErrorMessage } from "../../types/index.js";
 import {
   commandFromToolArguments,
@@ -28,22 +29,18 @@ import {
 } from "./types.js";
 
 /**
- * Resolve the model a MAS agent should call.
- * An explicit per-agent override wins; otherwise GROK_MODEL (local Ollama)
- * beats the hardcoded grok-3-latest defaults on Coder/Reviewer/etc.
+ * Resolve the model a MAS agent should call at `baseURL`.
+ * An explicit per-agent override wins, then the agent's own configuration, and
+ * finally the model that goes with the address: the one of the session.
  */
 export function resolveMultiAgentModel(
   configModel: string | undefined,
   overrideModel: string | undefined,
-  envModel: string | undefined = process.env.GROK_MODEL,
+  baseURL: string | undefined,
 ): string {
-  const fromOverride = overrideModel?.trim();
-  if (fromOverride) return fromOverride;
-  const fromEnv = envModel?.trim();
-  if (fromEnv) return fromEnv;
-  const fromConfig = configModel?.trim();
-  if (fromConfig) return fromConfig;
-  return 'grok-3-latest';
+  return overrideModel?.trim()
+    || configModel?.trim()
+    || requireModelForEndpoint(baseURL, 'the multi-agent workflow');
 }
 
 /**
@@ -52,6 +49,8 @@ export function resolveMultiAgentModel(
 export abstract class BaseAgent extends EventEmitter {
   protected config: AgentConfig;
   protected client: CodeBuddyClient;
+  /** Model every call of this agent uses. */
+  private readonly model: string;
   protected messages: CodeBuddyMessage[] = [];
   protected isRunning: boolean = false;
   protected currentTask: AgentTask | null = null;
@@ -83,11 +82,12 @@ export abstract class BaseAgent extends EventEmitter {
     const override = config.providerOverride;
     const effectiveApiKey = override?.apiKey ?? apiKey;
     const effectiveBaseURL = override?.baseURL ?? baseURL;
-    const effectiveModel = resolveMultiAgentModel(config.model, override?.model);
+    this.model = resolveMultiAgentModel(config.model, override?.model, effectiveBaseURL);
     this.client = new CodeBuddyClient(
       effectiveApiKey,
-      effectiveModel,
-      effectiveBaseURL
+      this.model,
+      effectiveBaseURL,
+      { enableFallbacks: false }
     );
     this.initializeSystemPrompt();
   }
@@ -335,10 +335,7 @@ ${context.decisions.slice(-5).map(d => `- ${d.description} (by ${d.madeBy})`).jo
             query: observationContext.query,
             workspaceRoot: observationContext.workspaceRoot,
             sessionId: this.recoverySessionId,
-            model: resolveMultiAgentModel(
-              this.config.model,
-              this.config.providerOverride?.model,
-            ),
+            model: this.model,
             messages: this.messages,
             allowOptimization: tools.some((tool) => tool.function.name === "restore_context"),
           });

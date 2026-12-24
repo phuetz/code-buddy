@@ -57,6 +57,7 @@ function GalleryCard({ entry, onOpen }: { entry: LabsEntry; onOpen: () => void }
   return (
     <button
       type="button"
+      aria-label={`${slice.title} · ${slice.id} · ${slice.needsData}`}
       onClick={onOpen}
       className="text-left rounded-lg border border-border bg-background hover:bg-accent transition-colors p-3 flex flex-col gap-1.5"
     >

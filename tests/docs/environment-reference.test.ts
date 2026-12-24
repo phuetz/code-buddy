@@ -41,7 +41,7 @@ it('M-007 inventories literal reads, aliases and destructuring without inventing
 });
 it('M-007 keeps the generated section reproducible and covers every literal env name in CLAUDE.md docs/testing-gotchas.md and .claude/rules/architecture.md', () => {
   const entries = liveEntries();
-  const page = fs.readFileSync('docs/environment-variables.md', 'utf8');
+  const page = fs.readFileSync('docs/environment-variables.md', 'utf8').replace(/\r\n/g, '\n');
   const { version } = JSON.parse(fs.readFileSync('package.json', 'utf8'));
   expect(page).toContain(renderEnvironmentReads(entries, `https://github.com/phuetz/code-buddy/blob/v${version}/`));
   const names = new Set(entries.map(row => row.name));
@@ -68,13 +68,13 @@ it('vague 2 — la sélection locale d’outils est une lecture littérale inven
   const entries = liveEntries();
   const row = entries.find(entry => entry.name === 'CODEBUDDY_LOCAL_TOOLS');
   expect(row, 'CODEBUDDY_LOCAL_TOOLS doit être lu littéralement dans src/').toBeDefined();
-  const page = fs.readFileSync('docs/environment-variables.md', 'utf8');
+  const page = fs.readFileSync('docs/environment-variables.md', 'utf8').replace(/\r\n/g, '\n');
   const manual = page.slice(0, page.indexOf('<!-- BEGIN GENERATED ENV READS -->'));
   expect(manual).toMatch(/^\| `CODEBUDDY_LOCAL_TOOLS` \|/m);
 });
 
 it('documents the user-data scan limit and its operator-only policy', () => {
-  const page = fs.readFileSync('docs/environment-variables.md', 'utf8');
+  const page = fs.readFileSync('docs/environment-variables.md', 'utf8').replace(/\r\n/g, '\n');
   const section = page.split('## Variables apportées par la réunion sécurité')[1]?.split('## ')[0] ?? '';
   const row = section.split('\n').find(line => line.startsWith('| `CODEBUDDY_USER_DATA_SCAN_LIMIT` |')) ?? '';
   expect(row).toMatch(/100[ \u00a0]000/);
@@ -84,4 +84,39 @@ it('documents the user-data scan limit and its operator-only policy', () => {
   expect(row).toMatch(/données ignorés?|fichiers de données ignorés/i);
   expect(row).toMatch(/\.env.*ignoré/i);
   expect(row).toMatch(/environnement qui lance Buddy/i);
+});
+
+it('inventories dynamic JSON env tables (client-runtime.json), named Record env params, ternaries, helpers and Zod env schemas without unrelated Records', () => {
+  temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'env-reference-'));
+  fs.mkdirSync(path.join(temporary, 'src', 'config', 'data'), { recursive: true });
+  fs.writeFileSync(path.join(temporary, 'src', 'config', 'data', 'client-runtime.json'), JSON.stringify({
+    env: { requestTimeout: 'CODEBUDDY_REQUEST_TIMEOUT_MS' },
+    agentEnv: { codebuddyVisionGroundingModel: 'CODEBUDDY_VISION_GROUNDING_MODEL' },
+  }, null, 2));
+  fs.writeFileSync(path.join(temporary, 'src', 'readers.ts'), `
+    import { z } from 'zod';
+    function fromRecord(env: Record<string, string | undefined>) { return env.CODEBUDDY_SCIENCE_BUDGET; }
+    function fromOther(map: Record<string, string | undefined>) { return map.UNRELATED_RECORD_KEY; }
+    function ternary(flag: boolean) { return process.env[flag ? 'CODEBUDDY_SPEECH_STT_BUDGET_MS' : 'CODEBUDDY_SPEECH_TTS_BUDGET_MS']; }
+    function viaHelper(e: Record<string, string | undefined>) { return readEnv(e, ['CODEBUDDY_AUXILIARY_MODEL']); }
+    const WeatherSchema = z.object({ CODEBUDDY_WEATHER_FORMAT: z.string() });
+    export function loadWeather(env: NodeJS.ProcessEnv = process.env) { return WeatherSchema.parse(env); }
+  `);
+  expect(collectEnvironmentReads(temporary).map(row => row.name)).toEqual([
+    'CODEBUDDY_AUXILIARY_MODEL',
+    'CODEBUDDY_REQUEST_TIMEOUT_MS',
+    'CODEBUDDY_SCIENCE_BUDGET',
+    'CODEBUDDY_SPEECH_STT_BUDGET_MS',
+    'CODEBUDDY_SPEECH_TTS_BUDGET_MS',
+    'CODEBUDDY_VISION_GROUNDING_MODEL',
+    'CODEBUDDY_WEATHER_FORMAT',
+  ]);
+});
+
+it('includes CODEBUDDY_VISION_GROUNDING_MODEL in both the generated table and manual prose', () => {
+  const names = new Set(liveEntries().map(row => row.name));
+  expect(names.has('CODEBUDDY_VISION_GROUNDING_MODEL')).toBe(true);
+  const page = fs.readFileSync('docs/environment-variables.md', 'utf8').replace(/\r\n/g, '\n');
+  const manual = page.slice(0, page.indexOf('<!-- BEGIN GENERATED ENV READS -->'));
+  expect(manual).toContain('`CODEBUDDY_VISION_GROUNDING_MODEL`');
 });

@@ -53,6 +53,11 @@ const SAMPLE_BY_GLOB: Record<string, string> = {
   'vitest.config.*': 'vitest.config.ts',
   'vitest.workspace.*': 'vitest.workspace.ts',
   'vitest.setup.*': 'vitest.setup.ts',
+  'tests/setup/**': 'tests/setup/home-isolation.ts',
+  'tests/hygiene/**': 'tests/hygiene/no-repo-writes-global-setup.ts',
+  'tests/helpers/**': 'tests/helpers/tmp.ts',
+  'tests/support/**': 'tests/support/jest-globals.ts',
+  'scripts/bench-strategy-compose.ts': 'scripts/bench-strategy-compose.ts',
   'package.json': 'package.json',
 };
 

@@ -12,7 +12,10 @@
  *   blocage : elle est donc large, et le délai Vitest du test la couvre avec une marge
  *   pour le nettoyage.
  */
-import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, openSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 
 /** Garde d'un CLI lancé par un test : au-delà, il est considéré comme bloqué. */
 export const CLI_DEADLINE_MS = 100_000;
@@ -36,4 +39,40 @@ export function killCliGroup(child: ChildProcess, signal: NodeJS.Signals = 'SIGK
     }
   }
   child.kill(signal);
+}
+
+export async function runCliWithFileOutput(
+  args: string[],
+  { cwd, env, outputDir, deadlineMs = CLI_DEADLINE_MS }: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    outputDir: string;
+    deadlineMs?: number;
+  },
+): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+  const stdoutPath = path.join(outputDir, 'cli.stdout');
+  const stderrPath = path.join(outputDir, 'cli.stderr');
+  const stdoutFd = openSync(stdoutPath, 'w');
+  let stderrFd: number | undefined;
+  try {
+    // The managed Linux environment can discard output on Node-created socketpairs.
+    stderrFd = openSync(stderrPath, 'w');
+    const child = spawn(process.execPath, args, inOwnProcessGroup({
+      cwd, env, stdio: ['ignore', stdoutFd, stderrFd],
+    }));
+    const deadline = setTimeout(() => killCliGroup(child), deadlineMs);
+    try {
+      const [exitCode] = await once(child, 'close');
+      return {
+        exitCode: typeof exitCode === 'number' ? exitCode : null,
+        stdout: readFileSync(stdoutPath, 'utf8'),
+        stderr: readFileSync(stderrPath, 'utf8'),
+      };
+    } finally {
+      clearTimeout(deadline);
+    }
+  } finally {
+    if (stderrFd !== undefined) closeSync(stderrFd);
+    closeSync(stdoutFd);
+  }
 }

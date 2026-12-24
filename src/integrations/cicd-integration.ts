@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * CI/CD Integration Module
  *
@@ -384,6 +385,7 @@ export class CICDManager extends EventEmitter {
       }
 
       let stdout = "";
+      checkAutomaticNetwork('GitHub Actions');
       const proc = spawn("gh", args, { cwd: this.workingDirectory });
 
       proc.stdout?.on("data", (data) => {
@@ -505,6 +507,7 @@ export class CICDManager extends EventEmitter {
    */
   async triggerWorkflow(workflowFile: string, ref: string = "main"): Promise<boolean> {
     return new Promise((resolve) => {
+      checkAutomaticNetwork('GitHub Actions');
       const proc = spawn("gh", ["workflow", "run", workflowFile, "--ref", ref], {
         cwd: this.workingDirectory,
       });

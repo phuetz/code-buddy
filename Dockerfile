@@ -50,8 +50,8 @@ RUN cp package.json package.json.orig \
 # ============================================================================
 FROM node:22-bookworm-slim AS production
 
-# Image version — override at build time: --build-arg CODEBUDDY_VERSION=2.4.0-rc.1
-ARG CODEBUDDY_VERSION=2.4.0-rc.1
+# Image version — override at build time: --build-arg CODEBUDDY_VERSION=2.4.0
+ARG CODEBUDDY_VERSION=2.4.0
 
 # Labels for container registry
 LABEL org.opencontainers.image.title="Code Buddy"
@@ -80,6 +80,9 @@ COPY --from=builder --chown=codebuddy:codebuddy /app/dist ./dist
 COPY --from=builder --chown=codebuddy:codebuddy /app/node_modules ./node_modules
 COPY --from=builder --chown=codebuddy:codebuddy /app/packages ./packages
 COPY --from=builder --chown=codebuddy:codebuddy /app/package.json ./
+COPY --from=builder --chown=codebuddy:codebuddy /app/LICENSE ./
+COPY --from=builder --chown=codebuddy:codebuddy /app/NOTICE ./
+COPY --from=builder --chown=codebuddy:codebuddy /app/THIRD_PARTY_NOTICES.md ./
 COPY --from=builder --chown=codebuddy:codebuddy /app/codebuddy-runtime.json ./
 COPY --from=builder --chown=codebuddy:codebuddy /app/docs/catalog ./docs/catalog
 

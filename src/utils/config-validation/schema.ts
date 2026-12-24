@@ -1,3 +1,4 @@
+import { isModelIdentifier } from '../../config/model-identifier.js';
 /**
  * Configuration Schema Definitions
  *
@@ -210,9 +211,11 @@ export const SettingsSchema = z.object({
   // Codex backend.
   model: z.string()
     .min(1, 'Model name cannot be empty')
-    .max(100, 'Model name too long')
+    .refine(isModelIdentifier, 'Invalid model name')
     .optional()
     .describe('AI model to use (auto-detected from provider when unset)'),
+  modelProvider: z.string().optional()
+    .describe('Provider `model` was chosen for by `buddy provider`'),
 
   maxRounds: z.number()
     .int('Must be an integer')
@@ -362,8 +365,7 @@ export const UserSettingsSchema = z.object({
     .describe('Custom API base URL'),
 
   defaultModel: z.string()
-    .min(1)
-    .max(100)
+    .refine(isModelIdentifier, 'Invalid model name')
     .default(fallbackData.defaults.xai)
     .describe('Default model for all sessions'),
 
@@ -376,8 +378,11 @@ export const UserSettingsSchema = z.object({
     .describe('Active AI provider'),
 
   model: z.string()
+    .refine(isModelIdentifier, 'Invalid model name')
     .optional()
     .describe('Current model override'),
+
+  providerModels: z.record(z.string(), z.string().refine(isModelIdentifier)).optional(),
 
   theme: z.enum(THEMES)
     .default('auto')

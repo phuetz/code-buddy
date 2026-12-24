@@ -55,6 +55,11 @@ describe('memory HTTP routes (real persistent store)', () => {
     removeTmpDirStrict(tmpDir);
   });
 
+  it('exposes no detached context manager or compression action', async () => {
+    expect((await fetch(baseUrl + '/api/memory/context')).status).toBe(404);
+    expect((await fetch(baseUrl + '/api/memory/context/compress', { method: 'POST' })).status).toBe(404);
+  });
+
   it('POST → GET /:id round-trips through the REAL memory file', async () => {
     const created = await fetch(`${baseUrl}/api/memory`, {
       method: 'POST',

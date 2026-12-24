@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { CodeBuddyClient, CodeBuddyMessage, CodeBuddyTool } from '../codebuddy/client.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 import { sanitizeModelOutput } from '../utils/output-sanitizer.js';
@@ -7,7 +8,7 @@ import { formatDevPlan } from '../commands/dev/golden-path.js';
 import { grillFactBudgetChars } from './fact-budget.js';
 import { redactGrillProse, redactGrillText } from './redaction.js';
 import {
-  GRILL_PROTOCOL, normalizeAnswer, parseGrillAnswers, approvedPlanFile, treeSchema, validateTree,
+  GRILL_PROTOCOL, normalizeAnswer, parseGrillAnswers, parsePlanApproval, treeSchema, validateTree,
   type GrillLanguage, type GrillQuestion,
 } from './protocol.js';
 
@@ -38,6 +39,7 @@ export class GrillSession {
   private answers = new Map<string, string>();
   private frontier: GrillQuestion[] = [];
   private steps: string[] = [];
+  private draft?: { content: string; digest: string };
   private facts = new Set<string>();
   private readonly factText = new Map<string, string>();
   private readonly factBytes = new Map<string, number>();
@@ -83,7 +85,7 @@ export class GrillSession {
     });
   }
 
-  async respond(input: string): Promise<string> {
+  async respond(input: string, { requireDigest = false } = {}): Promise<string> {
     return this.exclusive(async () => {
       if (this.state === 'approved' || this.state === 'cancelled') throw new Error('Entretien terminé / Interview ended');
       if (/^(annuler|cancel)$/i.test(input.trim())) {
@@ -112,14 +114,19 @@ export class GrillSession {
           }
           return this.advance();
         }
-        const file = approvedPlanFile(input);
-        if (!file) {
+        const approval = parsePlanApproval(input);
+        if (!approval) {
           return this.renderApproval();
+        }
+        const { file, digest } = approval;
+        const draft = this.draft!;
+        if ((requireDigest || digest) && digest !== draft.digest) {
+          return `${this.local('Accord requis pour le plan affiché.', 'Approval required for the displayed plan.')}\n\n${this.renderApproval()}`;
         }
         // Exclusive create refuses existing files and symlinks; no arbitrary model-supplied path.
         const target = path.join(this.root, file);
         try {
-          fs.writeFileSync(target, this.plan(), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+          fs.writeFileSync(target, draft.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           throw new Error(this.local(`${file} existe déjà. Plan conservé : j’approuve le plan sous PLAN-grill.md, ou annuler.`,
@@ -290,6 +297,8 @@ export class GrillSession {
         throw new Error('Unsettled decision prerequisites');
       }
       if (!this.steps.length) throw new Error('Empty final plan');
+      const planContent = this.plan();
+      this.draft = { content: planContent, digest: createHash('sha256').update(planContent).digest('hex') };
       this.state = 'approval';
       return this.renderApproval();
     }
@@ -413,13 +422,15 @@ export class GrillSession {
   }
 
   private renderApproval(): string {
+    const { content, digest } = this.draft!;
     const exists = fs.existsSync(path.join(this.root, 'PLAN.md'));
     const collision = exists ? this.local('\nPLAN.md existe déjà : utilisez « j’approuve le plan sous PLAN-grill.md » pour conserver les deux.',
       '\nPLAN.md already exists: use "approve plan as PLAN-grill.md" to keep both.') : '';
-    return `${this.plan()}\n${this.local(
+    return `${content}\nSHA-256 ${digest}\n${this.local(
       'Frontière vide. Pour approuver et écrire PLAN.md, répondez exactement « j’approuve le plan ». Pour arrêter : « annuler ».',
       'Frontier empty. To approve and write PLAN.md, reply exactly "approve plan". To stop: "cancel".',
-    )}${collision}\n${this.local('Corriger une décision : Q1: nouvelle réponse (les dépendances seront reposées).',
+    )}${collision}\n${this.local('Pour rejouer avec un fichier de réponses, ajoutez le SHA-256 affiché à la fin de la phrase d’accord.',
+      'When replaying from an answers file, append the displayed SHA-256 to the approval phrase.')}\n${this.local('Corriger une décision : Q1: nouvelle réponse (les dépendances seront reposées).',
       'Change a decision: Q1: new answer (dependent questions will be asked again).')}`;
   }
 }

@@ -10,7 +10,9 @@
 
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
-import { preserveToolPairs } from './tool-pair-preserver.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
+import { repairToolCallPairs } from './transcript-repair.js';
+import { lastTurnStart, recentStart, partitionHistory } from './turn-boundary.js';
 import { wireCompactionProgress } from './progress-compaction-bridge.js';
 import { isFailedToolResultContent } from './enhanced-compression.js';
 import { estimateImageUrlTokens, textFromMessageContent } from './token-counter.js';
@@ -217,7 +219,7 @@ export class SmartCompactionEngine extends EventEmitter {
         processed = await this.hybridCompaction(processed, targetTokens);
         break;
       case 'aggressive':
-        processed = await this.aggressiveCompaction(processed, targetTokens);
+        processed = await this.aggressiveCompaction(processed);
         break;
     }
 
@@ -227,7 +229,7 @@ export class SmartCompactionEngine extends EventEmitter {
       success: compactedTokens <= this.config.maxTokens,
       originalTokens,
       compactedTokens,
-      messagesRemoved: messages.length - processed.length,
+      messagesRemoved: Math.max(0, messages.length - processed.length),
       strategy,
     };
 
@@ -247,22 +249,22 @@ export class SmartCompactionEngine extends EventEmitter {
    * Sanitize messages according to provider rules
    */
   sanitizeMessages(messages: Message[]): Message[] {
-    let sanitized = [...messages];
+    // Null content is normal on parallel tool requests. Repair before any
+    // filtering, and never merge the active request into an earlier one.
+    const canonical = repairToolCallPairs(messages as CodeBuddyMessage[]) as Message[];
+    const start = lastTurnStart(canonical);
+    const active = canonical.slice(start);
+    let sanitized = canonical.slice(0, start);
 
     // 1. Remove empty content if not allowed
     if (!this.rules.allowEmptyContent) {
-      sanitized = sanitized.filter(m => m.content !== null && m.content !== '');
+      sanitized = sanitized.filter(m => m.tool_calls?.length || m.role === 'tool' || (m.content !== null && m.content !== ''));
     }
 
     // 2. Merge consecutive same-role messages
     sanitized = this.mergeConsecutiveMessages(sanitized);
 
-    // 3. Ensure tool results follow tool calls
-    if (this.rules.toolResultMustFollowCall) {
-      sanitized = this.validateToolCallOrder(sanitized);
-    }
-
-    // 4. Truncate overly long messages
+    // 3. Truncate overly long messages
     sanitized = sanitized.map(m => ({
       ...m,
       content: m.content && m.content.length > this.rules.maxContentLength
@@ -270,8 +272,8 @@ export class SmartCompactionEngine extends EventEmitter {
         : m.content,
     }));
 
-    // 5. Ensure correct start/end patterns
-    sanitized = this.ensureMessagePatterns(sanitized);
+    // 4. Ensure correct start/end patterns
+    sanitized = this.ensureMessagePatterns([...sanitized, ...active]);
 
     return sanitized;
   }
@@ -285,7 +287,7 @@ export class SmartCompactionEngine extends EventEmitter {
     for (const message of messages) {
       const last = result[result.length - 1];
 
-      if (last && last.role === message.role && !message.tool_call_id && !last.tool_calls) {
+      if (last && last.role === message.role && message.role !== 'system' && message.role !== 'tool' && !message.tool_calls && !last.tool_calls) {
         // Merge content
         last.content = `${last.content || ''}\n\n${message.content || ''}`.trim();
       } else {
@@ -296,70 +298,15 @@ export class SmartCompactionEngine extends EventEmitter {
     return result;
   }
 
-  /**
-   * Validate tool call/result ordering
-   */
-  private validateToolCallOrder(messages: Message[]): Message[] {
-    const result: Message[] = [];
-    const pendingToolCalls = new Map<string, number>();
-
-    for (const message of messages) {
-      // Track tool calls
-      if (message.tool_calls) {
-        result.push(message);
-        for (const tc of message.tool_calls) {
-          pendingToolCalls.set(tc.id, result.length - 1);
-        }
-        continue;
-      }
-
-      // Validate tool results
-      if (message.role === 'tool' && message.tool_call_id) {
-        const callIndex = pendingToolCalls.get(message.tool_call_id);
-        if (callIndex !== undefined) {
-          result.push(message);
-          pendingToolCalls.delete(message.tool_call_id);
-        }
-        // Skip orphaned tool results
-        continue;
-      }
-
-      result.push(message);
-    }
-
-    return result;
-  }
-
-  /**
-   * Ensure message patterns match provider requirements
-   */
   private ensureMessagePatterns(messages: Message[]): Message[] {
-    let result = [...messages];
+    const result = [...messages];
     const { patterns } = this.rules;
 
     // Ensure correct starting message
     if (patterns.mustStartWith === 'user') {
-      // Find system message
-      const systemIndex = result.findIndex(m => m.role === 'system');
-      let systemMessage: Message | null = null;
-      if (systemIndex !== -1) {
-        systemMessage = result[systemIndex] ?? null; // safe: findIndex returned an in-bounds index
-        result.splice(systemIndex, 1);
-      }
-
-      // Ensure first non-system is user
-      const firstMessage = result[0];
-      if (firstMessage && firstMessage.role !== 'user') {
-        // Insert placeholder user message
-        result.unshift({
-          role: 'user',
-          content: '[Conversation continued]',
-        });
-      }
-
-      // Re-add system message at the start if present
-      if (systemMessage && this.config.preserveSystem) {
-        result.unshift(systemMessage);
+      const first = result.findIndex(message => message.role !== 'system');
+      if (first >= 0 && result[first]?.role !== 'user') {
+        result.splice(first, 0, { role: 'user', content: '[Conversation continued]' });
       }
     }
 
@@ -388,54 +335,19 @@ export class SmartCompactionEngine extends EventEmitter {
    * Truncate oldest messages to fit token limit
    */
   private truncateMessages(messages: Message[], targetTokens: number): Message[] {
-    const result: Message[] = [];
-    let currentTokens = 0;
-
-    // Always preserve system message
-    const systemMessage = messages.find(m => m.role === 'system');
-    if (systemMessage && this.config.preserveSystem) {
-      result.push(systemMessage);
-      currentTokens += this.estimateMessageTokens(systemMessage);
+    let tokens = 0;
+    let count = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      tokens += this.estimateMessageTokens(messages[i]!);
+      if (tokens > targetTokens && count >= (this.config.minMessages ?? 4)) break;
+      count++;
     }
-
-    // Process messages from newest to oldest
-    const nonSystem = messages.filter(m => m.role !== 'system').reverse();
-
-    for (const message of nonSystem) {
-      const messageTokens = this.estimateMessageTokens(message);
-      if (currentTokens + messageTokens <= targetTokens) {
-        result.unshift(message);
-        currentTokens += messageTokens;
-      } else if (result.length < (this.config.minMessages || 4)) {
-        // Keep minimum messages even if over limit
-        result.unshift(message);
-        currentTokens += messageTokens;
-      } else {
-        break;
-      }
-    }
-
-    // Ensure system message is at the start
-    if (systemMessage && this.config.preserveSystem) {
-      const sysIndex = result.findIndex(m => m.role === 'system');
-      if (sysIndex > 0) {
-        const [sys] = result.splice(sysIndex, 1);
-        if (sys) {
-          result.unshift(sys);
-        }
-      }
-    }
-
-    // Phase post-audit (Claude Code source comparison, 2026-05-04):
-    // Truncating from newest can orphan a tool_result whose tool_use
-    // parent was dropped just past the budget. Pair integrity matters
-    // more than strict budget compliance — extend retention to cover
-    // any missing parents via the pure helper. Skipped when
-    // preserveToolCalls is explicitly false (rare; default true).
-    if (this.config.preserveToolCalls !== false) {
-      return preserveToolPairs(result, messages);
-    }
-    return result;
+    const { conversation, restoreCompacted } = partitionHistory(messages);
+    const tail = conversation.slice(recentStart(conversation, count));
+    const result = restoreCompacted(tail);
+    if (this.config.preserveSystem) return result;
+    const active = lastTurnStart(result);
+    return result.filter((m, i) => i >= active || m.role !== 'system');
   }
 
   /**
@@ -444,24 +356,21 @@ export class SmartCompactionEngine extends EventEmitter {
   private async summarizeMessages(messages: Message[], _targetTokens: number): Promise<Message[]> {
     // Keep recent messages
     const recentCount = Math.max(this.config.minMessages || 4, 10);
-    const recent = messages.slice(-recentCount);
-    const toSummarize = messages.slice(0, -recentCount);
+    const start = recentStart(messages, recentCount);
+    const recent = messages.slice(start);
+    const toSummarize = messages.slice(0, start);
 
     if (toSummarize.length === 0) {
       return messages;
     }
 
     // Create summary of older messages
-    const summary = await this.createSummary(toSummarize);
+    const summary = await this.createSummary(toSummarize.filter(m => m.role !== 'system'));
 
     // Build result
     const result: Message[] = [];
 
-    // Add system message
-    const systemMessage = messages.find(m => m.role === 'system');
-    if (systemMessage && this.config.preserveSystem) {
-      result.push(systemMessage);
-    }
+    if (this.config.preserveSystem) result.push(...toSummarize.filter(m => m.role === 'system'));
 
     // Add summary as user message
     result.push({
@@ -475,8 +384,7 @@ export class SmartCompactionEngine extends EventEmitter {
       content: 'I understand the context from our previous conversation. How can I help you now?',
     });
 
-    // Add recent messages (excluding system)
-    result.push(...recent.filter(m => m.role !== 'system'));
+    result.push(...recent);
 
     return result;
   }
@@ -500,17 +408,17 @@ export class SmartCompactionEngine extends EventEmitter {
   /**
    * Aggressive compaction: maximum compression
    */
-  private async aggressiveCompaction(messages: Message[], _targetTokens: number): Promise<Message[]> {
+  private async aggressiveCompaction(messages: Message[]): Promise<Message[]> {
     const result: Message[] = [];
 
-    // Keep only system message and recent 2 turns
-    const systemMessage = messages.find(m => m.role === 'system');
-    if (systemMessage && this.config.preserveSystem) {
-      result.push(systemMessage);
+    // Preserve the active exchange even when it exceeds the budget.
+    const start = lastTurnStart(messages);
+    if (this.config.preserveSystem) {
+      result.push(...messages.slice(0, start).filter(m => m.role === 'system'));
     }
-
-    // Create aggressive summary
-    const summary = await this.createSummary(messages.filter(m => m.role !== 'system'));
+    const older = messages.slice(0, start).filter(m => m.role !== 'system');
+    if (!older.length) return [...result, ...messages.slice(start)];
+    const summary = await this.createSummary(older);
 
     result.push({
       role: 'user',
@@ -522,7 +430,7 @@ export class SmartCompactionEngine extends EventEmitter {
       content: 'I have the context. What would you like me to do next?',
     });
 
-    return result;
+    return [...result, ...messages.slice(start)];
   }
 
   /**
@@ -569,20 +477,21 @@ export class SmartCompactionEngine extends EventEmitter {
     // Résumé LLM uniquement sur la session ou un rôle explicite. Une clé Gemini
     // présente dans l'environnement ne doit pas emporter l'historique ailleurs.
     try {
-        const { clientFromDecision, resolveAuxiliaryLlm } = await import('../providers/auxiliary-llm.js');
-        const decision = resolveAuxiliaryLlm({ role: 'compression', allowAmbient: false });
+      const { clientFromDecision, resolveAuxiliaryLlm } = await import('../providers/auxiliary-llm.js');
+      const decision = resolveAuxiliaryLlm({ role: 'compression', allowAmbient: false });
+      const prompt = `Summarize the following chat history densely in one short paragraph. Focus on the core problem, tools used, and final resolution. Do not include pleasantries. If a "Failed tool attempts (do not retry)" section is present, preserve it verbatim at the end.\n\nChat History:\n${basicSummary}`;
+      const messages = [{ role: 'user' as const, content: prompt }];
+      let summary: string | null = null;
+      if (decision.status !== 'blocked' && process.env.CODEBUDDY_LOCAL_SUBTASKS === 'true') {
+        const { tryLocalSubtask } = await import('../providers/local-subtasks.js');
+        summary = await tryLocalSubtask(messages);
+      }
+      if (!summary) {
         const client = clientFromDecision(decision);
-        if (client) {
-            const prompt = `Summarize the following chat history densely in one short paragraph. Focus on the core problem, tools used, and final resolution. Do not include pleasantries. If a "Failed tool attempts (do not retry)" section is present, preserve it verbatim at the end.\n\nChat History:\n${basicSummary}`;
-            const result = await client.chat([
-              { role: 'user', content: prompt },
-            ]);
-            const raw = result.choices[0]?.message?.content;
-            const llmSummary = typeof raw === 'string' ? raw.trim() : '';
-            if (llmSummary) {
-              return failuresSection ? `${llmSummary}\n${failuresSection}` : llmSummary;
-            }
-        }
+        const raw = (await client?.chat(messages))?.choices[0]?.message?.content;
+        summary = typeof raw === 'string' ? raw.trim() : null;
+      }
+      if (summary) return failuresSection ? `${summary}\n${failuresSection}` : summary;
     } catch (_e) {
         logger.debug("LLM summarization failed, falling back to basic summary");
     }
@@ -668,32 +577,15 @@ export class SmartCompactionEngine extends EventEmitter {
   limitByChannel(messages: Message[]): Message[] {
     const { maxTurns } = this.channelLimits;
 
-    // Count turns (user-assistant pairs)
-    let turnCount = 0;
-    let lastRole: string | null = null;
-
-    const messagesToKeep: Message[] = [];
-    const reversed = [...messages].reverse();
-
-    for (const msg of reversed) {
-      if (msg.role === 'system') {
-        messagesToKeep.unshift(msg);
-        continue;
+    let start = lastTurnStart(messages);
+    let remaining = maxTurns - 1;
+    for (let i = start - 1; i >= 0 && remaining > 0; i--) {
+      if (messages[i]?.role === 'user') {
+        start = i;
+        remaining--;
       }
-
-      if (msg.role !== lastRole && (msg.role === 'user' || msg.role === 'assistant')) {
-        if (msg.role === 'user') {
-          turnCount++;
-        }
-      }
-
-      if (turnCount <= maxTurns) {
-        messagesToKeep.unshift(msg);
-      }
-
-      lastRole = msg.role;
     }
-
+    const messagesToKeep = messages.filter((m, i) => i >= start || m.role === 'system');
     return messagesToKeep;
   }
 

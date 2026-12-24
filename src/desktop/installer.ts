@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * GUI Installer
  *
@@ -54,6 +55,11 @@ function failure(step: string, error: unknown): GuiInstallError {
  * executable throws `GuiInstallError` and nothing reports success.
  */
 export function runGuiInstall(deps: GuiInstallDeps): void {
+  try {
+    checkAutomaticNetwork('GUI installation');
+  } catch (error) {
+    throw new GuiInstallError(error instanceof Error ? error.message : String(error));
+  }
   const coworkDir = resolve(deps.projectRoot, 'cowork');
   const runNpm = (args: string[]): void => {
     const launch = resolveNpmLaunch(args, deps.platform);
@@ -135,6 +141,7 @@ export async function installGUI(): Promise<void> {
       exists: existsSync,
       isFile: (file) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false,
       run: (command, args, cwd) => {
+        checkAutomaticNetwork('GUI installation');
         execFileSync(command, args, { cwd, stdio: 'inherit' });
       },
       electronExecutable: (baseDir) => electronExecutablePath(baseDir),

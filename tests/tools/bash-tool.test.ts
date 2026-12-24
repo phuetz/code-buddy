@@ -16,7 +16,6 @@
  * - Dispose / cleanup
  */
 
-
 // Mock logger
 
 import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
@@ -24,9 +23,11 @@ import { BashTool } from '../../src/tools/bash';
 import { ConfirmationService } from '../../src/utils/confirmation-service';
 import {
   approveSandboxUnavailableEscalations,
+  isSandboxUnavailableEscalation,
   clearSandboxEscalationBridge,
 } from '../helpers/sandbox-escalation-bridge.js';
 import { canonical, canonicalShellPath } from '../helpers/shell-path.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 import { initializeGitFixture } from '../helpers/git-fixture.js';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'child_process';
@@ -321,7 +322,8 @@ describe('BashTool', () => {
       }
     );
 
-    it('should confine a workspace rm instead of blocking the binary', async () => {
+    it('should confine a workspace rm instead of blocking the binary', async context => {
+      if (process.platform === 'linux') requireLinuxSandbox(context);
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-remove-'));
       initializeGitFixture(dir);
       const target = path.join(dir, 'remove-me.txt');
@@ -331,7 +333,7 @@ describe('BashTool', () => {
           ? 'Remove-Item -Force ./remove-me.txt'
           : 'rm -f ./remove-me.txt';
         const result = await bashTool.execute(command, 30000, dir);
-        expect(result.success).toBe(true);
+        expect(result.success, result.error).toBe(true);
         expect(fs.existsSync(target)).toBe(false);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -570,7 +572,10 @@ describe('BashTool', () => {
       // use a dedicated temp directory just like the other cwd tests above.
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-wd-'));
       initializeGitFixture(tmpDir);
-      confirmationService.setInteractiveBridge(async (options) => ({ confirmed: options.operation === 'Change session directory outside workspace' }));
+      confirmationService.setInteractiveBridge(async options => ({
+        confirmed: options.operation === 'Change session directory outside workspace' ||
+          isSandboxUnavailableEscalation(options),
+      }));
     });
 
     afterEach(() => {

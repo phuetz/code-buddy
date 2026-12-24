@@ -1,3 +1,4 @@
+import { modelHttp } from '../providers/model-http.js';
 /**
  * Weather tool — real weather data via Open-Meteo (free, NO API key).
  *
@@ -112,7 +113,7 @@ export class WeatherTool {
         `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m` +
         `&daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max` +
         `&timezone=auto&forecast_days=${forecastDays}${unitParams}`;
-      const fc = await axios.get(fcUrl, { timeout: this.timeoutMs });
+      const fc = await modelHttp.get(fcUrl, { timeout: this.timeoutMs });
       payload = fc.data as OpenMeteoForecast;
     } catch (err) {
       return { success: false, error: this.describeApiError('prévisions', err) };
@@ -182,7 +183,7 @@ export class WeatherTool {
     const geoUrl =
       `${this.geocodingBaseUrl}/v1/search?name=${encodeURIComponent(query)}` +
       `&count=${count}&language=fr&format=json`;
-    const geo = await axios.get(geoUrl, { timeout: this.timeoutMs });
+    const geo = await modelHttp.get(geoUrl, { timeout: this.timeoutMs });
     const results = (geo.data as { results?: GeocodeHit[] })?.results;
     return Array.isArray(results) ? results : [];
   }

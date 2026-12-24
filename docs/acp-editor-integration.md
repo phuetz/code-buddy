@@ -48,7 +48,7 @@ Agent panel → *External Agents* → *Add Custom Agent*, or in `settings.json`:
       "type": "custom",
       "command": "buddy",
       "args": ["acp"],
-      "env": { "CODEBUDDY_PROVIDER": "ollama", "GROK_MODEL": "qwen3.8:27b" }
+      "env": { "CODEBUDDY_PROVIDER": "ollama", "OLLAMA_MODEL": "qwen3.8:27b" }
     }
   }
 }

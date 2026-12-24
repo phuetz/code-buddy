@@ -2,7 +2,7 @@
 
 import fs from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
-import os from 'node:os';
+import { getCliSessionsDir } from '../utils/codebuddy-home.js';
 import path from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
 import {
@@ -15,7 +15,7 @@ import {
   type CostReport,
   type CostSessionEntry,
 } from '../analytics/cost-report.js';
-import { getModelPricing } from '../config/model-pricing.js';
+import { getModelPricing, hasModelPricing } from '../config/model-pricing.js';
 import { logger } from '../utils/logger.js';
 import {
   readTurnMetricsAggregates,
@@ -208,7 +208,7 @@ function selectSessions(
 }
 
 /** Reuse the canonical model registry and preserve known flat-fee/local routes. */
-export function resolveCostPricing(model: string, provider: string): CostPricing {
+export function resolveCostPricing(model: string, provider: string): CostPricing | undefined {
   const normalizedProvider = provider.toLowerCase();
   const normalizedModel = model.toLowerCase();
   if (
@@ -218,7 +218,8 @@ export function resolveCostPricing(model: string, provider: string): CostPricing
   ) {
     return { inputPerMillion: 0, outputPerMillion: 0 };
   }
-  return getModelPricing(model);
+  // Without a price the report says « unknown » instead of an amount.
+  return hasModelPricing(model) ? getModelPricing(model) : undefined;
 }
 
 function formatUsd(value: number): string {
@@ -418,10 +419,7 @@ export function createCostCommand(dependencies: CostCommandDependencies = {}): C
         return;
       }
 
-      const sessionsDirectory =
-        dependencies.sessionsDirectory ??
-        process.env.CODEBUDDY_SESSIONS_DIR ??
-        path.join(os.homedir(), '.codebuddy', 'sessions');
+      const sessionsDirectory = dependencies.sessionsDirectory ?? getCliSessionsDir();
       const loaded = normalizeLoadedSessions(
         await (dependencies.loadSessions
           ? dependencies.loadSessions()

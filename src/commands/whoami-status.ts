@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 
+import { usesDistinctCodexProfile } from '../providers/codex-auth-file.js';
 import { getXaiAuthFilePath } from '../providers/xai-oauth.js';
 
 export interface WhoamiChatGpt {
@@ -29,6 +30,11 @@ export const WHOAMI_LINES_KEPT_WHEN_CHATGPT_REFRESH_FAILS = ['Local:', 'xAI:'] a
 
 export function formatXaiConnectionLine(): string {
   return existsSync(getXaiAuthFilePath()) ? XAI_WHOAMI_CONNECTED : XAI_WHOAMI_ABSENT;
+}
+
+export function chatGptProfileLoginHint(): string | undefined {
+  if (!usesDistinctCodexProfile()) return undefined;
+  return 'Run `buddy login chatgpt` in this profile. Existing credentials stay in their original profile.';
 }
 
 export function whoamiLinesAfterChatGptRefreshFailure(lines: readonly string[]): string[] {

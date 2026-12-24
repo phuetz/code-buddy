@@ -161,6 +161,22 @@ export function spawnAgent(options: SpawnOptions): AgentThread | (AgentThread & 
     memoryScope: options.memory,
   };
 
+  if (options.isolation === 'worktree') {
+    const repoRoot = process.cwd();
+    const worktreePath = path.join(repoRoot, '.codebuddy', 'worktrees', id);
+    const branchName = `codebuddy/agent/${id}`;
+    try {
+      execSync(safeGitCommand(`git worktree add "${worktreePath}" -b "${branchName}"`, repoRoot), { cwd: repoRoot, stdio: 'pipe' });
+    } catch (err) {
+      logger.warn(`Agent ${thread.nickname}: worktree creation failed`, { error: String(err) });
+      return { error: 'Worktree isolation failed. Subagent launch refused.' };
+    }
+    thread.worktreePath = worktreePath;
+    thread.worktreeBranch = branchName;
+    thread.worktreeRepoRoot = repoRoot;
+    logger.info(`Agent ${thread.nickname}: isolated worktree at ${worktreePath}`);
+  }
+
   threads.set(id, thread);
 
   // Increment CODEBUDDY_CLI_DEPTH for sub-agent nesting tracking
@@ -180,21 +196,6 @@ export function spawnAgent(options: SpawnOptions): AgentThread | (AgentThread & 
   }
 
   messageQueues.set(id, [initialPrompt]);
-
-  // Worktree isolation: create a dedicated git worktree for this agent
-  if (options.isolation === 'worktree') {
-    const worktreePath = path.join(process.cwd(), '.codebuddy', 'worktrees', id);
-    const branchName = `codebuddy/agent/${id}`;
-    try {
-      execSync(safeGitCommand(`git worktree add "${worktreePath}" -b "${branchName}"`), { cwd: process.cwd(), stdio: 'pipe' });
-      thread.worktreePath = worktreePath;
-      thread.worktreeBranch = branchName;
-      thread.worktreeRepoRoot = process.cwd();
-      logger.info(`Agent ${thread.nickname}: isolated worktree at ${worktreePath}`);
-    } catch (err) {
-      logger.warn(`Agent ${thread.nickname}: worktree creation failed, running in shared directory`, { error: String(err) });
-    }
-  }
 
   // Context engine prepareSubagentSpawn hook (Native Engine v2026.3.7)
   if (contextEngineProvider) {

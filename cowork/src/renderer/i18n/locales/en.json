@@ -1155,6 +1155,7 @@
     }
   },
   "messageCard": {
+    "interrupted": "Response stopped. The text above is what was received.",
     "request": "Request",
     "queued": "Queued",
     "cancelled": "Cancelled",
@@ -1734,6 +1735,7 @@
     "tabHint": "Opt-in crash reporting, OTel traces, and usage stats"
   },
   "settingsServer": {
+    "portHint": "WebSocket uses /ws on the same port.",
     "title": "Embedded server",
     "hintShort": "Configure port, JWT, and websocket"
   },
@@ -4240,6 +4242,7 @@
       "template": "Template",
       "templateTitle": "Generate from a template (fast, no AI)",
       "destinationFolder": "Destination folder",
+      "destinationNeedsWorkspace": "Choose a workspace folder first: the destination must be a full path inside it.",
       "generateWithAI": "Generate with AI",
       "generateWithAITitle": "The agent generates a custom, branded app by reading the chosen design system",
       "stackLabel": "App type (stack)",
@@ -4839,7 +4842,7 @@
       "stop": "Stop Code Buddy server",
       "tooltipRunning": "Stop Code Buddy server (running on {{host}}:{{port}}{{websocket}}) — right-click for activity dashboard",
       "tooltipError": "Start Code Buddy server — last error: {{error}}",
-      "tooltipStopped": "Start Code Buddy server (port 3000 + WS gateway 3001) — right-click for dashboard"
+      "tooltipStopped": "Start Code Buddy server (port 3000, WebSocket /ws) — right-click for dashboard"
     }
   },
   "navigation": {

@@ -10,6 +10,7 @@
  * - Supports project-level and global intro hooks
  */
 
+import { HANDOFF_OUTPUT_TOKENS, SMALL_MODEL_LIMITS } from '../config/model-limits.js';
 import { logger } from "../utils/logger.js";
 import { withUserDataPreservation } from '../prompts/user-data-preservation.js';
 import { getErrorMessage } from "../errors/index.js";
@@ -318,7 +319,7 @@ export class PromptBuilder {
   ): Promise<string> {
     const gates: Required<BuildOptions> = { ...ALL_BLOCKS, ...options };
     if (isHeadlessPromptCompact()) {
-      Object.assign(gates, gatesForComplexity('trivial'));
+      Object.assign(gates, gatesForComplexity('trivial'), { includeIdentity: gates.includeIdentity });
     }
     this.lastPromptBlocks = [];
     this.lastPromptParts = [];
@@ -1078,8 +1079,8 @@ Output formatting discipline:
       // priorities instead of cutting through arbitrary text.
       // Reuse `toolCfg` from the top of the function so test mocks that
       // use `mockReturnValueOnce` aren't consumed twice.
-      const contextWindow = toolCfg.contextWindow ?? 8192;
-      const maxOutputTokens = toolCfg.maxOutputTokens ?? 2048;
+      const contextWindow = toolCfg.contextWindow ?? SMALL_MODEL_LIMITS.contextWindow;
+      const maxOutputTokens = toolCfg.maxOutputTokens ?? HANDOFF_OUTPUT_TOKENS;
       // Guard the degenerate case where maxOutputTokens >= contextWindow (some
       // custom/reasoning model configs, or CODEBUDDY_MAX_CONTEXT capping a
       // 262k model down to its own maxOutputTokens): (cw - maxOut) can be <= 0.
@@ -1303,7 +1304,7 @@ export function gatesForComplexity(complexity: QueryComplexity): Required<BuildO
   // the classifier's token savings). Keep these objects exhaustive.
   switch (complexity) {
     case 'trivial':
-      // Greetings, "thanks", yes/no — only base SP + writing rules.
+      // Greetings, "thanks", yes/no — base instructions, identity and writing rules.
       return {
         includeBootstrap: false,
         includePersona: false,
@@ -1311,7 +1312,7 @@ export function gatesForComplexity(complexity: QueryComplexity): Required<BuildO
         includeProjectDocs: false,
         includeRules: false,
         includeSkills: false,
-        includeIdentity: false,
+        includeIdentity: true,
         includeFleet: false,
         includeMemoryDirective: false,
         includeLessonsDirective: false,

@@ -1,3 +1,4 @@
+import { resolveSessionPath, sessionDirectory } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { ToolResult, getErrorMessage } from '../types/index.js';
@@ -67,7 +68,7 @@ export class DocumentTool {
    */
   async readDocument(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'document');
       const secret = checkSecretFileAccess(resolvedPath, 'read');
       if (secret.secret) return { success: false, error: formatSecretRefusal(resolvedPath, secret) };
 
@@ -145,8 +146,8 @@ export class DocumentTool {
    */
   async extractEmbeddedImages(filePath: string, outputDir?: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
-      const input = this.vfs.resolvePath(resolvedPath, process.cwd(), 'read');
+      const resolvedPath = resolveSessionPath(filePath, 'document');
+      const input = this.vfs.resolvePath(resolvedPath, sessionDirectory(), 'read');
       if (!input.valid) return { success: false, error: input.error };
 
       if (!await this.vfs.exists(resolvedPath)) {
@@ -178,7 +179,7 @@ export class DocumentTool {
       const zip = new AdmZip(buffer);
       const selectedImages = this.selectDocxImagesForExtraction(zip);
       const resolvedOutputDir = outputDir
-        ? path.resolve(process.cwd(), outputDir)
+        ? path.resolve(sessionDirectory(), outputDir)
         : path.join(path.dirname(resolvedPath), `${path.basename(resolvedPath, ext)}-images`);
 
       if (selectedImages.length === 0) {
@@ -190,7 +191,7 @@ export class DocumentTool {
       }
 
       const validateDestination = (destination: string): void => {
-        const validation = this.vfs.resolvePath(destination, process.cwd(), 'write');
+        const validation = this.vfs.resolvePath(destination, sessionDirectory(), 'write');
         if (!validation.valid) throw new Error(validation.error);
       };
       validateDestination(resolvedOutputDir);
@@ -726,11 +727,17 @@ export class DocumentTool {
     if (rawUtf8) {
       try { utf8.decode(buffer); } catch { rawUtf8 = false; }
     }
+    // Some Node builds map CP1252 bytes directly to Latin-1. Only the
+    // C1 range differs. Decode it explicitly for both literals and hex escapes.
+    const windowsPunctuation = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+    const decodeAnsi = (bytes: Uint8Array): string => state.encoding === 'windows-1252'
+      ? Buffer.from(bytes).toString('latin1').replace(/[\x80-\x9f]/g, c => windowsPunctuation[c.charCodeAt(0) - 128]!)
+      : state.decoder.decode(bytes);
     const decodeRaw = (bytes: Uint8Array): string => {
       if (rawUtf8) {
         try { return utf8.decode(bytes); } catch { /* a skipped fallback byte split a sequence */ }
       }
-      return state.decoder.decode(bytes);
+      return decodeAnsi(bytes);
     };
     let state = { ignored: false, unicodeFallback: 1, encoding: 'windows-1252', decoder: new TextDecoder('windows-1252', { fatal: true }) };
     // Only groups that change decoding state need a snapshot. Bare nested braces
@@ -784,7 +791,7 @@ export class DocumentTool {
             if (content[i] !== '\\' || content[i + 1] !== "'") break;
             i += 2;
           } while (i < content.length);
-          if (bytes.length) text.push(state.decoder.decode(Uint8Array.from(bytes)));
+          if (bytes.length) text.push(decodeAnsi(Uint8Array.from(bytes)));
         } else if (/[a-z]/.test(symbol)) {
           control.lastIndex = i - 1;
           const match = control.exec(content);
@@ -1142,7 +1149,7 @@ export class DocumentTool {
    */
   async listDocuments(dirPath: string = '.'): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), dirPath);
+      const resolvedPath = resolveSessionPath(dirPath, 'document');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

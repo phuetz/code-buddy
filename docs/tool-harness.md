@@ -224,7 +224,7 @@ buddy cron add briefing --every 3600000 --message 'Résume les nouveautés' --co
 buddy cron update JOB_ID --continuity false
 ```
 
-L’outil `cronjob` accepte le même objet `continuity` lors d’une création. `true` active la continuité sans notes initiales ; `false` la désactive. Les notes sont enregistrées séparément de `jobs.json` dans le répertoire cron configuré. Maximum : 128 caractères par clé, 16 Kio par valeur et 64 Kio par fichier sérialisé. Le contexte du prochain passage contient les notes et le dernier résultat réussi non vide, borné à 16 Kio et à l’espace restant.
+L’outil `cronjob` accepte le même objet `continuity` lors d’une création. Il est refusé dans une session limitée à un projet (Cowork, éditeur ACP) et après un `cd` approuvé vers un autre projet : utiliser alors `buddy cron` dans un terminal. `true` active la continuité sans notes initiales ; `false` la désactive. Les notes sont enregistrées séparément de `jobs.json` dans le répertoire cron configuré. Maximum : 128 caractères par clé, 16 Kio par valeur et 64 Kio par fichier sérialisé. Le contexte du prochain passage contient les notes et le dernier résultat réussi non vide, borné à 16 Kio et à l’espace restant.
 
 Une exécution échouée ne remplace pas cette sortie et ne consomme pas l’empreinte du précontrôle. Une erreur de lecture ou d’enregistrement du carnet est signalée ; un carnet corrompu n’est pas remis à zéro. Les écritures concurrentes sont exclues et signalent une contention à retenter. La continuité reste désactivée par défaut.
 

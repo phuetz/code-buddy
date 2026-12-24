@@ -6,6 +6,10 @@ import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vites
 import * as fs from 'fs';
 import * as path from 'path';
 import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 const qaTempRoot = makeTmpDir('cc9-cc18-', repoScratchRoot(process.cwd()));
 

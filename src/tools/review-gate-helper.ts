@@ -12,6 +12,7 @@
  * @module tools/review-gate-helper
  */
 
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
@@ -65,7 +66,11 @@ export type GatedWriteResult =
   | { gated: true; ok: true; summary: string }
   | { gated: true; ok: false; error: string; actionDecision?: ActionDecision };
 
+/** Every editor calls this right before it writes, so it is also the last stop for a cancelled turn. */
+const CANCELLED_WRITE: GatedWriteResult = { gated: true, ok: false, error: TURN_CANCELLED_FEEDBACK };
+
 export async function maybeReviewGatedWrite(req: GatedWriteRequest): Promise<GatedWriteResult> {
+  if (isTurnCancelled()) return CANCELLED_WRITE;
   const mode = (process.env.CODEBUDDY_DIFF_REVIEW ?? 'off').toLowerCase();
   const reviewEnabled = mode === 'static' || mode === 'full';
   const shadowEnabled = process.env.CODEBUDDY_SHADOW_WORKSPACE === 'true';
@@ -124,6 +129,7 @@ export async function maybeReviewGatedWrite(req: GatedWriteRequest): Promise<Gat
     }
   }
 
+  if (isTurnCancelled()) return CANCELLED_WRITE;
   if (!reviewEnabled) return { gated: false };
 
   const { reviewGatedWrite } = await import('../review/write-gate.js');

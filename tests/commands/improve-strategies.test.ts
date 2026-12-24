@@ -10,6 +10,9 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerImproveCommands } from '../../src/commands/cli/improve-command.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 let work: string;
 let prevCwd: string;

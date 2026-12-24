@@ -71,9 +71,9 @@ export interface BridgeConfig {
    */
   strictAgentOutcome?: boolean;
   /**
-   * When true, each LLM job's agent releases what it holds in process-wide
+   * By default, each LLM job's agent releases what it holds in process-wide
    * objects once the job ends (`releaseInstanceResources()`), so a long-running
-   * daemon does not retain one agent per run. Left undefined/false, unchanged.
+   * daemon does not retain one agent per run. Set false for an externally owned agent.
    */
   releaseAgentResources?: boolean;
 }
@@ -460,67 +460,76 @@ export class CronAgentBridge extends EventEmitter {
       false, // no RAG for cron jobs
     );
 
-    if (this.config.enforceJobTimeout) {
-      // Timeout (or cancelJob) aborts the job controller → abort the agent turn.
-      this.activeJobs.get(job.id)?.signal.addEventListener('abort', () => {
-        try {
-          agent.abortCurrentOperation();
-        } catch {
-          // Best effort: the job already failed with an explicit error.
-        }
-      }, { once: true });
-    }
-
-    // Session binding: load existing session if resolvedSessionId is set
-    if (job.resolvedSessionId && job.sessionTarget !== 'new') {
+    const jobSignal = this.activeJobs.get(job.id)?.signal;
+    // cancelJob() must work in every mode; the timeout aborts this controller
+    // only when enforceJobTimeout is set.
+    const abortTurn = (): void => {
       try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const agentAny = agent as any;
-        if (typeof agentAny.loadSession === 'function') {
-          await agentAny.loadSession(job.resolvedSessionId);
-          logger.debug(`Cron job ${job.id}: resumed session ${job.resolvedSessionId}`);
-        }
+        agent.abortCurrentOperation();
       } catch {
-        logger.debug(`Cron job ${job.id}: could not load session ${job.resolvedSessionId}, starting fresh`);
+        // Best effort: the job already failed with an explicit error.
       }
-    }
+    };
+    jobSignal?.addEventListener('abort', abortTurn, { once: true });
 
-    let message = job.task.message;
-    const prefixes: string[] = [];
-    if (isContinuityEnabled(job.continuity)) {
-      const section = await this.notepad.renderSection(job.id);
-      if (section) prefixes.push(section.trimEnd());
-    }
-    if (inputData) {
-      prefixes.push(`[Chained job context — output from parent job]:\n${inputData}`);
-    }
-    if (prefixes.length > 0) {
-      message = `${prefixes.join('\n\n')}\n\n[Task]:\n${message}`;
-    }
-
-    if (!this.config.releaseAgentResources) {
-      return this.runAgentTurn(job, agent, message);
-    }
     try {
-      return await this.runAgentTurn(job, agent, message);
+      // Session binding: load existing session if resolvedSessionId is set
+      if (job.resolvedSessionId && job.sessionTarget !== 'new') {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const agentAny = agent as any;
+          if (typeof agentAny.loadSession === 'function') {
+            await agentAny.loadSession(job.resolvedSessionId);
+            logger.debug(`Cron job ${job.id}: resumed session ${job.resolvedSessionId}`);
+          }
+        } catch {
+          logger.debug(`Cron job ${job.id}: could not load session ${job.resolvedSessionId}, starting fresh`);
+        }
+      }
+
+      let message = job.task.message;
+      const prefixes: string[] = [];
+      if (isContinuityEnabled(job.continuity)) {
+        const section = await this.notepad.renderSection(job.id);
+        if (section) prefixes.push(section.trimEnd());
+      }
+      if (inputData) {
+        prefixes.push(`[Chained job context — output from parent job]:\n${inputData}`);
+      }
+      if (prefixes.length > 0) {
+        message = `${prefixes.join('\n\n')}\n\n[Task]:\n${message}`;
+      }
+
+      // A job already timed out or cancelled while its session loaded must not
+      // start a turn: the abort above found no running turn to stop.
+      if (jobSignal?.aborted) {
+        throw new Error(`Cron job "${job.name}" (${job.id}) was cancelled before its agent turn started`);
+      }
+      const output = await this.runAgentTurn(job, agent, message);
+      // An aborted turn still returns its entries: that is not a finished job.
+      if (jobSignal?.aborted) throw new Error(`Cron job "${job.name}" (${job.id}) was cancelled`);
+      return output;
     } finally {
-      try {
-        agent.releaseInstanceResources();
-      } catch (err) {
-        logger.debug('CronAgentBridge: agent resource release failed', { error: String(err) });
+      jobSignal?.removeEventListener('abort', abortTurn);
+      if (this.config.releaseAgentResources !== false) {
+        try {
+          agent.releaseInstanceResources();
+        } catch (err) {
+          logger.debug('CronAgentBridge: agent resource release failed', { error: String(err) });
+        }
       }
     }
   }
 
   private async runAgentTurn(
     job: CronJob,
-    agent: { processUserMessage(message: string): Promise<Array<{ type: string; content: string }>> },
+    agent: { processUserMessage(message: string): Promise<Array<{ type: string; content: string; turnError?: string }>> },
     message: string,
   ): Promise<string> {
     const entries = await agent.processUserMessage(message);
     const assistantEntries = entries.filter(e => e.type === 'assistant');
     if (this.config.strictAgentOutcome) {
-      const failure = assistantEntries.find(e => AGENT_TURN_FAILURE.test(String(e.content ?? '')));
+      const failure = assistantEntries.find(e => e.turnError !== undefined || AGENT_TURN_FAILURE.test(String(e.content ?? '')));
       if (failure) {
         throw new Error(`Cron job "${job.name}" (${job.id}) agent turn failed: ${failure.content}`);
       }

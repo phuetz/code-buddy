@@ -17,7 +17,12 @@ const agentMock = vi.hoisted(() => ({
   dispose: vi.fn(),
   constructed: [] as unknown[][],
   /** Assistant entries of the turn; null = the turn never ends (hung agent). */
-  reply: null as Array<{ type: string; content: string }> | null,
+  reply: null as Array<{ type: string; content: string; turnError?: string }> | null,
+  turns: 0,
+  /** Delay of the bound session load, longer than the job timeout when set. */
+  sessionLoadMs: 0,
+  /** Ends the hung turn, as a real agent does once aborted. */
+  onAbort: null as (() => void) | null,
 }));
 
 vi.mock('../../src/agent/codebuddy-agent.js', () => ({
@@ -27,11 +32,18 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => ({
     }
     // reply === null: never resolves, only the bridge timeout can end the job.
     processUserMessage(): Promise<Array<{ type: string; content: string }>> {
-      if (agentMock.reply === null) return new Promise(() => undefined);
+      agentMock.turns += 1;
+      if (agentMock.reply === null) {
+        return new Promise(resolve => { agentMock.onAbort = () => resolve([{ type: 'assistant', content: '[Operation cancelled by user]' }]); });
+      }
       return Promise.resolve(agentMock.reply);
+    }
+    async loadSession(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, agentMock.sessionLoadMs));
     }
     abortCurrentOperation(): void {
       agentMock.abortCurrentOperation();
+      agentMock.onAbort?.();
     }
     releaseInstanceResources(): void {
       agentMock.releaseInstanceResources();
@@ -80,6 +92,9 @@ describe('CODEBUDDY_CRON_RELIABLE', () => {
     agentMock.dispose.mockClear();
     agentMock.constructed.length = 0;
     agentMock.reply = null;
+    agentMock.turns = 0;
+    agentMock.sessionLoadMs = 0;
+    agentMock.onAbort = null;
     vi.stubEnv('CODEBUDDY_CRON_RELIABLE', '');
   });
 
@@ -194,6 +209,59 @@ describe('CODEBUDDY_CRON_RELIABLE', () => {
       expect(agentMock.constructed[0]?.[0]).toBe('test-key');
       expect(bridge.getActiveJobCount()).toBe(0);
     });
+
+    it('reliable bridge: starts no turn when the timeout fires while the session loads', async () => {
+      agentMock.sessionLoadMs = 200;
+      const bridge = new CronAgentBridge({
+        apiKey: '', maxToolRounds: 1, jobTimeoutMs: 50, enforceJobTimeout: true,
+        resolveProvider: () => ({ apiKey: 'test-key', baseURL: 'http://127.0.0.1:9', model: 'test-model' }),
+        notepadDir: path.join(tmpDir, 'notepads'),
+      });
+      const scheduler = new CronScheduler(config);
+      scheduler.setTaskExecutor(bridge.createTaskExecutor());
+      const job = await scheduler.addJob({
+        name: 'slow-session', type: 'at', schedule: { at: '2035-01-01T00:00:00Z' },
+        task: { type: 'message', message: 'bonjour' },
+      });
+      job.resolvedSessionId = 'session-1';
+      const run = await scheduler.runJobNow(job.id);
+      expect(run?.error).toMatch(/timed out after 50 ms/);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(agentMock.turns).toBe(0);
+    });
+  });
+
+  describe('cancelJob without an enforced timeout', () => {
+    async function start(sessionLoadMs: number) {
+      agentMock.sessionLoadMs = sessionLoadMs;
+      const bridge = new CronAgentBridge({
+        apiKey: 'test-key', maxToolRounds: 1, jobTimeoutMs: 300_000, notepadDir: path.join(tmpDir, 'notepads'),
+      });
+      const scheduler = new CronScheduler(config);
+      scheduler.setTaskExecutor(bridge.createTaskExecutor());
+      const job = await scheduler.addJob({
+        name: 'libre', type: 'at', schedule: { at: '2035-01-01T00:00:00Z' }, task: { type: 'message', message: 'bonjour' },
+      });
+      if (sessionLoadMs > 0) job.resolvedSessionId = 'session-1';
+      return { bridge, job, run: scheduler.runJobNow(job.id) };
+    }
+
+    it('stops the running turn and does not report a success', async () => {
+      const { bridge, job, run } = await start(0);
+      await waitFor(() => agentMock.turns === 1);
+      expect(bridge.cancelJob(job.id)).toBe(true);
+      const outcome = await Promise.race([run, new Promise(resolve => setTimeout(() => resolve('still running'), 3_000))]);
+      expect(outcome).toMatchObject({ status: 'error', error: expect.stringMatching(/was cancelled/) });
+      expect(agentMock.abortCurrentOperation).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no turn when cancelled while the session loads', async () => {
+      const { bridge, job, run } = await start(200);
+      await waitFor(() => agentMock.constructed.length === 1);
+      bridge.cancelJob(job.id);
+      expect((await run)?.status).toBe('error');
+      expect(agentMock.turns).toBe(0);
+    });
   });
 
   describe('agent turn outcome and per-run release (LLM job)', () => {
@@ -233,6 +301,14 @@ describe('CODEBUDDY_CRON_RELIABLE', () => {
       expect(run?.error).toMatch(/Cron job "llm" \(.+\) agent turn failed: Sorry, I encountered an error: .*404 Not Found/);
     });
 
+    it('reliable: a turn stopped before the end fails the run, whatever its wording', async () => {
+      const stop = 'Session cost limit reached ($10.00 / $10.00). Please start a new session.';
+      agentMock.reply = [{ type: 'assistant', content: stop, turnError: stop }];
+      const run = await runLlmJob(await reliableScheduler());
+      expect(run?.status).toBe('error');
+      expect(run?.error).toContain(stop);
+    });
+
     it('legacy bridge: the failed turn text is still recorded as a success', async () => {
       agentMock.reply = [{ type: 'assistant', content: FAILED_TURN }];
       const run = await runLlmJob(legacyScheduler());
@@ -259,10 +335,10 @@ describe('CODEBUDDY_CRON_RELIABLE', () => {
       expect(agentMock.dispose).not.toHaveBeenCalled();
     });
 
-    it('legacy bridge: does not touch the agent after the run', async () => {
+    it('legacy bridge: releases only per-job resources', async () => {
       agentMock.reply = [{ type: 'assistant', content: 'canari-llm-ok' }];
       await runLlmJob(legacyScheduler());
-      expect(agentMock.releaseInstanceResources).not.toHaveBeenCalled();
+      expect(agentMock.releaseInstanceResources).toHaveBeenCalledTimes(1);
       expect(agentMock.dispose).not.toHaveBeenCalled();
     });
   });

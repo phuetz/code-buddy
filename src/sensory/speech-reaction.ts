@@ -24,6 +24,13 @@ import type { Interface as ReadlineInterface } from 'readline';
 import { getGlobalEventBus } from '../events/event-bus.js';
 import { logger } from '../utils/logger.js';
 import {
+  ensureSttGpuPlan,
+  reportSttGpuStatus,
+  whisperModelLines,
+  type SttGpuPlan,
+  type SttGpuStatus,
+} from '../voice/stt-gpu.js';
+import {
   classifyRecentVoiceEcho,
   hasRecentSpokenReference,
   isRecentVoiceFragmentEcho,
@@ -573,7 +580,7 @@ export interface NormalizedSpeechTranscript {
     | 'filler_noise';
 }
 
-interface FasterWhisperWorkerMessage {
+interface FasterWhisperWorkerMessage extends SttGpuStatus {
   ready?: boolean;
   id?: string;
   text?: string;
@@ -766,11 +773,65 @@ function finiteTimestamp(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+let residentSpeechWorkerHolds = 0;
+
+/** Pour une commande interactive : garde le travailleur STT résident jusqu'à l'appel du retour,
+ * qui le ferme. `CODEBUDDY_SPEECH_WORKER` explicite reste prioritaire. */
+export function keepSpeechWorkerResident(): () => Promise<void> {
+  residentSpeechWorkerHolds++;
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    if (--residentSpeechWorkerHolds > 0) return;
+    await speechPrewarm;
+    await closeIdleSpeechWorkers();
+  };
+}
+
+let speechPrewarm: Promise<void> | null = null;
+
+/** Charge le modèle GPU avant la première phrase (admission, puis travailleur résident).
+ * Ne fait rien sans travailleur résident, sans plan GPU ou pour un autre moteur. */
+export function prewarmSpeechWorker(): Promise<void> {
+  speechPrewarm ??= (async () => {
+    if (
+      process.env.CODEBUDDY_VOICE_CONTRACT === 'true' ||
+      process.env.CODEBUDDY_VOICE_CONVERSATION === 'true' ||
+      !speechWorkerEnabled()
+    ) {
+      return;
+    }
+    const plan = resolveSpeechTranscriptionPlan(resolveSpeechRecognitionEngine());
+    if (plan.blockingReason || plan.effectiveEngine !== 'faster-whisper') return;
+    const cpuPython = resolveSpeechPython();
+    const gpu = await ensureSttGpuPlan(cpuPython);
+    if (!gpu || !speechWorkerEnabled()) return;
+    const worker = await getFasterWhisperWorker(
+      gpu.python,
+      process.env.CODEBUDDY_SPEECH_MODEL ?? 'base',
+      resolveFasterWhisperOptions(),
+      gpu
+    );
+    // La première transcription attend elle-même `ready` et traite l'échec.
+    worker.ready.catch(() => {});
+  })()
+    .catch((err) => {
+      logger.debug(
+        `[speech] STT prewarm skipped: ${err instanceof Error ? err.message : String(err)}`
+      );
+    })
+    .finally(() => {
+      speechPrewarm = null;
+    });
+  return speechPrewarm;
+}
+
 function speechWorkerEnabled(): boolean {
   if (process.env.CODEBUDDY_SPEECH_WORKER?.trim()) {
     return truthyEnv('CODEBUDDY_SPEECH_WORKER', true);
   }
-  return truthyEnv('CODEBUDDY_SENSORY_SPEECH', false);
+  return residentSpeechWorkerHolds > 0 || truthyEnv('CODEBUDDY_SENSORY_SPEECH', false);
 }
 
 function buildPythonTranscribeKwargs(options: FasterWhisperTranscribeOptions): string {
@@ -788,17 +849,24 @@ function buildPythonTranscribeKwargs(options: FasterWhisperTranscribeOptions): s
 
 function buildFasterWhisperWorkerScript(
   model: string,
-  options: FasterWhisperTranscribeOptions
+  options: FasterWhisperTranscribeOptions,
+  gpu: SttGpuPlan | null
 ): string {
   const transcribeKwargs = buildPythonTranscribeKwargs(options);
   return [
     'import inspect, json, sys, traceback',
     'from faster_whisper import WhisperModel',
-    `m = WhisperModel(${JSON.stringify(model)}, device='cpu', compute_type='int8')`,
+    ...whisperModelLines(
+      gpu,
+      JSON.stringify(model),
+      `WhisperModel(${JSON.stringify(model)}, device='cpu', compute_type='int8')`
+    ),
     `kwargs = {${transcribeKwargs}}`,
     'supported_kwargs = set(inspect.signature(m.transcribe).parameters.keys())',
     'kwargs = {k: v for k, v in kwargs.items() if k in supported_kwargs}',
-    "print(json.dumps({'ready': True}), flush=True)",
+    gpu
+      ? "print(json.dumps({'ready': True, **m.status()}), flush=True)"
+      : "print(json.dumps({'ready': True}), flush=True)",
     'for line in sys.stdin:',
     '    line = line.strip()',
     '    if not line:',
@@ -809,7 +877,9 @@ function buildFasterWhisperWorkerScript(
     "        wav = req.get('wav')",
     '        segs, _ = m.transcribe(wav, **kwargs)',
     "        text = ' '.join(s.text for s in segs).strip()",
-    "        print(json.dumps({'id': req_id, 'text': text}), flush=True)",
+    gpu
+      ? "        print(json.dumps({'id': req_id, 'text': text, **m.status()}), flush=True)"
+      : "        print(json.dumps({'id': req_id, 'text': text}), flush=True)",
     '    except Exception as exc:',
     "        print(json.dumps({'id': locals().get('req_id'), 'error': str(exc)}), flush=True)",
     '        traceback.print_exc(file=sys.stderr)',
@@ -865,9 +935,10 @@ function buildParakeetWorkerScript(modelDir: string, numThreads: number): string
 function fasterWhisperWorkerKey(
   python: string,
   model: string,
-  options: FasterWhisperTranscribeOptions
+  options: FasterWhisperTranscribeOptions,
+  gpu: SttGpuPlan | null
 ): string {
-  return JSON.stringify({ python, model, options });
+  return JSON.stringify({ python, model, options, ...(gpu ? { gpu } : {}) });
 }
 
 function parakeetWorkerKey(python: string, modelDir: string, numThreads: number): string {
@@ -905,12 +976,13 @@ function disposeParakeetWorker(worker: FasterWhisperWorker): void {
 async function createFasterWhisperWorker(
   python: string,
   model: string,
-  options: FasterWhisperTranscribeOptions
+  options: FasterWhisperTranscribeOptions,
+  gpu: SttGpuPlan | null
 ): Promise<FasterWhisperWorker> {
   const { spawn } = await import('child_process');
   const { createInterface } = await import('readline');
-  const key = fasterWhisperWorkerKey(python, model, options);
-  const proc = spawn(python, ['-u', '-c', buildFasterWhisperWorkerScript(model, options)], {
+  const key = fasterWhisperWorkerKey(python, model, options, gpu);
+  const proc = spawn(python, ['-u', '-c', buildFasterWhisperWorkerScript(model, options, gpu)], {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let resolveReady: () => void = () => {};
@@ -940,6 +1012,7 @@ async function createFasterWhisperWorker(
       logger.warn(`[speech] STT worker emitted invalid JSON: ${line.slice(0, 160)}`);
       return;
     }
+    if (gpu) reportSttGpuStatus(message);
     if (message.ready) {
       worker.readySettled = true;
       resolveReady();
@@ -1061,12 +1134,13 @@ async function createParakeetWorker(
 async function getFasterWhisperWorker(
   python: string,
   model: string,
-  options: FasterWhisperTranscribeOptions
+  options: FasterWhisperTranscribeOptions,
+  gpu: SttGpuPlan | null
 ): Promise<FasterWhisperWorker> {
-  const key = fasterWhisperWorkerKey(python, model, options);
+  const key = fasterWhisperWorkerKey(python, model, options, gpu);
   if (fasterWhisperWorker?.key === key) return fasterWhisperWorker;
   if (fasterWhisperWorker) disposeFasterWhisperWorker(fasterWhisperWorker);
-  return createFasterWhisperWorker(python, model, options);
+  return createFasterWhisperWorker(python, model, options, gpu);
 }
 
 async function getParakeetWorker(
@@ -1103,9 +1177,10 @@ async function transcribeWavWithWorker(
   wav: string,
   python: string,
   model: string,
-  options: FasterWhisperTranscribeOptions
+  options: FasterWhisperTranscribeOptions,
+  gpu: SttGpuPlan | null
 ): Promise<string> {
-  const worker = await getFasterWhisperWorker(python, model, options);
+  const worker = await getFasterWhisperWorker(python, model, options, gpu);
   await waitForWorkerReady(worker);
   const timeoutMs = numericEnv('CODEBUDDY_SPEECH_WORKER_TIMEOUT_MS', 20_000);
   const id = `speech-${Date.now()}-${++fasterWhisperWorkerSeq}`;
@@ -1165,14 +1240,19 @@ async function transcribeWavOneShot(
   wav: string,
   python: string,
   model: string,
-  options: FasterWhisperTranscribeOptions
+  options: FasterWhisperTranscribeOptions,
+  gpu: SttGpuPlan | null
 ): Promise<string> {
   const { spawn } = await import('child_process');
   const transcribeKwargs = buildPythonTranscribeKwargs(options);
   const py = [
     'import inspect, sys',
     'from faster_whisper import WhisperModel',
-    `m = WhisperModel(${JSON.stringify(model)}, device='cpu', compute_type='int8')`,
+    ...whisperModelLines(
+      gpu,
+      JSON.stringify(model),
+      `WhisperModel(${JSON.stringify(model)}, device='cpu', compute_type='int8')`
+    ),
     `kwargs = {${transcribeKwargs}}`,
     'supported_kwargs = set(inspect.signature(m.transcribe).parameters.keys())',
     'kwargs = {k: v for k, v in kwargs.items() if k in supported_kwargs}',
@@ -1205,6 +1285,10 @@ async function transcribeWavOneShot(
         );
         reject(new Error(`faster-whisper STT failed: ${cause}`));
         return;
+      }
+      if (gpu) {
+        const fallback = /\[stt-gpu\] repli CPU : (.*)/.exec(err)?.[1];
+        reportSttGpuStatus({ sttDevice: fallback ? 'cpu' : 'cuda', sttFallback: fallback });
       }
       resolve(out.trim());
     });
@@ -1281,10 +1365,14 @@ async function transcribeWavWithFasterWhisperRaw(wav: string): Promise<string> {
   // systemd service whose python3 is /usr/bin/python3 (no faster_whisper) fails STT
   // SILENTLY → no transcription, no spoken reply. Set CODEBUDDY_SPEECH_PYTHON to the
   // interpreter that has faster-whisper.
-  const python = resolveSpeechPython();
+  // Un préchargement en cours doit avoir posé son travailleur, sinon deux seraient lancés.
+  await speechPrewarm;
+  const cpuPython = resolveSpeechPython();
+  const gpu = await ensureSttGpuPlan(cpuPython);
+  const python = gpu?.python ?? cpuPython;
   if (speechWorkerEnabled()) {
     try {
-      return await transcribeWavWithWorker(wav, python, model, options);
+      return await transcribeWavWithWorker(wav, python, model, options, gpu);
     } catch (err) {
       if (err instanceof SpeechWorkerRequestError) throw err;
       logger.warn(
@@ -1293,7 +1381,7 @@ async function transcribeWavWithFasterWhisperRaw(wav: string): Promise<string> {
       if (fasterWhisperWorker) disposeFasterWhisperWorker(fasterWhisperWorker);
     }
   }
-  return transcribeWavOneShot(wav, python, model, options);
+  return transcribeWavOneShot(wav, python, model, options, gpu);
 }
 
 async function transcribeWavWithParakeetRaw(wav: string): Promise<string> {

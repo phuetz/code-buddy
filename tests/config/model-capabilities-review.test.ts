@@ -25,8 +25,8 @@ it('applique vision, tools et thinking natifs, y compris leurs absences explicit
   expect(result.models.find(model => model.id.startsWith('gemma'))).toMatchObject({ vision: false, tools: false, reasoning: false });
   expect(resolveModelRole('vision', { provider: 'ollama', env }).model).toBe('qwen3.5-4b-ctx32k:latest');
   const output = renderModelShow('qwen3.5-4b-ctx32k:latest', { env, configText: '' });
-  expect(output).toContain('vision: true (découverte)');
-  expect(output).toContain('outils: true (découverte)');
+  expect(output).toContain('vision: true (discovery)');
+  expect(output).toContain('tools: true (discovery)');
 });
 
 it('utilise les capacités d’un modèle inconnu et garde les surcharges utilisateur prioritaires', async () => {

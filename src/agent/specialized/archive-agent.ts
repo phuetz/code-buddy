@@ -5,6 +5,7 @@
  * Supports zip, tar, tar.gz, and other common formats.
  */
 
+import { sessionWorkspaceRoot } from '../../workspace/workspace-isolation.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'fs';
 import { basename, join, dirname, relative, resolve } from 'path';
 import {
@@ -75,7 +76,8 @@ const ARCHIVE_AGENT_CONFIG: SpecializedAgentConfig = {
 // ============================================================================
 
 export class ArchiveAgent extends SpecializedAgent {
-  private readonly workspaceRoot = process.cwd();
+  /** One instance may serve several sessions: read at each task. */
+  private get workspaceRoot(): string { return sessionWorkspaceRoot(); }
   private jszip: JSZipModule = null;
   private tar: TarModule = null;
 

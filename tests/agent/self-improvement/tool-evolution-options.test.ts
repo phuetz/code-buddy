@@ -22,6 +22,9 @@ import { SEED_TOOL_SCENARIOS } from '../../../src/agent/self-improvement/tool-be
 import type { AuthoredToolSpec } from '../../../src/agent/self-improvement/authored-tool-runtime.js';
 import type { ArchiveEntry } from '../../../src/agent/self-improvement/types.js';
 import { removeTestDir } from '../../helpers/tmp.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 describe('strict opt-in parsing', () => {
   it.each([

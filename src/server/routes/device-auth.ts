@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { DeviceAuthError, getDeviceAuthStore, type DeviceAuthStore } from '../auth/device-store.js';
-import { isDirectLoopbackRequest } from '../middleware/auth.js';
+import { isLocalOperatorRequest } from '../middleware/auth.js';
 import { isInsecureDevicePairingAllowed } from '../auth/device-pairing-policy.js';
 import { createRouteRateLimiter } from '../middleware/rate-limit.js';
 
@@ -10,7 +10,7 @@ export function createDeviceAuthRoutes(secret: string, store?: DeviceAuthStore):
   router.use((req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     // req.secure trusts forwarding headers only when Express trust proxy is configured.
-    if (!isDirectLoopbackRequest(req.socket.remoteAddress, req.headers) &&
+    if (!isLocalOperatorRequest(req) &&
         !req.secure && !isInsecureDevicePairingAllowed()) {
       res.status(403).json({ error: 'HTTPS required for remote device pairing' });
       return;

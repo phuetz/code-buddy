@@ -1,3 +1,6 @@
+import { guardedModelFetch } from './model-egress.js';
+import { isLocalOnly } from './address-key.js';
+import { isModelIdentifier, MAX_CATALOGUE_MODELS, readCatalogueBody } from './model-discovery.js';
 /**
  * ChatGPT/Codex OAuth model discovery and routing policy.
  *
@@ -7,6 +10,7 @@
  * safety net used when discovery is temporarily unavailable.
  */
 
+import type { ModelFacts } from '../config/model-facts.js';
 import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { spawnSync } from 'node:child_process';
@@ -114,6 +118,9 @@ export interface ChatGptCodexModel {
   priority: number;
   contextWindow?: number;
   maxContextWindow?: number;
+  /** Share of `contextWindow` the service keeps usable for the conversation. */
+  effectiveContextPercent?: number;
+  supportsVision?: boolean;
   defaultReasoningEffort?: ChatGptReasoningEffort;
   supportedReasoningEfforts: ChatGptReasoningEffort[];
   useResponsesLite: boolean;
@@ -133,6 +140,8 @@ interface RawModel {
   supported_in_api?: unknown;
   context_window?: unknown;
   max_context_window?: unknown;
+  effective_context_window_percent?: unknown;
+  input_modalities?: unknown;
   default_reasoning_level?: unknown;
   supported_reasoning_levels?: unknown;
   use_responses_lite?: unknown;
@@ -311,7 +320,7 @@ export function parseChatGptModelCatalog(
   const rawModels = (payload as RawModelsResponse | null)?.models;
   if (!Array.isArray(rawModels)) return null;
 
-  const models = rawModels
+  const models = rawModels.slice(0, MAX_CATALOGUE_MODELS)
     .map(parseModel)
     .filter((model): model is ChatGptCodexModel => model !== null)
     .sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
@@ -323,8 +332,7 @@ export function parseChatGptModelCatalog(
 function parseModel(raw: unknown): ChatGptCodexModel | null {
   const model = raw as RawModel;
   if (
-    typeof model?.slug !== 'string' ||
-    model.slug.trim().length === 0 ||
+    !isModelIdentifier(model?.slug) ||
     model.visibility !== 'list' ||
     model.supported_in_api !== true
   ) {
@@ -355,6 +363,8 @@ function parseModel(raw: unknown): ChatGptCodexModel | null {
       : Number.MAX_SAFE_INTEGER,
     contextWindow: positiveInteger(model.context_window),
     maxContextWindow: positiveInteger(model.max_context_window),
+    effectiveContextPercent: positiveInteger(model.effective_context_window_percent),
+    ...(Array.isArray(model.input_modalities) ? { supportsVision: model.input_modalities.includes('image') } : {}),
     defaultReasoningEffort: defaultEffort,
     supportedReasoningEfforts: efforts,
     useResponsesLite: model.use_responses_lite === true,
@@ -396,6 +406,7 @@ export class ChatGptModelCatalogClient {
   }
 
   async discover(auth: ChatGptAuth): Promise<ChatGptCodexModelCatalog | null> {
+    if (isLocalOnly()) return null;
     // Without an account id, avoid sharing an in-flight result across two
     // anonymous auth bundles. The bearer token is deliberately never used as
     // a cache key or retained in memory beyond the request closure.
@@ -438,7 +449,8 @@ export class ChatGptModelCatalogClient {
     url.searchParams.set('client_version', this.clientVersion);
 
     try {
-      const response = await this.fetchImpl(url, {
+      const response = await guardedModelFetch(this.fetchImpl)(url, {
+        redirect: 'error',
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -453,13 +465,8 @@ export class ChatGptModelCatalogClient {
         return canReuseCache ? this.cached : null;
       }
 
-      const text = await response.text();
-      if (Buffer.byteLength(text, 'utf8') > MAX_MODEL_CATALOG_BYTES) {
-        logger.warn('[chatgpt-models] Ignoring oversized model catalog response');
-        return canReuseCache ? this.cached : null;
-      }
       const parsed = parseChatGptModelCatalog(
-        JSON.parse(text),
+        await readCatalogueBody(response, MAX_MODEL_CATALOG_BYTES),
         response.headers.get('etag') ?? undefined,
       );
       if (!parsed) {
@@ -480,6 +487,19 @@ export class ChatGptModelCatalogClient {
 }
 
 let defaultCatalogClient: ChatGptModelCatalogClient | null = null;
+
+/** Limits of this account, as the subscription backend announces them. */
+export function chatGptModelFacts(model: ChatGptCodexModel): ModelFacts {
+  const percent = model.effectiveContextPercent;
+  return {
+    // `context_window`, not `max_context_window`: the larger one is an option of the service.
+    ...(model.contextWindow ? {
+      contextWindow: Math.floor(model.contextWindow * (percent && percent <= 100 ? percent : 100) / 100),
+    } : {}),
+    ...(model.supportsVision !== undefined ? { supportsVision: model.supportsVision } : {}),
+    ...(model.supportedReasoningEfforts.length > 0 ? { supportsReasoning: true } : {}),
+  };
+}
 
 export function discoverChatGptModels(
   auth: ChatGptAuth,

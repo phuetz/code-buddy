@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Experience sources — the modality-agnostic seam.
  *
@@ -226,7 +227,7 @@ export function createDefaultSensorExperienceSource(
         ...(options.errorScale !== undefined ? { errorScale: options.errorScale } : {}),
         ...(options.limit !== undefined ? { limit: options.limit } : {}),
         fetchSurprises: async () => {
-          const res = await fetch(`${base}/surprises`, { signal: AbortSignal.timeout(3000) });
+          const res = await modelFetch(`${base}/surprises`, { signal: AbortSignal.timeout(3000) });
           if (!res.ok) throw new Error(`world-model spoke HTTP ${res.status}`);
           const body = (await res.json()) as { surprises?: SensorSurprise[] };
           return Array.isArray(body?.surprises) ? body.surprises : [];

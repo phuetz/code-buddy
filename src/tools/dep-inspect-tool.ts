@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
+import { assertWorkspaceFile } from '../security/workspace-file-policy.js';
 
 export interface DepInspectData {
   root: string;
@@ -52,6 +53,7 @@ export class DepInspectTool {
       if (typeof input.root !== 'string' || input.root.trim() === '') return { success: false, error: 'root must be a non-empty absolute path' };
       const root = await assertRoot(input.root);
       const packagePath = path.join(root, 'package.json');
+      assertWorkspaceFile(packagePath, 'read', root);
       const pkg = JSON.parse(await fs.readFile(packagePath, 'utf8')) as Record<string, unknown>;
       const dependencies = stringRecord(pkg.dependencies);
       const devDependencies = stringRecord(pkg.devDependencies);
@@ -78,6 +80,6 @@ export const DEP_INSPECT_TOOL_DEFINITION = {
   function: {
     name: 'dep_inspect',
     description: 'Inspect package.json dependencies, scripts, engines, and lockfile presence with no network access.',
-    parameters: { type: 'object', properties: { root: { type: 'string', description: 'Absolute project root' } }, required: ['root'] },
+    parameters: { type: 'object', properties: { root: { type: 'string', description: 'Project directory in the active workspace, e.g. "."' } }, required: ['root'] },
   },
 };

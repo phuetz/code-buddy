@@ -4,6 +4,7 @@ import * as path from 'path';
 import { ContextManagerV2 } from '../../src/context/context-manager-v2.js';
 import { DefaultContextEngine } from '../../src/context/default-context-engine.js';
 import { getGlobalEventBus, resetEventBus } from '../../src/events/event-bus.js';
+import { getUserHooksManager } from '../../src/hooks/user-hooks.js';
 import { logger } from '../../src/utils/logger.js';
 import type { CodeBuddyMessage } from '../../src/codebuddy/client.js';
 import { tmpdir as osTmpdirForTests } from 'node:os';
@@ -130,6 +131,27 @@ describe('COMPACT1 — global compaction events and preservation hooks', () => {
       manager.dispose();
     } finally {
       fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('counts the tokens rendered by the default engine after the hook adds context', () => {
+    const manager = managerFor();
+    const engine = new DefaultContextEngine();
+    engine.setManager(manager);
+    const hook = vi.spyOn(getUserHooksManager(process.cwd()), 'runPreCompact')
+      .mockReturnValue('Retain the parser contract.');
+    try {
+      const messages = makeMessages();
+      const compacted = engine.compact(messages, manager.effectiveLimit);
+      expect(compacted.some(message => String(message.content).includes('Retain the parser contract.'))).toBe(true);
+      const sentTokens = manager.countTokens(compacted);
+      expect(manager.getLastCompressionMetrics()).toMatchObject({
+        finalTokens: sentTokens,
+        compressionRatio: manager.countTokens(messages) / sentTokens,
+      });
+    } finally {
+      hook.mockRestore();
+      manager.dispose();
     }
   });
 

@@ -17,6 +17,7 @@
 
 // Mock codebuddy client
 
+import { mockContextConfig } from '../helpers/context-manager-config.js';
 import { CodeBuddyAgent } from "../../src/agent/codebuddy-agent";
 import type { ChatEntry, StreamingChunk } from "../../src/agent/types";
 import { ConfirmationService } from "../../src/utils/confirmation-service.js";
@@ -365,22 +366,24 @@ jest.mock("../../src/utils/autonomy-manager.js", () => ({
 
 // Mock context manager
 jest.mock("../../src/context/context-manager-v2.js", () => ({
-  createContextManager: jest.fn().mockReturnValue({
-    getStats: jest.fn().mockReturnValue({
-      totalTokens: 1000,
-      maxTokens: 100000,
-      usagePercent: 1,
-      isNearLimit: false,
-      isCritical: false,
-      messageCount: 5,
-      summarizedSessions: 0,
-    }),
-    addMessage: jest.fn(),
-    getMessages: jest.fn().mockReturnValue([]),
-    dispose: jest.fn(),
-    updateConfig: jest.fn(),
-    prepareMessages: jest.fn().mockImplementation((messages) => messages),
-    shouldWarn: jest.fn().mockReturnValue({ warn: false }),
+  createContextManager: jest.fn().mockImplementation((model: string, maxTokens?: number, _cwd?: string, baseURL?: string) => {
+    return {
+      getStats: jest.fn().mockReturnValue({
+        totalTokens: 1000,
+        maxTokens: 100000,
+        usagePercent: 1,
+        isNearLimit: false,
+        isCritical: false,
+        messageCount: 5,
+        summarizedSessions: 0,
+      }),
+      addMessage: jest.fn(),
+      getMessages: jest.fn().mockReturnValue([]),
+      dispose: jest.fn(),
+      ...mockContextConfig(model, maxTokens, baseURL),
+      prepareMessages: jest.fn().mockImplementation((messages) => messages),
+      shouldWarn: jest.fn().mockReturnValue({ warn: false }),
+    };
   }),
   ContextManagerV2: jest.fn(),
 }));

@@ -2,6 +2,7 @@ import {
   CodeBuddyClient,
   type ChatOptions,
 } from '../codebuddy/client.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { hasCodexCredentials } from './codex-oauth.js';
 import {
   findRuntimeProvider,
@@ -11,13 +12,8 @@ import {
 import {
   getSessionLlmRoute,
 } from './session-llm-route.js';
-import {
-  isAuxiliaryLocalEndpoint,
-  isAuxiliaryLocalOnly,
-  sessionRouteAsRuntime,
-} from './auxiliary-llm.js';
-
-type EnvLike = Record<string, string | undefined>;
+import { isLocalOnly, isOnThisComputer, keyForAddress, type EnvLike } from './address-key.js';
+import { sessionRouteAsRuntime } from './auxiliary-llm.js';
 
 export type RuntimeAuxiliaryTask =
   | 'vision'
@@ -77,14 +73,22 @@ const DEFAULT_AUXILIARY_TIMEOUT_MS: Record<RuntimeAuxiliaryTask, number> = {
   semantic_review: 30_000,
 };
 
-const OPENROUTER_VISION_MODEL = 'google/gemini-2.5-flash';
-
 export function resolveRuntimeAuxiliaryProvider(
+  options: RuntimeAuxiliaryResolveOptions,
+): ResolvedRuntimeAuxiliaryProvider | null {
+  const resolved = chooseAuxiliaryProvider(options);
+  if (!resolved?.apiKey) return null;
+  return isLocalOnly(options.env) && !isOnThisComputer(resolved.provider, resolved.baseURL) ? null : resolved;
+}
+
+function chooseAuxiliaryProvider(
   options: RuntimeAuxiliaryResolveOptions,
 ): ResolvedRuntimeAuxiliaryProvider | null {
   const env = options.env ?? process.env;
   const config = readAuxiliaryEnvConfig(options.task, env);
   const providerSetting = (config.provider || 'auto').trim().toLowerCase();
+  // A key alone does not say where it goes.
+  if (config.apiKey && !config.baseURL && !config.provider) return null;
   const timeoutMs = config.timeoutMs ?? options.defaultTimeoutMs ?? DEFAULT_AUXILIARY_TIMEOUT_MS[options.task];
   const hasOAuth = options.hasChatGptOAuth ?? hasCodexCredentials();
 
@@ -139,15 +143,13 @@ function resolveAutoAuxiliaryProvider(
   // named auxiliary provider.
   const env = options.env ?? process.env;
   const session = getSessionLlmRoute();
-  const localOnly = isAuxiliaryLocalOnly(env);
 
   if (options.task === 'semantic_review') {
     if (options.mainProvider) {
-      return rejectCloudWhenLocalOnly(resolveFromMainProvider(options, config, timeoutMs, 'auto'), localOnly);
+      return resolveFromMainProvider(options, config, timeoutMs, 'auto');
     }
     if (!session) return null;
-    if (localOnly && !isAuxiliaryLocalEndpoint(session.provider, session.baseURL)) return null;
-    return finalizeAuxiliaryProvider(options.task, sessionRouteAsRuntime(session), config, timeoutMs, 'auto');
+    return finalizeAuxiliaryProvider(options.task, sessionRouteAsRuntime(session), config, timeoutMs, 'auto', env);
   }
 
   // Vision keeps its OpenRouter shortcut only when nobody chose a session or
@@ -156,7 +158,7 @@ function resolveAutoAuxiliaryProvider(
     (options.task === 'vision' || options.task === 'browser_vision')
     && !options.mainProvider
     && !session
-    && !localOnly
+    && !isLocalOnly(env)
     && hasEnvValue(env, 'OPENROUTER_API_KEY')
   ) {
     return resolveSpecificAuxiliaryProvider(
@@ -165,7 +167,7 @@ function resolveAutoAuxiliaryProvider(
       env,
       {
         ...config,
-        model: config.model || OPENROUTER_VISION_MODEL,
+        model: config.model || fallbackData.roleModels.openrouterVision,
       },
       timeoutMs,
       hasOAuth,
@@ -173,12 +175,11 @@ function resolveAutoAuxiliaryProvider(
   }
 
   if (options.mainProvider) {
-    return rejectCloudWhenLocalOnly(resolveFromMainProvider(options, config, timeoutMs, 'auto'), localOnly);
+    return resolveFromMainProvider(options, config, timeoutMs, 'auto');
   }
 
   if (session) {
-    if (localOnly && !isAuxiliaryLocalEndpoint(session.provider, session.baseURL)) return null;
-    return finalizeAuxiliaryProvider(options.task, sessionRouteAsRuntime(session), config, timeoutMs, 'auto');
+    return finalizeAuxiliaryProvider(options.task, sessionRouteAsRuntime(session), config, timeoutMs, 'auto', env);
   }
 
   const resolved = resolveProviderFromCatalog({
@@ -187,17 +188,7 @@ function resolveAutoAuxiliaryProvider(
     requireConfigured: true,
   });
   if (!resolved) return null;
-  if (localOnly && !isAuxiliaryLocalEndpoint(resolved.provider, resolved.baseURL)) return null;
-  return finalizeAuxiliaryProvider(options.task, resolved, config, timeoutMs, 'auto');
-}
-
-function rejectCloudWhenLocalOnly(
-  resolved: ResolvedRuntimeAuxiliaryProvider | null,
-  localOnly: boolean,
-): ResolvedRuntimeAuxiliaryProvider | null {
-  if (!resolved) return null;
-  if (localOnly && !isAuxiliaryLocalEndpoint(resolved.provider, resolved.baseURL)) return null;
-  return resolved;
+  return finalizeAuxiliaryProvider(options.task, resolved, config, timeoutMs, 'auto', env);
 }
 
 function resolveFromMainProvider(
@@ -208,7 +199,7 @@ function resolveFromMainProvider(
 ): ResolvedRuntimeAuxiliaryProvider | null {
   const mainProvider = options.mainProvider;
   if (!mainProvider) return null;
-  return finalizeAuxiliaryProvider(options.task, mainProvider, config, timeoutMs, providerSetting);
+  return finalizeAuxiliaryProvider(options.task, mainProvider, config, timeoutMs, providerSetting, options.env);
 }
 
 function resolveSpecificAuxiliaryProvider(
@@ -226,9 +217,6 @@ function resolveSpecificAuxiliaryProvider(
   if (config.apiKey && entry.apiKeyEnvKeys[0]) {
     envOverlay[entry.apiKeyEnvKeys[0]] = config.apiKey;
   }
-  if (config.baseURL && entry.baseUrlEnvKeys[0]) {
-    envOverlay[entry.baseUrlEnvKeys[0]] = config.baseURL;
-  }
   if (config.model && entry.modelEnvKeys[0]) {
     envOverlay[entry.modelEnvKeys[0]] = config.model;
   }
@@ -237,10 +225,10 @@ function resolveSpecificAuxiliaryProvider(
     providerOverride: providerSetting,
     env: envOverlay,
     hasChatGptOAuth: hasOAuth,
-    requireConfigured: true,
+    requireConfigured: !config.baseURL,
   });
   if (!resolved) return null;
-  return finalizeAuxiliaryProvider(task, resolved, config, timeoutMs, providerSetting);
+  return finalizeAuxiliaryProvider(task, resolved, config, timeoutMs, providerSetting, env);
 }
 
 function finalizeAuxiliaryProvider(
@@ -249,11 +237,13 @@ function finalizeAuxiliaryProvider(
   config: AuxiliaryEnvConfig,
   timeoutMs: number,
   providerSetting: string,
+  env: EnvLike = process.env,
 ): ResolvedRuntimeAuxiliaryProvider {
+  const baseURL = (config.baseURL || provider.baseURL).replace(/\/+$/, '');
   return {
     ...provider,
-    apiKey: config.apiKey || provider.apiKey,
-    baseURL: (config.baseURL || provider.baseURL).replace(/\/+$/, ''),
+    apiKey: keyForAddress(baseURL, { explicit: config.apiKey, found: provider, env }) ?? '',
+    baseURL,
     defaultModel: config.model || provider.model || provider.defaultModel,
     task,
     model: config.model || provider.model || provider.defaultModel,

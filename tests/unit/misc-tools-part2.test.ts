@@ -40,13 +40,6 @@ jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
   },
 }));
 
-// Cloud Vision is the last OCR engine: never let a developer's provider key reach it from a unit test.
-const mockResolveActiveProviderApiKey = vi.fn();
-vi.mock('../../src/config/env-schema.js', async () => ({
-  ...(await vi.importActual<typeof import('../../src/config/env-schema.js')>('../../src/config/env-schema.js')),
-  resolveActiveProviderApiKey: (...args: unknown[]) => mockResolveActiveProviderApiKey(...args),
-}));
-
 describe('Miscellaneous Tools VFS Migration Part 2', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -60,18 +53,19 @@ describe('Miscellaneous Tools VFS Migration Part 2', () => {
       const tesseractJs = jest.fn().mockRejectedValue(new Error('tesseract.js disabled in unit test'));
       const execSync = jest.fn(() => { throw new Error('tesseract CLI disabled in unit test'); });
       const tool = new OCRTool({ platform: 'linux', loadTesseractJs: tesseractJs, execSync: execSync as never });
-      mockResolveActiveProviderApiKey.mockReturnValue(undefined);
+      // A key of another service must not open the cloud engine.
+      vi.stubEnv('OPENAI_API_KEY', '');
+      vi.stubEnv('GROK_API_KEY', 'cle-factice');
 
       mockExists.mockResolvedValue(true);
       mockStat.mockResolvedValue({ size: 1024 });
 
-      const result = await tool.extractText('test.png');
+      const result = await tool.extractText('test.png').finally(() => vi.unstubAllEnvs());
 
       expect(mockExists).toHaveBeenCalledWith(nodePath.resolve(process.cwd(), 'test.png'));
       expect(mockStat).toHaveBeenCalledWith(nodePath.resolve(process.cwd(), 'test.png'));
       expect(tesseractJs).toHaveBeenCalledTimes(1);
       expect(execSync).toHaveBeenCalledWith('tesseract --version', { stdio: 'ignore' });
-      expect(mockResolveActiveProviderApiKey).toHaveBeenCalled();
       expect(result.success).toBe(false);
       expect(result.error).toContain('All OCR engines failed or were unavailable');
     });

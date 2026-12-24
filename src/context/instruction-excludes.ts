@@ -7,8 +7,8 @@
  * Advanced enterprise architecture for claudeMdExcludes setting.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
+import { readProjectSettings } from '../security/project-settings.js';
 import { matchGlob } from '../utils/glob-utils.js';
 import { logger } from '../utils/logger.js';
 
@@ -99,22 +99,20 @@ export function loadContextConfig(projectRoot: string = process.cwd()): Resolved
 
   const cfg: ResolvedContextConfig = { ...DEFAULT_CONTEXT_CONFIG, fileNames: [...DEFAULT_CONTEXT_FILE_NAMES] };
 
-  if (fs.existsSync(settingsPath)) {
-    try {
-      const raw = fs.readFileSync(settingsPath, 'utf-8');
-      const ctx = JSON.parse(raw)?.context;
-      if (ctx && typeof ctx === 'object') {
-        if (Array.isArray(ctx.fileNames) && ctx.fileNames.every((n: unknown) => typeof n === 'string') && ctx.fileNames.length > 0) {
-          cfg.fileNames = ctx.fileNames;
-        }
-        if (Number.isFinite(ctx.maxBytes) && ctx.maxBytes > 0) cfg.maxBytes = ctx.maxBytes;
-        if (Number.isFinite(ctx.jitMaxBytes) && ctx.jitMaxBytes > 0) cfg.jitMaxBytes = ctx.jitMaxBytes;
-        if (Number.isFinite(ctx.importMaxBytes) && ctx.importMaxBytes > 0) cfg.importMaxBytes = ctx.importMaxBytes;
-        if (Number.isFinite(ctx.importMaxDepth) && ctx.importMaxDepth > 0) cfg.importMaxDepth = ctx.importMaxDepth;
+  try {
+    const ctx = readProjectSettings(projectRoot).context as Record<keyof ResolvedContextConfig, unknown> | undefined;
+    if (ctx && typeof ctx === 'object') {
+      const names = ctx.fileNames;
+      if (Array.isArray(names) && names.length > 0 && names.every((n: unknown): n is string => typeof n === 'string')) {
+        cfg.fileNames = names;
       }
-    } catch (err) {
-      logger.debug(`Failed to load context config: ${err}`);
+      for (const key of ['maxBytes', 'jitMaxBytes', 'importMaxBytes', 'importMaxDepth'] as const) {
+        const value = ctx[key];
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) cfg[key] = value;
+      }
     }
+  } catch (err) {
+    logger.debug(`Failed to load context config: ${err}`);
   }
 
   _contextConfig = cfg;
@@ -139,17 +137,14 @@ export function loadExcludePatterns(projectRoot: string = process.cwd()): string
 
   let patterns: string[] = [];
 
-  if (fs.existsSync(settingsPath)) {
-    try {
-      const raw = fs.readFileSync(settingsPath, 'utf-8');
-      const settings = JSON.parse(raw);
-      if (Array.isArray(settings.codebuddyMdExcludes)) {
-        patterns = settings.codebuddyMdExcludes;
-        logger.debug(`Loaded ${patterns.length} instruction exclude patterns`);
-      }
-    } catch (err) {
-      logger.debug(`Failed to load instruction excludes: ${err}`);
+  try {
+    const { codebuddyMdExcludes } = readProjectSettings(projectRoot);
+    if (Array.isArray(codebuddyMdExcludes)) {
+      patterns = codebuddyMdExcludes;
+      logger.debug(`Loaded ${patterns.length} instruction exclude patterns`);
     }
+  } catch (err) {
+    logger.debug(`Failed to load instruction excludes: ${err}`);
   }
 
   _excludePatterns = patterns;

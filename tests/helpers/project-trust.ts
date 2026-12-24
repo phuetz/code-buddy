@@ -9,12 +9,18 @@
  * exactly as CI would. The trust decision itself is tested in
  * tests/security/audit-2026-10-21/n01-project-config-trust.test.ts.
  */
-import { beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach } from 'vitest';
 import { PROJECT_TRUST_ENV } from '../../src/security/project-trust.js';
 
-/** Call once at the top level of a test file: every test of the file trusts its fixtures. */
+/** Every test of the enclosing `describe` (or of the file) trusts its fixtures, and only those. */
 export function trustProjectFixtures(): void {
+  let previous: string | undefined;
   beforeEach(() => {
-    vi.stubEnv(PROJECT_TRUST_ENV, 'true');
+    previous = process.env[PROJECT_TRUST_ENV];
+    process.env[PROJECT_TRUST_ENV] = 'true';
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env[PROJECT_TRUST_ENV];
+    else process.env[PROJECT_TRUST_ENV] = previous;
   });
 }

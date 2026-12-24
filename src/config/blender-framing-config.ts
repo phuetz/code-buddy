@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { logger } from '../utils/logger.js';
 import bundled from './defaults/blender-framing.json' with { type: 'json' };
 
@@ -170,7 +171,7 @@ export function loadBlenderFramingConfig(
   try {
     return parseBlenderFramingConfig(JSON.parse(readFileSync(overlayPath, 'utf8')));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (!isMissingConfigFile(overlayPath, error)) {
       logger.warn(
         `Blender framing config overlay ignored: ${overlayPath} (${(error as Error).message})`,
       );

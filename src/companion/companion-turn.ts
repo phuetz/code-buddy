@@ -68,6 +68,11 @@ export interface RunCompanionTurnOptions {
   signal?: AbortSignal;
   identity?: CompanionIdentity;
   userId?: string;
+  /**
+   * The speaker is not the owner: no name, facts, past conversation, files, photo
+   * album or selfie cache of the owner, neither read nor written.
+   */
+  withoutOwnerData?: boolean;
   chatId?: string;
   sessionKey?: string;
   onWaitingWord?: (word: string) => Promise<void> | void;
@@ -141,7 +146,7 @@ async function generateCompanionTurn(
     return resolvedProvider;
   };
 
-  if (attachments.length === 0 && env.CODEBUDDY_LISA_SELFIE !== 'false' && isCompanionSurfaceEnabled(env)) {
+  if (!options.withoutOwnerData && attachments.length === 0 && env.CODEBUDDY_LISA_SELFIE !== 'false' && isCompanionSurfaceEnabled(env)) {
     try {
       const serve =
         options.serveSelfie ??
@@ -195,6 +200,7 @@ async function generateCompanionTurn(
       history: history.map((turn) => ({ role: turn.role, content: turn.content })),
       env,
       ...(sessionKey ? { sessionKey } : {}),
+      ...(options.withoutOwnerData ? { withoutOwnerData: true } : {}),
       ...(extraSystem ? { extraSystem } : {}),
     });
   };
@@ -224,6 +230,7 @@ async function generateCompanionTurn(
     baseUrl: provider.baseUrl,
     model: provider.model,
     identity,
+    ...(options.withoutOwnerData ? { withoutOwnerData: true } : {}),
     surface: options.surface,
     voiceInput: options.voiceInput,
     outputMode: options.outputMode,
@@ -311,8 +318,8 @@ async function fileSharedPhotos(
   caption: string,
   options: RunCompanionTurnOptions,
 ): Promise<{ mode: 'local' | 'cloud'; accepted: number; stored: number } | undefined> {
-  if (batch.photos.length === 0) {
-    return { mode: batch.mode, accepted: 0, stored: 0 };
+  if (batch.photos.length === 0 || options.withoutOwnerData) {
+    return { mode: batch.mode, accepted: batch.photos.length, stored: 0 };
   }
   try {
     const remember = options.rememberPhotos ?? rememberSharedPhotos;

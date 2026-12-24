@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import bundled from './data/advisor.json' with { type: 'json' };
 import { getConfigManager } from './toml-config.js';
-import { getModelPricing } from './model-pricing.js';
+import { getModelPricing, hasModelPricing } from './model-pricing.js';
 import { logger } from '../utils/logger.js';
 
 const positive = z.number().int().positive();
@@ -58,11 +58,12 @@ const warned = new Set<string>();
 export function warnExpensiveAdvisor(model: string, cfg: AdvisorSettings): void {
   if (!isExpensiveAdvisor(model, cfg) || warned.has(model)) return;
   const price = getModelPricing(model);
+  const known = hasModelPricing(model);
   logger.warn(
     cfg.expensive_warning
       .replace('{model}', model)
-      .replace('{input}', String(price.inputPerMillion))
-      .replace('{output}', String(price.outputPerMillion))
+      .replace('{input}', known ? String(price.inputPerMillion) : 'unknown')
+      .replace('{output}', known ? String(price.outputPerMillion) : 'unknown')
   );
   warned.add(model);
 }

@@ -24,10 +24,10 @@ Dans le terminal, les réponses ordinaires (`oui`, `oui sauf Q3 : …`) sont aus
 
 ## Headless et réponses reproductibles
 
-Créer un fichier JSON contenant une réponse par entrée, dans l’ordre des rondes, puis un accord final distinct :
+Créer un fichier JSON contenant une réponse par entrée, dans l’ordre des rondes. Le premier lancement s’arrête après avoir affiché le plan et son SHA-256.
 
 ```json
-["oui sauf Q3 : interface terminal", "oui", "oui", "j’approuve le plan"]
+["oui sauf Q3 : interface terminal", "oui", "oui"]
 ```
 
 ```bash
@@ -35,6 +35,8 @@ buddy grill "Une liste de tâches locale" --answers reponses.json
 buddy -p "/grill Une liste de tâches locale" --grill-answers reponses.json --grill-lang fr
 buddy -p "/grill A local task list" --grill-answers answers.json --grill-lang en --output-format json
 ```
+
+Après lecture du plan, ajouter une dernière entrée `j’approuve le plan <SHA-256 affiché>` ou `approve plan <SHA-256 affiché>`, puis relancer la même commande. Pour choisir un autre fichier, placer `sous PLAN-grill.md` ou `as PLAN-grill.md` avant l’empreinte. Si le rejeu produit un plan différent, la commande affiche le nouveau plan et demande un nouvel accord.
 
 Le nombre de rondes dépend des décisions et du modèle. En headless, des réponses épuisées, une entrée incorrecte ou une panne sortent en code 1 ; la sortie JSON conserve le plan déjà affiché et un champ `error` en cas d’échec. En interactif, une réponse invalide redemande la saisie. Après une panne du modèle (troncature comprise), les décisions sont conservées : taper `retry` pour réessayer ou `annuler` pour arrêter. Les lignes tapées pendant l’attente du modèle sont mises en file. Entre les rondes, le contexte est reconstruit à partir des décisions courantes et d’extraits de faits déjà lus (au plus 2 000 caractères par fichier, budget total borné par `CODEBUDDY_MAX_CONTEXT` moins la réponse, un caractère compté pour un jeton) ; un chemin déjà lu ou refusé n’est pas relu, et les anciens arbres répétés ne sont pas rejoués. Une ronde qui enchaîne 32 lectures se reprend avec `retry` : la consigne nomme les chemins déjà lus ou refusés. Au plafond de session (128 chemins distincts, 200 tours de modèle ou 40 rondes), `retry` ne rappelle plus le modèle et n’invite plus à reprendre. La fin d’un fichier ne vaut jamais accord. Les fournisseurs API habituels (y compris Ollama) sont disponibles ; les fournisseurs qui délèguent à une CLI externe sont refusés car ils pourraient lancer leurs propres outils. Le modèle est sélectionné par `--model` ou la configuration habituelle.
 

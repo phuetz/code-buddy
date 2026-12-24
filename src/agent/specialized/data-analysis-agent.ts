@@ -5,6 +5,7 @@
  * Works with JSON, CSV, and in-memory data structures.
  */
 
+import { sessionWorkspaceRoot } from '../../workspace/workspace-isolation.js';
 import { existsSync, readFileSync } from 'fs';
 import { assertWorkspaceFile } from '../../security/workspace-file-policy.js';
 import { extname } from 'path';
@@ -39,7 +40,8 @@ const DATA_ANALYSIS_AGENT_CONFIG: SpecializedAgentConfig = {
 // ============================================================================
 
 export class DataAnalysisAgent extends SpecializedAgent {
-  private readonly workspaceRoot = process.cwd();
+  /** One instance may serve several sessions: read at each task. */
+  private get workspaceRoot(): string { return sessionWorkspaceRoot(); }
   constructor() {
     super(DATA_ANALYSIS_AGENT_CONFIG);
   }

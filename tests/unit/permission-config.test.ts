@@ -29,6 +29,7 @@ import {
 } from '../../src/security/permission-config';
 import * as fs from 'fs';
 import * as path from 'path';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
 
 // Mock fs module
 jest.mock('fs');
@@ -42,6 +43,7 @@ describe('PermissionManager', () => {
     jest.resetAllMocks();
     resetPermissionManager();
     mockFs.existsSync.mockReturnValue(false);
+    mockFs.lstatSync.mockImplementation(file => mockFs.existsSync(file) ? {} as fs.Stats : undefined);
     mockWriteJsonAtomicSync.mockImplementation(() => undefined);
     manager = new PermissionManager(testConfigPath);
   });
@@ -57,6 +59,7 @@ describe('PermissionManager', () => {
   // Section 1: Configuration Loading and Initialization
   // ============================================================
   describe('Configuration Loading', () => {
+    trustProjectFixtures();
     it('should initialize with default configuration when no file exists', () => {
       mockFs.existsSync.mockReturnValue(false);
       const defaultManager = new PermissionManager();

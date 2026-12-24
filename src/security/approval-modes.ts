@@ -13,6 +13,10 @@ import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseJSONSafe, ApprovalModeConfigSchema } from '../utils/json-validator.js';
+import { logger } from '../utils/logger.js';
+import { readPolicy } from './project-file.js';
+
+const PROJECT_FILE = '.codebuddy/approval-mode.json';
 
 // ============================================================================
 // Types
@@ -171,7 +175,7 @@ export class ApprovalModeManager extends EventEmitter {
 
   constructor(configPath?: string) {
     super();
-    this.configPath = configPath || '.codebuddy/approval-mode.json';
+    this.configPath = configPath || PROJECT_FILE;
     this.loadConfig();
   }
 
@@ -180,15 +184,15 @@ export class ApprovalModeManager extends EventEmitter {
    */
   private loadConfig(): void {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const content = fs.readFileSync(this.configPath, 'utf-8');
-        const config = parseJSONSafe(content, ApprovalModeConfigSchema);
-        if (config && config.mode in APPROVAL_MODE_CONFIGS) {
-          this.mode = config.mode;
-        }
+      const content = readPolicy(this.configPath, 'approval-mode.json');
+      if (content === undefined) return;
+      const config = parseJSONSafe(content, ApprovalModeConfigSchema);
+      if (!config || !(config.mode in APPROVAL_MODE_CONFIGS)) {
+        throw new Error('Invalid approval mode configuration');
       }
-    } catch {
-      // Use default mode
+      this.mode = config.mode;
+    } catch (error) {
+      logger.warn(`Failed to load approval mode config: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

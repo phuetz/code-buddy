@@ -1,6 +1,6 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
-import { resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { resolveSessionPath, sessionOutputPath, resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { spawn, execSync, exec } from 'child_process';
 import { promisify } from 'util';
 import { ToolResult, getErrorMessage } from '../types/index.js';
@@ -69,7 +69,7 @@ export class ScreenshotTool {
       const format = options.format || 'png';
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const filename = `screenshot_${timestamp}.${format}`;
-      const outputPath = options.outputPath || path.join(this.defaultOutputDir, filename);
+      const outputPath = options.outputPath ? sessionOutputPath(options.outputPath) : path.join(this.defaultOutputDir, filename);
       const checked = validateWorkspacePath(path.resolve(outputPath), 'screenshot', 'write');
       if (!checked.valid) {
         return { success: false, error: `Screenshot refused: ${checked.error ?? 'invalid output path'}` };
@@ -599,7 +599,7 @@ Write-Output 'ok'
    */
   async toBase64(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'screenshot');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

@@ -1,3 +1,5 @@
+import { modelHttp } from '../providers/model-http.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Native Voice Control System
  *
@@ -675,17 +677,18 @@ export class VoiceControl extends EventEmitter {
 
     try {
       const FormData = (await import('form-data')).default;
-      const axios = (await import('axios')).default;
 
       const form = new FormData();
       form.append('file', fs.createReadStream(audioFile));
       form.append('model', 'whisper-1');
       form.append('language', this.config.language);
 
-      const response = await axios.post(
+      assertAddressAllowed(undefined, undefined, 'voice transcription');
+      const response = await modelHttp.post(
         'https://api.openai.com/v1/audio/transcriptions',
         form,
         {
+          maxRedirects: 0,
           headers: {
             'Authorization': `Bearer ${apiKey}`,
             ...form.getHeaders(),

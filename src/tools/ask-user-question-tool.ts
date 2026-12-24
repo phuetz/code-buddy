@@ -80,6 +80,12 @@ export const MAX_HEADER_LEN = 12;
 
 let _uiProvider: AskUserQuestionUIProvider | null = null;
 let _sharedProvider: AskUserQuestionUIProvider | null = null;
+let _inkProvider: AskUserQuestionUIProvider | null = null;
+
+/** Ink owns stdin while mounted, independently of the fallback registration. */
+export function setInkQuestionUIProvider(provider: AskUserQuestionUIProvider | null): void {
+  _inkProvider = provider;
+}
 
 export function setSharedQuestionUIProvider(provider: AskUserQuestionUIProvider | null): void {
   _sharedProvider = provider;
@@ -161,7 +167,7 @@ export async function executeAskUserQuestion(
   }
 
   const provider = process.env.CODEBUDDY_ALEXA_QUESTIONS === 'true' && _sharedProvider
-    ? _sharedProvider : _uiProvider;
+    ? _sharedProvider : _inkProvider ?? _uiProvider;
   if (!provider || !provider.isAvailable()) {
     return {
       success: false,

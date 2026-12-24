@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Hook Runner — Enterprise-grade multi-handler hook execution
  *
@@ -299,7 +300,7 @@ export class HookRunner {
       const timeout = handler.timeout || 30000;
       const timer = setTimeout(() => controller.abort(), timeout);
 
-      const response = await fetch(handler.url, {
+      const response = await modelFetch(handler.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

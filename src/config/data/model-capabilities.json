@@ -510,6 +510,22 @@
     "promptProfile": "lite"
   },
   {
+    "model": "qwen3.5-ctx32k*",
+    "note": [
+      "Local alias created with a 32k window: its name states it."
+    ],
+    "supportsReasoning": true,
+    "supportsToolCalls": true,
+    "supportsVision": false,
+    "contextWindow": 32768,
+    "maxOutputTokens": 32768,
+    "patchFormat": "search_replace",
+    "strengths": [
+      "code",
+      "french"
+    ]
+  },
+  {
     "model": "qwen3.5*",
     "note": [
       "Qwen 3.5 → 3.7 hébergés (262 144 chez tous les fournisseurs OpenRouter). Un runtime local",
@@ -708,7 +724,10 @@
       "Temperature rejected by the compatible API on 2026-11-02.",
       "Claude Haiku 5.5 : 1 M de contexte, 128 K de sortie — source : platform.claude.com, lu le 2026-11-19."
     ],
-    "strengths": ["code", "thinking"],
+    "strengths": [
+      "code",
+      "thinking"
+    ],
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": true,
@@ -871,6 +890,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 500000,
     "maxOutputTokens": 128000,
     "patchFormat": "unified",
@@ -897,6 +917,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 272000,
     "maxOutputTokens": 128000,
     "patchFormat": "unified",
@@ -922,6 +943,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 500000,
     "maxOutputTokens": 128000,
     "patchFormat": "unified",
@@ -952,6 +974,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 272000,
     "maxOutputTokens": 128000,
     "patchFormat": "unified",
@@ -980,6 +1003,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 1050000,
     "chatGptContextWindow": 372000,
     "maxOutputTokens": 128000,
@@ -1008,6 +1032,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 1050000,
     "chatGptContextWindow": 200000,
     "maxOutputTokens": 128000,
@@ -1031,6 +1056,7 @@
     ],
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 1050000,
     "chatGptContextWindow": 200000,
     "maxOutputTokens": 128000,
@@ -1050,6 +1076,7 @@
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 200000,
     "chatGptContextWindow": 272000,
     "maxOutputTokens": 64000,
@@ -1058,11 +1085,16 @@
   },
   {
     "model": "gpt-5.4*",
-    "note": ["API capabilities inherited from GPT-5; preserve the historical fleet subscription window."],
-    "strengths": ["thinking"],
+    "note": [
+      "API capabilities inherited from GPT-5; preserve the historical fleet subscription window."
+    ],
+    "strengths": [
+      "thinking"
+    ],
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 400000,
     "chatGptContextWindow": 272000,
     "maxOutputTokens": 128000,
@@ -1077,6 +1109,7 @@
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": false,
+    "acceptsTemperature": false,
     "contextWindow": 200000,
     "maxOutputTokens": 64000,
     "patchFormat": "search_replace",
@@ -1091,6 +1124,7 @@
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": false,
+    "acceptsTemperature": false,
     "contextWindow": 200000,
     "maxOutputTokens": 64000,
     "patchFormat": "search_replace",
@@ -1104,6 +1138,7 @@
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 200000,
     "maxOutputTokens": 64000,
     "patchFormat": "search_replace",
@@ -1120,6 +1155,7 @@
     "supportsReasoning": true,
     "supportsToolCalls": true,
     "supportsVision": true,
+    "acceptsTemperature": false,
     "contextWindow": 400000,
     "chatGptContextWindow": 200000,
     "maxOutputTokens": 128000,

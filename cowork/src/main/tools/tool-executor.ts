@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -186,7 +187,7 @@ export class ToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(parsed.toString(), {
+      response = await modelFetch(parsed.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(15000),
       });
@@ -233,7 +234,7 @@ export class ToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(searchUrl.toString(), {
+      response = await modelFetch(searchUrl.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(10000),
       });

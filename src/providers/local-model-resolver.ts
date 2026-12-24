@@ -1,3 +1,6 @@
+import { t } from '../i18n/index.js';
+import { isModelIdentifier } from './model-discovery.js';
+import { guardedModelFetch } from './address-key.js';
 import { loadProviderModelData } from '../config/provider-model-data.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 import { availableMemoryBytes as readAvailableMemoryBytes, rankLocalModelsForCoding } from '../wizard/local-model-ranking.js';
@@ -125,7 +128,7 @@ async function fetchOllamaTagsBody(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? OLLAMA_TAGS_TIMEOUT_MS);
   try {
-    const response = await fetchImpl(ollamaTagsUrl(baseURL), { signal: controller.signal });
+    const response = await guardedModelFetch(fetchImpl)(ollamaTagsUrl(baseURL), { signal: controller.signal });
     if (!response.ok) return null;
     return (await response.json()) as unknown;
   } catch {
@@ -144,6 +147,7 @@ export interface OllamaModelResolution {
   installedCount: number;
   /** Présent seulement si `strict` a refusé de remplacer le modèle demandé. */
   substitutionRefused?: boolean;
+  installed?: string[];
 }
 
 /**
@@ -180,7 +184,7 @@ export async function resolveInstalledOllamaModel(options: {
   );
   const requested = options.requested?.trim();
   if (options.strict && requested && chosen && chosen.toLowerCase() !== requested.toLowerCase()) {
-    return { model: null, reachable: true, installedCount: tags.length, substitutionRefused: true };
+    return { model: null, reachable: true, installedCount: tags.length, substitutionRefused: true, installed: tags };
   }
   return {
     model: chosen,
@@ -189,8 +193,14 @@ export async function resolveInstalledOllamaModel(options: {
   };
 }
 
-export function strictModelRefusalMessage(requested: string): string {
-  return `Configuration de modèle invalide : « ${requested} » est demandé mais n'est pas disponible. Aucun autre modèle n'est utilisé à sa place.`;
+export function strictModelRefusalMessage(requested: string, installed: readonly string[] = []): string {
+  const names = installed.slice(0, 5).filter(isModelIdentifier).map(name =>
+    name.length > 80 ? name.slice(0, 79) + '…' : name);
+  return [
+    t('models.missing', { model: requested }),
+    ...(names.length ? [`${t('models.installed')}: ${names.join(', ')}${installed.length > names.length ? ', …' : '.'}`] : []),
+    t('models.repair'),
+  ].join(' ');
 }
 
 /**

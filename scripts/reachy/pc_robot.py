@@ -1,4 +1,4 @@
-"""Adaptateur PC Linux : aucun SDK matériel instancié, nœuds du banc seulement."""
+"""Adaptateur PC Linux sans SDK matériel du robot."""
 import logging
 import re
 import select
@@ -11,10 +11,14 @@ logger = logging.getLogger(__name__)
 PROPERTIES = "node.dont-fallback=true node.dont-reconnect=true node.dont-move=true"
 
 
-def audio_command(target, recording):
+def audio_command(target, recording, *, devices=False):
     suffix = "mic" if recording else "out"
-    if not re.fullmatch(r"cb-voice-bench-[a-f0-9]+-" + suffix, target):
-        raise ValueError("Seuls les nœuds virtuels cb-voice-bench sont autorisés")
+    pattern = r"[A-Za-z0-9_][A-Za-z0-9_.:-]*" if devices else r"cb-voice-bench-[a-f0-9]+-" + suffix
+    if not re.fullmatch(pattern, target):
+        raise ValueError("Nom de nœud PipeWire invalide pour ce mode audio")
+    # pw-cat utilise 0 pour la connexion par défaut. Exiger des noms de nœuds en mode matériel.
+    if devices and (target.isdecimal() or target == "default"):
+        raise ValueError("Renseigner un nom explicite de nœud PipeWire")
     return ["pw-record" if recording else "pw-play", "--target", target,
             "--rate", "16000", "--channels", "1", "--format", "s16" if recording else "f32",
             "--latency", "20ms", "--properties", PROPERTIES + " node.name=" + target + "-client", "-"]
@@ -23,9 +27,9 @@ def audio_command(target, recording):
 class PcMedia:
     """Contrat média public consommé par LocalStream, sans caméra ni sortie implicite."""
 
-    def __init__(self, source, sink):
-        self.record_command = audio_command(source, True)
-        self.play_command = audio_command(sink, False)
+    def __init__(self, source, sink, *, devices=False):
+        self.record_command = audio_command(source, True, devices=devices)
+        self.play_command = audio_command(sink, False, devices=devices)
         self.recorder = self.player = None
         self.audio = self
 
@@ -44,7 +48,7 @@ class PcMedia:
         if child is None:
             return None
         if child.poll() is not None:
-            raise RuntimeError("Le micro virtuel PipeWire s'est arrêté")
+            raise RuntimeError("La capture PipeWire s'est arrêtée")
         if not select.select([child.stdout], [], [], 0.02)[0]:
             return None
         block = child.stdout.read1(640)
@@ -89,10 +93,14 @@ class PcMedia:
 class PcRobot:
     """Simulation sans daemon ; les mouvements sont ignorés et journalisés une fois."""
 
-    def __init__(self, source, sink):
-        self.media = PcMedia(source, sink)
-        self.client = SimpleNamespace(disconnect=self.media.close)
+    def __init__(self, source, sink, *, devices=False):
+        self.media = PcMedia(source, sink, devices=devices)
+        self.client = SimpleNamespace(disconnect=self.media.close, get_status=self._status)
         self._logged = set()
+
+    @staticmethod
+    def _status(*, wait=False):
+        return SimpleNamespace(hardware_id=None)
 
     def _motion(self, operation):
         if operation not in self._logged:

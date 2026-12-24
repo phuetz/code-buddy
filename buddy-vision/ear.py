@@ -25,6 +25,8 @@ Env (shared via ~/.codebuddy/vision.env, same as the eye):
   BUDDY_EAR_HANG_MS        trailing silence that ends an utterance (default 700)
   BUDDY_EAR_WAV_DIR        where utterance WAVs are written (default ~/.codebuddy/companion)
 """
+from __future__ import annotations
+
 import json
 import os
 import argparse

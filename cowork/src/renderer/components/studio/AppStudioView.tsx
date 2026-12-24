@@ -82,6 +82,8 @@ export interface AppStudioViewProps {
   templates: TemplateCard[];
   busy?: boolean;
   workingDir?: string;
+  /** Workspace folder chosen in the app, used for new-app destinations when no project is open. */
+  destinationRoot?: string;
   /** When set, App Studio renders the bolt.new split (chat left, workbench right). */
   chat?: StudioChatProps;
   onScaffold: (request: StudioScaffoldRequest) => void;
@@ -177,6 +179,7 @@ export function AppStudioView({
   templates,
   busy = false,
   workingDir,
+  destinationRoot,
   chat,
   onScaffold,
   onGenerateWithAI,
@@ -716,7 +719,7 @@ export function AppStudioView({
 
   return (
     <main className="flex h-full min-h-0 flex-col bg-background text-foreground">
-      <StudioComposer templates={templates} onScaffold={onScaffold} onGenerateWithAI={onGenerateWithAI} onPrompt={onPrompt} busy={busy} workingDir={workingDir} seedPrompt={seedPrompt} />
+      <StudioComposer templates={templates} onScaffold={onScaffold} onGenerateWithAI={onGenerateWithAI} onPrompt={onPrompt} busy={busy} workingDir={workingDir || destinationRoot || ''} seedPrompt={seedPrompt} />
       <BuildStatusStrip phase={buildPhase} elapsedMs={buildElapsedMs} error={buildError ?? null} note={buildNote} noteDetails={buildNoteDetails ?? null} problem={buildProblem ?? null} {...(onFixProblem ? { onFix: onFixProblem } : {})} onStop={onStopBuild} />
       {!hasProject ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-6">

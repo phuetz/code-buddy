@@ -705,13 +705,8 @@ export class ComputerSkills extends EventEmitter {
 
   private async getLLMClient(): Promise<import('../../codebuddy/client.js').CodeBuddyClient> {
     if (this.llmClient) return this.llmClient;
-    const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-    const apiKey = resolveActiveProviderApiKey();
-    if (!apiKey) {
-      throw new Error('An AI provider API key is required for LLM skill steps.');
-    }
-    const { CodeBuddyClient } = await import('../../codebuddy/client.js');
-    this.llmClient = new CodeBuddyClient(apiKey);
+    const { createRequiredAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+    this.llmClient = createRequiredAuxiliaryClient('skills', { purpose: 'the LLM step of the skill' });
     return this.llmClient;
   }
 

@@ -5,9 +5,14 @@
  * JSReplTool already implements ITool natively; MultiEditTool needs a thin adapter.
  */
 
-import path from 'path';
+import { worktreeIsolationProperty } from '../../codebuddy/tool-definitions/subagent-isolation.js';
+import type { KnowledgeGraph } from '../../knowledge/knowledge-graph.js';
+import type { LlmEndpoint } from '../../providers/auxiliary-llm.js';
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import { resolveProjectToolPath } from '../project-tool-path.js';
+import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import { runRequestedSubagentIsolation } from './subagent-isolation.js';
+import { inToolWorkspace, resolveAgainstCwd } from './text-editor-tools.js';
 
 // ============================================================================
 // Lazy-loaded instances
@@ -103,7 +108,7 @@ export class MultiEditExecuteTool implements ITool {
   readonly name = 'multi_edit';
   readonly description = 'Apply multiple text replacements to a single file atomically. All edits succeed or none are applied.';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
     const tool = await getMultiEdit();
     const filePath = input.file_path as string;
     const edits = input.edits as Array<{
@@ -116,7 +121,8 @@ export class MultiEditExecuteTool implements ITool {
     if (!Array.isArray(edits) || edits.length === 0) {
       return { success: false, error: 'edits must be a non-empty array of {old_string, new_string} pairs' };
     }
-    return tool.execute(filePath, edits);
+    // Same base directory as the other editors (session cwd, not the host's).
+    return inToolWorkspace(context, () => tool.execute(resolveAgainstCwd(filePath, context), edits));
   }
 
   getSchema(): ToolSchema {
@@ -181,16 +187,21 @@ export class CodebaseMapExecuteTool implements ITool {
   readonly name = 'codebase_map';
   readonly description = 'Build and query a map of the codebase structure, symbols, and dependencies';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
     const operation = input.operation as string;
+    const requestedRoot = typeof input.root === 'string' ? input.root.trim() : '';
+    let rootDir: string;
+    try {
+      rootDir = resolveProjectToolPath(requestedRoot || '.', context?.cwd);
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
 
     // Graph operations use KnowledgeGraph directly (no CodebaseMapper needed)
     if (operation.startsWith('graph_')) {
-      return this.executeGraphOperation(operation, input);
+      return this.executeGraphOperation(rootDir, operation, input);
     }
 
-    const requestedRoot = typeof input.root === 'string' ? input.root.trim() : '';
-    const rootDir = requestedRoot !== '' ? path.resolve(requestedRoot) : process.cwd();
     // Un root explicite est cartographié en entier. Le plafond 5000 ne s'applique
     // qu'au balayage implicite du répertoire courant, pour ne pas lire tout un disque.
     const maxFiles = requestedRoot !== '' ? Number.POSITIVE_INFINITY : 5000;
@@ -233,19 +244,13 @@ export class CodebaseMapExecuteTool implements ITool {
     }
   }
 
-  private async executeGraphOperation(operation: string, input: Record<string, unknown>): Promise<ToolResult> {
-    const { getKnowledgeGraph } = await import('../../knowledge/knowledge-graph.js');
-    const graph = getKnowledgeGraph();
+  private async executeGraphOperation(root: string, operation: string, input: Record<string, unknown>): Promise<ToolResult> {
+    const { getProjectCodeGraph, formatCodeGraphProvenance, saveCodeGraph } = await import('../../knowledge/code-graph-persistence.js');
+    const { graph, provenance } = getProjectCodeGraph(root);
+    const source = formatCodeGraphProvenance(provenance);
 
-    if (graph.getStats().tripleCount === 0) {
-      // Try lazy-loading from disk
-      const { loadCodeGraph, codeGraphExists } = await import('../../knowledge/code-graph-persistence.js');
-      if (codeGraphExists(process.cwd())) {
-        loadCodeGraph(graph, process.cwd());
-      }
-      if (graph.getStats().tripleCount === 0) {
-        return { success: false, error: 'Code graph is empty. Run `buddy onboard` or profile the repo first to build the code graph.' };
-      }
+    if (provenance.tripleCount === 0) {
+      return { success: false, error: `${source}\nCode graph is empty. Run \`buddy onboard\` or profile the repo first to build the code graph.` };
     }
 
     // Deep mode: enrich with class hierarchy + call graph if not already done
@@ -254,11 +259,10 @@ export class CodebaseMapExecuteTool implements ITool {
       if (!hasCalls) {
         try {
           const { populateDeepCodeGraph } = await import('../../knowledge/code-graph-deep-populator.js');
-          const added = populateDeepCodeGraph(graph, process.cwd());
+          const added = populateDeepCodeGraph(graph, root);
           if (added > 0) {
             // Persist enriched graph
-            const { saveCodeGraph } = await import('../../knowledge/code-graph-persistence.js');
-            saveCodeGraph(graph, process.cwd());
+            saveCodeGraph(graph, root);
           }
         } catch (_err) {
           // Deep population optional — continue with existing graph
@@ -266,6 +270,12 @@ export class CodebaseMapExecuteTool implements ITool {
       }
     }
 
+    const result = this.queryGraph(graph, operation, input);
+    if (result.success && result.output) result.output = `${source}\n${result.output}`;
+    return result;
+  }
+
+  private queryGraph(graph: KnowledgeGraph, operation: string, input: Record<string, unknown>): ToolResult {
     switch (operation) {
       case 'graph_query': {
         const entity = input.query as string;
@@ -457,7 +467,7 @@ export class CodebaseMapExecuteTool implements ITool {
         type: 'object',
         properties: {
           operation: { type: 'string', enum: ['build', 'summary', 'search', 'symbols', 'graph_query', 'graph_neighbors', 'graph_path', 'graph_stats', 'graph_file_functions'], description: 'The operation to perform' },
-          root: { type: 'string', description: 'Project root to map. Defaults to the current working directory. An explicit root is not capped at 5000 files.' },
+          root: { type: 'string', description: 'Project directory within the active workspace. Defaults to its working directory. An explicit root is not capped at 5000 files.' },
           query: { type: 'string', description: 'Search query or entity name for graph operations' },
           target: { type: 'string', description: 'Target entity for graph_path' },
           depth: { type: 'number', description: 'Depth for graph_neighbors (default 2, max 4)' },
@@ -492,27 +502,33 @@ export class CodebaseMapExecuteTool implements ITool {
 // SpawnSubagentExecuteTool — adapter for Subagent
 // ============================================================================
 
+/** A subagent does the work of the session: same key, address and model. */
+async function subagentEndpoint(): Promise<LlmEndpoint> {
+  const { requireAuxiliaryEndpoint } = await import('../../providers/auxiliary-llm.js');
+  return requireAuxiliaryEndpoint('subagent', { purpose: 'the subagent', ownRoleOnly: true });
+}
+
 export class SpawnSubagentExecuteTool implements ITool {
   readonly name = 'spawn_subagent';
   readonly description = 'Spawn a specialized subagent for specific tasks: code-reviewer, debugger, test-runner, explorer, refactorer, documenter';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, execution?: IToolExecutionContext): Promise<ToolResult> {
+    const parallel = input.parallel as boolean | undefined;
+    const tasks = input.tasks as Array<{ type: string; task: string; context?: string }> | undefined;
+    const isolation = await runRequestedSubagentIsolation(input, Boolean(parallel && tasks?.length), execution);
+    if (isolation) return isolation;
+
     const { Subagent, PREDEFINED_SUBAGENTS } = await import('../../agent/subagents.js');
     const type = input.type as string;
     const task = input.task as string;
     const context = input.context as string | undefined;
-    const parallel = input.parallel as boolean | undefined;
-    const tasks = input.tasks as Array<{ type: string; task: string; context?: string }> | undefined;
 
     // Parallel execution: run multiple subagents concurrently
     if (parallel && tasks && tasks.length > 0) {
       try {
-        const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-        if (!apiKey) {
-          return { success: false, error: 'No API key available for parallel subagents (GROK_API_KEY or XAI_API_KEY)' };
-        }
         const { getParallelSubagentRunner } = await import('../../agent/subagents.js');
-        const runner = getParallelSubagentRunner(apiKey, process.env.GROK_BASE_URL);
+        const { apiKey, baseURL, model } = await subagentEndpoint();
+        const runner = getParallelSubagentRunner(apiKey, baseURL, undefined, model);
 
         const parallelTasks = tasks.map((t: { type: string; task: string; context?: string }, i: number) => ({
           id: `parallel-${i}`,
@@ -543,16 +559,18 @@ export class SpawnSubagentExecuteTool implements ITool {
       return { success: false, error: `Unknown subagent type: ${type}. Available: ${Object.keys(PREDEFINED_SUBAGENTS).join(', ')}` };
     }
 
-    const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-    if (!apiKey) {
-      return { success: false, error: 'No API key available for subagent (GROK_API_KEY or XAI_API_KEY)' };
+    let endpoint: LlmEndpoint;
+    try {
+      endpoint = await subagentEndpoint();
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
     }
 
     // Pipeline integration: use _input as task if task is generic, and _context as context
     const finalTask = (task === 'process' || !task) ? (input._input as string || task) : task;
     const finalContext = context || (input._context as string) || (input._input as string);
 
-    const subagent = new Subagent(apiKey, config, process.env.GROK_BASE_URL);
+    const subagent = new Subagent(endpoint.apiKey, { model: endpoint.model, ...config }, endpoint.baseURL);
     const result = await subagent.run(finalTask, finalContext);
 
     return {
@@ -571,8 +589,22 @@ export class SpawnSubagentExecuteTool implements ITool {
           type: { type: 'string', enum: ['code-reviewer', 'debugger', 'test-runner', 'explorer', 'refactorer', 'documenter'], description: 'Type of subagent' },
           task: { type: 'string', description: 'The task for the subagent' },
           context: { type: 'string', description: 'Additional context' },
+          isolation: worktreeIsolationProperty,
           parallel: { type: 'boolean', description: 'Run multiple subagents in parallel (requires tasks array)' },
-          tasks: { type: 'array', description: 'Array of {type, task, context} for parallel execution', items: { type: 'object', properties: { type: { type: 'string' }, task: { type: 'string' }, context: { type: 'string' } }, required: ['type', 'task'] } },
+          tasks: {
+            type: 'array',
+            description: 'Tasks for parallel execution',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string' },
+                task: { type: 'string' },
+                context: { type: 'string' },
+                isolation: worktreeIsolationProperty,
+              },
+              required: ['type', 'task'],
+            },
+          },
         },
         required: ['type', 'task'],
       },
@@ -627,8 +659,8 @@ class CodeGraphToolAdapter implements ITool {
     return this._inner;
   }
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
-    return (await this.inner()).execute(input);
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    return (await this.inner()).execute(input, context);
   }
 
   getSchema(): ToolSchema {

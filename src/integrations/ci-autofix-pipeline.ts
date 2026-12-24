@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * CI Auto-Fix Pipeline
@@ -232,6 +233,7 @@ CHANGE: <description>
    */
   async fetchGitHubActionsLog(runId: string): Promise<CIFailure | null> {
     try {
+      checkAutomaticNetwork('GitHub Actions');
       const runResult = await this.bash.execute(`gh run view ${runId} --json status,conclusion,headBranch,headSha,name,jobs`);
       if (!runResult.success || !runResult.output) return null;
 

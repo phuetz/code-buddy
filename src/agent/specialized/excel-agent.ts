@@ -5,6 +5,7 @@
  * Uses xlsx library for Excel files and built-in parsing for CSV.
  */
 
+import { sessionWorkspaceRoot } from '../../workspace/workspace-isolation.js';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { assertWorkspaceFile } from '../../security/workspace-file-policy.js';
 import { basename, extname } from 'path';
@@ -129,7 +130,8 @@ function formatCSV(data: unknown[][], delimiter: string = ','): string {
 // ============================================================================
 
 export class ExcelAgent extends SpecializedAgent {
-  private readonly workspaceRoot = process.cwd();
+  /** One instance may serve several sessions: read at each task. */
+  private get workspaceRoot(): string { return sessionWorkspaceRoot(); }
   private xlsx: XLSXModule = null;
 
   constructor() {

@@ -24,12 +24,21 @@ export interface BmpMessage {
   text: string;
   answer?: string;
   status?: 'completed' | 'cancelled' | 'failed';
+  /** Acceptance rank. Absent from messages stored by earlier builds. */
+  order?: number;
 }
 export interface BmpConversation {
   id: string;
   cursor: number;
   events: BmpEvent[];
   messages: Record<string, BmpMessage>;
+}
+/**
+ * Messages in acceptance order. Object keys cannot carry it: integer-like client
+ * ids are enumerated numerically. Older messages without a rank come first.
+ */
+export function messagesInOrder(conversation: BmpConversation): BmpMessage[] {
+  return Object.values(conversation.messages).sort((a, b) => (a.order ?? -1) - (b.order ?? -1));
 }
 interface Account {
   conversations: Record<string, BmpConversation>;

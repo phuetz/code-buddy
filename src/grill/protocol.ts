@@ -46,9 +46,9 @@ export function isRecommendationAcceptance(value: string): boolean {
   return /^(?:oui|yes|ok|okay|d['’]accord)$/.test(normalizeAnswer(value));
 }
 
-export function approvedPlanFile(value: string): string | undefined {
-  const match = /^(?:j['’]approuve le plan|approve plan)(?:\s+(?:sous|as)\s+(PLAN(?:-[A-Za-z0-9_-]+)?\.md))?$/i.exec(value.trim().replace(/[.!?]+$/, '').trim());
-  return match ? match[1] ?? 'PLAN.md' : undefined;
+export function parsePlanApproval(value: string): { file: string; digest?: string } | undefined {
+  const match = /^(?:j['’]approuve le plan|approve plan)(?:\s+(?:sous|as)\s+(PLAN(?:-[A-Za-z0-9_-]+)?\.md))?(?:\s+([a-f0-9]{64}))?$/i.exec(value.trim().replace(/[.!?]+$/, '').trim());
+  return match ? { file: match[1] ?? 'PLAN.md', digest: match[2]?.toLowerCase() } : undefined;
 }
 
 /** A bare yes accepts recommendations; exceptions are applied only to the current frontier. */

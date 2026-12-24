@@ -1,3 +1,4 @@
+import { sessionResource } from '../../providers/session-llm-route.js';
 /**
  * Tree-of-Thought Reasoner
  *
@@ -9,6 +10,7 @@
  * - RethinkMCTS (arXiv 2409.09584)
  */
 
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../../utils/turn-cancellation.js';
 import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
@@ -16,6 +18,7 @@ import * as path from "path";
 import { randomUUID } from "crypto";
 import { logger } from "../../utils/logger.js";
 import { CodeBuddyClient, CodeBuddyMessage } from "../../codebuddy/client.js";
+import { requireModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import { ToolResult, getErrorMessage } from "../../types/index.js";
 import {
   ThoughtNode,
@@ -99,8 +102,9 @@ export class TreeOfThoughtReasoner extends EventEmitter {
     };
     this.client = new CodeBuddyClient(
       apiKey,
-      config.model || process.env.GROK_MODEL || "grok-3-latest",
-      baseURL
+      config.model || requireModelForEndpoint(baseURL, "reasoning"),
+      baseURL,
+      { enableFallbacks: false }
     );
     this.executeCommand = executeCommand;
   }
@@ -193,11 +197,17 @@ export class TreeOfThoughtReasoner extends EventEmitter {
       onProgress,
     };
 
+    // The search runs beside the generator: closing the generator does not stop
+    // it. Each step checks the turn, so a cancelled one makes no further call.
+    const unlessCancelled = async <T>(step: () => Promise<T>): Promise<T> => {
+      if (isTurnCancelled()) throw new Error(TURN_CANCELLED_FEEDBACK);
+      return step();
+    };
     const mcts = createMCTS(configWithProgress, {
-      generateThoughts: (node, prob) => this.generateThoughts(node, prob),
-      evaluateThought: (node, prob) => this.evaluateThought(node, prob),
-      executeCode: (code) => this.executeCodeSafely(code),
-      refineThought: (node, feedback) => this.refineThought(node, feedback),
+      generateThoughts: (node, prob) => unlessCancelled(() => this.generateThoughts(node, prob)),
+      evaluateThought: (node, prob) => unlessCancelled(() => this.evaluateThought(node, prob)),
+      executeCode: (code) => unlessCancelled(() => this.executeCodeSafely(code)),
+      refineThought: (node, feedback) => unlessCancelled(() => this.refineThought(node, feedback)),
     });
 
     // Start search in background
@@ -631,23 +641,32 @@ export function createTreeOfThoughtReasoner(
   return new TreeOfThoughtReasoner(apiKey, baseURL, config, executeCommand);
 }
 
-// Singleton instance
-let totReasonerInstance: TreeOfThoughtReasoner | null = null;
+const reasoning = sessionResource<{ current?: TreeOfThoughtReasoner; target?: string }>(
+  () => ({}), state => state.current?.removeAllListeners(),
+);
 
 export function getTreeOfThoughtReasoner(
   apiKey: string,
   baseURL?: string,
   config: Partial<ToTConfig> = {}
 ): TreeOfThoughtReasoner {
-  if (!totReasonerInstance) {
-    totReasonerInstance = createTreeOfThoughtReasoner(apiKey, baseURL, config);
+  // The session may have moved to another provider or model since the last call.
+  const model = config.model || requireModelForEndpoint(baseURL, 'reasoning');
+  const target = JSON.stringify([apiKey, baseURL, model]);
+  const state = reasoning();
+  if (!state.current || state.target !== target) {
+    state.current?.removeAllListeners();
+    state.current = createTreeOfThoughtReasoner(apiKey, baseURL, { ...config, model });
+    state.target = target;
   } else if (config.mode) {
-    // Re-apply mode when singleton already exists but caller requests a different mode
-    totReasonerInstance.setMode(config.mode);
+    state.current.setMode(config.mode);
   }
-  return totReasonerInstance;
+  return state.current;
 }
 
 export function resetTreeOfThoughtReasoner(): void {
-  totReasonerInstance = null;
+  const state = reasoning();
+  state.current?.removeAllListeners();
+  delete state.current;
+  delete state.target;
 }

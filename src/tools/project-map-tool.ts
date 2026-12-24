@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
+import { assertWorkspaceFile } from '../security/workspace-file-policy.js';
 
 const DEFAULT_IGNORES = new Set(['node_modules', '.git', 'dist']);
 const EXTENSION_LANGUAGES: Record<string, string> = {
@@ -59,6 +60,7 @@ async function findEntrypoints(root: string): Promise<string[]> {
   const packagePath = path.join(root, 'package.json');
   if (await exists(packagePath)) {
     try {
+      assertWorkspaceFile(packagePath, 'read', root);
       const pkg = JSON.parse(await fs.readFile(packagePath, 'utf8')) as { main?: unknown; bin?: unknown };
       if (typeof pkg.main === 'string') entrypoints.push(pkg.main);
       if (typeof pkg.bin === 'string') entrypoints.push(pkg.bin);

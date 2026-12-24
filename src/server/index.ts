@@ -1,3 +1,4 @@
+import '../security/local-network.js';
 import { duckVoicePlayback } from '../sensory/voice-playback-duck.js';
 import { resolveModelRole } from '../config/model-role-resolver.js';
 import { createA2AJsonRpcRoutes } from './routes/a2a-jsonrpc.js';
@@ -32,7 +33,7 @@ try {
   /* ignore */
 }
 import type { ServerConfig } from './types.js';
-import { isOriginAllowed, DEFAULT_LOCALHOST_ORIGINS } from './origin-check.js';
+import { isOriginAllowed, DEFAULT_LOCALHOST_ORIGINS, namedLocalOrigins, originEntries } from './origin-check.js';
 import { createAnonymousBrowserGuard } from './middleware/anonymous-browser-guard.js';
 import { assertServerExposureAllowed, ALLOW_UNAUTHENTICATED_NETWORK_ENV } from './exposure-diagnostic.js';
 import {
@@ -46,6 +47,8 @@ import {
   errorHandler,
   notFoundHandler,
 } from './middleware/index.js';
+import { requireReadOrWriteScope } from './middleware/resource-access.js';
+import { OPEN_ROUTES, ownerGate } from './middleware/owner-gate.js';
 import {
   chatRoutes,
   toolsRoutes,
@@ -62,6 +65,7 @@ import {
   createDashboardRouter,
   createCloudTaskRoutes,
   createWebhookRoutes,
+  createWebhookBodyParsers,
   createCognitionRoutes,
   mobileRoutes,
   mobilePwaRouter,
@@ -244,6 +248,7 @@ function createApp(
   // thus a fresh rate-limit bucket per request (req.ip is the rate-limit key).
   app.set('trust proxy', resolveTrustProxySetting(process.env.CODEBUDDY_TRUSTED_PROXIES));
   app.set('authEnabled', config.authEnabled);
+  app.set('localOrigins', namedLocalOrigins(config));
   app.set('jwtSecret', config.jwtSecret);
 
   // Request ID middleware
@@ -265,12 +270,8 @@ function createApp(
 
   // CORS
   if (config.cors) {
-    const isWildcard = config.corsOrigins?.includes('*');
-    const allowedOrigins: string[] = Array.isArray(config.corsOrigins)
-      ? config.corsOrigins
-      : typeof config.corsOrigins === 'string'
-        ? config.corsOrigins.split(',')
-        : DEFAULT_LOCALHOST_ORIGINS;
+    const allowedOrigins = originEntries(config.corsOrigins ?? DEFAULT_LOCALHOST_ORIGINS);
+    const isWildcard = allowedOrigins.includes('*');
     app.use(
       cors({
         // Function form so wildcard-port patterns (e.g. http://localhost:*) match and
@@ -301,6 +302,7 @@ function createApp(
   }
 
   // Body parsing
+  app.use('/api/webhooks', ...createWebhookBodyParsers(config.maxRequestSize));
   app.use(express.json({ limit: config.maxRequestSize }));
   app.use(express.urlencoded({ extended: true, limit: config.maxRequestSize }));
 
@@ -344,6 +346,9 @@ function createApp(
 
   // Authentication (applied after public health/metrics/mobile endpoints)
   app.use(createAuthMiddleware(config, dashboardLogin?.authenticate));
+
+  // Everything below is the owner's, once one is configured, except the entries listed in owner-gate.ts.
+  app.use(ownerGate(OPEN_ROUTES, (req) => req.auth ?? {}));
 
   // A2A routes (auth-based, exempt from CSRF) — must be mounted BEFORE CSRF middleware
   app.use('/api/a2a', createA2AProtocolRoutes());
@@ -413,9 +418,10 @@ function createApp(
   app.use('/api/memory', memoryRoutes);
   app.use('/api/lessons', lessonsRoutes);
   app.use('/api/cognition', createCognitionRoutes(cognitiveHub));
-  app.use('/api/workflows', createWorkflowApiRouter());
-  app.use('/api/acp', createACPRoutes());
-  // Cloud tasks run a tool-using agent: same scope as POST /api/tools/:name/execute.
+  // Workflows, ACP tasks and cloud tasks start work: same scope as POST /api/tools/:name/execute.
+  const workAccess = requireReadOrWriteScope(['read', 'tools', 'tools:execute'], ['tools:execute']);
+  app.use('/api/workflows', requireReadOrWriteScope(['read', 'tools', 'tools:execute'], ['tools:execute'], ['/validate']), createWorkflowApiRouter());
+  app.use('/api/acp', workAccess, createACPRoutes());
   app.use('/api/cloud/tasks', requireScope('tools:execute'), createCloudTaskRoutes());
   app.use('/api/webhooks', createWebhookRoutes());
   app.use('/api', runsRoutes);
@@ -926,10 +932,9 @@ function createApp(
 
   app.post('/api/auth-profiles/reset', requireScope('admin'), async (_req, res) => {
     try {
-      const { resetAuthProfileManager, getAuthProfileManager } =
-        await import('../auth/profile-manager.js');
-      resetAuthProfileManager();
+      const { getAuthProfileManager } = await import('../auth/profile-manager.js');
       const mgr = getAuthProfileManager();
+      mgr.clearCooldowns();
       res.json({ success: true, profiles: mgr.getStatus() });
     } catch (error) {
       res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
@@ -1170,6 +1175,9 @@ function createApp(
   });
 
   // Canvas / A2UI (documented at /__codebuddy__/canvas/:id and /__codebuddy__/a2ui/)
+  // Pushed pages run on this origin, next to the dashboard: writing needs the execute scope.
+  app.use(['/__codebuddy__/canvas', '/__codebuddy__/a2ui'],
+    requireReadOrWriteScope(['read', 'chat', 'tools', 'tools:execute'], ['tools:execute']));
   app.use('/__codebuddy__', createCanvasRouter());
 
   // Dashboard SPA
@@ -1439,6 +1447,17 @@ export async function startServer(userConfig: Partial<ServerConfig> = {}): Promi
     server.listen(config.port, config.host, async () => {
       const bound = server.address();
       if (bound && typeof bound === 'object') advertisedPort.current = bound.port;
+      if (config.daemonHeartbeatControl) {
+        try {
+          const { startHeartbeatControl } = await import('../daemon/heartbeat-control.js');
+          const heartbeat = await startHeartbeatControl('daemon');
+          server.once('close', () => {
+            void heartbeat.close().catch(() => logger.warn('Could not clear daemon heartbeat control.'));
+          });
+        } catch (error) {
+          logger.warn('Daemon heartbeat control unavailable', { error: String(error) });
+        }
+      }
       if (process.env.CODEBUDDY_SERVER_LOOPBACK_ALSO === 'true') {
         await startLoopbackListener(server, app, config.host, tlsOptions);
       }

@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
@@ -125,6 +126,7 @@ export async function checkScrapling(): Promise<ScraplingCheckResult> {
 }
 
 export async function setupScrapling(installBrowsers: boolean): Promise<string> {
+  checkAutomaticNetwork('Scrapling installation');
   const root = resolveScraplingRoot();
   const scriptPath = path.join(root, 'setup.sh');
   const env: NodeJS.ProcessEnv = {
@@ -143,6 +145,7 @@ function runProcess(
   timeoutMs: number,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    if (command === 'bash') checkAutomaticNetwork('Scrapling installation', env);
     const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';

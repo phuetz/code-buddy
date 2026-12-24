@@ -32,6 +32,14 @@ describe('checkServerOllamaModel', () => {
     expect(warning).toContain('(configured)');
   });
 
+  it('does not take GROK_MODEL for a choice made for Ollama', async () => {
+    const warning = await checkServerOllamaModel({
+      provider: 'ollama', baseURL: BASE, model: 'qwen3:8b', env: { GROK_MODEL: 'grok-4-latest' },
+      fetchImpl: tagsFetch(['qwen3:4b-instruct']),
+    });
+    expect(warning).toContain('OLLAMA_MODEL is not set');
+  });
+
   it('stays silent when the model is installed, including the implicit :latest tag', async () => {
     expect(await checkServerOllamaModel({
       provider: 'ollama', baseURL: BASE, model: 'qwen3:8b', env: {}, fetchImpl: tagsFetch(['qwen3:8b']),

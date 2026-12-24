@@ -1,3 +1,5 @@
+import { modelFetch } from '../../providers/model-egress.js';
+import { catalogueHeaders, normalizeDiscoveryURL } from '../../providers/model-discovery.js';
 /**
  * Health Routes
  *
@@ -5,6 +7,7 @@
  * Provides comprehensive health monitoring for Kubernetes, Docker, and other orchestrators.
  */
 
+import { isLocalOnly, isOnThisComputer } from '../../providers/address-key.js';
 import { Router, Request, Response } from 'express';
 import { createRequire } from 'module';
 import { asyncHandler } from '../middleware/index.js';
@@ -13,7 +16,10 @@ import { requireMonitoringMutationAuth } from '../middleware/monitoring-auth.js'
 import { getRequestStats } from '../middleware/logging.js';
 import { getDatabaseManager } from '../../database/database-manager.js';
 import { getConnectionStats } from '../websocket/handler.js';
+import { findRuntimeProviderByBaseURL } from '../../providers/provider-catalog.js';
+import { DEFAULT_BASE_URL, isSameDestination } from '../../utils/base-url.js';
 import { detectProviderFromEnv } from '../../utils/provider-detector.js';
+import { resolveServerAgentConfig } from '../agent-adapter.js';
 import { getServerRuntimeStatus, type RuntimeStatus } from '../../runtime/runtime-status.js';
 import type { ServerStats } from '../types.js';
 
@@ -103,10 +109,6 @@ function getConfiguredProviderStatus(): { ready: boolean; message: string } {
   };
 }
 
-function getGrokModelsUrl(baseURL: string): string {
-  return `${baseURL.replace(/\/+$/, '')}/models`;
-}
-
 function isLocalRuntimeProvider(provider: string | undefined): boolean {
   return provider === 'ollama'
     || provider === 'lmstudio'
@@ -122,9 +124,8 @@ async function probeProviderApi(): Promise<{ ready: boolean; message: string; la
   if (provider?.apiMode === 'chatgpt-responses') {
     return undefined;
   }
-  const apiKey = process.env.GROK_API_KEY?.trim()
-    || provider?.apiKey?.trim()
-    || undefined;
+  // The key and the address of the same provider, never one of each.
+  const apiKey = provider?.apiKey.trim();
   if (!apiKey) {
     const configured = process.env.CODEBUDDY_PROVIDER?.trim() || provider?.provider;
     if (!configured || isLocalRuntimeProvider(configured)) {
@@ -136,17 +137,14 @@ async function probeProviderApi(): Promise<{ ready: boolean; message: string; la
       latencyMs: 0,
     };
   }
-  const baseURL = process.env.GROK_BASE_URL?.trim()
-    || provider?.baseURL
-    || 'https://api.x.ai/v1';
+  // In local-only mode, nothing is asked to a service outside this computer.
+  if (!provider || (isLocalOnly() && !isOnThisComputer(provider.provider, provider.baseURL))) return undefined;
+  const { baseURL, provider: label } = provider;
   const apiStart = Date.now();
-  const label = provider?.provider ?? 'provider';
   try {
-    const response = await fetch(getGrokModelsUrl(baseURL), {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
+    const response = await modelFetch(`${normalizeDiscoveryURL(baseURL)}/models`, {
+      method: 'GET', redirect: 'manual',
+      headers: catalogueHeaders(label, apiKey),
       signal: AbortSignal.timeout(3000),
     });
     const apiLatency = Date.now() - apiStart;
@@ -522,6 +520,13 @@ export function stripHealthConfigFields(body: Record<string, unknown>): Record<s
   return copy;
 }
 
+/** Official address of a known provider. A server of the user is only « (custom) ». */
+function publicProviderAddress(baseURL: string | undefined): string {
+  const address = baseURL ?? DEFAULT_BASE_URL;
+  const official = findRuntimeProviderByBaseURL(address, {})?.defaultBaseURL;
+  return official && isSameDestination(official, address) ? official.replace(/\/v1$/, '') : '(custom)';
+}
+
 /**
  * GET /api/health/config
  * Non-sensitive configuration info
@@ -529,9 +534,10 @@ export function stripHealthConfigFields(body: Record<string, unknown>): Record<s
 router.get(
   '/config',
   asyncHandler(async (_req: Request, res: Response) => {
+    const active = resolveServerAgentConfig();
     res.json(stripHealthConfigFields({
-      model: process.env.GROK_MODEL || 'grok-3-latest',
-      baseUrl: process.env.GROK_BASE_URL ? '(custom)' : 'https://api.x.ai',
+      model: active.model,
+      baseUrl: publicProviderAddress(active.baseURL),
       features: {
         yoloMode: process.env.YOLO_MODE === 'true',
         maxCost: process.env.MAX_COST ? parseFloat(process.env.MAX_COST) : 10,

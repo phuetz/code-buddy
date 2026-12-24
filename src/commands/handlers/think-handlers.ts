@@ -13,6 +13,7 @@ import {
   Problem,
 } from '../../agent/reasoning/types.js';
 import { failureFlag } from '../slash-failure.js';
+import type { LlmEndpoint } from '../../providers/auxiliary-llm.js';
 import {
   getTreeOfThoughtReasoner,
   TreeOfThoughtReasoner,
@@ -222,26 +223,23 @@ async function runReasoning(
   problemText: string,
 ): Promise<CommandHandlerResult> {
   const mode = activeThinkingMode ?? 'medium';
-  const apiKey = process.env.GROK_API_KEY ?? '';
-  const baseURL = process.env.GROK_BASE_URL;
-
-  if (!apiKey) {
+  let endpoint: LlmEndpoint;
+  try {
+    const { requireReasoningEndpoint } = await import('../../providers/auxiliary-llm.js');
+    endpoint = requireReasoningEndpoint();
+  } catch (error) {
+    const content = `Error: ${error instanceof Error ? error.message : String(error)}`;
     return {
       handled: true,
-...failureFlag('Error: GROK_API_KEY is not set. Cannot run reasoning.'),
-      entry: {
-        type: 'assistant',
-        content: 'Error: GROK_API_KEY is not set. Cannot run reasoning.',
-        timestamp: new Date(),
-      },
+...failureFlag(content),
+      entry: { type: 'assistant', content, timestamp: new Date() },
     };
   }
 
-  const model = process.env.GROK_MODEL?.trim();
   const reasoner: TreeOfThoughtReasoner = getTreeOfThoughtReasoner(
-    apiKey,
-    baseURL,
-    { mode, ...(model ? { model } : {}) },
+    endpoint.apiKey,
+    endpoint.baseURL,
+    { mode, model: endpoint.model },
   );
   reasoner.setMode(mode);
 

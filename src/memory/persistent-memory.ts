@@ -16,6 +16,7 @@ import {
 } from "./memory-forgetting.js";
 import { withSessionLock } from "../persistence/session-lock.js";
 import { readTextAtomic, writeFileAtomic } from '../utils/atomic-write.js';
+import { containsCredential } from '../fleet/privacy-lint.js';
 import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 import {
   formatProvenance, memoryPromptScanText, normalizeProvenance, provenanceEnabled,
@@ -1011,6 +1012,13 @@ export class PersistentMemoryManager extends EventEmitter {
       || (this.config.provenanceEnabled && /[\u115F\u1160\u2800\u3164\uFFA0]/u.test(content))) {
       throw new MemoryWriteRejectedError(
         'Memory write rejected: invisible Unicode control characters are not allowed in prompt-injected memory.',
+        'memory_security_rejected',
+      );
+    }
+
+    if (containsCredential(content)) {
+      throw new MemoryWriteRejectedError(
+        'Memory write rejected: credential detected. Keep it in an environment variable and remember its name.',
         'memory_security_rejected',
       );
     }

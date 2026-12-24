@@ -12,6 +12,7 @@
  * nom du skill trouvé.
  */
 
+import { mockContextConfig } from '../helpers/context-manager-config.js';
 import { EventEmitter } from 'events';
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent.js';
 import { findSkill } from '../../src/skills/index.js';
@@ -213,7 +214,7 @@ jest.mock('../../src/utils/autonomy-manager.js', () => ({
 }));
 
 jest.mock('../../src/context/context-manager-v2.js', () => ({
-  createContextManager: jest.fn().mockImplementation(() => {
+  createContextManager: jest.fn().mockImplementation((model: string, maxTokens?: number, _cwd?: string, baseURL?: string) => {
     let conversationState: import('../../src/context/context-manager-v2.js').ContextManagerConversationState = {
       summaries: [], systemMessage: null, triggeredWarnings: [], lastTokenCount: 0,
       lastEnhancedResult: null, sessionId: 'mock-context-session', peakMessageCount: 0,
@@ -229,7 +230,7 @@ jest.mock('../../src/context/context-manager-v2.js', () => ({
       addMessage: jest.fn(),
       getMessages: jest.fn().mockReturnValue([]),
       dispose: jest.fn(),
-      updateConfig: jest.fn(),
+      ...mockContextConfig(model, maxTokens, baseURL),
       prepareMessages: jest.fn().mockImplementation((msgs: unknown[]) => msgs),
       shouldWarn: jest.fn().mockReturnValue({ warn: false }),
       forceCleanup: jest.fn().mockReturnValue({ summariesRemoved: 0, tokensFreed: 0 }),

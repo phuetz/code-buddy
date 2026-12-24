@@ -1,3 +1,4 @@
+import { lastTurnStart } from './turn-boundary.js';
 /**
  * Tool Output Masking Service
  *
@@ -113,6 +114,7 @@ export function applyToolOutputMasking(messages: CodeBuddyMessage[]): number {
 
   if (toolMessages.length === 0) return 0;
 
+  const active = lastTurnStart(messages);
   // Backward scan: protect newest outputs
   let cumulativeChars = 0;
   let protectionBoundary = -1;
@@ -152,7 +154,7 @@ export function applyToolOutputMasking(messages: CodeBuddyMessage[]): number {
     const tm = toolMessages[i];
     if (!tm) continue;
     const { index, toolName } = tm;
-    if (index < 0 || index >= messages.length) continue;
+    if (index < 0 || index >= active) continue;
     const msg = messages[index];
     if (!msg || typeof msg.content !== 'string') continue;
 
@@ -233,6 +235,7 @@ export function expireOldToolResults(
   const step = Number.isInteger(stepTurns) && stepTurns > 1 ? stepTurns : 1;
   const effectiveTurn = step > 1 ? Math.floor(currentTurn / step) * step : currentTurn;
 
+  const active = lastTurnStart(messages);
   // Assign approximate turn numbers based on position
   // Each assistant+tool pair ≈ 1 turn
   let turnEstimate = 0;
@@ -249,6 +252,7 @@ export function expireOldToolResults(
     if (msg.content.includes(MASKING_TAG)) continue; // Already masked
     if (msg.content === EXPIRED_STUB) continue; // Etat final : ne plus toucher
 
+    if (i >= active) break;
     const msgTurn = turnMap.get(i) ?? 0;
     const age = effectiveTurn - msgTurn;
 
@@ -419,8 +423,9 @@ export function pruneImageContent(
   const toPrune = imageToolIndices.slice(0, imageToolIndices.length - IMAGE_KEEP_RECENT);
   let totalTokensSaved = 0;
 
+  const active = lastTurnStart(messages);
   for (const { index, toolName, estimatedTokens } of toPrune) {
-    if (index < 0 || index >= messages.length) continue;
+    if (index < 0 || index >= active) continue;
     const msg = messages[index];
     if (!msg) continue;
 

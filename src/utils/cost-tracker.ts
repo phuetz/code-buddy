@@ -3,6 +3,8 @@ import * as os from "os";
 import { EventEmitter } from "events";
 import { getAnalyticsRepository, AnalyticsRepository } from '../database/repositories/analytics-repository.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
+import { withFileLockSync } from './file-lock.js';
+import { logger } from './logger.js';
 import { MODEL_PRICE_DATA, LOCAL_NO_COST_MODEL_IDS } from '../config/model-price-data.js';
 import { getPricingPer1k, hasModelPricing } from '../config/model-pricing.js';
 import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
@@ -188,7 +190,8 @@ function quoteTurnCost(
   const completion = finiteNonNegative(providerUsage?.completionTokens ?? outputTokens) ?? 0;
   const effectiveInput = finiteNonNegative(prompt) ?? 0;
   const cached = Math.min(effectiveInput, finiteNonNegative(providerUsage?.cachedTokens ?? (providerUsage ? 0 : cachedTokens)) ?? 0);
-  const estimated = verdict.billing === 'pay-per-use' && (providerUsage === undefined || verdict.pricing === 'unknown');
+  const estimated = (inputTokens > 0 || outputTokens > 0 || providerUsage !== undefined)
+    && verdict.billing === 'pay-per-use' && (providerUsage === undefined || verdict.pricing === 'unknown');
 
   if (verdict.billing === 'subscription') {
     const equivalent = hasModelPricing(model) ? catalogueUsd(model, effectiveInput, completion, cached) : 0;
@@ -236,6 +239,10 @@ function quoteTurnCost(
   };
 }
 
+const HISTORY_LOCK_BUSY = 'Cost history store busy';
+const HISTORY_LOCK_ATTEMPTS = 50;
+const HISTORY_LOCK_RETRY_MS = 20;
+
 export interface CostConfig {
   budgetLimit?: number;        // Stop/warn when exceeded
   dailyLimit?: number;         // Daily spending limit
@@ -280,6 +287,8 @@ export class CostTracker extends EventEmitter {
   private historyPath: string;
   private sessionUsage: TokenUsage[] = [];
   private history: TokenUsage[] = [];
+  /** Rows recorded here that are not yet in cost-history.json. */
+  private unsavedHistory: TokenUsage[] = [];
   private sessionStart: Date;
   private dbRepository: AnalyticsRepository | null = null;
   private _lastBudgetAlertTime = 0;
@@ -351,13 +360,45 @@ export class CostTracker extends EventEmitter {
     }
   }
 
-  private saveHistory(): void {
+  /**
+   * Append what this instance recorded to cost-history.json. The file is shared
+   * by every process of the profile (CLI runs, daemon, server), so it is read
+   * back under a lock and never replaced by this instance's own view.
+   */
+  private saveHistory(replace = false): void {
     if (!this.config.trackHistory) return;
 
-    try {
-      writeJsonAtomicSync(this.historyPath, this.history, { mode: 0o600 });
-    } catch (_error) {
-      // Ignore
+    for (let attempt = 1; ; attempt++) {
+      try {
+        withFileLockSync(
+          this.historyPath,
+          () => {
+            const saved = replace
+              ? null
+              : readJsonAtomicSync<TokenUsage[] | null>(this.historyPath, null, {
+                mode: 0o600,
+                isValid: (value): value is TokenUsage[] => Array.isArray(value),
+              });
+            const cutoff = new Date();
+            cutoff.setDate(cutoff.getDate() - this.config.historyDays);
+            const rows = [...(saved ?? []), ...this.unsavedHistory]
+              .filter((u) => new Date(u.timestamp) >= cutoff);
+            writeJsonAtomicSync(this.historyPath, rows, { mode: 0o600 });
+            this.unsavedHistory = [];
+          },
+          HISTORY_LOCK_BUSY,
+        );
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message === HISTORY_LOCK_BUSY && attempt < HISTORY_LOCK_ATTEMPTS) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HISTORY_LOCK_RETRY_MS);
+          continue;
+        }
+        // Kept in `unsavedHistory`: the next recorded request tries again.
+        logger.warn('Cost history not saved', { path: this.historyPath, error: message });
+        return;
+      }
     }
   }
 
@@ -433,6 +474,11 @@ export class CostTracker extends EventEmitter {
     return quoteTurnCost(inputTokens, outputTokens, model, cachedTokens, providerUsage, effectiveContext);
   }
 
+  /** Models billed per token this session whose price nobody gives. */
+  modelsWithoutPrice(): string[] {
+    return [...new Set(this.sessionUsage.filter(usage => usage.pricing === 'unknown').map(usage => usage.model))];
+  }
+
   /**
    * Record token usage
    */
@@ -455,6 +501,8 @@ export class CostTracker extends EventEmitter {
       billing: details.billing,
     };
 
+    // No dispatch and no provider invoice: nothing belongs in either ledger.
+    if (!providerUsage && inputTokens === 0 && outputTokens === 0) return usage;
     this.sessionUsage.push(usage);
     const MAX_SESSION_USAGE = 1000;
     if (this.sessionUsage.length > MAX_SESSION_USAGE) {
@@ -492,8 +540,10 @@ export class CostTracker extends EventEmitter {
     // Check budget alerts
     this.checkBudgetAlerts();
 
-    // Save history periodically (only for JSON fallback)
-    if (!this.dbRepository && this.history.length % 10 === 0) {
+    // Every request: a headless run records once and exits. The JSON ledger is
+    // what getReport() reads back, with or without the SQLite analytics.
+    if (this.config.trackHistory) {
+      this.unsavedHistory.push(usage);
       this.saveHistory();
     }
 
@@ -631,7 +681,8 @@ export class CostTracker extends EventEmitter {
    */
   clearHistory(): void {
     this.history = [];
-    this.saveHistory();
+    this.unsavedHistory = [];
+    this.saveHistory(true);
   }
 
   /**
@@ -657,7 +708,10 @@ export class CostTracker extends EventEmitter {
 
     // Session stats
     output += `📊 Current Session\n`;
-    output += `   Cost: $${report.sessionCost.toFixed(4)}\n`;
+    const unpriced = this.modelsWithoutPrice();
+    output += unpriced.length > 0
+      ? `   Cost: unknown (no price for ${unpriced.join(', ')}); $${report.sessionCost.toFixed(4)} is counted against the limit\n`
+      : `   Cost: $${report.sessionCost.toFixed(4)}\n`;
     output += `   Tokens: ${report.sessionTokens.input.toLocaleString()} in / ${report.sessionTokens.output.toLocaleString()} out\n`;
     output += `   Started: ${this.sessionStart.toLocaleString()}\n\n`;
 

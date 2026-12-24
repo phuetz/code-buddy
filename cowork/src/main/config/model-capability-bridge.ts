@@ -11,9 +11,19 @@
  * @module main/config/model-capability-bridge
  */
 
+import type { AppConfig } from './config-store';
+import { checkModelAddress } from './model-address';
+import { UNKNOWN_MODEL } from '../../shared/model-data';
 import { loadCoreModule } from '../utils/core-loader';
 
+interface ExplainedConfig {
+  config: ReturnType<ModelToolsModule['getModelToolConfig']>;
+  sources: Record<string, string>;
+  estimatedFrom?: string;
+}
+
 interface ModelToolsModule {
+  explainModelToolConfig?: (model: string, baseURL?: string) => ExplainedConfig;
   getModelToolConfig: (model: string) => {
     supportsVision?: boolean;
     supportsReasoning?: boolean;
@@ -30,15 +40,15 @@ export interface ModelCapabilities {
   supportsToolCalls: boolean;
   contextWindow: number;
   maxOutputTokens: number;
+  /** Where the context comes from: user, provider, shipped, catalogue, estimated or fallback. */
+  contextSource?: string;
+  /** Relative an estimated value was taken from. */
+  estimatedFrom?: string;
 }
 
-const FALLBACK: ModelCapabilities = {
+export const FALLBACK: ModelCapabilities = {
   model: '',
-  supportsVision: false,
-  supportsReasoning: false,
-  supportsToolCalls: true,
-  contextWindow: 128000,
-  maxOutputTokens: 8192,
+  ...UNKNOWN_MODEL,
 };
 
 let cachedModule: ModelToolsModule | null = null;
@@ -53,14 +63,16 @@ async function loadModule(): Promise<ModelToolsModule | null> {
   }
 }
 
-export async function getModelCapabilities(model: string): Promise<ModelCapabilities> {
+/** Limits of a model at the address the user is connected to. */
+export async function getModelCapabilities(model: string, baseURL?: string): Promise<ModelCapabilities> {
   if (!model) return { ...FALLBACK };
   const mod = await loadModule();
   if (!mod?.getModelToolConfig) {
     return { ...FALLBACK, model };
   }
   try {
-    const cfg = mod.getModelToolConfig(model);
+    const explained = mod.explainModelToolConfig?.(model, baseURL?.trim() || undefined);
+    const cfg = explained?.config ?? mod.getModelToolConfig(model);
     return {
       model,
       supportsVision: cfg.supportsVision ?? false,
@@ -68,8 +80,28 @@ export async function getModelCapabilities(model: string): Promise<ModelCapabili
       supportsToolCalls: cfg.supportsToolCalls ?? true,
       contextWindow: cfg.contextWindow ?? FALLBACK.contextWindow,
       maxOutputTokens: cfg.maxOutputTokens ?? FALLBACK.maxOutputTokens,
+      ...(explained?.sources.contextWindow ? { contextSource: explained.sources.contextWindow } : {}),
+      ...(explained?.estimatedFrom ? { estimatedFrom: explained.estimatedFrom } : {}),
     };
   } catch {
     return { ...FALLBACK, model };
   }
+}
+
+/** The registry and custom models share one address check and the core's live limits. */
+export async function resolvePiLimits(model: string, baseURL: string | undefined, config: AppConfig) {
+  checkModelAddress(config, baseURL);
+  if (baseURL && config.provider !== 'chatgpt') {
+    try {
+      const runtime = await loadCoreModule<{
+        primeLocalRuntimeModelConfig(options: { model: string; baseURL: string; apiKey?: string }): Promise<unknown>;
+      }>('config/local-runtime-context.js');
+      await runtime?.primeLocalRuntimeModelConfig({ model, baseURL, apiKey: config.apiKey });
+    } catch { /* Offline discovery leaves cached facts and personal settings available. */ }
+  }
+  const limits = await getModelCapabilities(model, baseURL);
+  return {
+    contextWindow: config.contextWindow ?? limits.contextWindow,
+    maxTokens: config.maxTokens ?? limits.maxOutputTokens,
+  };
 }

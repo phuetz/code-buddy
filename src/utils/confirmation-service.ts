@@ -18,6 +18,7 @@ import { logger } from './logger.js';
 import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
 import type { ActionDecision } from '../security/action-decision.js';
 import { pauseLaneTimeoutWhile } from '../concurrency/task-timeout-clock.js';
+import { currentTurnSignal, TURN_CANCELLED_FEEDBACK } from './turn-cancellation.js';
 import { gitCommandHint } from './git-tool-guidance.js';
 
 export interface ConfirmationOptions {
@@ -352,16 +353,31 @@ export class ConfirmationService extends EventEmitter {
       return { requestId, confirmed: false, feedback: 'Duplicate confirmation request ID' };
     }
     this.usedRequestIds.add(requestId);
+    const signal = currentTurnSignal();
+    if (signal?.aborted) return this.cancelledByTurn(options, requestId);
     const generation = this.sessionGeneration;
     const cancelled = new Promise<ConfirmationResult>(resolve => this.pendingReviews.set(requestId, resolve));
+    // A question nobody waits for any more must close: its late answer would
+    // otherwise approve an action of a cancelled turn.
+    const onAbort = (): void => this.rejectOperation(TURN_CANCELLED_FEEDBACK, requestId);
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const result = await pauseLaneTimeoutWhile(() => Promise.race([
         this.reviewConfirmation(options, operationType, requestId, generation), cancelled,
       ]));
-      return { ...result, requestId };
+      return signal?.aborted ? this.cancelledByTurn(options, requestId) : { ...result, requestId };
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       this.pendingReviews.delete(requestId);
     }
+  }
+
+  private cancelledByTurn(options: ConfirmationOptions, requestId: string): ConfirmationResult {
+    return { ...this.auditGate('turn-cancelled', true, options, {
+      confirmed: false,
+      feedback: TURN_CANCELLED_FEEDBACK,
+      actionDecision: { outcome: 'invalidated', source: 'turn-cancelled', scope: options.approvalKey ?? '', reason: TURN_CANCELLED_FEEDBACK },
+    }), requestId };
   }
 
   private async reviewConfirmation(

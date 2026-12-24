@@ -11,6 +11,7 @@
 // Mock all external dependencies
 // ---------------------------------------------------------------------------
 
+import { mockContextConfig } from '../helpers/context-manager-config.js';
 import { EventEmitter } from 'events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -23,6 +24,10 @@ import { resetLocalRuntimeContextProbeCache } from '../../src/config/local-runti
 import { resetRuntimeModelContextCache } from '../../src/config/model-tools.js';
 import { createIsolatedHome } from '../helpers/isolated-home.js';
 import { makeTmpDir, removeTestDirAsync } from '../helpers/tmp.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les fichiers d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 const mockChat = jest.fn();
 const mockChatStream = jest.fn();
@@ -31,7 +36,8 @@ const mockSetModel = jest.fn();
 const mockProbeToolSupport = jest.fn().mockResolvedValue(true);
 
 jest.mock('../../src/codebuddy/client.js', () => ({
-  CodeBuddyClient: jest.fn().mockImplementation(function() { return {
+  CodeBuddyClient: jest.fn().mockImplementation(function(_key: string, _model: string, baseURL?: string) { return {
+    getBaseURL: () => baseURL,
     chat: mockChat,
     chatStream: mockChatStream,
     getCurrentModel: mockGetCurrentModel,
@@ -218,7 +224,8 @@ jest.mock('../../src/utils/autonomy-manager.js', () => ({
 }));
 
 jest.mock('../../src/context/context-manager-v2.js', () => ({
-  createContextManager: jest.fn().mockImplementation(() => {
+  ContextCompactionError: class ContextCompactionError extends Error {},
+  createContextManager: jest.fn().mockImplementation((model: string, maxTokens?: number, _cwd?: string, baseURL?: string) => {
     let conversationState: import('../../src/context/context-manager-v2.js').ContextManagerConversationState = {
       summaries: [], systemMessage: null, triggeredWarnings: [], lastTokenCount: 0,
       lastEnhancedResult: null, sessionId: 'mock-context-session', peakMessageCount: 0,
@@ -234,7 +241,7 @@ jest.mock('../../src/context/context-manager-v2.js', () => ({
       addMessage: jest.fn(),
       getMessages: jest.fn().mockReturnValue([]),
       dispose: jest.fn(),
-      updateConfig: jest.fn(),
+      ...mockContextConfig(model, maxTokens, baseURL),
       prepareMessages: jest.fn().mockImplementation((msgs: unknown[]) => msgs),
       shouldWarn: jest.fn().mockReturnValue({ warn: false }),
       forceCleanup: jest.fn().mockReturnValue({ summariesRemoved: 0, tokensFreed: 0 }),
@@ -564,14 +571,17 @@ describe('CodeBuddyAgent', () => {
         return { ok: true, json: async () => ({ models: [] }) } as Response;
       }) as unknown as typeof fetch;
 
+      const model = 'x7-agent-local:latest';
+      mockGetCurrentModel.mockReturnValue(model);
       agent = new CodeBuddyAgent(
         'ollama',
         'http://127.0.0.1:11434/v1',
-        'x7-agent-local:latest',
+        model,
       );
       await agent.systemPromptReady;
 
       const manager = (createContextManager as jest.Mock).mock.results.at(-1)?.value;
+      expect(manager.getConfig().maxContextTokens).toBe(131072);
       expect(manager.updateConfig).toHaveBeenCalledWith({
         maxContextTokens: 131072,
         responseReserveTokens: 16384,
@@ -584,10 +594,12 @@ describe('CodeBuddyAgent', () => {
 
     it('keeps agent startup fail-open when a local runtime is unreachable', async () => {
       globalThis.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as typeof fetch;
+      const model = 'x7-agent-offline:latest';
+      mockGetCurrentModel.mockReturnValue(model);
       agent = new CodeBuddyAgent(
         'ollama',
         'http://127.0.0.1:11434/v1',
-        'x7-agent-offline:latest',
+        model,
       );
 
       await expect(agent.systemPromptReady).resolves.toBeUndefined();
@@ -938,12 +950,248 @@ describe('CodeBuddyAgent', () => {
         'telegram',
         'Test message',
         undefined, // locationContext
+        undefined, // onEvent
+        expect.any(AbortSignal), // abortCurrentOperation() reaches the turn
       );
       expect(entries).toEqual([
         expect.objectContaining({ type: 'user', content: 'Test message' }),
         assistantEntry,
       ]);
       expect(review).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('abortCurrentOperation during a sequential turn', () => {
+    // The provider answers only once its own request is cancelled.
+    const hangUntilCancelled = (onStart: (signal: AbortSignal) => void) => {
+      mockChatStream.mockImplementation(async function* (_messages: unknown, _tools: unknown, options: { signal: AbortSignal }) {
+        onStart(options.signal);
+        await new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => reject(new Error('request aborted')), { once: true });
+        });
+        yield { choices: [{ delta: { content: 'must never arrive' } }] };
+      });
+    };
+    const settlesWithin = (turn: Promise<ChatEntry[]>, ms = 2_000) => Promise.race([
+      turn.then(() => 'settled', () => 'settled'),
+      new Promise<string>(resolve => setTimeout(() => resolve('still running'), ms)),
+    ]);
+
+    it('cancels the provider request and ends the turn', async () => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      const seen: AbortSignal[] = [];
+      hangUntilCancelled(signal => seen.push(signal));
+
+      const turn = agent.processUserMessage('Hello');
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      agent.abortCurrentOperation();
+
+      expect(await settlesWithin(turn)).toBe('settled');
+      expect(seen[0]!.aborted).toBe(true);
+      expect((agent as any).abortController).toBeNull();
+    });
+
+    it('does not start the provider request when aborted while the turn prepares', async () => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      const seen: AbortSignal[] = [];
+      hangUntilCancelled(signal => seen.push(signal));
+
+      const turn = agent.processUserMessage('Hello');
+      agent.abortCurrentOperation();
+
+      expect(await settlesWithin(turn)).toBe('settled');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('still honours the signal given by the caller', async () => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      const seen: AbortSignal[] = [];
+      hangUntilCancelled(signal => seen.push(signal));
+      const caller = new AbortController();
+
+      const turn = agent.processUserMessage('Hello', { signal: caller.signal });
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      caller.abort();
+
+      expect(await settlesWithin(turn)).toBe('settled');
+      expect(seen[0]!.aborted).toBe(true);
+    });
+  });
+
+  describe('setModel and the running loop', () => {
+    const readsTextCalls = (internals: any): boolean => {
+      const handler = internals.streamingHandler;
+      handler.reset();
+      handler.accumulateChunk({ choices: [{ delta: { content: 'view_file {"path":"a.ts"}' } }] });
+      return handler.extractToolCalls(['view_file']).toolCalls.length === 1;
+    };
+    /** The client double has a fixed model and no target: make both real. */
+    const withTarget = (internals: any, model: string, local: boolean, url = 'https://api.example.com/v1') => {
+      internals.codebuddyClient.getCurrentModel = () => model;
+      internals.codebuddyClient.getCurrentBaseUrl = () => url;
+      internals.codebuddyClient.isEffectiveTargetLocal = () => local;
+    };
+
+    it.each([
+      ['qwen3:8b', true, true],
+      ['ollama/llama3:8b', true, true],
+      ['deepseek-chat', false, false],
+      ['mistral-large-latest', false, false],
+      ['openai/gpt-oss-120b:free', false, false],
+      ['minimax/minimax-m3:batch', false, false],
+      ['qwen3:8b', false, false],
+    ])('reads text calls of %s (local target: %s): %s', async (model, local, expected) => {
+      agent = new CodeBuddyAgent('test-api-key', undefined, model);
+      await agent.systemPromptReady;
+      withTarget(agent, model, local);
+      expect(readsTextCalls(agent)).toBe(expected);
+    });
+
+    it('trusts a loopback URL even under a hosted provider name (LM Studio as openai)', async () => {
+      agent = new CodeBuddyAgent('test-api-key', undefined, 'qwen3:8b');
+      await agent.systemPromptReady;
+      withTarget(agent, 'qwen3:8b', false, 'http://127.0.0.1:1234/v1');
+      expect(readsTextCalls(agent)).toBe(true);
+    });
+
+    // Built from parts: this public repository holds no private address as such.
+    const at = (a: number, b: number, c: number, d: number, rest: string) => `http://${[a, b, c, d].join('.')}${rest}/v1`;
+    // `isEffectiveTargetLocal()` says no as soon as CODEBUDDY_PROVIDER names a hosted protocol.
+    it.each([
+      [at(192, 168, 1, 50, ':11434'), 'qwen2.5-coder:7b'],
+      [at(10, 0, 0, 4, ':8000'), 'Qwen/Qwen3-8B'],
+      [at(10, 0, 0, 4, ':11434'), 'qwen3:latest'],
+      [at(172, 20, 0, 2, ':8080'), 'llama-3.1-8b'],
+      [at(100, 77, 5, 9, ':13305'), 'qwen3.6:27b'],
+      ['http://127.0.0.1:1234/v1', 'meta-llama-3.1-8b-instruct'],
+      ['http://127.0.0.1:1234/v1', 'meta-llama/Llama-3.1-8B-Instruct'],
+      ['http://127.0.0.1:1234/v1', 'mlx-community/Qwen3-8B-4bit'],
+      ['http://127.0.0.1:1234/v1', 'google/gemma-3-12b-it'],
+      ['http://127.0.0.1:8080/v1', 'gpt-oss-20b'],
+      ['http://127.0.0.1:8080/v1', 'phi-4'],
+      ['http://127.0.0.1:8080/v1', 'devstral-small-2'],
+      ...['devstral-small-latest', 'mistral-small-latest', 'qwq-32b', 'magistral-small-2506', 'glm-4-9b-chat', 'glm-4.5-air',
+        'yi-1.5-9b', 'starcoder2-15b', 'command-r', 'nemotron-mini', 'olmo-2-7b', 'deepseek-r1:32b',
+        'deepseek-r1-distill-qwen-8b'].map(model => ['http://127.0.0.1:1234/v1', model]),
+      ['http://mac-studio.local:1234/v1', 'qwen3:8b'],
+      ['http://gpu-box.lan:11434/v1', 'qwen3:8b'],
+      ['http://[fd00::1]:11434/v1', 'qwen3:8b'],
+      ['http://[fe80::1]:11434/v1', 'qwen3:8b'],
+    ])('reads text calls from a self-hosted server: %s, %s', async (url, model) => {
+      agent = new CodeBuddyAgent('test-api-key', undefined, model);
+      await agent.systemPromptReady;
+      withTarget(agent, model, false, url);
+      expect(readsTextCalls(agent)).toBe(true);
+    });
+
+    it.each([
+      ['https://openrouter.ai/api/v1', 'openai/gpt-oss-120b:free'],
+      ['https://openrouter.ai/api/v1', 'qwen/qwen3-8b'],
+      ['https://api.deepseek.com/v1', 'deepseek-chat'],
+      ['http://8.8.8.8:11434/v1', 'qwen3:8b'],
+      [at(192, 168, 1, 50, '.example.com'), 'qwen3:8b'],
+      [at(172, 32, 0, 1, ':8000'), 'qwen3:8b'],
+      // Hosted models behind a local proxy or an Ollama cloud tag.
+      ['http://127.0.0.1:4000/v1', 'deepseek-chat'],
+      ['http://127.0.0.1:4000/v1', 'mistral/mistral-large-latest'],
+      [at(192, 168, 1, 50, ':4000'), 'minimax/minimax-m3:batch'],
+      ['http://127.0.0.1:4000/v1', 'openai/gpt-oss-120b:free'],
+      ['http://127.0.0.1:11434/v1', 'gpt-oss:120b-cloud'],
+      ['http://127.0.0.1:11434/v1', 'glm-5:cloud'],
+      ['http://127.0.0.1:4000/v1', 'gpt-5.6-sol'],
+      ['http://127.0.0.1:4000/v1', 'grok-code-fast-1'],
+      ...['anthropic.claude-3-5-sonnet-20241022-v2:0', 'us.anthropic.claude-sonnet-4-20250514-v1:0', 'amazon.nova-pro-v1:0',
+        'ft:gpt-4o-2024-08-06:org::id', 'anthropic/claude-3.7-sonnet:thinking', 'anthropic/claude-3.7-sonnet:beta',
+        'deepseek-v3', 'deepseek-v3.2', 'deepseek-r1', 'mistral-large-2411', 'mistral-medium-2505', 'codestral-2501',
+        'codestral-latest', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen3-max', 'qwen3-coder-plus', 'glm-4.6',
+        'command-r-plus-08-2024', 'yi-large'].flatMap(model => [
+        ['http://127.0.0.1:4000/v1', model], [at(10, 0, 0, 5, ':4000'), model],
+      ]),
+      ['http://[2001:4860::8888]:11434/v1', 'qwen3:8b'],
+      ['http://local.example.com:11434/v1', 'qwen3:8b'],
+    ])('never reads text calls of a hosted model: %s, %s', async (url, model) => {
+      agent = new CodeBuddyAgent('test-api-key', undefined, model);
+      await agent.systemPromptReady;
+      withTarget(agent, model, false, url);
+      expect(readsTextCalls(agent)).toBe(false);
+    });
+
+    it('judges the model that answers after a failover, not the configured one', async () => {
+      agent = new CodeBuddyAgent('test-api-key', undefined, 'grok-code-fast-1');
+      await agent.systemPromptReady;
+      const internals = agent as any;
+      withTarget(internals, 'grok-code-fast-1', false);
+      const handler = internals.streamingHandler;
+      handler.reset();
+      // The failover happens inside the request, after the reset.
+      internals.codebuddyClient.getServingModel = () => 'qwen3:8b';
+      internals.codebuddyClient.getCurrentBaseUrl = () => 'http://127.0.0.1:11434/v1';
+      handler.accumulateChunk({ choices: [{ delta: { content: 'view_file {"path":"a.ts"}' } }] });
+      expect(handler.extractToolCalls(['view_file']).toolCalls).toHaveLength(1);
+    });
+
+    it('shares the new token counter with the executor and the context facade, and releases it', async () => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      const internals = agent as any;
+      const counter = () => ({ countTokens: jest.fn(() => 1), countMessageTokens: jest.fn(() => 1), estimateStreamingTokens: jest.fn(() => 1), dispose: jest.fn() });
+      const { createTokenCounter } = await import('../../src/utils/token-counter.js');
+      const fresh = counter();
+      const mocked = createTokenCounter as any;
+      const usual = mocked();
+      mocked.mockReturnValueOnce(fresh);
+      agent.setModel('qwen3:8b');
+      mocked.mockReturnValue(usual);
+      expect(internals.tokenCounter).toBe(fresh);
+      expect(internals.executor.deps.tokenCounter).toBe(fresh);
+      expect(internals.contextFacade.getTokenCounter()).toBe(fresh);
+      agent.dispose();
+      expect(fresh.dispose).toHaveBeenCalled();
+    });
+
+    it('follows a model chosen by routing for one turn, then comes back', async () => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      const internals = agent as any;
+      let current = 'grok-code-fast-1';
+      internals.codebuddyClient.getCurrentModel = () => current;
+      mockSetModel.mockImplementation((model: string) => { current = model; });
+      const seen = jest.spyOn(internals.streamingHandler, 'setModel');
+      internals.isModelRoutingEnabled = () => true;
+      internals.routingFacade.routeForTurn = () => ({ recommendedModel: 'qwen3:8b', estimatedCost: 0 });
+      const routing = internals.prepareTurnRouting('Bonjour', false);
+      internals.finishTurnRouting(routing);
+      mockSetModel.mockReset();
+      expect(seen.mock.calls.map(call => call[0])).toEqual(['qwen3:8b', 'grok-code-fast-1']);
+    });
+  });
+
+  describe('abortCurrentOperation before the streaming turn starts', () => {
+    it('is not lost while the system prompt is still being built', async () => {
+      agent = new CodeBuddyAgent('test-api-key');
+      await agent.systemPromptReady;
+      let ready!: () => void;
+      (agent as any).systemPromptReady = new Promise<void>(resolve => { ready = resolve; });
+      mockChatStream.mockClear();
+
+      const chunks: StreamingChunk[] = [];
+      const turn = (async () => { for await (const chunk of agent.processUserMessageStream('Hello')) chunks.push(chunk); })();
+      await Promise.resolve();
+      agent.abortCurrentOperation();
+      ready();
+      await turn;
+      expect(mockChatStream).not.toHaveBeenCalled();
+      expect(chunks.map(chunk => chunk.type)).toEqual(['content', 'done']);
+      expect(chunks[0]?.content).toContain('cancelled');
+
+      // The next turn starts with a fresh signal.
+      const next: StreamingChunk[] = [];
+      for await (const chunk of agent.processUserMessageStream('Hello')) next.push(chunk);
+      expect(mockChatStream).toHaveBeenCalled();
+      expect(next.some(chunk => chunk.content?.includes('cancelled'))).toBe(false);
     });
   });
 

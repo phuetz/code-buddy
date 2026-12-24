@@ -56,7 +56,7 @@ export interface StreamingChunk {
    * - `token_count`: Update on token usage
    * - `done`: Stream completion signal
    */
-  type: "content" | "tool_calls" | "tool_result" | "done" | "token_count" | "reasoning" | "tool_stream" | "ask_user" | "plan_progress" | "steer" | "diff_preview" | "run_event" | "prompt_progress";
+  type: "content" | "tool_calls" | "tool_calls_ready" | "tool_result" | "done" | "token_count" | "reasoning" | "tool_stream" | "ask_user" | "plan_progress" | "steer" | "diff_preview" | "run_event" | "prompt_progress";
   
   /** Local prompt evaluation, before any generated token. */
   promptProgress?: { inputTokens: number };

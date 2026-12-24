@@ -34,8 +34,10 @@ import {
   ServerCapabilities,
 } from './protocol.js';
 
+import type { CodeBuddyClient, CodeBuddyMessage } from '../../codebuddy/client.js';
+import type { createAuxiliaryClientKeeper } from '../../providers/auxiliary-llm.js';
+
 // Import code-buddy internals (lazy loaded to reduce startup time)
-let codebuddyClient: unknown = null;
 let fcsRuntime: unknown = null;
 
 export interface JsonRpcServerOptions {
@@ -55,6 +57,7 @@ export class JsonRpcServer {
   private conversationHistory: Map<string, Array<{ role: string; content: string }>> = new Map();
   private contextFiles: Map<string, { content: string; size: number }> = new Map();
   private options: JsonRpcServerOptions;
+  private keepClient?: ReturnType<typeof createAuxiliaryClientKeeper>;
 
   constructor(options: JsonRpcServerOptions = {}) {
     this.options = options;
@@ -260,16 +263,20 @@ export class JsonRpcServer {
     return null;
   }
 
-  private async handleAiComplete(params: AiCompleteParams): Promise<AiCompleteResult> {
-    // Lazy load grok client
-    if (!codebuddyClient) {
-      const { CodeBuddyClient } = await import('../../codebuddy/index.js');
-      const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-      const apiKey = this.options.apiKey || resolveActiveProviderApiKey() || '';
-      codebuddyClient = new CodeBuddyClient(apiKey);
-    }
+  /** `--api-key` names an xAI key; otherwise the provider configured on this machine. */
+  private async clientOfSession(): Promise<CodeBuddyClient> {
+    const { createAuxiliaryClientKeeper, xaiKeySettings } = await import('../../providers/auxiliary-llm.js');
+    this.keepClient ??= createAuxiliaryClientKeeper('json_rpc');
+    return this.keepClient({
+      purpose: 'the JSON-RPC server',
+      ownRoleOnly: true,
+      ...(this.options.apiKey ? { settings: xaiKeySettings(this.options.apiKey) } : {}),
+    });
+  }
 
-    const client = codebuddyClient as { chat: (messages: Array<{ role: string; content: string }>) => Promise<{ choices: Array<{ message: { content: string } }>; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } }> };
+  private async handleAiComplete(params: AiCompleteParams): Promise<AiCompleteResult> {
+    const client = await this.clientOfSession();
+    const model = params.options?.model?.trim() || client.getCurrentModel();
 
     const systemPrompt = params.context?.language
       ? `You are a code completion assistant for ${params.context.language}. Provide only the code to complete, no explanations.`
@@ -284,12 +291,12 @@ export class JsonRpcServer {
       { role: 'user', content: userPrompt },
     ];
 
-    const response = await client.chat(messages);
+    const response = await client.chat(messages as CodeBuddyMessage[], undefined, { model });
     const content = response.choices?.[0]?.message?.content || '';
 
     return {
       text: content,
-      model: params.options?.model || 'grok-2',
+      model,
       usage: response.usage ? {
         promptTokens: response.usage.prompt_tokens,
         completionTokens: response.usage.completion_tokens,
@@ -310,15 +317,8 @@ export class JsonRpcServer {
     // Add user message
     history.push({ role: 'user', content: params.message });
 
-    // Lazy load grok client
-    if (!codebuddyClient) {
-      const { CodeBuddyClient } = await import('../../codebuddy/index.js');
-      const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-      const apiKey = this.options.apiKey || resolveActiveProviderApiKey() || '';
-      codebuddyClient = new CodeBuddyClient(apiKey);
-    }
-
-    const client = codebuddyClient as { chat: (messages: Array<{ role: string; content: string }>) => Promise<{ choices: Array<{ message: { content: string } }> }> };
+    const client = await this.clientOfSession();
+    const model = client.getCurrentModel();
 
     // Build context from files
     let contextPrompt = '';
@@ -338,7 +338,7 @@ export class JsonRpcServer {
       ? [{ role: 'system', content: contextPrompt }, ...history]
       : history;
 
-    const response = await client.chat(messages);
+    const response = await client.chat(messages as CodeBuddyMessage[]);
     const content = response.choices?.[0]?.message?.content || '';
 
     // Add assistant response to history
@@ -347,7 +347,7 @@ export class JsonRpcServer {
     return {
       response: content,
       conversationId,
-      model: 'grok-2',
+      model,
     };
   }
 

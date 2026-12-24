@@ -89,12 +89,64 @@ describe('doctor on a virgin profile', () => {
       await runIntegrationChecks(home, { noSubprocess: true });
       expect(readFileSync(settings, 'utf8')).toBe('');
 
-      writeFileSync(settings, JSON.stringify({ provider: 'ollama', baseURL: host, model: tag }));
+      writeFileSync(settings, JSON.stringify({ provider: 'ollama', baseURL: host, model: tag, models: ['personal'] }));
       const partial = await readiness();
       expect(partial?.message).toContain('preserving the model already selected');
       expect(await partial?.fix?.()).toMatchObject({ success: true });
-      expect(JSON.parse(readFileSync(settings, 'utf8'))).toMatchObject({ model: tag, defaultModel: tag });
+      expect(JSON.parse(readFileSync(settings, 'utf8'))).toMatchObject({ model: tag, defaultModel: tag, models: ['personal'] });
       expect(await readiness()).toMatchObject({ status: 'ok' });
+
+      // Another provider is saved: Ollama is only the runtime of this terminal.
+      vi.stubEnv('LMSTUDIO_HOST', '');
+      const other = { provider: 'grok', model: 'grok-4-latest', defaultModel: 'grok-4-latest' };
+      writeFileSync(settings, JSON.stringify({ ...other, providerModels: { ollama: tag, vllm: 'served' } }));
+      expect(await readiness()).toMatchObject({ status: 'ok' });
+      writeFileSync(settings, JSON.stringify({ ...other, providerModels: { ollama: 'removed:1b', vllm: 'served' } }));
+      const stale = await readiness();
+      expect(stale?.message).toContain('"providerModels.ollama" points to removed:1b');
+      expect(stale?.message).not.toContain('grok-4-latest');
+      expect(await stale?.fix?.()).toMatchObject({ success: true });
+      const repaired = JSON.parse(readFileSync(settings, 'utf8'));
+      expect(repaired).toEqual({ ...other, providerModels: { ollama: expect.stringMatching(/^qwen3:/), vllm: 'served' } });
+      expect(await readiness()).toMatchObject({ status: 'ok' });
+
+      // The setup wizard names no provider: its address and its model stay too.
+      const setup = { baseURL: 'https://api.x.ai/v1', model: 'grok-4-latest', theme: 'dark' };
+      for (const kept of [{ providerModels: { ollama: 'removed:1b' } }, {}]) {
+        writeFileSync(settings, JSON.stringify({ ...setup, ...kept }));
+        expect(await (await readiness())?.fix?.()).toMatchObject({ success: true });
+        expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual({ ...setup, providerModels: { ollama: expect.stringMatching(/^qwen3:/) } });
+        expect(await readiness()).toMatchObject({ status: 'ok' });
+      }
+
+      // With its key saved too, it is the next connection: an Ollama found on the machine replaces nothing.
+      vi.stubEnv('OLLAMA_HOST', '');
+      vi.stubEnv('OLLAMA_BASE_URL', '');
+      writeFileSync(settings, JSON.stringify({ ...setup, baseURL: 'https://service.invalid/v1', apiKey: 'test' }));
+      expect(await readiness()).toEqual({ name: 'AI provider ready', status: 'ok', message: 'a key is saved for https://service.invalid/v1' });
+      // The address changed since, and its key was left empty.
+      const { getCredentialManager } = await import('../../src/security/credential-manager.js');
+      getCredentialManager().setApiKey('test', 'https://service.invalid/v1');
+      try {
+        writeFileSync(settings, JSON.stringify({ baseURL: 'https://other.invalid/v1', model: 'served' }));
+        expect(await readiness()).toMatchObject({ status: 'warn', message: expect.stringContaining('the saved key is the one of https://service.invalid/v1, not of the saved address https://other.invalid/v1') });
+      } finally {
+        getCredentialManager().deleteCredential('apiKey');
+      }
+      // Without its key, it stays saved as well.
+      writeFileSync(settings, JSON.stringify({ baseURL: 'https://other.invalid/v1', model: 'served' }));
+      expect(await readiness()).not.toHaveProperty('fix');
+      vi.stubEnv('OLLAMA_HOST', host);
+      // `--save-settings` keeps an address without a model: Ollama is only the runtime of this terminal.
+      writeFileSync(settings, JSON.stringify({ baseURL: 'https://service.invalid/v1' }));
+      expect(await (await readiness())?.fix?.()).toMatchObject({ success: true });
+      expect(JSON.parse(readFileSync(settings, 'utf8'))).toEqual({ baseURL: 'https://service.invalid/v1', providerModels: { ollama: expect.stringMatching(/^qwen3:/) } });
+
+      // OLLAMA_BASE_URL names Ollama for this terminal as well as OLLAMA_HOST.
+      vi.stubEnv('OLLAMA_HOST', '');
+      vi.stubEnv('OLLAMA_BASE_URL', host);
+      writeFileSync(settings, JSON.stringify(other));
+      expect(await readiness()).toMatchObject({ fixable: true });
     } finally {
       vi.unstubAllEnvs();
       await new Promise<void>(resolve => server.close(() => resolve()));

@@ -52,11 +52,15 @@ describe('PersonaManager', () => {
 
   afterEach(() => {
     manager.dispose();
+    vi.unstubAllEnvs();
     removeTmpDir(customPersonasDir);
   });
 
   describe('Constructor', () => {
-    it('should keep the production default personas directory', () => {
+    it('should use the selected profile and retain the production default personas directory', () => {
+      vi.stubEnv('CODEBUDDY_HOME', customPersonasDir);
+      expect(getDefaultPersonasDir()).toBe(path.join(customPersonasDir, 'personas'));
+      vi.stubEnv('CODEBUDDY_HOME', undefined);
       expect(getDefaultPersonasDir()).toBe(path.join(os.homedir(), '.codebuddy', 'personas'));
     });
 

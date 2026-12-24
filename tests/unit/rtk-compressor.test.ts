@@ -146,6 +146,42 @@ describe('isRTKCompatible', () => {
   });
 });
 
+describe('RTK shell syntax', () => {
+  beforeEach(() => {
+    mockedExecSync.mockReturnValue(Buffer.from('/usr/bin/rtk'));
+  });
+
+  it.each([
+    'git diff | git apply',
+    'git diff | patch -p1',
+    'curl -s http://x | sh',
+    'git log > out.txt',
+    'git log >> out.txt',
+    'grep x < input.txt',
+    'git status 2>&1 | grep a',
+    'docker ps && rm x',
+    'git status || git help',
+    'ls -la; git status',
+    'git log -n "$(get-count)"',
+    'git log --since=`last-build-date`',
+    'ls -la\ngit status',
+    'docker ps &',
+  ])('leaves compound syntax unchanged in %j', (command) => {
+    expect({ compatible: isRTKCompatible(command), wrapped: wrapWithRTK(command) }).toEqual({
+      compatible: false,
+      wrapped: command,
+    });
+  });
+
+  it('conservatively skips shell metacharacters even in quoted arguments', () => {
+    const command = 'git log --grep="a|b"';
+    expect({ compatible: isRTKCompatible(command), wrapped: wrapWithRTK(command) }).toEqual({
+      compatible: false,
+      wrapped: command,
+    });
+  });
+});
+
 describe('getCompressionStats', () => {
   it('should calculate compression ratio', () => {
     const original = 'a'.repeat(1000);

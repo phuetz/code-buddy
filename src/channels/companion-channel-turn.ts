@@ -70,6 +70,8 @@ export interface CompanionChannelTurnInput {
     },
   ) => Promise<CodeBuddyResponse>;
   identity?: CompanionIdentity;
+  /** See RunCompanionTurnOptions: no tool, and nothing in the owner's history. */
+  withoutOwnerData?: boolean;
   surface?: string;
   voiceInput?: boolean;
   outputMode?: OutputMode;
@@ -122,6 +124,8 @@ function resolveTurnSessionKey(input: CompanionChannelTurnInput): string {
 function persistCompanionTurn(input: CompanionChannelTurnInput, assistantText: string): void {
   const userText = lastUserText(input.messages);
   if (!userText || !assistantText.trim()) return;
+  // Without a user id, the history is the owner's.
+  if (input.withoutOwnerData && !input.identity?.userId) return;
   const env = input.env ?? process.env;
   rememberCompanionChannelTurn(
     companionHistorySessionKey({
@@ -175,7 +179,7 @@ async function generateCompanionChannelTurn(
       return { text, model: input.model };
     }
   }
-  const toolsEnabled = isCompanionToolsEnabled(env) && Boolean(identity && identity.role !== 'guest');
+  const toolsEnabled = !input.withoutOwnerData && isCompanionToolsEnabled(env) && Boolean(identity && identity.role !== 'guest');
 
   const chat =
     input.chat ??

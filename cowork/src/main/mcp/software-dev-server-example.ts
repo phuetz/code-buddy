@@ -1,3 +1,6 @@
+import '../../../../src/security/local-network';
+import { visionAccess } from './vision-access.js';
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * Software Development MCP Server - Full Implementation
  *
@@ -831,9 +834,6 @@ async function callVisionAPI(
   maxTokens: number = 2048
 ): Promise<string> {
   // Get API configuration from environment (supports Anthropic/OpenRouter/OpenAI-compatible)
-  const anthropicApiKey = process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN;
-  const openAIApiKey = process.env.OPENAI_API_KEY;
-  const apiKey = anthropicApiKey || openAIApiKey;
   const hasOpenAIConfig = Boolean(
     process.env.OPENAI_API_KEY || process.env.OPENAI_BASE_URL || process.env.OPENAI_MODEL
   );
@@ -847,10 +847,6 @@ async function callVisionAPI(
   // const enableThinking = configStore.get('enableThinking') ?? false;
   // writeMCPLog(`[Vision] configStore: ${JSON.stringify(configStore.getAll())}`);
   // writeMCPLog(`[Vision] enableThinking: ${enableThinking}`);
-
-  if (!apiKey) {
-    throw new Error('API key not configured. Please configure it in Settings.');
-  }
 
   // console.error(`[Vision] Using model: ${model} (baseURL: ${baseUrl || 'default'}), enableThinking: ${enableThinking}`);
 
@@ -870,24 +866,12 @@ async function callVisionAPI(
     isOpenRouter ||
     (baseUrl ? baseUrl.includes('api.openai.com') : false);
 
+  const { apiKey, baseURL: visionURL } = visionAccess(isOpenAICompatible, baseUrl, process.env);
   if (isOpenAICompatible) {
     // Use OpenAI-compatible API format (for Gemini, GPT, etc. via OpenRouter)
-    const openAIBaseUrl = baseUrl || 'https://api.openai.com/v1';
-    const openAIUrl = openAIBaseUrl.endsWith('/v1')
-      ? `${openAIBaseUrl}/chat/completions`
-      : `${openAIBaseUrl}/v1/chat/completions`;
-
-    // Use Node.js built-in https module for better compatibility
-     
-    const https = require('https');
-     
-    const http = require('http');
-     
-    const url = require('url');
-
-    const urlObj = new url.URL(openAIUrl);
-    const isHttps = urlObj.protocol === 'https:';
-    const httpModule = isHttps ? https : http;
+    const openAIUrl = visionURL.endsWith('/v1')
+      ? `${visionURL}/chat/completions`
+      : `${visionURL}/v1/chat/completions`;
 
     // Build request body with optional reasoning parameter for OpenRouter
     const requestBodyObj: Record<string, unknown> = {
@@ -920,10 +904,9 @@ async function callVisionAPI(
 
     const requestBody = JSON.stringify(requestBodyObj);
 
-    const headers: Record<string, string | number> = {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
-      'Content-Length': Buffer.byteLength(requestBody),
     };
 
     if (isOpenRouter) {
@@ -931,62 +914,20 @@ async function callVisionAPI(
       headers['X-Title'] = 'Open Cowork';
     }
 
-    return new Promise<string>((resolve, reject) => {
-      const options = {
-        hostname: urlObj.hostname,
-        port: urlObj.port || (isHttps ? 443 : 80),
-        path: urlObj.pathname + urlObj.search,
-        method: 'POST',
-        headers: headers,
-      };
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const req = httpModule.request(options, (res: any) => {
-        let data = '';
-
-        res.on('data', (chunk: Buffer) => {
-          data += chunk.toString();
-        });
-
-        res.on('end', () => {
-          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-            try {
-              const jsonData = JSON.parse(data);
-              const responseContent = jsonData.choices[0]?.message?.content || '';
-
-              // Log the response
-              writeMCPLog(JSON.stringify(jsonData), 'RESPONSE');
-
-              resolve(responseContent);
-            } catch (e: unknown) {
-              reject(
-                new Error(
-                  `Failed to parse API response: ${e instanceof Error ? e.message : String(e)}`
-                )
-              );
-            }
-          } else {
-            reject(
-              new Error(`API request failed: ${res.statusCode} ${res.statusMessage} - ${data}`)
-            );
-          }
-        });
-      });
-
-      req.on('error', (error: Error) => {
-        reject(new Error(`API request error: ${error.message}`));
-      });
-
-      req.write(requestBody);
-      req.end();
+    const response = await modelFetch(openAIUrl, {
+      method: 'POST', headers, body: requestBody,
     });
+    if (!response.ok) throw new Error(`Vision request failed (HTTP ${response.status})`);
+    const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content || '';
   } else {
     // Use Anthropic API format
      
     const Anthropic = require('@anthropic-ai/sdk');
     const anthropic = new Anthropic({
+      fetch: modelFetch,
       apiKey: apiKey,
-      baseURL: baseUrl,
+      baseURL: visionURL,
     });
 
     const message = await anthropic.messages.create({

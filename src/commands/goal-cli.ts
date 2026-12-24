@@ -23,7 +23,6 @@ import { maybeContinueGoalAfterTurn } from '../goals/goal-loop.js';
 import { getGoalManager, resolveGoalsConfig } from '../goals/goal-manager.js';
 import { GoalStatus } from '../goals/goal-state.js';
 import { resolveCommandProvider } from './llm-provider-resolution.js';
-import { restoreOperatorOnlyEnv } from '../security/operator-env-snapshot.js';
 
 /** The slice of CodeBuddyAgent the loop needs — injectable for tests. */
 export interface GoalLoopAgent {
@@ -265,9 +264,8 @@ export function applyGoalCliWorkingDirectory(command?: Command): string {
 }
 
 async function loadGoalCliEnv(directory: string): Promise<void> {
-  const dotenv = await import('dotenv');
-  dotenv.config({ path: path.join(directory, '.env') });
-  restoreOperatorOnlyEnv(); // a .env never sets CODEBUDDY_TRUST_PROJECT
+  const { loadProjectEnv } = await import('../security/project-env.js');
+  loadProjectEnv(directory);
 }
 
 export async function prepareGoalCliWorkspace(command?: Command): Promise<string> {

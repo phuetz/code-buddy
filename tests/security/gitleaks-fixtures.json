@@ -624,66 +624,66 @@
     "reason": "Témoin synthétique local : it('python scripts can round-trip via codebuddy_tool_call when enabled', async () => {"
   },
   {
-    "fingerprint": "tests/tools/bash-tool.test.ts:generic-api-key:426",
+    "fingerprint": "tests/tools/bash-tool.test.ts:generic-api-key:428",
     "file": "tests/tools/bash-tool.test.ts",
-    "startLine": 426,
-    "endLine": 426,
+    "startLine": 428,
+    "endLine": 428,
     "sha256": "18604db4649e619921e8e7f5319c539fb57015e8d287ca3c753a04459c9eb28d",
-    "reason": "Sentinelle synthétique du test « should not expose GROK_API_KEY » (intitulé ligne 423), sans compte ni service externe ; la détection gitleaks porte sur l'affectation factice ligne 426."
+    "reason": "Sentinelle synthétique du test « should not expose GROK_API_KEY » (intitulé ligne 425), sans compte ni service externe ; la détection gitleaks porte sur l'affectation factice ligne 428."
   },
   {
-    "fingerprint": "tests/unit/client.test.ts:generic-api-key:82",
+    "fingerprint": "tests/unit/client.test.ts:generic-api-key:83",
     "file": "tests/unit/client.test.ts",
-    "startLine": 82,
-    "endLine": 82,
+    "startLine": 83,
+    "endLine": 83,
     "sha256": "779ee71317c9b487e1ec95501ca5187d7362fce95047d5ad394b28ffd18ce287",
     "reason": "Témoin synthétique local : describe('CodeBuddyClient', () => { (tests/unit/client.test.ts:80)"
   },
   {
-    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:95",
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:96",
     "file": "tests/unit/codebuddy-client.test.ts",
-    "startLine": 95,
-    "endLine": 95,
+    "startLine": 96,
+    "endLine": 96,
     "sha256": "a92faa0292bd78d5ee9d9b7d1e42ba4a41a5ab56c793290029c39a21cbed8668",
     "reason": "Témoin synthétique local : describe('CodeBuddyClient', () => { (tests/unit/codebuddy-client.test.ts:93)"
   },
   {
-    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:1354",
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:1356",
     "file": "tests/unit/codebuddy-client.test.ts",
-    "startLine": 1354,
-    "endLine": 1354,
+    "startLine": 1356,
+    "endLine": 1356,
     "sha256": "599e2f697a3c9fd83ca0044868ff4c2a9af4361ad9688343706e8ad72a3804b5",
     "reason": "Témoin synthétique local : it('should detect tool support for Hermes models', async () => {"
   },
   {
-    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2000",
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2002",
     "file": "tests/unit/codebuddy-client.test.ts",
-    "startLine": 2000,
-    "endLine": 2000,
+    "startLine": 2002,
+    "endLine": 2002,
     "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
     "reason": "Témoin synthétique local : it('anthropic cache_control: last system message gets ephemeral marker on Claude provider', async () => {"
   },
   {
-    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2026",
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2028",
     "file": "tests/unit/codebuddy-client.test.ts",
-    "startLine": 2026,
-    "endLine": 2026,
+    "startLine": 2028,
+    "endLine": 2028,
     "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
     "reason": "Témoin synthétique local : it('anthropic JSON mode: last system message gains the IMPORTANT JSON instruction', async () => {"
   },
   {
-    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2295",
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2297",
     "file": "tests/unit/codebuddy-client.test.ts",
-    "startLine": 2295,
-    "endLine": 2295,
+    "startLine": 2297,
+    "endLine": 2297,
     "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
     "reason": "Témoin synthétique local : it('chatStream() anthropic cache_control: last system message gets ephemeral marker on Claude provider', async () => {"
   },
   {
-    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2325",
+    "fingerprint": "tests/unit/codebuddy-client.test.ts:generic-api-key:2327",
     "file": "tests/unit/codebuddy-client.test.ts",
-    "startLine": 2325,
-    "endLine": 2325,
+    "startLine": 2327,
+    "endLine": 2327,
     "sha256": "f55b1685050c903e98eb711b3c57ac2acef3e69a9c6b9557184873ab4a33effa",
     "reason": "Témoin synthétique local : it('chatStream() anthropic JSON mode: last system message gains the IMPORTANT JSON instruction', async () => {"
   },

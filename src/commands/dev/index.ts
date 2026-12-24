@@ -13,13 +13,11 @@ import { safeGitCommand } from '../../utils/git-safety.js';
 import type { Command } from 'commander';
 import type { CodeBuddyAgent } from '../../agent/codebuddy-agent.js';
 import { logger } from '../../utils/logger.js';
-import { restoreOperatorOnlyEnv } from '../../security/operator-env-snapshot.js';
 
 /** Create an agent through the shared OAuth/local/API provider resolver. */
 async function createAgent() {
-  const dotenv = await import('dotenv');
-  dotenv.config();
-  restoreOperatorOnlyEnv(); // a .env never sets CODEBUDDY_TRUST_PROJECT
+  const { loadProjectEnv } = await import('../../security/project-env.js');
+  loadProjectEnv(process.cwd());
 
   const { CodeBuddyAgent } = await import('../../agent/codebuddy-agent.js');
   const { resolveCommandProvider } = await import('../llm-provider-resolution.js');

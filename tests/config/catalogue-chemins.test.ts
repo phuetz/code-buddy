@@ -15,6 +15,10 @@ import { setConfigValue } from '../../src/config/config-mutator.js';
 import { assertUserCatalogue, resolveStartupModel } from '../../src/config/model-catalogue.js';
 import { resetModelCatalogueOverlays } from '../../src/config/model-tools.js';
 import { getConfigManager, resetConfigManager } from '../../src/config/toml-config.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// La fusion ne lit le fichier d'un projet que dans un dossier approuvé.
+trustProjectFixtures();
 
 const previousHome = process.env.HOME;
 const previousCodebuddyHome = process.env.CODEBUDDY_HOME;
@@ -184,10 +188,10 @@ describe('model_id retiré de cette version', () => {
   it('refuse un model_id qui substitue une cible inconnue', () => {
     const text = 'active_model = "x"\n[models.x]\nmodel_id = "cible-inconnue"\n';
     expect(() => resolveStartupModel({ configText: text, readDefaultPath: false })).toThrow(
-      /model_id n'est pas pris en charge/,
+      /model_id is unsupported/,
     );
     expect(() => resolveStartupModel({ configText: text, readDefaultPath: false })).toThrow(
-      /Retirez model_id/,
+      /Remove model_id/,
     );
   });
 
@@ -195,7 +199,7 @@ describe('model_id retiré de cette version', () => {
     expect(() => resolveStartupModel({
       configText: 'active_model = "x"\n[models.x]\nmodel_id = "grok-4"\n',
       readDefaultPath: false,
-    })).toThrow(/model_id n'est pas pris en charge/);
+    })).toThrow(/model_id is unsupported/);
   });
 
   it('accepte la répétition exacte de l\'identifiant intégré sans changer le nom', () => {
@@ -228,11 +232,11 @@ describe('models list/show et la session', () => {
     expect(session?.models['grok-4']?.values.reasoning).toBe(false);
     const list = renderModelsList({ env });
     const show = renderModelShow('grok-4', { env });
-    expect(list).toContain(`grok-4 [surcharge] contexte=${window}`);
-    expect(list).not.toContain('grok-4 [surcharge] contexte=1000');
-    expect(show).toContain('contexte: 222222 (configuration)');
-    expect(show).toContain('raisonnement: false (configuration)');
-    expect(show).not.toContain('contexte: 1000');
+    expect(list).toContain(`grok-4 [override] context=${window}`);
+    expect(list).not.toContain('grok-4 [override] context=1000');
+    expect(show).toContain('context: 222222 (configuration)');
+    expect(show).toContain('reasoning: false (configuration)');
+    expect(show).not.toContain('context: 1000');
   });
 
   it('--config lit exactement ce fichier, sans fusion du projet', () => {
@@ -248,7 +252,7 @@ describe('models list/show et la session', () => {
       configPath: alternateFile,
       env: { HOME: ordinary, CODEBUDDY_HOME: alternate },
     });
-    expect(show).toContain('contexte: 1000 (configuration)');
+    expect(show).toContain('context: 1000 (configuration)');
     expect(show).not.toContain('222222');
   });
 });

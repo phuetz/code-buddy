@@ -1,5 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PolicyEngine, SECRET_OR_DEPLOYMENT_APPROVAL_REASON, type Capability } from '../../src/security/policy-engine.js';
+import { ViewFileTool } from '../../src/tools/registry/text-editor-tools.js';
+import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
+import { makeTmpDir, removeTmpDirAsync, repoScratchRoot } from '../helpers/tmp.js';
 import { safeGitCommand } from '../../src/utils/git-safety.js';
 
 describe('PolicyEngine', () => {
@@ -251,5 +256,60 @@ describe('PolicyEngine', () => {
       risk: 'low',
       detail: { path: '/workspace/secrets.json' },
     }).decision).toBe('needs_approval');
+  });
+
+  describe('a file that view_file would show', () => {
+    let root: string;
+    let outside: string;
+    beforeEach(() => {
+      resetWorkspaceIsolation();
+      const base = fs.realpathSync(makeTmpDir('mots-', repoScratchRoot(process.cwd())));
+      root = path.join(base, 'projet');
+      outside = path.join(base, 'autre');
+      for (const [dir, names] of [[root, ['config/production.json', 'config/developpement.json', 'docker/release.txt', 'src/token.ts',
+        'package.json', '.env', 'secrets.json', 'id_rsa']], [outside, ['production.json']]] as const) {
+        for (const name of names) {
+          fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+          fs.writeFileSync(path.join(dir, name), 'x');
+        }
+      }
+      fs.symlinkSync(path.join(root, '.env'), path.join(root, 'config', 'key.json'));
+      getWorkspaceIsolation({ workspaceRoot: root });
+    });
+    afterEach(async () => { resetWorkspaceIsolation(); await removeTmpDirAsync(path.dirname(root)); });
+    const decide = (command: string, cwd: string | undefined = root) =>
+      policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail: { command, ...(cwd ? { cwd } : {}) } }).decision;
+
+    it('is read by a plain command whatever its name', () => {
+      for (const command of ['cat config/production.json', 'ls -la && cat package.json config/production.json config/developpement.json',
+        'cat config/developpement.json; echo ---; cat config/production.json', 'head -n 5 docker/release.txt', 'cat src/token.ts 2>&1 | wc -l',
+        `cat ${path.join(root, 'config/production.json')}`]) {
+        expect(decide(command), command).toBe('allow');
+      }
+    });
+
+    it('does not open what the rule protects', async () => {
+      for (const command of [
+        // Credentials, by name or through a link, and files of another project.
+        'cat .env', 'cat secrets.json', 'cat config/key.json', 'cat package.json .env', `cat ${path.join(outside, 'production.json')}`, 'cat ../autre/production.json',
+        // The name of a file excuses nothing else in the command.
+        'cat config/production.json && npm run deploy', 'cat config/production.json; echo $TOKEN', 'cat config/production.json | docker load',
+        'docker compose -f config/production.json up', 'node config/production.json', 'cp config/production.json /tmp/x', 'cat config/production.json > release.txt',
+        // What cannot be checked: absent, another directory, expansion, substitution.
+        'cat config/token.json', 'cd config && cat production.json', 'cat config/prod*.json; cat production.json', 'cat $(echo config/production.json)',
+        'bash -c "cat config/production.json"', 'npm run deploy',
+        // Anything else than plain reads side by side: the words of the command count.
+        'cat() { node "$1"; }; cat config/production.json', 'alias cat=node; cat config/production.json', 'alias cat=node\ncat config/production.json',
+        'bash -c "; cat config/production.json;"', 'bash -c "\ncat config/production.json\n"', 'c""d config && cat production.json', 'c\\d config && cat production.json',
+        'ln -sf package.json config/production.json && cat config/production.json', 'rm a; cat config/production.json', 'node a.mjs | cat config/production.json',
+        'node a.mjs & cat config/production.json', 'cat config/production.json &', '(cat config/production.json)', 'FOO=1 cat config/production.json',
+        '! cat config/production.json', 'cat config/production.json # suite', 'docker push x', 'echo secret',
+      ]) expect(decide(command), command).toBe('needs_approval');
+      expect(decide('cat config/production.json', '')).toBe('needs_approval');
+      // The comparison is the rule of view_file itself.
+      for (const [name, shown] of [['config/production.json', true], ['src/token.ts', true], ['.env', false], ['secrets.json', false], ['config/key.json', false]] as const) {
+        expect((await new ViewFileTool().execute({ path: path.join(root, name) }, { cwd: root })).success, name).toBe(shown);
+      }
+    });
   });
 });

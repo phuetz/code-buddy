@@ -40,7 +40,7 @@ describe('daemon interne', () => {
     try {
       await program.parseAsync(['node', 'test', 'daemon', 'start', '--foreground', '--port', '3456']);
       expect(mocks.start).toHaveBeenCalledWith(false);
-      expect(mocks.startServer).toHaveBeenCalledWith({ port: 3456, host: '127.0.0.1', authEnabled: false });
+      expect(mocks.startServer).toHaveBeenCalledWith({ port: 3456, host: '127.0.0.1', authEnabled: false, daemonHeartbeatControl: true });
     } finally {
       for (const listener of process.listeners('SIGTERM')) {
         if (!before.has(listener)) process.removeListener('SIGTERM', listener);
@@ -175,6 +175,7 @@ describe('daemon interne', () => {
         port: 3456,
         host: '127.0.0.1',
         authEnabled: false,
+        daemonHeartbeatControl: true,
       });
     } finally {
       for (const listener of process.listeners('SIGTERM')) {

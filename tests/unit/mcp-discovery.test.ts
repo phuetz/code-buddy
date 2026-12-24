@@ -17,6 +17,7 @@ import { logger } from '../../src/utils/logger';
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
+  lstatSync: jest.fn(() => ({})),
   readFileSync: jest.fn(),
   writeFileSync: jest.fn(),
   mkdirSync: jest.fn(),
@@ -31,6 +32,7 @@ const { mockReadJsonAtomicSync, mockWriteJsonAtomicSync } = vi.hoisted(() => ({
 
 jest.mock('../../src/utils/atomic-write.js', () => ({
   readJsonAtomicSync: mockReadJsonAtomicSync,
+  readJsonAtomicSyncReadOnly: (file: string) => ({ status: 'ok', value: mockReadJsonAtomicSync(file) }),
   writeJsonAtomicSync: mockWriteJsonAtomicSync,
 }));
 

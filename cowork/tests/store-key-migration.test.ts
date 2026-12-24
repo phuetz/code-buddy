@@ -99,7 +99,7 @@ describe('migration de la clé de store', () => {
     expect(reread.get('marker')).toBe(marker);
 
     const keyFile = join(userData, 'store-keys', `${STORE_KEY_SCOPES.config.id}.bin`);
-    expect(statSync(keyFile).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(statSync(keyFile).mode & 0o777).toBe(0o600);
     expect(readFileSync(keyFile)[5]).toBe(STORE_KEY_MODE_LOCAL_FILE);
   });
 

@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * User-Configurable Hooks System
  *
@@ -569,7 +570,7 @@ export class UserHooksManager {
     const timer = setTimeout(() => controller.abort(), timeout);
 
     try {
-      const response = await fetch(handler.url, {
+      const response = await modelFetch(handler.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -861,6 +861,8 @@ export function agendaFor(reminders: Reminder[], nowMs: number, days: number): A
     0,
     0
   ).getTime();
+  if (!Number.isFinite(windowEnd)) return [];
+  const agendaLimit = 30;
   const out: AgendaEntry[] = [];
   for (const r of reminders) {
     if (!r.enabled || !isValidTime(r.time)) continue;
@@ -872,7 +874,9 @@ export function agendaFor(reminders: Reminder[], nowMs: number, days: number): A
         out.push({ id: r.id, label: r.label, at, time: r.time, recurring: false });
       }
     } else {
-      for (let offset = 0; offset <= span; offset++) {
+      // This reminder's later occurrences cannot enter the first page.
+      const limit = out.length + agendaLimit;
+      for (let offset = 0; offset <= span && out.length < limit; offset++) {
         const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset);
         if (r.days && r.days.length > 0 && !r.days.includes(d.getDay())) continue;
         const at = occurrenceAt(d.getFullYear(), d.getMonth(), d.getDate(), r.time);
@@ -882,7 +886,7 @@ export function agendaFor(reminders: Reminder[], nowMs: number, days: number): A
       }
     }
   }
-  return out.sort((a, b) => a.at - b.at).slice(0, 30);
+  return out.sort((a, b) => a.at - b.at).slice(0, agendaLimit);
 }
 
 /** A spoken summary of the upcoming agenda, using relative day words (aujourd'hui/demain) when close. */

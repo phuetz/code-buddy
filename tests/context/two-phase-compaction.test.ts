@@ -40,7 +40,7 @@ describe('truncateToolArgs', () => {
       { role: 'tool', content: longContent, tool_call_id: 'tc-1' },
     ];
 
-    const { messages: result, truncated } = truncateToolArgs(messages, 1000, 2000);
+    const { messages: result, truncated } = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(truncated).toBe(1);
     expect(result[1].content.length).toBeLessThan(longContent.length);
     expect(result[1].content).toContain('...truncated');
@@ -52,7 +52,7 @@ describe('truncateToolArgs', () => {
       { role: 'tool', content: shortContent, tool_call_id: 'tc-1' },
     ];
 
-    const { messages: result, truncated } = truncateToolArgs(messages, 1000, 2000);
+    const { messages: result, truncated } = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(truncated).toBe(0);
     expect(result[0].content).toBe(shortContent);
   });
@@ -71,11 +71,11 @@ describe('truncateToolArgs', () => {
       },
     ];
 
-    const { messages: result, truncated } = truncateToolArgs(messages, 1000, 2000);
+    const { messages: result, truncated } = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(truncated).toBe(1);
     const args = result[0].tool_calls[0].function.arguments;
     expect(args.length).toBeLessThan(longArgs.length);
-    expect(args).toContain('...[truncated]');
+    expect(JSON.parse(args)).toEqual({ truncated: true });
   });
 
   it('should not truncate tool call arguments within limit', () => {
@@ -92,7 +92,7 @@ describe('truncateToolArgs', () => {
       },
     ];
 
-    const { messages: result, truncated } = truncateToolArgs(messages, 1000, 2000);
+    const { messages: result, truncated } = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(truncated).toBe(0);
     expect(result[0].tool_calls[0].function.arguments).toBe(shortArgs);
   });
@@ -111,10 +111,10 @@ describe('truncateToolArgs', () => {
       },
     ];
 
-    const { messages: result, truncated } = truncateToolArgs(messages, 1000, 2000);
+    const { messages: result, truncated } = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(truncated).toBe(1);
     expect(result[0].tool_calls[0].function.arguments).toBe(shortArgs);
-    expect(result[0].tool_calls[1].function.arguments).toContain('...[truncated]');
+    expect(JSON.parse(result[0].tool_calls[1].function.arguments)).toEqual({ truncated: true });
   });
 
   it('should not mutate original messages', () => {
@@ -124,7 +124,7 @@ describe('truncateToolArgs', () => {
     ];
     const originalContent = messages[0].content;
 
-    truncateToolArgs(messages, 1000, 2000);
+    truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(messages[0].content).toBe(originalContent);
   });
 
@@ -143,7 +143,7 @@ describe('truncateToolArgs', () => {
       { role: 'tool', content, tool_call_id: 'tc-1' },
     ];
 
-    const { messages: result } = truncateToolArgs(messages, 1000, 2000);
+    const { messages: result } = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(result[0].content).toContain('HEAD_CONTENT_');
     expect(result[0].content).toContain('_TAIL_CONTENT');
   });
@@ -154,11 +154,11 @@ describe('truncateToolArgs', () => {
     ];
 
     // With default 2000 limit — should not truncate
-    const r1 = truncateToolArgs(messages, 1000, 2000);
+    const r1 = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 2000);
     expect(r1.truncated).toBe(0);
 
     // With custom 500 limit — should truncate
-    const r2 = truncateToolArgs(messages, 1000, 500);
+    const r2 = truncateToolArgs([...messages, { role: 'user', content: 'next' }], 1000, 500);
     expect(r2.truncated).toBe(1);
   });
 });

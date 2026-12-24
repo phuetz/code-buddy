@@ -2,7 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import bundled from '../../src/config/data/fallbacks.json' with { type: 'json' };
+import shipped from '../../src/config/data/fallbacks.json' with { type: 'json' };
+import providerModels from '../../src/config/data/provider-models.json' with { type: 'json' };
 import { loadFallbackData } from '../../src/config/model-fallback-data.js';
 import { logger } from '../../src/utils/logger.js';
 
@@ -31,7 +32,7 @@ it('merges a user provider override without dropping other defaults', () => {
   expect(data.defaults.openai).toBe('modele-personnel');
   expect(data.defaults.xai).toBe('grok-code-fast-1');
   expect(data.roles.fast.openai).toBe('modele-rapide-personnel');
-  expect(data.roles.reasoning.openai).toBe('o4-mini');
+  expect(data.roles.reasoning.openai).toBe('gpt-6.2-sol');
   expect(data.geminiFallbackChain).toEqual(['modele-video-personnel']);
 });
 
@@ -57,7 +58,9 @@ it.each([
     const file = join(folder, 'fallbacks.json');
     if (content === null) mkdirSync(file);
     else writeFileSync(file, content);
-    expect(loadFallbackData({ HOME: home })).toEqual(bundled);
+    const data = loadFallbackData({ HOME: home });
+    expect(data).toMatchObject(shipped);
+    expect(data.defaults.xai).toBe(providerModels.grok.defaultModel);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0]?.[0])).toContain(file);
   }

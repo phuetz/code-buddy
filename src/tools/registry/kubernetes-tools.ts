@@ -7,6 +7,7 @@
  */
 
 import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
+import { scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
 import type { ToolResult } from '../../types/index.js';
 import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { KubernetesTool, K8sResourceType } from '../kubernetes-tool.js';
@@ -16,10 +17,13 @@ import { KubernetesTool, K8sResourceType } from '../kubernetes-tool.js';
 // ============================================================================
 
 let kubernetesInstance: KubernetesTool | null = null;
+let kubernetesDirectory: string | undefined;
 
 function getKubernetes(): KubernetesTool {
-  if (!kubernetesInstance) {
-    kubernetesInstance = new KubernetesTool();
+  const directory = scopedSessionDirectory();
+  if (!kubernetesInstance || kubernetesDirectory !== directory) {
+    kubernetesInstance = new KubernetesTool(directory);
+    kubernetesDirectory = directory;
   }
   return kubernetesInstance;
 }

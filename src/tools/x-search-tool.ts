@@ -1,3 +1,6 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
+import { fallbackData } from '../config/model-fallbacks.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 import type { ToolResult } from '../types/index.js';
 
 export interface XSearchOptions {
@@ -40,7 +43,6 @@ interface InlineCitation {
 }
 
 const DEFAULT_XAI_BASE_URL = 'https://api.x.ai/v1';
-const DEFAULT_X_SEARCH_MODEL = 'grok-4.20-reasoning';
 const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_RETRIES = 2;
 const MAX_HANDLES = 10;
@@ -86,7 +88,7 @@ export async function executeXSearch(
   const model = options.model
     ?? process.env.CODEBUDDY_X_SEARCH_MODEL
     ?? process.env.X_SEARCH_MODEL
-    ?? DEFAULT_X_SEARCH_MODEL;
+    ?? fallbackData.roleModels.xSearch;
   const payload: XSearchPayload = {
     model,
     input: [{ role: 'user', content: query }],
@@ -165,7 +167,7 @@ async function postResponses(
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await fetchImpl(url, {
+        const response = await guardedModelFetch(fetchImpl)(url, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${credential.apiKey}`,
@@ -243,8 +245,10 @@ function resolveXaiCredential(options: XSearchOptions): { apiKey: string; baseUr
   const baseUrl = (options.baseUrl
     ?? process.env.XAI_BASE_URL
     ?? process.env.HERMES_XAI_BASE_URL
-    ?? process.env.GROK_BASE_URL
+    // GROK_BASE_URL may name another server: only GROK_API_KEY goes there.
+    ?? (source === 'grok' ? process.env.GROK_BASE_URL : undefined)
     ?? DEFAULT_XAI_BASE_URL).trim().replace(/\/+$/, '');
+  assertAddressAllowed('grok', baseUrl, 'the X search');
   return { apiKey: apiKey.trim(), baseUrl, source };
 }
 

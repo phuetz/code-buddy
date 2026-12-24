@@ -414,6 +414,29 @@ describe('parseSseStream — Codex SSE → OpenAI ChatCompletionChunk', () => {
     expect(finished).toBe(true);
   });
 
+  it('labels chunks with the model the backend reports serving', async () => {
+    const stream = makeSseStream([
+      'data: {"type":"response.created","response":{"model":"gpt-5.5-served"}}\n\n',
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n',
+      'data: {"type":"response.completed","response":{"model":"gpt-5.5-served"}}\n\n',
+    ]);
+
+    const models: string[] = [];
+    for await (const chunk of parseSseStream(stream, 'gpt-5.5')) models.push(chunk.model);
+    expect(models).toEqual(['gpt-5.5-served', 'gpt-5.5-served']);
+  });
+
+  it('keeps the requested model label when the backend reports none', async () => {
+    const stream = makeSseStream([
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n',
+      'data: {"type":"response.completed"}\n\n',
+    ]);
+
+    const models: string[] = [];
+    for await (const chunk of parseSseStream(stream, 'gpt-5.5')) models.push(chunk.model);
+    expect(models).toEqual(['gpt-5.5', 'gpt-5.5']);
+  });
+
   it('maps Responses usage onto the final completion chunk', async () => {
     const stream = makeSseStream([
       'data: {"type":"response.completed","response":{"usage":{"input_tokens":120,"output_tokens":30,"total_tokens":150,"input_tokens_details":{"cached_tokens":80}}}}\n\n',
@@ -771,6 +794,28 @@ describe('ChatGptResponsesProvider — chatStream wiring', () => {
 
     expect(response.choices[0]?.finish_reason).toBe('length');
     expect(response.truncated).toBe(true);
+  });
+
+  // CodeBuddyClient prefers getEffectiveModel() over response.model when it
+  // records the effective call, so the provider must remember what was served.
+  it('reports the model the backend announces through getEffectiveModel()', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(streamingResponse([
+      'data: {"type":"response.created","response":{"model":"gpt-5.5-served"}}\n\n',
+      'data: {"type":"response.output_text.delta","delta":"ok"}\n\n',
+      'data: {"type":"response.completed","response":{"model":"gpt-5.5-served"}}\n\n',
+    ]));
+    const provider = new ChatGptResponsesProvider({
+      authProvider: async () => authBundle(),
+      model: 'gpt-5.5',
+      defaultMaxTokens: 1_000,
+    });
+
+    const response = await provider.chat([
+      { role: 'user', content: 'Work' } as CodeBuddyMessage,
+    ]);
+
+    expect(response.model).toBe('gpt-5.5-served');
+    expect(provider.getEffectiveModel()).toBe('gpt-5.5-served');
   });
 
   it('surfaces Responses usage through non-streaming chat', async () => {
@@ -1192,7 +1237,7 @@ describe('ChatGptResponsesProvider — chatStream wiring', () => {
     });
     // …but the agent's task-router hands back a grok coding model mid-session
     // (this is what crashed: grok → 400, fallback gpt-5.2 → 400 → throw).
-    provider.setModel('grok-code-fast-1');
+    provider.setModel('grok-code-fast-1', false);
 
     const warnSpy = vi.spyOn(logger, 'warn');
     const out: string[] = [];

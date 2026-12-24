@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 import fs from 'fs';
 import { createRequire } from 'module';
 import { createServer, type Server as HttpServer } from 'http';
@@ -469,7 +470,7 @@ async function closeServer(server: HttpServer): Promise<void> {
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<{ body: T; status: number }> {
-  const response = await fetch(url, init);
+  const response = await modelFetch(url, init);
   const body = await response.json() as T;
   return {
     body,

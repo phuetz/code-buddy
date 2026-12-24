@@ -465,7 +465,14 @@ export class ToolSelectionStrategy {
 
     const { getAllCodeBuddyTools } = await import('../../codebuddy/tools.js');
     const all = await getAllCodeBuddyTools();
-    const additions = all.filter((t) => wanted.includes(t.function.name));
+    // The cache is served without another pass through the selection filters.
+    const allowed = this.config.allowedToolNames;
+    const additions = this.applyModelFacingSchemaFilter(
+      all.filter((t) => wanted.includes(t.function.name)),
+      this.cacheModelName,
+    ).filter((t) =>
+      (!allowed || allowed.includes(t.function.name)) &&
+      !(t.function.name === 'code_exec' && resolveCodeExecPolicy(this.cacheModelName ?? undefined).policy === 'off'));
     if (additions.length === 0) return 0;
 
     this.cachedTools = [...this.cachedTools, ...additions];

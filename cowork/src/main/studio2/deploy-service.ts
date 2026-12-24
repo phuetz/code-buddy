@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -38,6 +39,7 @@ export class DeployService {
       if (!stat?.isDirectory()) return fail('Build directory does not exist');
       const preferred = request.target ?? 'zip';
       if (preferred !== 'zip') {
+        checkAutomaticNetwork('deployment');
         const cli = await this.detectCli(preferred);
         if (cli) {
           try {

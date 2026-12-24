@@ -26,6 +26,7 @@ import { allowProjectConfig } from '../security/project-trust.js';
 import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
 import { isPathInside } from '../security/path-comparison.js';
 import { readJsonAtomicSync, readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 import { IsolatedPluginRunner, IsolatedPluginHook, createIsolatedPluginRunner } from './isolated-plugin-runner.js';
 import { getToolHooksManager, ToolHookContext, ToolHookResult } from '../tools/hooks/tool-hooks.js';
 
@@ -312,7 +313,7 @@ export class PluginManager extends EventEmitter {
    * Load plugin-specific configuration
    *
    * Configuration is loaded from multiple sources with the following priority (highest first):
-   * 1. User config: ~/.codebuddy/plugins/<plugin-id>/config.json
+   * 1. User config: plugins/<plugin-id>/config.json in the selected profile
    * 2. Default config from manifest: manifest.defaultConfig
    *
    * The final config is merged and validated against the plugin's configSchema if provided.
@@ -323,8 +324,7 @@ export class PluginManager extends EventEmitter {
     // Start with defaults from manifest
     let config: Record<string, unknown> = { ...(manifest.defaultConfig ?? {}) };
 
-    // Try to load user config from ~/.codebuddy/plugins/<plugin-id>/config.json
-    const userConfigPath = path.join(os.homedir(), '.codebuddy', 'plugins', pluginId, 'config.json');
+    const userConfigPath = getCodeBuddyProfilePath('plugins', pluginId, 'config.json');
 
     if (await fs.pathExists(userConfigPath)) {
       try {

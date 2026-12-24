@@ -30,6 +30,13 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def buddy_command(port, compiled):
+    entry = ['node', str(ROOT / 'dist/index.js')] if compiled else [
+        'node', '--import', str(ROOT / 'node_modules/tsx/dist/loader.mjs'), str(ROOT / 'src/index.ts'),
+    ]
+    return [*entry, 'server', '--host', '127.0.0.1', '--port', str(port), '--no-auth']
+
+
 def dump_graph():
     # pw-dump peut émettre plusieurs tableaux si le graphe change pendant sa lecture.
     text = subprocess.check_output(['pw-dump', '-N'], text=True)
@@ -62,7 +69,9 @@ async def run(args):
     finished = asyncio.Event()
     api_port, realtime_port = free_port(), free_port()
     sentinel = 'temoin-' + uuid.uuid4().hex
-    (output / 'temoin.txt').write_text(sentinel)
+    workdir = output / 'buddy-cwd'
+    workdir.mkdir()
+    (workdir / 'temoin.md').write_text(sentinel)
     config = {
         'python': str(Path(args.python).absolute()), 'stateDir': str(output / 'state'),
         'realtimeUrl': f'ws://127.0.0.1:{realtime_port}/v1/realtime',
@@ -81,7 +90,7 @@ async def run(args):
                        transcript='Lisa, lis le fichier du banc.')
             await send('response.function_call_arguments.done', name='view_file', call_id='call-1',
                        response_id='tool-response', item_id='tool-1', output_index=0,
-                       arguments=json.dumps({'path': str(output / 'temoin.txt')}))
+                       arguments=json.dumps({'path': 'temoin.md'}))
 
         tool_task = asyncio.create_task(issue_tool())
         try:
@@ -154,9 +163,9 @@ async def run(args):
         env.update(HOME=str(home), TMPDIR=str(output), CODEBUDDY_VOICE_REACHY='true',
                    CODEBUDDY_VOICE_REACHY_CONFIG=str(output / 'config.json'), CODEBUDDY_PROVIDER='ollama',
                    OLLAMA_HOST='http://127.0.0.1:1', CODEBUDDY_SENSORY_ENABLED='false')
-        command = ['node', '--import', 'tsx', 'src/index.ts', 'server', '--host', '127.0.0.1', '--port', str(api_port), '--no-auth']
+        command = buddy_command(api_port, args.compiled)
         observations['command'] = command
-        buddy = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        buddy = subprocess.Popen(command, cwd=workdir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         owned.append(buddy)
 
         def log():
@@ -235,4 +244,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--python', required=True)
     parser.add_argument('--sortie', type=Path, required=True)
+    parser.add_argument('--compiled', action='store_true', help='Tester dist/index.js après npm run build')
     asyncio.run(run(parser.parse_args()))

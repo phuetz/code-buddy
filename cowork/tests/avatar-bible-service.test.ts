@@ -81,8 +81,8 @@ describe('AvatarBibleService', () => {
     expect(rawManifest).not.toMatch(/embedding|enrol|enrollment/iu);
     const stored = JSON.parse(rawManifest) as { avatars: Array<{ fileName: string }> };
     expect(stored.avatars[0]?.fileName).toMatch(/^[0-9a-f-]{36}\.png$/u);
-    expect((await stat(manifestPath)).mode & 0o777).toBe(0o600);
-    expect((await stat(join(workspace, '.codebuddy', 'avatar-bible', 'assets', stored.avatars[0]!.fileName))).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(manifestPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(join(workspace, '.codebuddy', 'avatar-bible', 'assets', stored.avatars[0]!.fileName))).mode & 0o777).toBe(0o600);
 
     const listed = await service.list();
     expect(JSON.stringify(listed)).not.toContain('fileName');

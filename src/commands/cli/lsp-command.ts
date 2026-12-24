@@ -168,26 +168,36 @@ export function registerLspCommands(program: Command): void {
       // A PATH entry may be a broken shim (for example rustup without the
       // rust-analyzer component). Distinguish startup failure from a clean file.
       if (!(await client.ensureServerForFile(file))) {
+        const detail = client.getServerStartupError(language);
         if (emitJson) {
-          console.log(JSON.stringify({ error: 'server_start_failed', file, language, command: config.command }));
+          console.log(JSON.stringify({ error: 'server_start_failed', file, language, command: config.command, detail }));
         } else {
-          console.error(`LSP server for ${language} failed to start: '${config.command}'.`);
+          console.error(`LSP server for ${language} failed to start: '${config.command}'.${detail ? ` ${detail}` : ''}`);
         }
         process.exit(1);
         return;
       }
       logger.debug('Running LSP diagnostics', { file, language, command: config.command });
-      const diagnostics = await client.getDiagnostics(file);
+      let diagnostics: LSPDiagnostic[];
+      try {
+        diagnostics = await client.getDiagnostics(file, { requireServer: true });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        if (emitJson) console.log(JSON.stringify({ error: 'diagnostics_unavailable', file, language, detail }));
+        else console.error(detail);
+        process.exitCode = 1;
+        return;
+      } finally {
+        await client.stopAll();
+      }
 
       if (emitJson) {
         console.log(JSON.stringify({ file, language, diagnostics }, null, 2));
-        await client.stopAll();
         return;
       }
 
       if (diagnostics.length === 0) {
-        console.log(`\nNo diagnostics for ${file} (${language}). Looks clean.\n`);
-        await client.stopAll();
+        console.log(`\nNo diagnostics for ${file} (${language}). The server published an empty list.\n`);
         return;
       }
 
@@ -196,6 +206,5 @@ export function registerLspCommands(program: Command): void {
         console.log(formatDiagnostic(diag));
       }
       console.log('');
-      await client.stopAll();
     });
 }

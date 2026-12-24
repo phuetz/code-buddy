@@ -87,7 +87,7 @@ export async function explainShellCommand(
   if (!safety.valid) return blocked('command-safety', `Command blocked: ${safety.error}`);
   steps.push({ gate: 'command-safety', verdict: 'pass' });
 
-  const staticValidation = validateStaticCommand(command);
+  const staticValidation = validateStaticCommand(command, undefined, { cwd });
   if (!staticValidation.valid) return blocked('static-validator', `Command blocked: ${staticValidation.reason}`);
   steps.push({ gate: 'static-validator', verdict: 'pass' });
 

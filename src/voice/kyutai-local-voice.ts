@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/address-key.js';
 import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 /**
  * Low-latency Kyutai TTS client for the resident voice.
@@ -105,7 +106,7 @@ export async function checkKyutaiLocalHealth(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await (options.fetchImpl ?? fetch)(endpoint(baseUrl, 'health'), {
+    const response = await guardedModelFetch(options.fetchImpl)(endpoint(baseUrl, 'health'), {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
     });
@@ -168,7 +169,7 @@ export async function openKyutaiPcm24kStream(
   const request = requestController(signal, timeoutMs);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const response = await (options.fetchImpl ?? fetch)(endpoint(baseUrl, 'tts'), {
+    const response = await guardedModelFetch(options.fetchImpl)(endpoint(baseUrl, 'tts'), {
       method: 'POST',
       headers: {
         Accept: 'audio/pcm',

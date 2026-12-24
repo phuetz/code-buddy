@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/address-key.js';
 /**
  * Shared low-level ElevenLabs HTTP client.
  *
@@ -68,7 +69,7 @@ function acceptFor(outputFormat: string): string {
 export async function requestElevenLabsSpeech(
   request: ElevenLabsSpeechRequest
 ): Promise<ElevenLabsSpeechResponse> {
-  const fetchImpl = request.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(request.fetchImpl);
   const outputFormat = request.outputFormat ?? 'mp3_44100_128';
   const url = new URL(
     `${ELEVENLABS_API_URL}/text-to-speech/${encodeURIComponent(request.voiceId)}`
@@ -121,7 +122,7 @@ export interface ElevenLabsSpeechStreamResponse {
 export async function requestElevenLabsSpeechStream(
   request: ElevenLabsSpeechRequest
 ): Promise<ElevenLabsSpeechStreamResponse> {
-  const fetchImpl = request.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(request.fetchImpl);
   const outputFormat = request.outputFormat ?? 'mp3_44100_128';
   const url = new URL(
     `${ELEVENLABS_API_URL}/text-to-speech/${encodeURIComponent(request.voiceId)}/stream`

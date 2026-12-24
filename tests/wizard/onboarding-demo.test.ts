@@ -5,7 +5,7 @@ import { runTryDemo } from '../../src/commands/try.js';
 
 vi.mock('../../src/commands/try.js', () => ({ runTryDemo: vi.fn() }));
 vi.mock('../../src/utils/settings-manager.js', () => ({
-  getSettingsManager: () => ({ getBaseURL: () => 'http://localhost:12345/v1' }),
+  getSettingsManager: () => ({ getBaseURL: () => 'https://api.x.ai/v1', getSavedBaseURL: () => 'http://localhost:12345/v1' }),
 }));
 
 describe('onboarding demo uses the selected route and reports failure', () => {

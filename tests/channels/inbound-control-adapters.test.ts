@@ -45,7 +45,7 @@ describe('opt-in inbound control adapter surfaces', () => {
 
   it('forwards Slack native controls, preserving the sender identity for the owner gate', async () => {
     vi.stubEnv('CODEBUDDY_INBOUND_AUTONOMY', 'true');
-    const slack = new SlackChannel({ type: 'slack', enabled: true, token: 'qa-fixture' });
+    const slack = new SlackChannel({ type: 'slack', enabled: true, token: 'qa-fixture', allowedUsers: ['qa-owner'] });
     const inbound = vi.fn();
     slack.on('message', inbound);
     await (slack as unknown as { handleSlashCommand(input: unknown): Promise<void> }).handleSlashCommand({

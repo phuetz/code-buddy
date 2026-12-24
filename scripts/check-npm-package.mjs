@@ -27,11 +27,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { z } from 'zod';
 import publicData from '../src/config/data/packaging/public-package-data.json' with { type: 'json' };
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { verifyRuntimeManifest } from './write-runtime-manifest.mjs';
+
+const require = createRequire(import.meta.url);
+const { CODE_BUDDY_PACKAGE_NAME, normalizePackageBins } = require('./runtime-manifest-utils.cjs');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -360,6 +365,111 @@ export function collectPackagedFiles(cwd = REPO_ROOT) {
   return entry.files.map((f) => normalizePackPath(f.path));
 }
 
+/**
+ * Vérifie la provenance du paquet empaquetable : présence du manifeste runtime
+ * (`codebuddy-runtime.json`), présence des binaires `bin` déclarés dans
+ * `package.json`, validité cryptographique (`verifyRuntimeManifest`) et, en
+ * mode strict (`strictDistCount`), égalité exacte entre le nombre de fichiers
+ * `dist/` empaquetés et `manifest.distDigest.fileCount`.
+ *
+ * @param {string[]} files chemins relatifs du tarball
+ * @param {object} [options]
+ * @param {string} [options.cwd] racine du paquet (défaut : REPO_ROOT)
+ * @param {boolean} [options.requireManifest] exiger dist/ et codebuddy-runtime.json (défaut : false)
+ * @param {boolean} [options.strictDistCount] exiger packagedDistCount === distDigest.fileCount (défaut : false)
+ */
+export function auditPackageProvenance(files, options = {}) {
+  const cwd = options.cwd ?? REPO_ROOT;
+  const requireManifest = options.requireManifest === true;
+  const strictDistCount = options.strictDistCount === true;
+  const normalizedFiles = files.map(normalizePackPath);
+  const fileSet = new Set(normalizedFiles);
+  const violations = [];
+
+  const packageJsonPath = join(cwd, 'package.json');
+  let packageJson = null;
+  if (existsSync(packageJsonPath)) {
+    try {
+      packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+    } catch (err) {
+      violations.push({
+        file: 'package.json',
+        rule: `invalid-package-json: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  } else if (requireManifest) {
+    violations.push({ file: 'package.json', rule: 'missing-package-json' });
+  }
+
+  const packageName = typeof packageJson?.name === 'string' ? packageJson.name.trim() : null;
+  const packageVersion = typeof packageJson?.version === 'string' ? packageJson.version.trim() : null;
+  const bins = packageJson ? normalizePackageBins(packageJson) : {};
+  const packagedDistFiles = normalizedFiles.filter(
+    (f) => f.startsWith('dist/') && !f.endsWith('.js.map') && f !== 'dist/package.json',
+  );
+  const hasDist = packagedDistFiles.length > 0;
+  const hasManifest = fileSet.has('codebuddy-runtime.json');
+  const shouldVerifyManifest = requireManifest || hasDist || hasManifest;
+
+  const summary = {
+    packageName,
+    packageVersion,
+    sourceRevision: null,
+    sourceDirty: null,
+    distDigest: null,
+    distFileCount: null,
+    packagedDistFileCount: packagedDistFiles.length,
+    bins: {},
+  };
+
+  if (shouldVerifyManifest) {
+    if (packageName && !CODE_BUDDY_PACKAGE_NAME.test(packageName)) {
+      violations.push({ file: 'package.json', rule: `unexpected-package-name: ${packageName}` });
+    }
+    if (!packageVersion) {
+      violations.push({ file: 'package.json', rule: 'missing-package-version' });
+    }
+    if (!hasDist) {
+      violations.push({ file: 'dist', rule: 'missing-compiled-dist' });
+    }
+    for (const [binName, binPath] of Object.entries(bins)) {
+      if (!fileSet.has(binPath)) {
+        violations.push({ file: binPath, rule: `missing-package-bin: ${binName}` });
+      }
+    }
+    if (!hasManifest) {
+      violations.push({ file: 'codebuddy-runtime.json', rule: 'missing-runtime-manifest' });
+    } else {
+      try {
+        const { manifest } = verifyRuntimeManifest(cwd);
+        summary.sourceRevision = manifest.sourceRevision ?? null;
+        summary.sourceDirty = manifest.sourceDirty ?? null;
+        summary.distDigest = manifest.distDigest?.value ?? null;
+        summary.distFileCount = manifest.distDigest?.fileCount ?? null;
+        summary.bins = manifest.distribution?.bins ?? {};
+
+        if (
+          strictDistCount &&
+          typeof manifest.distDigest?.fileCount === 'number' &&
+          packagedDistFiles.length !== manifest.distDigest.fileCount
+        ) {
+          violations.push({
+            file: 'codebuddy-runtime.json',
+            rule: `runtime-manifest-dist-count-mismatch: packaged=${packagedDistFiles.length} attested=${manifest.distDigest.fileCount}`,
+          });
+        }
+      } catch (err) {
+        violations.push({
+          file: 'codebuddy-runtime.json',
+          rule: `invalid-runtime-manifest: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }
+  }
+
+  return { ok: violations.length === 0, violations, summary };
+}
+
 /** Point d'entrée. @returns {number} code de sortie. */
 export function run(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
@@ -374,41 +484,74 @@ export function run(argv = process.argv.slice(2)) {
   }
 
   let result;
+  let provenance;
   try {
     result = auditPackageFiles(files, { cwd });
+    provenance = auditPackageProvenance(files, {
+      cwd,
+      requireManifest: !args.allowUnbuilt,
+      strictDistCount: args.strictProvenance,
+    });
   } catch (err) {
     process.stderr.write(`[check-npm-package] ERREUR : ${err.message}\n`);
     return 2;
   }
 
+  const allViolations = [...result.violations, ...provenance.violations];
+  const ok = result.ok && provenance.ok;
+
   if (args.json) {
-    process.stdout.write(JSON.stringify({ ok: result.ok, fileCount: files.length, violations: result.violations }, null, 2) + '\n');
-  } else if (!args.quiet || !result.ok) {
-    if (result.ok) {
-      process.stdout.write(`[check-npm-package] OK — ${files.length} fichiers, aucune violation.\n`);
+    process.stdout.write(
+      JSON.stringify(
+        { ok, fileCount: files.length, violations: allViolations, provenance: provenance.summary },
+        null,
+        2,
+      ) + '\n',
+    );
+  } else if (!args.quiet || !ok) {
+    if (ok) {
+      const rev = provenance.summary.sourceRevision
+        ? provenance.summary.sourceRevision.slice(0, 10)
+        : 'inconnue';
+      const digestShort = provenance.summary.distDigest
+        ? provenance.summary.distDigest.slice(0, 12)
+        : 'absent';
+      const binNames = Object.keys(provenance.summary.bins);
+      const binText = binNames.length > 0 ? `, binaires ${binNames.join('/')}` : '';
+      process.stdout.write(
+        `[check-npm-package] OK — ${files.length} fichiers, aucune violation (${provenance.summary.packageName ?? 'paquet'}@${provenance.summary.packageVersion ?? '?'}, révision ${rev}, dist sha256:${digestShort}${binText}).\n`,
+      );
     } else {
       process.stderr.write(
-        `[check-npm-package] ÉCHEC — ${result.violations.length} violation(s) dans le paquet npm :\n`,
+        `[check-npm-package] ÉCHEC — ${allViolations.length} violation(s) dans le paquet npm :\n`,
       );
-      for (const v of result.violations) {
+      for (const v of allViolations) {
         process.stderr.write(`  ✗ ${v.file} — ${v.rule}\n`);
       }
       process.stderr.write(
-        `[check-npm-package] Les valeurs des secrets ne sont jamais affichées. Corrigez .npmignore / package.json "files" / le contenu, puis relancez.\n`,
+        `[check-npm-package] Les valeurs des secrets ne sont jamais affichées. Corrigez .npmignore / package.json "files" / le manifeste / le contenu, puis relancez.\n`,
       );
     }
   }
 
-  return result.ok ? 0 : 1;
+  return ok ? 0 : 1;
 }
 
 function parseArgs(argv) {
-  const args = { cwd: null, json: false, quiet: false };
+  const args = {
+    cwd: null,
+    json: false,
+    quiet: false,
+    strictProvenance: false,
+    allowUnbuilt: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--cwd') args.cwd = argv[++i];
     else if (a === '--json') args.json = true;
     else if (a === '--quiet') args.quiet = true;
+    else if (a === '--strict-provenance') args.strictProvenance = true;
+    else if (a === '--allow-unbuilt') args.allowUnbuilt = true;
   }
   return args;
 }

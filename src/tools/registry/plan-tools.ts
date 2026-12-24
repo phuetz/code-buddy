@@ -17,8 +17,8 @@ export function createPlanTools(): ITool[] {
 /**
  * Wire the code graph into the PlanTool instance (lazy, called after graph is ready).
  */
-export function wirePlanToolGraph(graph: KnowledgeGraph): void {
+export function wirePlanToolGraph(graph: KnowledgeGraph, root: string): void {
   if (_planToolInstance) {
-    _planToolInstance.setGraph(graph);
+    _planToolInstance.setGraph(graph, root);
   }
 }

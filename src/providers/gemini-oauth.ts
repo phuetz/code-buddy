@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from './model-egress.js';
 import { OAuth2Client, type Credentials } from 'google-auth-library';
 import * as http from 'node:http';
 import * as url from 'node:url';
@@ -83,6 +84,7 @@ export async function getGeminiOauthTokens(forceLogin = false): Promise<Credenti
   const redirectUri = `http://127.0.0.1:${port}/oauth2callback`;
   const state = crypto.randomBytes(32).toString('hex');
   
+  checkAutomaticNetwork('browser login');
   const authUrl = client.generateAuthUrl({
     redirect_uri: redirectUri,
     access_type: 'offline',

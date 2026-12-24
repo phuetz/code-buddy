@@ -2575,9 +2575,9 @@
       if (box) box.innerHTML = '<p class="empty">Statut indisponible</p>';
     }
     try {
-      var mobileStatus = await fetch(BASE + '/status');
+      var mobileStatus = await fetch(BASE + '/status', { headers: authHeaders() });
       if (mobileStatus.ok) applyStatusPayload(await mobileStatus.json());
-    } catch (_mobileErr) { /* optional public status */ }
+    } catch (_mobileErr) { /* optional */ }
   }
 
   function refreshConfirmationBadge() {

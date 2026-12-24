@@ -20,6 +20,7 @@
  */
 
 import type { CodeBuddyTool } from './types.js';
+import { worktreeIsolationProperty } from './subagent-isolation.js';
 
 // ============================================================================
 // Attention Tools
@@ -594,6 +595,7 @@ export const SPAWN_PARALLEL_AGENTS_TOOL: CodeBuddyTool = {
     parameters: {
       type: 'object',
       properties: {
+        isolation: worktreeIsolationProperty,
         tasks: {
           type: 'array',
           description: 'List of tasks to execute in parallel',
@@ -608,6 +610,7 @@ export const SPAWN_PARALLEL_AGENTS_TOOL: CodeBuddyTool = {
               },
               task: { type: 'string', description: 'The specific instructions for this sub-agent' },
               context: { type: 'string', description: 'Additional context for this specific task' },
+              isolation: worktreeIsolationProperty,
               yield: {
                 type: 'boolean',
                 description: 'If true, parent agent yields its turn and waits for this sub-agent to complete before resuming (default: false)',

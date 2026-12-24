@@ -890,7 +890,7 @@ export async function setupCompanionMode(
 
   let modelConfigured = false;
   if (configureModel && hasCodexCredentials()) {
-    getSettingsManager().setCurrentModel(model);
+    getSettingsManager().setCurrentModel(model, 'chatgpt');
     modelConfigured = true;
   }
 

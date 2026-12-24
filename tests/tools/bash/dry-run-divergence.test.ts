@@ -2,6 +2,7 @@
  * L'essai à blanc annonce la même décision que l'exécution : cd en mode plan,
  * bac absent, script de skill importé, commande qui nomme un secret.
  */
+import { requireBashGrammar } from '../../helpers/require-bash-grammar.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,8 @@ import { ConfirmationService } from '../../../src/utils/confirmation-service.js'
 import { importSkills } from '../../../src/skills/skill-importer.js';
 import { SECRET_OR_DEPLOYMENT_APPROVAL_REASON } from '../../../src/security/policy-engine.js';
 import { removeTestDir } from '../../helpers/tmp.js';
+
+beforeAll(requireBashGrammar);
 
 const originalPath = process.env.PATH;
 

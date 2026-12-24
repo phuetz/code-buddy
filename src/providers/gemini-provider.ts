@@ -1,3 +1,4 @@
+import { modelFetch } from './model-egress.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { getPricingPer1M } from '../config/model-pricing.js';
 
@@ -127,7 +128,7 @@ export class GeminiProvider extends BaseProvider {
     // Use retry with exponential backoff for API calls
     const data = await retry(
       async () => {
-        const res = await fetch(url, {
+        const res = await modelFetch(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),
@@ -276,7 +277,7 @@ export class GeminiProvider extends BaseProvider {
     // Use retry with exponential backoff for stream initialization
     const response = await retry(
       async () => {
-        const res = await fetch(url, {
+        const res = await modelFetch(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(body),

@@ -1,3 +1,5 @@
+import { isModelIdentifier, MAX_MODEL_ID_LENGTH } from '../config/model-identifier.js';
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Provider Command
  *
@@ -7,9 +9,11 @@
 import { Command } from 'commander';
 import { logger } from "../utils/logger.js";
 import { getSettingsManager } from '../utils/settings-manager.js';
+import { chosenConnection, saveProvider } from '../config/saved-key.js';
 import { hasCodexCredentials } from '../providers/codex-oauth.js';
 import {
   findRuntimeProvider,
+  savedProviderAddress,
   getPluginNativeRuntimeProviderCatalog,
   getProviderEnvSummary,
   getRuntimeProviderCatalog,
@@ -20,7 +24,11 @@ import {
 } from '../providers/provider-catalog.js';
 import { buildModelInventory } from '../fleet/model-inventory.js';
 import { fetchOllamaStatus } from './ollama.js';
+import { savedLocalAddress } from '../utils/configured-provider.js';
+import { DEFAULT_BASE_URL, isSameDestination } from '../utils/base-url.js';
 import { modelProviderEndpoint } from '../config/model-role-resolver.js';
+import { namedModelWarning, previewSessionModel, savedSessionModel } from '../config/session-model.js';
+import { isSameProvider, savedConnection, withModel } from '../config/model-owner.js';
 
 interface ProviderInfo {
   name: string;
@@ -140,7 +148,7 @@ async function probeOpenAiCompatibleRuntime(baseUrl: string, timeoutMs = 800): P
   const root = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '');
   if (!root) return false;
   try {
-    const response = await fetch(`${root}/v1/models`, { signal: AbortSignal.timeout(timeoutMs) });
+    const response = await modelFetch(`${root}/v1/models`, { signal: AbortSignal.timeout(timeoutMs) });
     return response.ok;
   } catch {
     return false;
@@ -154,25 +162,14 @@ export async function collectRuntimeActiveProviderIds(overrides: {
   lemonadeUrl?: string;
   omnirouteUrl?: string;
 } = {}): Promise<Set<string>> {
-  const lmStudioUrl = overrides.lmStudioUrl
-    ?? firstEnvValue(['LMSTUDIO_HOST', 'LM_STUDIO_HOST', 'LMSTUDIO_BASE_URL', 'LM_STUDIO_BASE_URL'])
-    ?? PROVIDERS.lmstudio?.baseURL
-    ?? 'http://localhost:1234/v1';
-  const vllmUrl = overrides.vllmUrl
-    ?? firstEnvValue(['VLLM_BASE_URL'])
-    ?? PROVIDERS.vllm?.baseURL
-    ?? 'http://localhost:8000/v1';
-  const lemonadeUrl = overrides.lemonadeUrl
-    ?? firstEnvValue(['LEMONADE_HOST'])
-    ?? PROVIDERS.lemonade?.baseURL
-    ?? 'http://127.0.0.1:13305/api/v1';
-  const omnirouteUrl = overrides.omnirouteUrl
-    ?? firstEnvValue(['OMNIROUTE_BASE_URL'])
-    ?? PROVIDERS.omniroute?.baseURL
-    ?? 'http://localhost:20128/v1';
+  const endpoint = (provider: string) => savedLocalAddress(provider) ?? modelProviderEndpoint(provider);
+  const lmStudioUrl = overrides.lmStudioUrl ?? endpoint('lmstudio')!;
+  const vllmUrl = overrides.vllmUrl ?? endpoint('vllm')!;
+  const lemonadeUrl = overrides.lemonadeUrl ?? endpoint('lemonade')!;
+  const omnirouteUrl = overrides.omnirouteUrl ?? endpoint('omniroute')!;
 
   const [ollamaStatus, lmStudioOk, vllmOk, lemonadeOk, omnirouteOk] = await Promise.all([
-    fetchOllamaStatus(overrides.ollamaUrl ?? process.env.OLLAMA_HOST),
+    fetchOllamaStatus(overrides.ollamaUrl ?? endpoint('ollama')),
     probeOpenAiCompatibleRuntime(lmStudioUrl),
     probeOpenAiCompatibleRuntime(vllmUrl),
     probeOpenAiCompatibleRuntime(lemonadeUrl),
@@ -217,14 +214,37 @@ function getCurrentProvider(): string {
   return settings.provider || 'grok';
 }
 
-function setCurrentProvider(provider: string): void {
+async function checkLocalChoice(key: string, requested?: string) {
+  const entry = findRuntimeProvider(key);
+  if (!entry || !['ollama', 'lmstudio', 'lemonade', 'vllm'].includes(entry.id)) return;
   const manager = getSettingsManager();
-  manager.updateUserSetting('provider', provider);
+  const saved = manager.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+  const same = saved !== undefined && isSameProvider(savedConnection(saved), entry.id);
+  const { localProviderChoice } = await import('../providers/local-provider-choice.js');
+  const choice = await localProviderChoice(key, requested, {
+    baseURL: same && !firstEnvValue(entry.baseUrlEnvKeys) ? savedProviderAddress(key, saved.baseURL) : undefined,
+    model: savedSessionModel(entry.id).settingsModel ?? undefined,
+    defaultModel: same ? saved.defaultModel : undefined,
+  });
+  if (choice.warning) console.warn(`Warning: ${choice.warning}`);
+  return choice;
+}
 
-  const providerInfo = PROVIDERS[provider];
-  if (providerInfo?.baseURL) {
-    manager.updateUserSetting('baseURL', providerInfo.baseURL);
+function replaceProjectModel(model: string, providerId: string | undefined): void {
+  if (getSettingsManager().replaceProjectModel(model, providerId)) {
+    console.log('   The model of this project is updated too (.codebuddy/settings.json).');
   }
+}
+
+/** Never a refusal: a model named by the user is kept, whatever its name. */
+function warnAboutName(model: string, provider: string | undefined): void {
+  const saved = getSettingsManager().readUserSettingsIfPresent({ preserveMissingModelFields: true });
+  // A proxy saved for this provider answers in its place.
+  // The xAI address was written by older versions next to any provider.
+  const address = saved && isSameProvider(savedConnection(saved), provider) && !isSameDestination(saved.baseURL, DEFAULT_BASE_URL)
+    ? savedProviderAddress(provider, saved.baseURL) : undefined;
+  const warning = namedModelWarning(model, provider, address);
+  if (warning) console.warn(`Warning: ${warning}`);
 }
 
 function getCurrentModel(): string | undefined {
@@ -232,19 +252,11 @@ function getCurrentModel(): string | undefined {
   return manager.getCurrentModel();
 }
 
-function setCurrentModel(model: string): void {
-  const manager = getSettingsManager() as {
-    setCurrentModel?: (m: string) => void;
-    updateUserSetting: <K extends 'model' | 'defaultModel'>(key: K, value: string) => void;
-  };
-
-  // Keep project runtime model aligned with provider/model CLI commands.
-  if (typeof manager.setCurrentModel === 'function') {
-    manager.setCurrentModel(model);
-  }
-
-  // Keep user-level model fields in sync for commands that rely on user settings.
-  manager.updateUserSetting('model', model);
+function validModel(model: string): boolean {
+  if (isModelIdentifier(model)) return true;
+  console.warn(`Invalid model name. Use 1 to ${MAX_MODEL_ID_LENGTH} characters without control characters.`);
+  process.exitCode = 1;
+  return false;
 }
 
 export function createProviderCommand(): Command {
@@ -315,9 +327,12 @@ export function createProviderCommand(): Command {
     .command('current')
     .alias('show')
     .description('Show current active provider')
-    .action(() => {
-      const current = getCurrentProvider();
-      const model = getCurrentModel();
+    .action(async () => {
+      // The same choice as the next session: a model may be kept for a provider that is not saved.
+      const session = previewSessionModel({});
+      const isKnown = session.provider !== 'unknown';
+      const current = isKnown ? session.provider : getCurrentProvider();
+      const model = isKnown ? session.model : getCurrentModel();
       const key = resolveProviderCommandKey(current) || current;
       const info = PROVIDERS[key];
 
@@ -327,7 +342,7 @@ export function createProviderCommand(): Command {
       const configured = getConfiguredProviders();
       if (key === 'claude-cli') {
         console.log('Claude Code CLI login is checked on first request; run `claude auth login` if needed.');
-      } else if (!configured.includes(key)) {
+      } else if (info?.authMode === 'api-key' && !configured.includes(key)) {
         console.log(`\n⚠️  Warning: ${info?.envVar || 'API key'} not set`);
       }
     });
@@ -338,7 +353,7 @@ export function createProviderCommand(): Command {
     .alias('use')
     .description('Set the active AI provider')
     .option('-m, --model <model>', 'Also set the model')
-    .action((providerKey: string, options: { model?: string }) => {
+    .action(async (providerKey: string, options: { model?: string }) => {
       const key = resolveProviderCommandKey(providerKey);
 
       if (!key || !PROVIDERS[key]) {
@@ -350,22 +365,29 @@ export function createProviderCommand(): Command {
       const configured = getConfiguredProviders();
       if (key === 'claude-cli') {
         console.log('Claude Code CLI login is checked on first request; run `claude auth login` if needed.');
-      } else if (!configured.includes(key)) {
+      } else if (PROVIDERS[key].authMode === 'api-key' && !configured.includes(key)) {
         console.warn(`⚠️  Warning: ${PROVIDERS[key].envVar} not set`);
         console.warn(`   Provider will fail without API key`);
       }
 
-      setCurrentProvider(key);
-      console.log(`✅ Active provider set to: ${PROVIDERS[key].name}`);
-
-      if (options.model) {
-        setCurrentModel(options.model);
-        console.log(`✅ Model set to: ${options.model}`);
-      } else {
-        // Set default model for provider
-        setCurrentModel(PROVIDERS[key].defaultModel);
-        console.log(`   Using default model: ${PROVIDERS[key].defaultModel}`);
+      if (options.model !== undefined && !validModel(options.model)) return;
+      const local = await checkLocalChoice(key, options.model);
+      if (local && !local.model) {
+        process.exitCode = 1;
+        return;
       }
+      const model = options.model ?? local?.model ?? PROVIDERS[key].defaultModel;
+      if (!validModel(model)) return;
+      const { providerId, baseURL } = PROVIDERS[key];
+      saveProvider({ provider: key, baseURL: local?.baseURL ?? baseURL, model, defaultModel: model }, undefined, options.model === undefined);
+      replaceProjectModel(model, providerId);
+      if (options.model && !local?.warning) warnAboutName(model, providerId);
+      if (local?.warning) {
+        console.log(`Saved provider: ${PROVIDERS[key].name}, model: ${model} (unverified)`);
+        return;
+      }
+      console.log(`✅ Active provider set to: ${PROVIDERS[key].name}`);
+      console.log(options.model || local ? `✅ Model set to: ${model}` : `   Using default model: ${model}`);
     });
 
   // List models for a provider
@@ -381,13 +403,14 @@ export function createProviderCommand(): Command {
       }
 
       const info = PROVIDERS[key];
-      const currentModel = getCurrentModel();
-      const inventoryProvider = key === 'lmstudio' ? 'lm-studio' : info.providerId;
-      const baseURL = modelProviderEndpoint(info.providerId);
-      const inventory = key === 'ollama' || key === 'lmstudio'
+      const currentModel = savedSessionModel(info.providerId).settingsModel;
+      const savedURL = savedLocalAddress(info.providerId);
+      const inventoryProvider = !savedURL && key === 'lmstudio' ? 'lm-studio' : info.providerId;
+      const baseURL = savedURL ?? modelProviderEndpoint(info.providerId);
+      const inventory = !savedURL && (key === 'ollama' || key === 'lmstudio')
         ? await buildModelInventory({ includeTailnetPeers: key === 'ollama' })
         : baseURL ? await buildModelInventory({ discoveryTarget: {
-          provider: info.providerId, baseURL, apiKey: firstEnvValue(info.apiKeyEnvVars),
+          provider: info.providerId, baseURL, apiKey: savedURL ? undefined : firstEnvValue(info.apiKeyEnvVars),
         } }).catch(() => null) : null;
       const discoveredModels = inventory?.entries.filter((entry) => entry.provider === inventoryProvider) ?? [];
       const models = discoveredModels.length > 0
@@ -473,9 +496,23 @@ export function createProviderCommand(): Command {
   provider
     .command('model <model>')
     .description('Set the AI model to use')
-    .action((model: string) => {
-      setCurrentModel(model);
-      console.log(`✅ Model set to: ${model}`);
+    .action(async (model: string) => {
+      const { detectConfiguredProvider } = await import('../utils/configured-provider.js');
+      const found = detectConfiguredProvider()?.provider;
+      if (!validModel(model)) return;
+      const manager = getSettingsManager();
+      const saved = manager.loadUserSettings({ preserveMissingModelFields: true });
+      // The provider of this terminal, else the connection someone saved. Without either, the
+      // model stays alone: nothing is written under the name of a provider nobody chose.
+      const connection = found ?? chosenConnection();
+      const key = connection && resolveProviderCommandKey(connection);
+      const local = key ? await checkLocalChoice(key, model) : undefined;
+      const provider = key ? PROVIDERS[key]?.providerId : connection;
+      const update = provider ? withModel(saved, provider, model) : { model };
+      manager.saveUserSettings({ ...update, ...(local && update.model ? { defaultModel: model } : {}) });
+      replaceProjectModel(model, provider);
+      console.log(local && local.warning ? `Saved model: ${model} (unverified)` : `✅ Model set to: ${model}`);
+      if (!local?.warning) warnAboutName(model, provider);
     });
 
   return provider;

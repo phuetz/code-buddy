@@ -10,6 +10,8 @@
 
 import { getModelRegistry, installRegistryPriceOverlays, type ModelPricing } from './model-registry.js';
 
+import type { PriceSource } from './model-price-sources.js';
+
 export type { ModelPricing };
 
 /** Explicit catalogue prices override the versioned built-in table. */
@@ -22,8 +24,8 @@ export function installCataloguePriceOverlays(entries: Record<string, ModelPrici
  * reads and writes, excluding output. Omitted totals retain the base-rate view.
  * A tier replaces all rates for the request, not just tokens above its threshold.
  */
-export function getModelPricing(model: string, promptTokens: number = 0): ModelPricing {
-  const pricing = getModelRegistry().getPricing(model);
+export function getModelPricing(model: string, promptTokens: number = 0, baseURL?: string): ModelPricing {
+  const pricing = getModelRegistry().getPricing(model, baseURL);
   const tier = pricing.longContext;
   if (!tier || promptTokens <= tier.thresholdTokens) return pricing;
   return {
@@ -31,6 +33,11 @@ export function getModelPricing(model: string, promptTokens: number = 0): ModelP
     outputPerMillion: tier.outputPerMillion,
     ...(tier.cachedInputPerMillion !== undefined ? { cachedInputPerMillion: tier.cachedInputPerMillion } : {}),
   };
+}
+
+/** `unknown`: the amount returned by `getModelPricing` only serves spending limits. */
+export function getModelPriceSource(model: string, baseURL?: string): PriceSource {
+  return getModelRegistry().priceSource(model, baseURL);
 }
 
 export function hasModelPricing(model: string): boolean {

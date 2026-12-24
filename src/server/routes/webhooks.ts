@@ -11,7 +11,8 @@
  *   POST   /api/webhooks/test             — Test a trigger with sample data
  */
 
-import { Router, Request, Response } from 'express';
+import express, { Router, Request, Response, RequestHandler } from 'express';
+import type { IncomingMessage } from 'http';
 import { ApiServerError, asyncHandler, requireScope } from '../middleware/index.js';
 import { logger } from '../../utils/logger.js';
 
@@ -19,6 +20,19 @@ const router = Router();
 
 // Triggers expose secrets and can enqueue privileged agent actions.
 router.use(requireScope('admin'));
+
+const rawBodies = new WeakMap<IncomingMessage, string>();
+
+/**
+ * Body parsers for the webhook mount point. They keep the received text so that
+ * signatures are checked against it; mount them before any other body parser.
+ */
+export function createWebhookBodyParsers(limit?: string): RequestHandler[] {
+  const verify = (req: IncomingMessage, _res: unknown, buf: Buffer): void => {
+    rawBodies.set(req, buf.toString('utf8'));
+  };
+  return [express.json({ limit, verify }), express.urlencoded({ extended: true, limit, verify })];
+}
 
 // Lazy-load the WebhookTriggerManager to avoid circular deps
 async function getManager() {
@@ -176,7 +190,7 @@ router.post('/:source', asyncHandler(async (req: Request, res: Response) => {
   }
 
   const manager = await getManager();
-  const result = await manager.handleWebhook(source, headers, req.body);
+  const result = await manager.handleWebhook(source, headers, req.body, rawBodies.get(req));
 
   if (result.fired) {
     try {
@@ -188,6 +202,7 @@ router.post('/:source', asyncHandler(async (req: Request, res: Response) => {
         eventType: result.eventType,
       });
       logger.info(`Webhook from ${source} accepted as agent run ${accepted.runId}`);
+      if (result.triggerId) await manager.recordFire(result.triggerId);
       res.status(202).json({ status: 'accepted', runId: accepted.runId });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

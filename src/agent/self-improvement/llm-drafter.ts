@@ -24,8 +24,8 @@ export function createLlmDrafter(options: { explicitModel?: string } = {}): Less
     if (!clientPromise) {
       clientPromise = (async () => {
         try {
-          const { createAuxiliaryClient, isAuxiliaryLocalEndpoint, isAuxiliaryLocalOnly, resolveAuxiliaryLlm } = await import('../../providers/auxiliary-llm.js');
-          const { CodeBuddyClient } = await import('../../codebuddy/client.js');
+          const { createAuxiliaryClient, createEndpointClient, resolveAuxiliaryLlm } = await import('../../providers/auxiliary-llm.js');
+          const { isLocalOnly, isOnThisComputer } = await import('../../providers/address-key.js');
           const preferred = resolveAuxiliaryLlm({
             role: 'drafter',
             allowAmbient: false,
@@ -37,9 +37,9 @@ export function createLlmDrafter(options: { explicitModel?: string } = {}): Less
           }
           const { resolveCommandProvider } = await import('../../commands/llm-provider-resolution.js');
           const resolved = resolveCommandProvider(options.explicitModel ? { explicitModel: options.explicitModel } : {});
-          if (resolved?.apiKey) {
-            if (isAuxiliaryLocalOnly() && !isAuxiliaryLocalEndpoint(resolved.providerLabel, resolved.baseURL)) return null;
-            return new CodeBuddyClient(resolved.apiKey, resolved.model, resolved.baseURL, { enableFallbacks: false }) as unknown as MinimalClient;
+          if (resolved?.apiKey && resolved.model && resolved.baseURL) {
+            if (isLocalOnly() && !isOnThisComputer(resolved.providerLabel, resolved.baseURL)) return null;
+            return createEndpointClient({ apiKey: resolved.apiKey, model: resolved.model, baseURL: resolved.baseURL }) as unknown as MinimalClient;
           }
           return createAuxiliaryClient('drafter', options.explicitModel) as unknown as MinimalClient;
         } catch {

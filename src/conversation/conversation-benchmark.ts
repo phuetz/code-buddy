@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
@@ -942,7 +943,7 @@ export function createOllamaConversationGenerator(
   const timeoutMs = Math.max(5_000, options.timeoutMs ?? 120_000);
   const temperature = Math.max(0, Math.min(1, options.temperature ?? 0.25));
   return async (input) => {
-    const response = await fetchImpl(`${host}/api/chat`, {
+    const response = await guardedModelFetch(fetchImpl)(`${host}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

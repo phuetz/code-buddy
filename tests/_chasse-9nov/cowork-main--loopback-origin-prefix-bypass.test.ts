@@ -116,7 +116,7 @@ describe('cowork nav-server: Host loopback', () => {
         ),
       },
     };
-    startNavServer(() => win as never);
+    startNavServer(() => win as never, process.cwd());
     expect(captured.handler).toBeTypeOf('function');
     let status = 0;
     let body = '';
@@ -129,14 +129,14 @@ describe('cowork nav-server: Host loopback', () => {
         body = payload;
       }),
     };
-    const req = { url: '/status', method: 'GET', headers: { host } };
+    const req = { url: '/status', method: 'GET', rawHeaders: ['Host', host], headers: { host } };
     await captured.handler!(req as never, res as never);
     return { status, body: JSON.parse(body) };
   }
 
-  it('témoin : Host 127.0.0.1 lit le statut', async () => {
+  it('témoin : Host 127.0.0.1 exige un jeton', async () => {
     const reply = await getStatus('127.0.0.1:19888');
-    expect(reply.status).toBe(200);
+    expect(reply.status).toBe(401);
   });
 
   it('refuse /status quand le Host est un domaine en « 127. » (rebinding DNS)', async () => {
@@ -146,4 +146,17 @@ describe('cowork nav-server: Host loopback', () => {
       body: { ok: false, error: 'Untrusted browser origin' },
     });
   });
+});
+
+it('ne signe aucun défi après arrêt du serveur', async () => {
+  startNavServer(() => null, process.cwd());
+  const handler = captured.handler!;
+  stopNavServer();
+  const setHeader = vi.fn();
+  const req = {
+    url: '/status', method: 'GET', rawHeaders: [],
+    headers: { host: '127.0.0.1', 'x-nav-challenge': 'a'.repeat(64) },
+  };
+  await handler(req as never, { setHeader, writeHead: vi.fn(), end: vi.fn() } as never);
+  expect(setHeader.mock.calls.length).toBe(0);
 });

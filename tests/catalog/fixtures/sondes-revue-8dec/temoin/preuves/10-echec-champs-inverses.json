@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-device",
+  "kind": "field",
+  "result": "failed",
+  "date": "2026-12-08T02:10:26+01:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/10-echec-champs-inverses.txt",
+  "artifactSha256": "d70605dd035a66191e32281ebf94cd90ba02d61870f27b8c0f445c3cf9ccb293",
+  "summary": "Le parcours testé a effectivement tourné. Son code de sortie est 17 : « TEMOIN-ECHEC-17 ». Contrôle de comparaison uniquement : binaire officiel non exécuté faute de dépendance.",
+  "observed": [
+    "TEMOIN-ECHEC-17"
+  ],
+  "sourceDigest": "0a66e77c6387c3eee470779ac9a454614458196d4b28d5ef65fc91f426dd3126",
+  "lane": "Recette CLI et terminal de QA",
+  "prerequisites": "Linux x64, Node 24, HOME isolé"
+}

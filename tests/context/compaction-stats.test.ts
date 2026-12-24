@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CodeBuddyMessage } from '../../src/codebuddy/client.js';
 import { ContextManagerV2 } from '../../src/context/context-manager-v2.js';
+import { getUserHooksManager } from '../../src/hooks/user-hooks.js';
 import type { EnhancedCompressionResult } from '../../src/context/types.js';
 
 const REJECTED_STRATEGIES = [
@@ -42,6 +43,33 @@ function rejectedEnhancedResult(): EnhancedCompressionResult {
 }
 
 describe('R29 D3 — stats du résultat réellement envoyé', () => {
+  it.each([false, true])('reports removed messages and the strategy used (summarize=%s)', summarize => {
+    const manager = new ContextManagerV2({
+      maxContextTokens: summarize ? 950 : 400,
+      responseReserveTokens: 30,
+      recentMessagesCount: 3,
+      enableSummarization: summarize,
+      enableEnhancedCompression: false,
+      autoCompactThreshold: 80,
+    });
+    const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'Context fixture.' }];
+    for (let turn = 0; turn < 12; turn++) {
+      messages.push({ role: turn % 2 ? 'assistant' : 'user', content: `Turn ${turn}: ${'text, '.repeat(24)}` });
+    }
+    messages.push({ role: 'user', content: 'Current request.' });
+    try {
+      const prepared = manager.prepareMessages(messages);
+      const removed = messages.filter(message => !prepared.includes(message)).length;
+      expect(removed).toBeGreaterThan(0);
+      expect(manager.getLastCompressionResult()).toMatchObject({
+        strategy: summarize ? 'summarization' : 'sliding_window',
+        metrics: { messagesRemoved: removed },
+      });
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it('does not keep rejected enhanced metrics after a successful legacy fallback', () => {
     const mgr = new ContextManagerV2({
       maxContextTokens: 800,
@@ -78,5 +106,44 @@ describe('R29 D3 — stats du résultat réellement envoyé', () => {
     expect(stats.lastStrategiesUsed).not.toEqual(REJECTED_STRATEGIES);
     expect(stats.lastStrategiesUsed.some(name => REJECTED_STRATEGIES.includes(name))).toBe(false);
     mgr.dispose();
+  });
+
+  it('updates the enhanced compression ratio after adding preserved context', () => {
+    const manager = new ContextManagerV2({
+      maxContextTokens: 800, responseReserveTokens: 50, enableEnhancedCompression: true,
+      enableSummarization: false, autoCompactThreshold: 80,
+    });
+    const system: CodeBuddyMessage = { role: 'system', content: 'Fixture system.' };
+    const request: CodeBuddyMessage = { role: 'user', content: 'Current request.' };
+    const messages: CodeBuddyMessage[] = [system, { role: 'assistant', content: 'old text '.repeat(120) }, request];
+    const initial = rejectedEnhancedResult();
+    const result: EnhancedCompressionResult = {
+      ...initial,
+      messages: [system, request],
+      metrics: { ...initial.metrics, finalTokens: manager.countTokens([system, request]) },
+      qualityMetrics: {
+        compressionRatio: 12, informationRetention: 1, preservedImportanceAvg: 0.9,
+        removedImportanceAvg: 0.1, highImportancePreserved: 2, highImportanceRemoved: 0,
+        compressionTimeMs: 1,
+      },
+    };
+    const host = manager as unknown as { enhancedCompressor: { compress(): EnhancedCompressionResult } };
+    vi.spyOn(host.enhancedCompressor, 'compress').mockReturnValue(result);
+    const hook = vi.spyOn(getUserHooksManager(process.cwd()), 'runPreCompact').mockReturnValue('Preserved premise.');
+
+    try {
+      const prepared = manager.prepareMessagesRaw(messages, { reason: 'plugin' });
+      expect(prepared[0]?.content).toContain('Preserved premise.');
+      const final = manager.countTokens(prepared);
+      const ratio = manager.countTokens(messages) / final;
+      expect(manager.getLastCompressionResult()).toMatchObject({
+        messages: prepared,
+        metrics: { finalTokens: final, compressionRatio: ratio },
+        qualityMetrics: { compressionRatio: ratio },
+      });
+    } finally {
+      hook.mockRestore();
+      manager.dispose();
+    }
   });
 });

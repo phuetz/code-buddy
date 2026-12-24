@@ -404,7 +404,9 @@ describe('voice loop — model resolution (env authoritative)', () => {
     const r = await resolveVoiceModel('Bonjour');
     expect(r.model).toBe('mistral-small:24b');
     expect(r.baseURL).toBe('http://localhost:9999/v1');
-    expect(r.apiKey).toBe('secret');
+    expect(r.apiKey).toBe('local');
+    const paired = await resolveVoiceModel('Bonjour', { env: { ...process.env, OLLAMA_HOST: r.baseURL } });
+    expect(paired.apiKey).toBe('secret');
     expect(r.reason).toContain('pinned');
   });
 
@@ -457,7 +459,7 @@ describe('voice loop — model resolution (env authoritative)', () => {
           },
           hasCodexOAuth: hasOAuth,
         });
-        expect(route).toMatchObject({ model, apiKey: 'ollama', baseURL: 'http://127.0.0.1:11435/v1' });
+        expect(route).toMatchObject({ model, apiKey: 'local', baseURL: 'http://127.0.0.1:11435/v1' });
       });
     },
   );

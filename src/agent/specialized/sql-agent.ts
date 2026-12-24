@@ -5,6 +5,7 @@
  * Uses better-sqlite3, then portable SQLite, then a restricted SELECT fallback.
  */
 
+import { sessionWorkspaceRoot } from '../../workspace/workspace-isolation.js';
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { basename, extname, resolve } from 'path';
 import {
@@ -78,7 +79,8 @@ const SQL_AGENT_CONFIG: SpecializedAgentConfig = {
 // ============================================================================
 
 export class SQLAgent extends SpecializedAgent {
-  private readonly workspaceRoot = process.cwd();
+  /** One instance may serve several sessions: read at each task. */
+  private get workspaceRoot(): string { return sessionWorkspaceRoot(); }
   private sqlite: BetterSqlite3Module = null;
   private portableSqlite: SqlJsStatic | null = null;
   private tempDir: string | null = null;

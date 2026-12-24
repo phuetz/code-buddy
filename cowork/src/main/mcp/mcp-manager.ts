@@ -1,3 +1,5 @@
+import { bindVisionEnvironment } from './vision-access.js';
+import { checkRequestAddress, isLocalOnly } from '../../../../src/providers/model-egress';
 /**
  * @module main/mcp/mcp-manager
  *
@@ -538,7 +540,7 @@ export class MCPManager {
    */
   private createOAuthProvider(serverId: string, store: McpConfigStore): CoworkMcpOAuthProvider {
     return new CoworkMcpOAuthProvider({
-      openExternal: (url) => shell.openExternal(url),
+      openExternal: (url) => { checkRequestAddress(url); return shell.openExternal(url); },
       loadState: () => store.getOAuthState(serverId),
       saveState: (state) => store.setOAuthState(serverId, state),
     });
@@ -576,6 +578,7 @@ export class MCPManager {
    * connectionStatus is always set to 'connected' or 'failed'.
    */
   private async connectServerInternal(config: MCPServerConfig): Promise<void> {
+    if (config.type !== 'stdio' && config.url) checkRequestAddress(config.url);
     let transport: StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport;
     let commandForLogging = '';
     let argsForLogging: string[] = [];
@@ -687,6 +690,11 @@ export class MCPManager {
 
       // Get environment variables
       const env = await this.getEnhancedEnv(config.env || {});
+      if (isLocalOnly()) {
+        env.CODEBUDDY_LOCAL_ONLY = 'true';
+        if (isBuiltinServer) env.npm_config_offline = 'true';
+      }
+      if (isBuiltinServer) bindVisionEnvironment(env, this.cachedBaseEnv ?? {}, config.env ?? {});
       log('[MCPManager] Server auth env summary', {
         server: config.name,
         OPENAI_API_KEY: env.OPENAI_API_KEY?.trim() ? 'set' : 'unset',

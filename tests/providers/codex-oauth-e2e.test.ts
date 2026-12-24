@@ -35,6 +35,7 @@ vi.mock('os', async () => {
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-oauth-e2e-'));
+  vi.stubEnv('CODEBUDDY_HOME', path.join(tmpHome, '.codebuddy'));
   openMock.capturedUrl = null;
   openMock.fn.mockClear();
   vi.resetModules();
@@ -43,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 async function waitForOpenCalled(timeoutMs = 5000): Promise<string> {

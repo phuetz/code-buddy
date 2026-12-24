@@ -11,15 +11,14 @@
 import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import fs from 'fs';
-import { logger } from "./logger.js";
 import path from 'path';
 import readline from 'readline';
 import { getCodeBuddyHome, ensureCodeBuddyHome } from './codebuddy-home.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
-import {
-  getApiKey as getStoredApiKey,
-  setApiKey as setStoredApiKey,
-} from '../security/credential-manager.js';
+import { DEFAULT_BASE_URL, normalizeBaseURL } from './base-url.js';
+import { readSavedKey, saveProvider } from '../config/saved-key.js';
+import { chooseSavedModel } from '../config/model-owner.js';
+import { isSameDestination } from '../providers/key-destination.js';
+import { getSettingsManager } from './settings-manager.js';
 
 // ============================================================================
 // Types
@@ -44,43 +43,54 @@ function createInterface(): readline.Interface {
 }
 
 function question(rl: readline.Interface, prompt: string): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    const onClose = () => reject(new Error('Setup input closed. Run buddy --setup in a terminal.'));
+    if (process.stdin.readableEnded) return onClose();
+    rl.once('close', onClose);
     rl.question(prompt, (answer) => {
+      rl.off('close', onClose);
       resolve(answer.trim());
     });
   });
 }
 
-function questionHidden(prompt: string): Promise<string> {
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
+async function questionHidden(prompt: string): Promise<string> {
+  if (!process.stdin.isTTY) {
+    const rl = createInterface();
+    const answer = await question(rl, prompt);
+    rl.close();
+    return answer;
+  }
 
-    // Disable echo for password input
-    if (process.stdin.isTTY) {
-      process.stdout.write(prompt);
-
-      let input = '';
-      process.stdin.setRawMode(true);
-      process.stdin.resume();
-      process.stdin.setEncoding('utf8');
-
-      const onData = (char: string) => {
-        // Handle special characters
+  // No readline here: it would echo the key.
+  process.stdout.write(prompt);
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.setEncoding('utf8');
+  return new Promise((resolve, reject) => {
+    let input = '';
+    const cleanup = () => {
+      process.stdin.off('data', onData);
+      process.stdin.off('end', onClose);
+      process.stdin.off('close', onClose);
+      process.stdin.pause();
+      if (!process.stdin.destroyed) process.stdin.setRawMode(false);
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('Setup input closed. Run buddy --setup in a terminal.'));
+    };
+    // A pasted key comes in one piece, often with its end of line.
+    const onData = (chunk: string) => {
+      for (const char of chunk) {
         if (char === '\n' || char === '\r') {
-          process.stdin.setRawMode(false);
-          process.stdin.removeListener('data', onData);
-          rl.close();
+          cleanup();
           console.log(); // New line after input
-          resolve(input);
-        } else if (char === '\u0003') {
-          // Ctrl+C
-          process.stdin.setRawMode(false);
-          process.exit(0);
-        } else if (char === '\u007F' || char === '\b') {
-          // Backspace
+          resolve(input.trim());
+          return;
+        }
+        if (char === '\u0003' || char === '\u0004') return onClose();
+        if (char === '\u007F' || char === '\b') {
           if (input.length > 0) {
             input = input.slice(0, -1);
             process.stdout.write('\b \b');
@@ -89,16 +99,12 @@ function questionHidden(prompt: string): Promise<string> {
           input += char;
           process.stdout.write('*');
         }
-      };
-
-      process.stdin.on('data', onData);
-    } else {
-      // Non-TTY, just read normally
-      rl.question(prompt, (answer) => {
-        rl.close();
-        resolve(answer.trim());
-      });
-    }
+      }
+    };
+    if (process.stdin.readableEnded || process.stdin.destroyed) return onClose();
+    process.stdin.once('end', onClose);
+    process.stdin.once('close', onClose);
+    process.stdin.on('data', onData);
   });
 }
 
@@ -110,7 +116,6 @@ function questionHidden(prompt: string): Promise<string> {
  * Run the interactive setup wizard
  */
 export async function runSetup(): Promise<SetupConfig> {
-  const rl = createInterface();
   const config: SetupConfig = {};
 
   console.log('\n' + '='.repeat(60));
@@ -119,13 +124,45 @@ export async function runSetup(): Promise<SetupConfig> {
 
   console.log('Welcome to Code Buddy! Let\'s configure your settings.\n');
 
-  // Step 1: API Key
-  console.log('Step 1/4: API Key Configuration');
-  console.log('--------------------------------');
-  console.log('You need a CodeBuddy API key from https://x.ai');
-  console.log('The key will be stored in ~/.codebuddy/user-settings.json\n');
+  // Step 1: Base URL. The key comes after: it is the key of this address.
+  const saved = readSavedKey();
+  const currentURL = saved.baseURL || DEFAULT_BASE_URL;
+  const rl = createInterface();
+  console.log('Step 1/4: API Base URL');
+  console.log('----------------------');
+  // A program (Claude CLI, Antigravity) has no address: Enter keeps it, an address replaces it.
+  const program = saved.baseURL ? undefined : getSettingsManager().getSavedProvider();
+  if (program) console.log(`Current provider: ${program}, which has no address. Press Enter to keep it.`);
+  else console.log(`Default: ${currentURL}`);
+  console.log('For local models (LM Studio, Ollama), use: http://localhost:1234/v1\n');
 
-  const existingKey = process.env.GROK_API_KEY || loadExistingApiKey();
+  const baseURL = await question(rl, program ? 'Base URL (press Enter to keep it): ' : 'Base URL (press Enter for default): ');
+  if (program && !baseURL) {
+    console.log(`\nKeeping ${program}: no key to give. To choose its model: buddy provider use ${program} -m <model>`);
+    config.theme = await askTheme(rl);
+    rl.close();
+    return finishSetup(config);
+  }
+  if (baseURL) {
+    config.baseURL = baseURL;
+  }
+
+  // Step 2: API Key
+  const address = normalizeBaseURL(baseURL || currentURL);
+  console.log('\nStep 2/4: API Key Configuration');
+  console.log('--------------------------------');
+  console.log(`The key of ${address}. It is stored encrypted in ~/.codebuddy/credentials.enc\n`);
+
+  const isSavedHere = isSameDestination(saved.keyBaseURL, address);
+  if (saved.apiKey && !saved.keyBaseURL) {
+    console.log('A key is already saved, without the address it is for: it is not sent anywhere. Type the key of this address to replace it.\n');
+  } else if (saved.apiKey && !isSavedHere) {
+    console.log(`A key is already saved for ${saved.keyBaseURL}. A key given here replaces it; leave it empty to keep it.\n`);
+  }
+
+  // A key of the environment needs no saving: it is only offered when nothing else would be replaced.
+  const environmentKey = isSameDestination(process.env.GROK_BASE_URL || DEFAULT_BASE_URL, address) ? process.env.GROK_API_KEY : undefined;
+  const existingKey = isSavedHere ? saved.apiKey : saved.apiKey ? undefined : environmentKey;
   if (existingKey) {
     const masked = existingKey.slice(0, 8) + '...' + existingKey.slice(-4);
     console.log(`Existing API key found: ${masked}`);
@@ -134,35 +171,19 @@ export async function runSetup(): Promise<SetupConfig> {
       config.apiKey = existingKey;
     }
   }
+  rl.close();
 
   if (!config.apiKey) {
-    rl.close();
-    config.apiKey = await questionHidden('Enter your CodeBuddy API key: ');
-    const rl2 = createInterface();
+    config.apiKey = await questionHidden('Enter the API key of this address: ');
 
     if (!config.apiKey) {
       console.log('No API key provided. You can set it later with:');
       console.log('  export GROK_API_KEY=your-key');
-      console.log('  or in ~/.codebuddy/user-settings.json\n');
+      console.log('  or buddy onboard\n');
     }
-
-    rl2.close();
-  } else {
-    rl.close();
   }
 
   const rl3 = createInterface();
-
-  // Step 2: Base URL
-  console.log('\nStep 2/4: API Base URL');
-  console.log('----------------------');
-  console.log('Default: https://api.x.ai/v1');
-  console.log('For local models (LM Studio, Ollama), use: http://localhost:1234/v1\n');
-
-  const baseURL = await question(rl3, 'Base URL (press Enter for default): ');
-  if (baseURL) {
-    config.baseURL = baseURL;
-  }
 
   // Step 3: Model
   console.log('\nStep 3/4: Default Model');
@@ -174,11 +195,16 @@ export async function runSetup(): Promise<SetupConfig> {
   console.log(`  3. ${fastModel} (fast code generation)`);
   console.log('  4. Custom model name\n');
 
-  const modelChoice = await question(rl3, `Select model (1-4, or press Enter for ${fallbackData.offlineGrokDefault}): `);
+  // At the same address, Enter keeps the model already chosen there.
+  const settings = getSettingsManager().readUserSettingsIfPresent({ preserveMissingModelFields: true });
+  const kept = baseURL ? undefined : chooseSavedModel(undefined, settings)?.model;
+  const modelChoice = await question(rl3, `Select model (1-4, or press Enter ${kept ? `to keep ${kept}` : `for ${fallbackData.offlineGrokDefault}`}): `);
 
   switch (modelChoice) {
-    case '1':
     case '':
+      if (!kept) config.model = fallbackData.offlineGrokDefault;
+      break;
+    case '1':
       config.model = fallbackData.offlineGrokDefault;
       break;
     case '2':
@@ -198,7 +224,13 @@ export async function runSetup(): Promise<SetupConfig> {
       }
   }
 
-  // Step 4: Theme
+  config.theme = await askTheme(rl3);
+  rl3.close();
+  return finishSetup(config);
+}
+
+/** Step 4: theme. */
+async function askTheme(rl: readline.Interface): Promise<string> {
   console.log('\nStep 4/4: UI Theme');
   console.log('------------------');
   console.log('Available themes:');
@@ -208,36 +240,31 @@ export async function runSetup(): Promise<SetupConfig> {
   console.log('  4. minimal (clean, simple)');
   console.log('  5. high-contrast (accessibility)\n');
 
-  const themeChoice = await question(rl3, 'Select theme (1-5, or press Enter for default): ');
+  const themeChoice = await question(rl, 'Select theme (1-5, or press Enter for default): ');
 
   switch (themeChoice) {
     case '1':
     case '':
-      config.theme = 'default';
-      break;
+      return 'default';
     case '2':
-      config.theme = 'dark';
-      break;
+      return 'dark';
     case '3':
-      config.theme = 'neon';
-      break;
+      return 'neon';
     case '4':
-      config.theme = 'minimal';
-      break;
+      return 'minimal';
     case '5':
-      config.theme = 'high-contrast';
-      break;
+      return 'high-contrast';
     default:
-      config.theme = themeChoice || 'default';
+      return themeChoice || 'default';
   }
+}
 
-  rl3.close();
-
+function finishSetup(config: SetupConfig): SetupConfig {
   // Save configuration
   console.log('\n' + '-'.repeat(60));
   console.log('Saving configuration...');
 
-  await saveConfig(config);
+  saveConfig(config);
 
   console.log('\nSetup complete! Your settings have been saved to:');
   console.log(`  ${path.join(getCodeBuddyHome(), 'user-settings.json')}\n`);
@@ -252,101 +279,16 @@ export async function runSetup(): Promise<SetupConfig> {
 }
 
 /**
- * Load existing API key from settings
+ * Save configuration to user settings: all of it, or nothing and an error.
  */
-function loadExistingApiKey(): string | undefined {
-  // Encrypted credential store first; fall back to a legacy plaintext key.
-  try {
-    const stored = getStoredApiKey();
-    if (stored) return stored;
-  } catch {
-    // Ignore — fall through to the legacy settings file.
-  }
-  try {
-    const settingsPath = path.join(getCodeBuddyHome(), 'user-settings.json');
-    const settings = readJsonAtomicSync<Record<string, unknown>>(settingsPath, {});
-    return typeof settings.apiKey === 'string' ? settings.apiKey : undefined;
-  } catch {
-    // Ignore errors
-  }
-  return undefined;
-}
-
-/**
- * Save configuration to user settings
- */
-async function saveConfig(config: SetupConfig): Promise<void> {
-  try {
-    ensureCodeBuddyHome();
-    const settingsPath = path.join(getCodeBuddyHome(), 'user-settings.json');
-
-    // Load existing settings
-    let settings: Record<string, unknown> = {};
-    settings = readJsonAtomicSync<Record<string, unknown>>(settingsPath, {});
-
-    // Update settings.
-    // API keys are secrets: persist them to the encrypted credential store,
-    // NEVER plaintext in user-settings.json. Mirrors the onboarding wizard
-    // (src/wizard/onboarding.ts → persistProviderSelection).
-    if (config.apiKey) {
-      try {
-        setStoredApiKey(config.apiKey);
-      } catch (err) {
-        logger.warn('Could not persist API key to the credential store', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      if (!process.env.GROK_API_KEY) process.env.GROK_API_KEY = config.apiKey;
-    }
-    // Migrate any legacy plaintext key out of the settings file.
-    if (typeof settings.apiKey === 'string') {
-      delete settings.apiKey;
-    }
-    if (config.baseURL) {
-      settings.baseURL = config.baseURL;
-    }
-    if (config.model) {
-      settings.model = config.model;
-    }
-    if (config.theme) {
-      settings.theme = config.theme;
-    }
-
-    // Save
-    writeJsonAtomicSync(settingsPath, settings);
-
-    console.log('  API Key: ' + (config.apiKey ? 'Saved' : 'Not set'));
-    console.log('  Base URL: ' + (config.baseURL || 'https://api.x.ai/v1 (default)'));
-    console.log('  Model: ' + (config.model || fallbackData.offlineGrokDefault));
-    console.log('  Theme: ' + (config.theme || 'default'));
-  } catch (error) {
-    logger.error('Failed to save configuration:', error as Error);
-  }
-}
-
-/**
- * Check if setup is needed (no API key configured)
- */
-export function needsSetup(): boolean {
-  if (process.env.GROK_API_KEY) {
-    return false;
-  }
-
-  try {
-    if (getStoredApiKey()) return false;
-  } catch {
-    // Ignore — fall through to the legacy settings file.
-  }
-
-  try {
-    const settingsPath = path.join(getCodeBuddyHome(), 'user-settings.json');
-    const settings = readJsonAtomicSync<Record<string, unknown>>(settingsPath, {});
-    return !settings.apiKey;
-  } catch {
-    // Ignore errors
-  }
-
-  return true;
+export function saveConfig(config: SetupConfig): void {
+  const { apiKey, ...choice } = config;
+  ensureCodeBuddyHome();
+  saveProvider(Object.fromEntries(Object.entries(choice).filter(([, value]) => value)), apiKey || undefined);
+  console.log('  API Key: ' + (apiKey ? 'Saved' : 'Not set'));
+  console.log('  Base URL: ' + (config.baseURL || 'unchanged'));
+  console.log('  Model: ' + (config.model || 'unchanged'));
+  console.log('  Theme: ' + (config.theme || 'default'));
 }
 
 /**

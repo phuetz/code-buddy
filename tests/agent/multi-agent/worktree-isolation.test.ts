@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Mock child_process before importing agent-tools
 // execFileSync : sonde des filtres de git-safety (voir tests/helpers/git-filter-probe.ts).
@@ -31,6 +31,9 @@ import { removeWorktreeSafely } from '../../../src/git/safe-worktree-removal.js'
 import { execSync } from 'child_process';
 import path from 'path';
 import {
+  agentEvents,
+  consumeInput,
+  listAgents,
   spawnAgent,
   closeAgent,
   resetAgentThreads,
@@ -45,7 +48,10 @@ describe('worktree isolation', () => {
     resetAgentThreads();
     vi.clearAllMocks();
     vi.mocked(removeWorktreeSafely).mockReset();
+    vi.stubEnv('CODEBUDDY_CLI_DEPTH', '0');
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   describe('spawnAgent with isolation: worktree', () => {
     it('calls git worktree add with correct branch name', () => {
@@ -108,7 +114,7 @@ describe('worktree isolation', () => {
       );
     });
 
-    it('falls back gracefully when git worktree add fails', () => {
+    it('refuses to start or queue an agent when git worktree add fails', () => {
       mockExecSync.mockImplementation((cmd: unknown) => {
         if (typeof cmd === 'string' && cmd.includes('worktree add')) {
           throw new Error('not a git repository');
@@ -116,12 +122,19 @@ describe('worktree isolation', () => {
         return '' as unknown as Buffer;
       });
 
-      const result = spawnAgent({ prompt: 'test', isolation: 'worktree' });
-      expect('error' in result).toBe(false);
+      const onSpawn = vi.fn();
+      agentEvents.on('spawn', onSpawn);
+      try {
+        const result = spawnAgent({ prompt: 'test', isolation: 'worktree', yield: true });
 
-      const thread = result as { worktreePath?: string };
-      // worktreePath should NOT be set on fallback
-      expect(thread.worktreePath).toBeUndefined();
+        expect.soft(result).toEqual({ error: expect.stringMatching(/worktree.*failed/i) });
+        expect.soft(listAgents()).toEqual([]);
+        expect.soft(consumeInput('agent-1')).toBeNull();
+        expect.soft(process.env.CODEBUDDY_CLI_DEPTH).toBe('0');
+        expect(onSpawn).not.toHaveBeenCalled();
+      } finally {
+        agentEvents.off('spawn', onSpawn);
+      }
     });
 
     it('logs a warning on worktree creation failure', () => {

@@ -1,3 +1,4 @@
+import { integrationFetch } from '../providers/model-egress.js';
 import type { ToolResult } from '../types/index.js';
 
 export type FeishuToolName =
@@ -282,7 +283,7 @@ async function requestJson(options: {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
-    const response = await options.fetchImpl(url, {
+    const response = await integrationFetch(options.fetchImpl)(url, {
       method: options.method,
       headers: options.headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),

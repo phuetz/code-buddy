@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Local/network model task executor for the autonomous fleet loop.
  *
@@ -73,7 +74,7 @@ export function createLocalModelTaskExecutor(opts: LocalModelTaskExecutorOptions
     if (opts.apiKey) headers['Authorization'] = `Bearer ${opts.apiKey}`;
 
     try {
-      const res = await doFetch(`${model.baseUrl}/chat/completions`, {
+      const res = await guardedModelFetch(doFetch)(`${model.baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify({

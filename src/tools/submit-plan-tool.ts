@@ -1,3 +1,4 @@
+import { sessionDirectory, sessionWritePath } from '../workspace/workspace-isolation.js';
 import { BaseTool, ParameterDefinition } from './base-tool.js';
 import { ToolResult } from '../types/index.js';
 import { getOperatingModeManager } from '../agent/operating-modes.js';
@@ -34,9 +35,10 @@ export class SubmitPlanTool extends BaseTool {
     // carries the full plan; outside plan mode retain historical persistence.
     if (getOperatingModeManager().getMode() !== 'plan') {
       try {
-        const planDir = path.join(process.cwd(), '.codebuddy', 'plans');
+        const planDir = path.join(sessionDirectory(), '.codebuddy', 'plans');
+        const planFile = sessionWritePath(path.join(planDir, 'current.md'), this.name);
         await fs.ensureDir(planDir);
-        await fs.writeFile(path.join(planDir, 'current.md'), planContent);
+        await fs.writeFile(planFile, planContent);
       } catch (_e) {
         logger.warn('Failed to write plan file to disk');
       }

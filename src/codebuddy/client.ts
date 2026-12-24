@@ -6,20 +6,19 @@ import type {
   ChatCompletionCreateParamsStreaming,
 } from "openai/resources/chat";
 import { validateModel, getModelInfo } from "../utils/model-utils.js";
-import { getModelToolConfig } from "../config/model-tools.js";
+import { BeforeSendError } from '../providers/model-egress.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
+import { explainModelToolConfig } from "../config/model-tools.js";
 import { logger } from "../utils/logger.js";
 import { recordEffectiveCall } from '../runtime/runtime-status.js';
 import { isXaiSubscriptionCredential } from "../providers/xai-oauth.js";
 import { normalizeBaseURL, DEFAULT_BASE_URL } from "../utils/base-url.js";
+import { addressOfKey } from '../providers/key-destination.js';
 import type { CircuitBreakerConfig } from "../providers/circuit-breaker.js";
 import type { AnthropicContentBlock } from './providers/anthropic-message-codec.js';
 import type { AnthropicCacheDiagnostic } from './providers/anthropic-cache-diagnostics.js';
 import { AnthropicMessagesProvider, isDirectAnthropic } from './providers/provider-anthropic-messages.js';
-import {
-  GeminiNativeProvider,
-  GEMINI_NATIVE_FALLBACK_MODEL,
-  isGeminiModelNotFoundError,
-} from "./providers/provider-gemini-native.js";
+import { GeminiNativeProvider } from './providers/provider-gemini-native.js';
 import { OpenAICompatProvider } from "./providers/provider-openai-compat.js";
 import { ChatGptResponsesProvider } from "./providers/provider-chatgpt-responses.js";
 import { GeminiCliProvider } from "./providers/provider-gemini-cli.js";
@@ -36,7 +35,7 @@ import {
   resolveRuntimeFallbackProviders,
   type RuntimeFallbackProvider,
 } from "../providers/provider-fallback.js";
-import { isLocalRequestUrl, isLocalLlmProvider } from "../config/headless-local-prompt.js";
+import { isLocalRequestUrl, isLocalLlmProvider, isPrivateIPv4Host } from "../config/headless-local-prompt.js";
 import {
   classifyFailoverKind,
   extractResetsInSeconds,
@@ -80,13 +79,7 @@ function isPrivateLocalRuntimeUrl(baseURL: string): boolean {
   try {
     const url = new URL(baseURL);
     if (url.protocol !== clientRuntime.endpoints.localProtocol || !clientRuntime.endpoints.localPorts.includes(url.port)) return false;
-    const parts = url.hostname.split('.').map(Number);
-    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
-    const [a, b] = parts;
-    return a === 10 || a === 127 || (a === 192 && b === 168)
-      || (a === 172 && b !== undefined && b >= 16 && b <= 31)
-      || (a === 100 && b !== undefined && b >= 64 && b <= 127)
-      || (a === 169 && b === 254);
+    return isPrivateIPv4Host(url.hostname);
   } catch {
     return false;
   }
@@ -264,8 +257,6 @@ export interface ChatOptions {
   codexReasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
   /** Internal: retry counter for Gemini malformed function-call recovery */
   geminiMalformedRetryCount?: number;
-  /** Internal: guard against infinite model fallback loops on Gemini */
-  geminiModelFallbackTried?: boolean;
   /** Service tier for latency/quality trade-off (Anthropic/OpenAI fast mode) */
   service_tier?: 'auto' | 'default' | 'flex';
   /** Enable circuit breaker for this call (opt-in). Wraps the API call with provider-level circuit breaker. */
@@ -413,6 +404,7 @@ export class CodeBuddyClient {
   /** Same-provider auth profile candidates, tried before cross-provider fallback. */
   private credentialPoolProviders: RuntimeFallbackProvider[] = [];
   /** Hermes-style cross-provider fallback candidates, tried per failed chat turn. */
+  private readonly enableFallbacks: boolean;
   private fallbackProviders: RuntimeFallbackProvider[] = [];
   /** True after a declared failover until the original provider is healthy again. */
   private didDeclaredFailover = false;
@@ -460,10 +452,6 @@ export class CodeBuddyClient {
     this.fallbackProviders = providers;
   }
 
-  private static isGeminiModelName(model: string): boolean {
-    return model.toLowerCase().includes('gemini');
-  }
-
   constructor(apiKey: string, model?: string, baseURL?: string, options: CodeBuddyClientOptions = {}) {
     // Validate API key
     if (!apiKey || typeof apiKey !== 'string') {
@@ -474,7 +462,7 @@ export class CodeBuddyClient {
     }
 
     const selectedBaseURL = baseURL ?? (apiKey === CLAUDE_CLI_SENTINEL
-      ? CLAUDE_CLI_BASE_URL : process.env[clientRuntime.env.baseUrl] ?? DEFAULT_BASE_URL);
+      ? CLAUDE_CLI_BASE_URL : addressOfKey(apiKey) ?? process.env[clientRuntime.env.baseUrl] ?? DEFAULT_BASE_URL);
     // Subprocess providers use synthetic baseURL strings that
     // don't pass URL validation. Skip normalization in that case — the
     // baseURL is informational only, the actual transport is the local
@@ -495,9 +483,10 @@ export class CodeBuddyClient {
     this.isGeminiProvider = isDirectGeminiBaseURL(this.baseURL);
     // Detect ChatGPT Codex (OAuth subscription auth). Either the sentinel
     // apiKey set by the auto-detect chain, or an explicit baseURL pointing
-    // at the Codex Responses backend.
+    // at the Codex Responses backend. The sentinel never overrides an address
+    // the caller chose.
     this.isChatGptProvider =
-      apiKey === CHATGPT_OAUTH_SENTINEL ||
+      (apiKey === CHATGPT_OAUTH_SENTINEL && baseURL === undefined) ||
       isDirectChatGptBaseURL(this.baseURL);
     // Detect Gemini CLI subprocess provider. Sentinel apiKey or the
     // synthetic `gemini-cli://` baseURL prefix select this strategy.
@@ -531,13 +520,7 @@ export class CodeBuddyClient {
       this.defaultGoogleSearch = true;
     }
 
-    const envMax = Number(process.env[clientRuntime.env.maxTokens]);
-    if (Number.isFinite(envMax) && envMax > 0) {
-      this.defaultMaxTokens = envMax;
-    } else {
-      const toolConfig = getModelToolConfig(model || this.currentModel);
-      this.defaultMaxTokens = toolConfig.maxOutputTokens ?? clientRuntime.defaults.defaultMaxTokens;
-    }
+    this.defaultMaxTokens = this.outputLimitOf(model || this.currentModel);
 
     // Instantiate the active strategy. Exactly one of geminiProvider /
     // openaiCompatProvider / chatgptProvider is non-null. defaultMaxTokens
@@ -631,16 +614,7 @@ export class CodeBuddyClient {
       // Validate model (non-strict to allow custom models)
       validateModel(model, false);
 
-      // Guard against provider/model mismatch: using a Grok model with Gemini API
-      // leads to hard 404 errors at runtime.
-      if (this.isGeminiProvider && !CodeBuddyClient.isGeminiModelName(model)) {
-        logger.warn(
-          `Model '${model}' is incompatible with Gemini provider. Falling back to '${GEMINI_NATIVE_FALLBACK_MODEL}'.`
-        );
-        this.currentModel = GEMINI_NATIVE_FALLBACK_MODEL;
-      } else {
-        this.currentModel = model;
-      }
+      this.currentModel = model;
 
       // Log warning if model is not officially supported
       const modelInfo = getModelInfo(model);
@@ -651,11 +625,8 @@ export class CodeBuddyClient {
       }
     }
 
-    if (this.geminiProvider && model && this.currentModel !== model) {
-      this.recreateGeminiProviderForModel(this.currentModel);
-    }
-
-    if (options.enableFallbacks !== false) {
+    this.enableFallbacks = options.enableFallbacks !== false;
+    if (this.enableFallbacks) {
       if (options.enableCredentialPool !== false) {
         this.credentialPoolProviders = options.credentialPoolProviders ?? resolveRuntimeCredentialPoolProviders({
           active: {
@@ -712,7 +683,7 @@ export class CodeBuddyClient {
   }
 
   private usesDeclaredFailover(opts?: ChatOptions): boolean {
-    return isDeclaredProviderFallbackEnabled() && !opts?.disableProviderFallback;
+    return this.enableFallbacks && isDeclaredProviderFallbackEnabled() && !opts?.disableProviderFallback;
   }
 
   private unavailablePrimaryError(): Error {
@@ -750,7 +721,24 @@ export class CodeBuddyClient {
     return true;
   }
 
-  setModel(model: string): void {
+  /** `CODEBUDDY_MAX_TOKENS`, else the output limit known for the model. */
+  private outputLimitOf(model: string): number {
+    const envMax = Number(process.env[clientRuntime.env.maxTokens]);
+    if (Number.isFinite(envMax) && envMax > 0) return envMax;
+    return explainModelToolConfig(model, this.baseURL).config.maxOutputTokens ?? clientRuntime.defaults.defaultMaxTokens;
+  }
+
+  /** Follow the limits of the current model once its provider has announced them. */
+  refreshModelLimits(): void {
+    const next = this.outputLimitOf(this.currentModel);
+    if (next === this.defaultMaxTokens) return;
+    this.defaultMaxTokens = next;
+    this.anthropicProvider?.setDefaultMaxTokens(this.defaultMaxTokens);
+    this.geminiProvider?.setDefaultMaxTokens(this.defaultMaxTokens);
+    this.openaiCompatProvider?.setDefaultMaxTokens(this.defaultMaxTokens);
+  }
+
+  setModel(model: string, explicit = true): void {
     // Validate model input
     if (!model || typeof model !== 'string') {
       throw new Error('Model name is required and must be a non-empty string');
@@ -772,14 +760,20 @@ export class CodeBuddyClient {
     this.anthropicProvider?.setModel(model);
     this.geminiProvider?.setModel(model);
     this.openaiCompatProvider?.setModel(model);
-    this.chatgptProvider?.setModel(model);
+    this.chatgptProvider?.setModel(model, explicit);
     this.geminiCliProvider?.setModel(model);
     this.agyCliProvider?.setModel(model);
     this.claudeCliProvider?.setModel(model);
+    this.refreshModelLimits();
   }
 
   getCurrentModel(): string {
     return this.currentModel;
+  }
+
+  /** Model answering now: the failover target while one is active. */
+  getServingModel(): string {
+    return this.activeFallback?.model ?? this.currentModel;
   }
 
   /**
@@ -855,10 +849,13 @@ export class CodeBuddyClient {
   }
 
   isEffectiveTargetLocal(): boolean {
-    if (this.activeFallback) return isLocalFailoverCandidate(this.activeFallback);
+    // Cost accounting: a self-hosted runtime is unmetered even on another machine.
+    // Permission to contact it is checked separately by isLocalFailoverCandidate.
+    const unmetered = (target: RuntimeFallbackProvider) => target.authMode === 'local' && target.provider !== 'omniroute';
+    if (this.activeFallback) return unmetered(this.activeFallback);
     if (this.usesDeclaredFailover() && isProviderUnavailable(this.getRuntimeProviderId())) {
       const first = this.fallbackProviders[0] ?? this.credentialPoolProviders[0];
-      if (first) return isLocalFailoverCandidate(first);
+      if (first) return unmetered(first);
     }
     if (process.env[clientRuntime.env.provider]?.trim() && !isLocalLlmProvider()) return false;
     const activeUrl = this.getCurrentBaseUrl();
@@ -963,51 +960,17 @@ export class CodeBuddyClient {
     }
   }
 
-  /**
-   * Replace the Gemini strategy. setModel would keep the instance that was
-   * built for the model Gemini just rejected.
-   */
-  private recreateGeminiProviderForModel(model: string): void {
-    this.currentModel = model;
-    this.geminiProvider = new GeminiNativeProvider({
-      apiKey: this.apiKey,
-      baseURL: this.baseURL,
-      model,
-      defaultMaxTokens: this.defaultMaxTokens,
-      geminiRequestTimeoutMs: this.geminiRequestTimeoutMs,
-      defaultThinkingLevel: this.defaultThinkingLevel,
-      defaultGoogleSearch: this.defaultGoogleSearch,
-    });
-  }
-
-  private shouldRecreateGeminiAfterModel404(error: unknown, opts: ChatOptions): boolean {
-    if (!this.geminiProvider || opts.geminiModelFallbackTried) return false;
-    const requested = opts.model || this.currentModel;
-    if (requested === GEMINI_NATIVE_FALLBACK_MODEL) return false;
-    return isGeminiModelNotFoundError(error);
-  }
-
   private async dispatchChat(
     messages: CodeBuddyMessage[],
     tools: CodeBuddyTool[] | undefined,
     opts: ChatOptions,
     searchOptions?: SearchOptions,
   ): Promise<CodeBuddyResponse> {
+    assertAddressAllowed(undefined, this.inferenceAddress(), 'chat');
+    this.refreshModelLimits();
     if (this.anthropicProvider) return this.anthropicProvider.chat(messages, tools, opts);
     messages = withoutAnthropicMetadata(messages);
-    if (this.geminiProvider) {
-      try {
-        return await this.geminiProvider.chat(messages, tools, opts);
-      } catch (error) {
-        if (!this.shouldRecreateGeminiAfterModel404(error, opts)) throw error;
-        this.recreateGeminiProviderForModel(GEMINI_NATIVE_FALLBACK_MODEL);
-        return this.geminiProvider.chat(messages, tools, {
-          ...opts,
-          model: GEMINI_NATIVE_FALLBACK_MODEL,
-          geminiModelFallbackTried: true,
-        });
-      }
-    }
+    if (this.geminiProvider) return this.geminiProvider.chat(messages, tools, opts);
     if (this.chatgptProvider) {
       return this.chatgptProvider.chat(messages, tools, opts);
     }
@@ -1021,6 +984,25 @@ export class CodeBuddyClient {
     return this.openaiCompatProvider!.chat(messages, tools, opts, searchOptions);
   }
 
+  /** Where the prompt really goes. These transports ignore `baseURL`, which may then name a local server. */
+  private inferenceAddress(): string {
+    if (this.chatgptProvider) return CHATGPT_RESPONSES_BASE_URL;
+    if (this.claudeCliProvider) return CLAUDE_CLI_BASE_URL;
+    if (this.geminiCliProvider) return GEMINI_CLI_BASE_URL;
+    if (this.agyCliProvider) return AGY_CLI_BASE_URL;
+    return this.baseURL;
+  }
+
+  /** Local-only variables also bind the fallback list of the default path. */
+  private undeclaredFallbackCandidates(): RuntimeFallbackProvider[] {
+    if (!this.enableFallbacks) return [];
+    const localOnly = isFailoverLocalOnly();
+    return [
+      ...this.credentialPoolProviders,
+      ...this.fallbackProviders,
+    ].filter((item) => !localOnly || isLocalFailoverCandidate(item));
+  }
+
   private async chatWithProviderFallback(
     primaryError: unknown,
     messages: CodeBuddyMessage[],
@@ -1028,10 +1010,7 @@ export class CodeBuddyClient {
     opts: ChatOptions,
     searchOptions?: SearchOptions,
   ): Promise<CodeBuddyResponse> {
-    const fallbackCandidates = [
-      ...this.credentialPoolProviders,
-      ...this.fallbackProviders,
-    ];
+    const fallbackCandidates = this.undeclaredFallbackCandidates();
 
     if (opts.disableProviderFallback || fallbackCandidates.length === 0) {
       throw primaryError;
@@ -1042,6 +1021,7 @@ export class CodeBuddyClient {
       disableProviderFallback: true,
     };
 
+    let dispatchedFailure: Error | undefined;
     for (const fallback of fallbackCandidates) {
       try {
         logger.warn('Primary provider failed; trying fallback provider', {
@@ -1071,6 +1051,10 @@ export class CodeBuddyClient {
         recordRuntimeFallbackSuccess(fallback);
         return response;
       } catch (fallbackError) {
+        if (primaryError instanceof BeforeSendError && !(fallbackError instanceof BeforeSendError)) {
+          const detail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+          dispatchedFailure = new Error(`${primaryError.message} Fallback ${fallback.provider} failed: ${detail}`, { cause: fallbackError });
+        }
         if (opts.signal?.aborted) {
           throw createAbortError('Chat request aborted by caller');
         }
@@ -1086,7 +1070,7 @@ export class CodeBuddyClient {
       }
     }
 
-    throw primaryError;
+    throw dispatchedFailure ?? primaryError;
   }
 
   private skipDeclaredTargetIfTooSmall(
@@ -1116,7 +1100,7 @@ export class CodeBuddyClient {
       ...this.fallbackProviders,
     ]).filter((item) => {
       if (!item.apiKey) return false;
-      if (localOnly && item.fallbackSource !== 'auth-profile' && !isLocalFailoverCandidate(item)) {
+      if (localOnly && !isLocalFailoverCandidate(item)) {
         return false;
       }
       return true;
@@ -1132,7 +1116,7 @@ export class CodeBuddyClient {
       localOnly,
     });
     const extra = await this.defaultDeclaredChain;
-    return filterHealthyFallbacks(extra).filter((item) => Boolean(item.apiKey));
+    return filterHealthyFallbacks(extra).filter((item) => item.apiKey && (!localOnly || isLocalFailoverCandidate(item)));
   }
 
   private async chatWithDeclaredFailover(
@@ -1287,13 +1271,14 @@ export class CodeBuddyClient {
 
     const primaryFactory = (): AsyncGenerator<ChatCompletionChunk, void, unknown> =>
       this.dispatchChatStream(messages, tools, opts, searchOptions);
-    const primaryStream = retryEnabled
-      ? withStreamRetry(primaryFactory, { ...retryOpts, signal: opts.signal })
-      : primaryFactory();
 
     let yieldedAnyChunk = false;
     let observedModel: string | null = null;
     try {
+      // Inside the `try`: a refusal before any request reaches the fallback as well.
+      const primaryStream = retryEnabled
+        ? withStreamRetry(primaryFactory, { ...retryOpts, signal: opts.signal })
+        : primaryFactory();
       for await (const chunk of primaryStream) {
         const effectiveModel = this.chatgptProvider?.getEffectiveModel() ?? chunk.model ?? null;
         if (!yieldedAnyChunk || (effectiveModel && effectiveModel !== observedModel)) {
@@ -1311,15 +1296,6 @@ export class CodeBuddyClient {
       if (yieldedAnyChunk) {
         throw error;
       }
-      if (this.shouldRecreateGeminiAfterModel404(error, opts)) {
-        this.recreateGeminiProviderForModel(GEMINI_NATIVE_FALLBACK_MODEL);
-        yield* this.dispatchChatStream(messages, tools, {
-          ...opts,
-          model: GEMINI_NATIVE_FALLBACK_MODEL,
-          geminiModelFallbackTried: true,
-        }, searchOptions);
-        return;
-      }
       if (this.usesDeclaredFailover(opts)) {
         yield* this.chatStreamWithDeclaredFailover(error, messages, tools, opts, searchOptions);
         return;
@@ -1334,6 +1310,8 @@ export class CodeBuddyClient {
     opts: ChatOptions,
     searchOptions?: SearchOptions,
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
+    assertAddressAllowed(undefined, this.inferenceAddress(), 'chat');
+    this.refreshModelLimits();
     if (this.anthropicProvider) return this.anthropicProvider.chatStream(messages, tools, opts);
     messages = withoutAnthropicMetadata(messages);
     if (this.geminiProvider) {
@@ -1359,10 +1337,7 @@ export class CodeBuddyClient {
     opts: ChatOptions,
     searchOptions?: SearchOptions,
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
-    const fallbackCandidates = [
-      ...this.credentialPoolProviders,
-      ...this.fallbackProviders,
-    ];
+    const fallbackCandidates = this.undeclaredFallbackCandidates();
 
     if (opts.disableProviderFallback || fallbackCandidates.length === 0) {
       throw primaryError;
@@ -1373,6 +1348,7 @@ export class CodeBuddyClient {
       disableProviderFallback: true,
     };
 
+    let dispatchedFailure: Error | undefined;
     for (const fallback of fallbackCandidates) {
       // Audit 2026-09-02 (D5) : visible du catch — déclaré hors du try.
       let yieldedFromThisFallback = false;
@@ -1387,6 +1363,8 @@ export class CodeBuddyClient {
           error: primaryError instanceof Error ? primaryError.message : String(primaryError),
         });
 
+        // Who answers decides how the answer is read (text calls) and priced.
+        this.activeFallback = fallback;
         const fallbackClient = new CodeBuddyClient(
           fallback.apiKey,
           fallback.model,
@@ -1411,6 +1389,10 @@ export class CodeBuddyClient {
         recordRuntimeFallbackSuccess(fallback);
         return;
       } catch (fallbackError) {
+        if (primaryError instanceof BeforeSendError && !(fallbackError instanceof BeforeSendError)) {
+          const detail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+          dispatchedFailure = new Error(`${primaryError.message} Fallback ${fallback.provider} failed: ${detail}`, { cause: fallbackError });
+        }
         if (opts.signal?.aborted) {
           throw createAbortError('Chat stream aborted by caller');
         }
@@ -1433,10 +1415,13 @@ export class CodeBuddyClient {
           profileId: fallback.profileId,
           error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
         });
+      } finally {
+        // Also when the reader stops early: the next request goes to the primary.
+        this.activeFallback = undefined;
       }
     }
 
-    throw primaryError;
+    throw dispatchedFailure ?? primaryError;
   }
 
   private async *chatStreamWithDeclaredFailover(

@@ -5,19 +5,13 @@ import * as path from 'path';
 
 let tmpHome: string;
 
-vi.mock('os', async () => {
-  const actual = await vi.importActual<typeof os>('os');
-  return { ...actual, homedir: () => tmpHome };
-});
-
 function makeJwt(claims: Record<string, unknown> = {}): string {
   const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   return `${header}.${payload}.`;
 }
 
-function writeRecentAuth(): void {
-  const dir = path.join(tmpHome, '.codebuddy');
+function writeRecentAuth(dir = path.join(tmpHome, '.codebuddy')): void {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'codex-auth.json'), JSON.stringify({
     tokens: {
@@ -31,11 +25,15 @@ function writeRecentAuth(): void {
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-codex-refresh-'));
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('CODEBUDDY_HOME', undefined);
   vi.resetModules();
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
@@ -104,5 +102,24 @@ describe('refreshChatGptAuth', () => {
     // Recent refreshed credentials are returned without another token call.
     expect((await getChatGptAuth())?.access_token).toBe('fresh-access');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rotates credentials only in the selected working profile', async () => {
+    writeRecentAuth();
+    const homeAuth = path.join(tmpHome, '.codebuddy', 'codex-auth.json');
+    const original = fs.readFileSync(homeAuth);
+    const profile = path.join(tmpHome, 'profile');
+    vi.stubEnv('CODEBUDDY_HOME', profile);
+    writeRecentAuth(profile);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ access_token: 'fresh-access', refresh_token: 'rotating-refresh-2' }),
+    );
+
+    const { getCodexAuthFilePath, refreshChatGptAuth } = await import('../../src/providers/codex-oauth.js');
+    const profileAuth = path.join(profile, 'codex-auth.json');
+    expect(getCodexAuthFilePath()).toBe(profileAuth);
+    expect((await refreshChatGptAuth())?.access_token).toBe('fresh-access');
+    expect(JSON.parse(fs.readFileSync(profileAuth, 'utf8')).tokens.refresh_token).toBe('rotating-refresh-2');
+    expect(fs.readFileSync(homeAuth)).toEqual(original);
   });
 });

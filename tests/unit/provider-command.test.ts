@@ -28,7 +28,13 @@ jest.mock('../../src/utils/settings-manager', () => ({
       provider: 'grok',
       model: 'grok-code-fast-1',
     }; }),
+    readUserSettingsIfPresent: jest.fn(() => ({ provider: 'grok', model: 'grok-code-fast-1' })),
     updateUserSetting: jest.fn(),
+    saveUserSettings: jest.fn(),
+    getProjectModel: jest.fn(),
+    replaceProjectModel: jest.fn(() => false),
+    getUserSetting: jest.fn(),
+    getSavedBaseURL: jest.fn(() => 'https://api.x.ai/v1'),
     getCurrentModel: jest.fn(() => 'grok-code-fast-1'),
   }; }),
 }));

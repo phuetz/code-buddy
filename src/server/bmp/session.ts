@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { CodeBuddyMessage } from '../../codebuddy/client.js';
 import { bmpIdentityActive, type BmpIdentity } from './auth.js';
 import { BMP_VERSION, bmpEnvelope, bmpSchemas, bmpRequest } from './contract.js';
-import { BmpStore, type BmpEvent } from './store.js';
+import { BmpStore, messagesInOrder, type BmpEvent } from './store.js';
 import { streamBmpText } from './text-stream.js';
 
 export type BmpFrame = {
@@ -223,7 +223,8 @@ export class BmpSession {
           {
             conversationId: conversation.id,
             cursor: conversation.cursor,
-            messages: Object.values(conversation.messages),
+            // `order` is a storage detail, not part of the wire contract.
+            messages: messagesInOrder(conversation).map(({ order: _order, ...message }) => message),
           },
           requestId
         );
@@ -324,12 +325,18 @@ export class BmpSession {
           return;
         }
         const history: CodeBuddyMessage[] = [];
-        for (const message of Object.values(conversation.messages)) {
+        for (const message of messagesInOrder(conversation)) {
           history.push({ role: 'user', content: message.text });
           if (message.answer) history.push({ role: 'assistant', content: message.answer });
         }
         history.push({ role: 'user', content: text });
-        const message = { hash, messageId: randomUUID(), responseId: randomUUID(), text };
+        const message = {
+          hash,
+          messageId: randomUUID(),
+          responseId: randomUUID(),
+          text,
+          order: Object.keys(conversation.messages).length,
+        };
         conversation.messages[data.clientMessageId] = message;
         const accepted = this.storage.event(conversation, 'bmp.message.accepted', {
           clientMessageId: data.clientMessageId,

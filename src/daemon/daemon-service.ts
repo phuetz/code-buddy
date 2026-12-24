@@ -68,6 +68,7 @@ async function defaultDeps(port: number): Promise<DaemonServiceDeps & { pidFile:
         // No HTTP authentication here: loopback only, as in the historical path.
         host: '127.0.0.1',
         authEnabled: false,
+        daemonHeartbeatControl: true,
       });
       return started.server;
     },

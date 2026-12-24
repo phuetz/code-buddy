@@ -73,7 +73,7 @@ export function resolveBashInjections(content: string, cwd?: string, sourcePath?
 
   return content.replace(BASH_INJECTION_REGEX, (_match, command: string) => {
     try {
-      const validation = validateCommand(command.trim(), undefined, { allowEnvironmentInspection: false });
+      const validation = validateCommand(command.trim(), undefined, { allowEnvironmentInspection: false, ...(cwd ? { cwd } : {}) });
       if (!validation.valid) {
         logger.debug(`Bash injection blocked: ${validation.reason}`);
         return `<!-- bash blocked: ${command} -->`;

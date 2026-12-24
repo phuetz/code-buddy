@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, checkRequestAddress, isLocalOnly } from '../providers/model-egress.js';
 /**
  * Embedded Browser for Terminal
  *
@@ -103,7 +104,7 @@ export class EmbeddedBrowser extends EventEmitter {
       };
 
       // Take screenshot if possible
-      if (this.config.renderMode !== 'none') {
+      if (!isLocalOnly() && this.config.renderMode !== 'none') {
         try {
           pageInfo.screenshot = await this.takeScreenshot(url);
         } catch {
@@ -127,9 +128,9 @@ export class EmbeddedBrowser extends EventEmitter {
    */
   private fetchPage(url: string): Promise<string> {
     return new Promise((resolve, reject) => {
+      checkRequestAddress(url);
       const curl = spawn('curl', [
-        '-s',
-        '-L',
+        ...(isLocalOnly() ? ['-q', '--noproxy', '*', '-s'] : ['-s', '-L']),
         '-A', this.config.userAgent || 'Mozilla/5.0 (compatible; CodeBuddyCLI/1.0)',
         '--max-time', String(this.config.timeout / 1000),
         url,
@@ -162,6 +163,7 @@ export class EmbeddedBrowser extends EventEmitter {
    * Take a screenshot of the current page
    */
   async takeScreenshot(url?: string): Promise<string> {
+    checkAutomaticNetwork('browser screenshots');
     const targetUrl = url || this.currentUrl;
     if (!targetUrl) {
       throw new Error('No URL to screenshot');

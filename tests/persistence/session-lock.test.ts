@@ -262,9 +262,34 @@ describe('SessionLock', () => {
       lock.release();
     });
 
+    it('takes over a lock whose content names no process or no date', () => {
+      for (const content of ['{"pid":0}', `{"pid":${process.ppid}}`, '{"pid":-1,"timestamp":1}']) {
+        fs.writeFileSync(sessionFilePath + '.lock', content);
+        const lock = new SessionLock(sessionFilePath);
+        expect(lock.acquire()).toBe(true);
+        lock.release();
+      }
+    });
+
+    it('takes the process of another account for a living one', () => {
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
+      });
+      try {
+        fs.writeFileSync(sessionFilePath + '.lock', JSON.stringify({ pid: 4_000_000, timestamp: Date.now(), hostname: 'x' }));
+        expect(new SessionLock(sessionFilePath).acquire()).toBe(false);
+      } finally {
+        kill.mockRestore();
+      }
+    });
+
     it('should handle empty lock file', () => {
       const lockPath = sessionFilePath + '.lock';
       fs.writeFileSync(lockPath, '');
+      // A fresh empty file may be a lock being written; an old one is a leftover.
+      expect(new SessionLock(sessionFilePath).acquire()).toBe(false);
+      const old = new Date(Date.now() - 5_000);
+      fs.utimesSync(lockPath, old, old);
 
       const lock = new SessionLock(sessionFilePath);
       const acquired = lock.acquire();

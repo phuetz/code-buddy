@@ -1155,6 +1155,7 @@
     }
   },
   "messageCard": {
+    "interrupted": "Réponse arrêtée. Le texte ci-dessus est ce qui avait été reçu.",
     "request": "Demande",
     "queued": "En file d'attente",
     "cancelled": "Annulé",
@@ -1734,6 +1735,7 @@
     "tabHint": "Rapports de crash, traces OTel et statistiques d'usage en option"
   },
   "settingsServer": {
+    "portHint": "WebSocket utilise /ws sur le même port.",
     "title": "Serveur intégré",
     "hintShort": "Configurer port, JWT et websocket"
   },
@@ -4240,6 +4242,7 @@
       "template": "Gabarit",
       "templateTitle": "Générer à partir d’un gabarit (rapide, sans IA)",
       "destinationFolder": "Dossier de destination",
+      "destinationNeedsWorkspace": "Choisissez d’abord un dossier de travail : la destination doit être un chemin complet à l’intérieur.",
       "generateWithAI": "Générer avec l’IA",
       "generateWithAITitle": "L’agent génère une application sur mesure, aux couleurs de la marque, en lisant le style de design choisi",
       "stackLabel": "Type d’application (stack)",
@@ -4839,7 +4842,7 @@
       "stop": "Arrêter le serveur Code Buddy",
       "tooltipRunning": "Arrêter le serveur Code Buddy (actif sur {{host}}:{{port}}{{websocket}}) — clic droit pour le tableau d’activité",
       "tooltipError": "Démarrer le serveur Code Buddy — dernière erreur : {{error}}",
-      "tooltipStopped": "Démarrer le serveur Code Buddy (port 3000 + passerelle WS 3001) — clic droit pour le tableau de bord"
+      "tooltipStopped": "Démarrer le serveur Code Buddy (port 3000, WebSocket /ws) — clic droit pour le tableau de bord"
     }
   },
   "navigation": {

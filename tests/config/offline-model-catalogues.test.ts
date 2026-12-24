@@ -61,7 +61,7 @@ it.each([
   expect(loadFallbackData()).toMatchObject(fallbacks);
 });
 
-it('uses the settings list and the subagent roles from fallbacks.json', async () => {
+it('uses the settings list from fallbacks.json and no model for the subagents', async () => {
   overlay('fallbacks.json', {
     defaults: { xai: 'primary' }, roles: { fast: { xai: 'coding' } },
     offlineGrokDefault: 'review', userSettingsModels: ['second', 'first'],
@@ -79,8 +79,9 @@ it('uses the settings list and the subagent roles from fallbacks.json', async ()
   writeFileSync(join(home, 'missing-project.json'), JSON.stringify({ model: 'grok-code-fast-1' }));
   writeFileSync(join(home, 'missing-user.json'), JSON.stringify({ model: 'chosen' }));
   expect(manager.getCurrentModel()).toBe('chosen');
-  expect(PREDEFINED_SUBAGENTS['code-reviewer']?.model).toBe('review');
-  expect(PREDEFINED_SUBAGENTS.debugger?.model).toBe('coding');
+  // Subagents follow the session, so no table may name a model for them.
+  expect(PREDEFINED_SUBAGENTS['code-reviewer']?.model).toBeUndefined();
+  expect(PREDEFINED_SUBAGENTS.debugger?.model).toBeUndefined();
 });
 
 it('applies OAuth aliases and offline reasoning profiles while giving account discovery priority', async () => {

@@ -15,6 +15,8 @@ const { mockExecSync, mockSpawn, mockSpawnSync } = vi.hoisted(() => ({
 }));
 
 vi.mock('child_process', () => ({
+  execFile: (_cmd: string, _args: string[], _options: unknown, callback: (err: Error, out: string, errText: string) => void) =>
+    callback(new Error('offline'), '', 'offline'),
   execSync: mockExecSync,
   spawn: mockSpawn,
   spawnSync: mockSpawnSync,
@@ -328,6 +330,7 @@ describe('DockerSandbox', () => {
         vi.advanceTimersByTime(101);
         expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
         proc.emit('close', 137);
+        await vi.advanceTimersByTimeAsync(2000);
 
         const result = await promise;
         expect(result.success).toBe(false);
@@ -346,7 +349,7 @@ describe('DockerSandbox', () => {
       const promise = sandbox.execute('sleep 999', { signal: controller.signal });
       proc.stdout.emit('data', Buffer.from('partial output'));
       controller.abort();
-      expect(proc.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
       proc.emit('close', 143);
 
       await expect(promise).resolves.toMatchObject({
@@ -578,63 +581,27 @@ describe('DockerSandbox', () => {
     });
   });
 
-  describe('kill', () => {
-    it('should kill a container and return true on success', async () => {
-      mockSpawnSync.mockReturnValue({ status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') });
-
-      const sandbox = new DockerSandbox();
-      const result = await sandbox.kill('codebuddy-sandbox-abc12345');
-
-      expect(result).toBe(true);
-      expect(mockSpawnSync).toHaveBeenCalledWith(
-        'docker',
-        ['kill', 'codebuddy-sandbox-abc12345'],
-        expect.objectContaining({ stdio: 'pipe' }),
-      );
-    });
-
-    it('should return false when kill fails', async () => {
-      mockSpawnSync.mockImplementation(function() { throw new Error('no such container'); });
-
-      const sandbox = new DockerSandbox();
-      const result = await sandbox.kill('nonexistent');
-
-      expect(result).toBe(false);
-    });
+  it('refuses arbitrary names and never prunes a shared label', async () => {
+    const sandbox = new DockerSandbox();
+    expect(await sandbox.kill('codebuddy-sandbox-abc12345')).toBe(false);
+    expect(await sandbox.prune()).toBe(0);
+    expect(mockSpawnSync).not.toHaveBeenCalled();
+    expect(mockExecSync).not.toHaveBeenCalled();
   });
 
-  describe('prune', () => {
-    it('should run correct docker prune command', async () => {
-      mockExecSync.mockReturnValue(Buffer.from('Total reclaimed space: 0B\n'));
-
-      const sandbox = new DockerSandbox();
-      await sandbox.prune();
-
-      expect(mockExecSync).toHaveBeenCalledWith(
-        'docker container prune -f --filter label=codebuddy-sandbox=true',
-        expect.objectContaining({ stdio: 'pipe' }),
-      );
-    });
-
-    it('should parse pruned container count', async () => {
-      mockExecSync.mockReturnValue(Buffer.from(
-        'Deleted Containers:\nabc123\ndef456\n\nTotal reclaimed space: 10MB\n'
-      ));
-
-      const sandbox = new DockerSandbox();
-      const count = await sandbox.prune();
-
-      expect(count).toBe(2);
-    });
-
-    it('should return 0 when prune fails', async () => {
-      mockExecSync.mockImplementation(function() { throw new Error('docker not available'); });
-
-      const sandbox = new DockerSandbox();
-      const count = await sandbox.prune();
-
-      expect(count).toBe(0);
-    });
+  it('keeps a normal close when abort follows in the same turn', async () => {
+    const proc = createMockProcess();
+    mockSpawn.mockReturnValue(proc);
+    const controller = new AbortController();
+    const sandbox = new DockerSandbox();
+    const stopped = vi.fn();
+    sandbox.on('container:stopped', stopped);
+    const result = sandbox.execute('true', { signal: controller.signal });
+    proc.emit('close', 0);
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ success: true, exitCode: 0 });
+    expect(proc.kill).not.toHaveBeenCalled();
+    expect(stopped).toHaveBeenCalledOnce();
   });
 
   describe('dispose', () => {
@@ -649,16 +616,15 @@ describe('DockerSandbox', () => {
 
       expect(sandbox.getActive().length).toBe(2);
 
-      // Mock kill to succeed
-      mockExecSync.mockReturnValue(Buffer.from(''));
+      proc1.kill.mockImplementation(() => proc1.emit('close', 137));
+      proc2.kill.mockImplementation(() => proc2.emit('close', 137));
 
       await sandbox.dispose();
 
       expect(sandbox.getActive()).toEqual([]);
 
-      // Clean up the pending promises
-      proc1.emit('close', 137);
-      proc2.emit('close', 137);
+      expect(proc1.kill).toHaveBeenCalledOnce();
+      expect(proc2.kill).toHaveBeenCalledOnce();
       await Promise.allSettled([p1, p2]);
     });
   });

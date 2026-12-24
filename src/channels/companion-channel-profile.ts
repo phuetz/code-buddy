@@ -143,12 +143,15 @@ export async function assembleCompanionChannelPrompt(options: {
   relationalContext?: string;
   extraSystem?: string;
   sessionKey?: string;
+  /** See RunCompanionTurnOptions. */
+  withoutOwnerData?: boolean;
 }): Promise<CompanionChannelPrompt> {
-  const env = options.env ?? process.env;
+  const guest = options.withoutOwnerData === true;
+  const env = guest ? { ...(options.env ?? process.env), CODEBUDDY_USER_NAME: undefined } : options.env ?? process.env;
   const persona = resolveCompanionPersona(env);
   const spokenPrompt = persona?.spokenPrompt ?? DEFAULT_COMPANION_SPOKEN_PROMPT;
   let relational = options.relationalContext?.trim() ?? '';
-  if (!relational && env.CODEBUDDY_COMPANION_RELATIONAL === 'true') {
+  if (!relational && !guest && env.CODEBUDDY_COMPANION_RELATIONAL === 'true') {
     try {
       const { buildRelationalContext } = await import('../companion/relational-context.js');
       relational = await Promise.race([
@@ -166,10 +169,10 @@ export async function assembleCompanionChannelPrompt(options: {
     }
   }
   const liveHistory = options.history?.filter((turn) => turn.content.trim()) ?? [];
-  const history = liveHistory.length
+  const history = liveHistory.length || guest
     ? liveHistory
     : readCompanionChannelHistory(companionHistorySessionKey({ sessionKey: options.sessionKey, env }), env);
-  const openclaw = formatOpenClawWorkspaceContext(env);
+  const openclaw = guest ? '' : formatOpenClawWorkspaceContext(env);
   const extraSystem = [options.extraSystem, openclaw].filter(Boolean).join('\n\n');
   return buildCompanionChannelPrompt({
     spokenPrompt,

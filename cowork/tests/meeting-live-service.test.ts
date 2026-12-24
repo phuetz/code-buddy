@@ -78,9 +78,9 @@ describe('MeetingLiveService', () => {
     const directoryMode = (await stat(join(root, SESSION_ID))).mode & 0o777;
     const manifestMode = (await stat(join(root, SESSION_ID, 'manifest.json'))).mode & 0o777;
     const segmentMode = (await stat(join(root, SESSION_ID, 'segment-000001.json'))).mode & 0o777;
-    expect(directoryMode).toBe(0o700);
-    expect(manifestMode).toBe(0o600);
-    expect(segmentMode).toBe(0o600);
+    if (process.platform !== 'win32') expect(directoryMode).toBe(0o700);
+    if (process.platform !== 'win32') expect(manifestMode).toBe(0o600);
+    if (process.platform !== 'win32') expect(segmentMode).toBe(0o600);
 
     await expect(service.appendSegment({ ...input, bytes: Uint8Array.from([9]) }))
       .rejects.toThrow(/different audio/i);
@@ -222,7 +222,7 @@ describe('MeetingLiveService', () => {
       status: 'completed',
       output: { decisions: 1, actionItems: 2, transcriptSegments: 2 },
     });
-    expect((await stat(completed.output!.markdownPath)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect((await stat(completed.output!.markdownPath)).mode & 0o777).toBe(0o600);
     const leftovers = (await readdirNames(join(root, SESSION_ID)))
       .filter((name) => name.includes('.transcribe'));
     expect(leftovers).toEqual([]);

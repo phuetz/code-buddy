@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Issue-to-PR Pipeline
@@ -73,6 +74,7 @@ export async function runIssuePipeline(
   const { execSync, execFileSync } = await import('child_process');
 
   // ── Step 1: Fetch issue ──────────────────────────────────────
+  checkAutomaticNetwork('GitHub issues');
   const issue = await fetchIssue(issueRef, execSync);
   logger.info(`Issue #${issue.number}: ${issue.title}`);
   console.log(`\nIssue #${issue.number}: ${issue.title}`);
@@ -207,6 +209,7 @@ async function fetchIssue(
   const issueNumber = parseInt(numStr, 10);
 
   try {
+    checkAutomaticNetwork('GitHub issues');
     const output = execSync(
       `gh issue view ${issueNumber} --json number,title,body,labels`,
       { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },

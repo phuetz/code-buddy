@@ -9,7 +9,7 @@
 
 import { execFileSync } from 'node:child_process';
 import type { CodeBuddyAgent } from '../agent/codebuddy-agent.js';
-import { safeGitCommand, withGitSafety } from '../utils/git-safety.js';
+import { gitNullDevice, safeGitCommand, withGitSafety } from '../utils/git-safety.js';
 import { logger } from '../utils/logger.js';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat';
 
@@ -131,17 +131,34 @@ export async function processPromptHeadless(
 
 // The model's BashTool keeps .git read-only. Run the requested local Git
 // operations with argument vectors and keep pushes on the agent's guarded path.
-function runLocalGit(args: string[]): { success: boolean; output?: string; error?: string } {
+function runLocalGit(args: string[], diffMayDiffer = false): { success: boolean; output?: string; error?: string } {
   try {
     const output = execFileSync('git', withGitSafety(args), {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
     });
     return { success: true, output };
   } catch (error) {
+    if (diffMayDiffer && (error as { status?: number }).status === 1) {
+      return { success: true, output: (error as { stdout?: string }).stdout };
+    }
     const stderr = (error as { stderr?: unknown }).stderr;
     const detail = typeof stderr === 'string' && stderr.trim() ? stderr.trim() : undefined;
     return { success: false, error: detail ?? (error instanceof Error ? error.message : String(error)) };
   }
+}
+
+/** Preview the commit without staging anything, including in an unborn repository. */
+function previewCommitDiff(): string {
+  const diffArgs = ['diff'];
+  const read = (args: string[], diffMayDiffer = false): string => {
+    const result = runLocalGit(['--no-optional-locks', ...args], diffMayDiffer);
+    if (!result.success) throw new Error(result.error || 'Failed to read the changes');
+    return result.output ?? '';
+  };
+  const tracked = [read([...diffArgs, '--cached']), read(diffArgs)];
+  const untracked = read(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
+  return [...tracked, ...untracked.map(file => read([...diffArgs, '--no-index', '--', gitNullDevice(), file], true))]
+    .filter(Boolean).join('\n');
 }
 
 export async function handleCommitAndPushHeadless({
@@ -161,7 +178,7 @@ export async function handleCommitAndPushHeadless({
     info('🤖 Processing commit and push...\n');
     info('> /commit-and-push\n');
 
-    const status = runLocalGit(['status', '--porcelain']);
+    const status = runLocalGit(['--no-optional-locks', 'status', '--porcelain']);
     if (!status.success) {
       info(`❌ git status: ${status.error || 'Failed to read the working tree status'}`);
       process.exit(1);
@@ -172,35 +189,35 @@ export async function handleCommitAndPushHeadless({
     }
     info('✅ git status: Changes detected');
 
-    const staged = runLocalGit(['add', '.']);
-    if (!staged.success) {
-      info(`❌ git add: ${staged.error || 'Failed to stage changes'}`);
-      process.exit(1);
-    }
-    info('✅ git add: Changes staged');
-
-    const diff = runLocalGit(['diff', '--cached']);
+    const diff = previewCommitDiff();
     const commitPrompt = `Generate a concise, professional git commit message for these changes:
 
 Git Status:
 ${status.output}
 
-Git Diff (staged changes):
-${diff.output || 'No staged changes shown'}
+Git Diff (staged and working tree changes):
+${diff || 'No changes shown'}
 
 Follow conventional commit format (feat:, fix:, docs:, etc.) and keep it under 72 characters.
 Respond with ONLY the commit message, no additional text.`;
 
     info('🤖 Generating commit message...');
     const entries = await agent.processUserMessage(commitPrompt, { surface: 'cli' });
-    const message = entries.find(entry => entry.type === 'assistant' && entry.content.trim())?.content.trim();
-    if (!message) {
-      info('❌ Failed to generate commit message');
+    const failedTurn = entries.find(entry => entry.turnError !== undefined);
+    const message = entries.findLast(entry => entry.type === 'assistant' && !entry.toolCalls?.length && entry.content.trim())?.content.trim();
+    const subject = message?.replace(/^["']|["']$/g, '').trim();
+    if (failedTurn || !subject) {
+      info(`❌ Failed to generate commit message${failedTurn?.turnError ? `: ${failedTurn.turnError}` : ''}`);
       process.exit(1);
     }
 
-    const subject = message.replace(/^["']|["']$/g, '');
     info(`✅ Generated commit message: "${subject}"`);
+    const staged = runLocalGit(['add', '.']);
+    if (!staged.success) {
+      info(`❌ git add: ${staged.error || 'Failed to stage changes'}`);
+      process.exit(1);
+    }
+    info('✅ git add: Changes staged');
     const commit = runLocalGit(['commit', '-m', subject]);
     if (!commit.success) {
       info(`❌ git commit: ${commit.error || 'Commit failed'}`);

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCheckpointManager } from '../../src/undo/checkpoint-manager.js';
+import { getCodeBuddyProfilePath } from '../../src/utils/codebuddy-home.js';
 import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 const BURST = 20;
@@ -12,7 +12,7 @@ const SETTLE_MS = 800;
 
 function indexPath(workspace: string): string {
   const hash = createHash('sha256').update(workspace).digest('hex').slice(0, 16);
-  return join(homedir(), '.codebuddy', 'checkpoints', hash, 'index.json');
+  return getCodeBuddyProfilePath('checkpoints', hash, 'index.json');
 }
 
 describe('checkpoint index flush on dispose', () => {

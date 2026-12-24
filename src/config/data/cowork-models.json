@@ -1,0 +1,119 @@
+{
+  "defaults": {
+    "chatgpt": "gpt-5.6-sol",
+    "openai": "gpt-5.4",
+    "grok": "grok-3-latest",
+    "fireworks": "accounts/fireworks/models/llama-v3p3-70b-instruct"
+  },
+  "setupExamples": {
+    "openrouter": "anthropic/claude-sonnet-4-6",
+    "kimi-coding": "kimi-k2-thinking",
+    "ollama": "qwen3.5:0.8b",
+    "minimax": "MiniMax-M2.5"
+  },
+  "extraModels": {
+    "chatgpt": [
+      "gpt-5.4",
+      "gpt-5.4-mini"
+    ],
+    "openrouter": [
+      "anthropic/claude-opus-4-6",
+      "anthropic/claude-sonnet-4-6",
+      "anthropic/claude-haiku-4-5",
+      "openai/gpt-5.4",
+      "openai/gpt-5.3-codex",
+      "google/gemini-3.1-pro-preview",
+      "google/gemini-3-flash-preview",
+      "google/gemini-2.5-flash"
+    ],
+    "openai": [
+      "gpt-5.4",
+      "gpt-5.4-pro",
+      "gpt-5-mini",
+      "gpt-5-nano",
+      "gpt-5.3-codex",
+      "o3",
+      "gpt-4.1"
+    ],
+    "gemini": [
+      "gemini-3.1-pro-preview",
+      "gemini-3-flash-preview",
+      "gemini-3.1-flash-lite-preview",
+      "gemini-2.5-flash-lite"
+    ],
+    "lmstudio": [
+      "deepseek-coder"
+    ],
+    "grok": [
+      "grok-3-latest",
+      "grok-3"
+    ],
+    "together": [
+      "deepseek-ai/DeepSeek-R1",
+      "Qwen/Qwen2.5-72B-Instruct-Turbo"
+    ],
+    "fireworks": [
+      "accounts/fireworks/models/llama-v3p3-70b-instruct",
+      "accounts/fireworks/models/deepseek-r1",
+      "accounts/fireworks/models/qwen2p5-72b-instruct"
+    ],
+    "mistral": [
+      "open-mistral-nemo"
+    ],
+    "custom": [
+      "deepseek-chat",
+      "deepseek-reasoner",
+      "kimi-k2-thinking",
+      "glm-5",
+      "MiniMax-M2.5",
+      "qwen-max",
+      "grok-code-fast-1",
+      "mistral-large-latest"
+    ],
+    "ollama": [
+      "qwen3.5:0.8b",
+      "llama3.2:latest",
+      "deepseek-r1:latest"
+    ]
+  },
+  "labels": {
+    "chatgpt": {
+      "gpt-5.6-sol": "GPT-5.6 Sol (372K subscription)",
+      "gpt-5.6-terra": "GPT-5.6 Terra (ChatGPT subscription)",
+      "gpt-5.6-luna": "GPT-5.6 Luna (ChatGPT subscription)",
+      "gpt-5.5": "GPT-5.5 (legacy fallback · 272K)",
+      "gpt-5.4": "GPT-5.4 (legacy · 272K)",
+      "gpt-5.4-mini": "GPT-5.4 Mini (legacy)"
+    },
+    "openrouter": {
+      "openrouter/free": "Gratuit — routeur automatique (recommandé)",
+      "openai/gpt-oss-20b:free": "Gratuit — GPT-OSS 20B (rapide + outils)",
+      "cohere/north-mini-code:free": "Gratuit — North Mini Code (agent code)",
+      "qwen/qwen3-coder:free": "Gratuit — Qwen3 Coder (gros dépôts)",
+      "qwen/qwen3-next-80b-a3b-instruct:free": "Gratuit — Qwen3 Next 80B A3B (général)",
+      "google/gemma-4-26b-a4b-it:free": "Gratuit — Gemma 4 26B (vision)",
+      "nvidia/nemotron-3-super-120b-a12b:free": "Gratuit — Nemotron 3 Super (raisonnement long)",
+      "nvidia/nemotron-3-ultra-550b-a55b:free": "Gratuit — Nemotron 3 Ultra 550B (recherche profonde, lent)",
+      "meta-llama/llama-3.3-70b-instruct:free": "Gratuit — Llama 3.3 70B (rédaction)",
+      "poolside/laguna-xs-2.1:free": "Gratuit — Laguna XS 2.1 (coding expérimental)"
+    },
+    "openai": {
+      "gpt-5.6-sol": "GPT-5.6 Sol (1.05M · vision · tools · reasoning max; alias gpt-5.6)"
+    },
+    "vllm": {
+      "model": "model (set to your served model id)"
+    },
+    "fireworks": {
+      "accounts/fireworks/models/llama-v3p3-70b-instruct": "llama-v3p3-70b-instruct",
+      "accounts/fireworks/models/deepseek-r1": "deepseek-r1",
+      "accounts/fireworks/models/qwen2p5-72b-instruct": "qwen2p5-72b-instruct",
+      "accounts/fireworks/models/llama-v3p1-70b-instruct": "llama-v3p1-70b-instruct"
+    }
+  },
+  "visionSuggestions": [
+    "gemini-2.5-flash",
+    "gpt-4o-mini",
+    "gemini-1.5-flash",
+    "gpt-4o"
+  ]
+}

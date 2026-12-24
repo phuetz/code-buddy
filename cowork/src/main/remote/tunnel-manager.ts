@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 /**
  * Tunnel Manager - Manages ngrok/cloudflare tunnels for remote access
  */
@@ -78,6 +79,7 @@ class TunnelManager {
     localPort: number,
     config?: { authToken: string; region?: string }
   ): Promise<string | null> {
+    checkAutomaticNetwork('public tunnels');
     if (!config?.authToken) {
       throw new Error('Ngrok authToken is required');
     }

@@ -1,3 +1,4 @@
+import { guardedModelFetch, keyForAddress, isLocalOnly } from '../providers/address-key.js';
 /**
  * Embedding Provider
  *
@@ -144,6 +145,7 @@ export class EmbeddingProvider extends EventEmitter {
 
       // Load the embedding pipeline
       this.pipeline = await pipeline('feature-extraction', this.config.modelName, {
+        ...(isLocalOnly() ? { local_files_only: true } : {}),
         dtype: 'q8', // Use quantized model for better performance
       });
 
@@ -327,7 +329,7 @@ export class EmbeddingProvider extends EventEmitter {
       throw new Error('OpenAI API key required for embeddings');
     }
 
-    const response = await fetch('https://api.openai.com/v1/embeddings', {
+    const response = await guardedModelFetch()('https://api.openai.com/v1/embeddings', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -378,14 +380,14 @@ export class EmbeddingProvider extends EventEmitter {
   }
 
   private async embedBatchGrok(texts: string[]): Promise<BatchEmbeddingResult> {
-    const apiKey = this.config.apiKey || process.env.GROK_API_KEY;
+    const endpoint = this.config.apiEndpoint || 'https://api.x.ai/v1/embeddings';
+    const apiKey = keyForAddress(endpoint.replace(/\/embeddings$/, ''), { explicit: this.config.apiKey });
     if (!apiKey) {
       throw new Error('CodeBuddy API key required for embeddings');
     }
 
-    const endpoint = this.config.apiEndpoint || 'https://api.x.ai/v1/embeddings';
 
-    const response = await fetch(endpoint, {
+    const response = await guardedModelFetch()(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

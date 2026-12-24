@@ -17,6 +17,7 @@ const { enqueueWebhookAgentRun, manager, triggers } = vi.hoisted(() => {
         triggerList.push(trigger);
       }),
       save: vi.fn(async () => undefined),
+      recordFire: vi.fn(async () => undefined),
       listTriggers: vi.fn(() => triggerList),
       getTrigger: vi.fn((id: string) => triggerList.find((trigger) => trigger.id === id)),
       removeTrigger: vi.fn(),
@@ -115,6 +116,7 @@ describe('webhook HTTP routes', () => {
       triggerId: 'trigger-r21',
       eventType: 'push',
     });
+    expect(manager.recordFire).toHaveBeenCalledWith('trigger-r21');
   });
 
   it('POST /:source propage une erreur si la mise en file échoue', async () => {
@@ -139,5 +141,6 @@ describe('webhook HTTP routes', () => {
     expect(body.code).toBe('SERVICE_UNAVAILABLE');
     expect(body.message).toContain('queue full');
     expect(body.runId).toBeUndefined();
+    expect(manager.recordFire).not.toHaveBeenCalled();
   });
 });

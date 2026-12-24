@@ -3,6 +3,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { JsonQueryTool } from '../../src/tools/json-query-tool.js';
+import { createAuthoredExtraTools } from '../../src/tools/registry/authored-extra-tools.js';
 import { removeTmpDirAsync, repoScratchRoot } from '../helpers/tmp.js';
 
 // Fixtures live in the repository `tmp/`: the tool refuses every path under
@@ -18,6 +19,27 @@ async function fixtureRoot(prefix: string): Promise<string> {
 afterEach(async () => { for (const root of roots.splice(0)) await removeTmpDirAsync(root); });
 
 describe('JsonQueryTool', () => {
+  it('resolves registered calls in their workspace and refuses resolved escapes', async () => {
+    const root = await fixtureRoot('json-query-scope-');
+    const workspace = path.join(root, 'workspace');
+    const elsewhere = path.join(root, 'elsewhere');
+    await fs.mkdir(workspace);
+    await fs.mkdir(elsewhere);
+    await fs.writeFile(path.join(workspace, 'data.json'), '{"amount":20}');
+    await fs.writeFile(path.join(elsewhere, 'data.json'), '{"amount":99}');
+    await fs.symlink(elsewhere, path.join(workspace, 'linked'), 'junction');
+
+    const tool = createAuthoredExtraTools().find(candidate => candidate.name === 'json_query')!;
+    const context = { cwd: workspace };
+    expect(await tool.execute({ file: 'data.json', path: 'amount' }, context)).toMatchObject({ success: true, output: '20' });
+    for (const file of [path.join('..', 'elsewhere', 'data.json'), path.join(elsewhere, 'data.json'), path.join('linked', 'data.json')]) {
+      expect(await tool.execute({ file, path: 'amount' }, context)).toMatchObject({
+        success: false,
+        error: 'File access refused: path must be within the workspace',
+      });
+    }
+  });
+
   it('accepts bracket indices as well as dotted indices', async () => {
     const root = await fixtureRoot('json-query-brackets-');
     const file = path.join(root, 'data.json');

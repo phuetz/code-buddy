@@ -24,6 +24,7 @@
  * ```
  */
 
+import { bindTurnSignal } from '../utils/turn-cancellation.js';
 import { EventEmitter } from 'events';
 import { TaskTimeoutClock } from './task-timeout-clock.js';
 
@@ -190,7 +191,8 @@ export class LaneQueue extends EventEmitter {
     const task: Task<T> = {
       id: `task-${++this.taskCounter}`,
       laneId,
-      fn,
+      // Another turn may drain this queue.
+      fn: bindTurnSignal(fn),
       options: {
         parallel: options.parallel ?? false,
         priority: options.priority ?? 0,

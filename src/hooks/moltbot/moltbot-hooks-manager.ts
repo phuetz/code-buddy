@@ -20,6 +20,7 @@ import { IntroHookManager } from "./intro-hook-manager.js";
 import { SessionPersistenceManager } from "./session-persistence-manager.js";
 import { CommandLogger } from "./command-logger.js";
 import { readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { projectRootFor, readProjectFile } from '../../security/project-file.js';
 import { projectInstructionFileAllowed } from '../../context/instruction-file-guard.js';
 
 /**
@@ -160,28 +161,17 @@ export class MoltbotHooksManager extends EventEmitter {
    * Load configuration from file
    */
   loadConfig(configPath?: string): void {
-    const loadPath = configPath || path.join(this.workingDirectory, ".codebuddy", "moltbot-hooks.json");
-
-    if (!fs.existsSync(loadPath)) {
-      return;
-    }
-    if (!projectInstructionFileAllowed(loadPath, this.workingDirectory)) return;
-
     try {
-      // Do not recover from unchecked .bak/.tmp files or rewrite a repository
-      // configuration while loading instructions.
-      const result = readJsonAtomicSyncReadOnly<Partial<MoltbotHooksConfig>>(
-        loadPath,
-        (value): value is Partial<MoltbotHooksConfig> => Boolean(
-          value && typeof value === 'object' && !Array.isArray(value),
-        ),
-      );
-      if (result.status !== 'ok') {
-        logger.warn(`Ignoring unreadable moltbot config: ${loadPath}`);
-        return;
+      let fileConfig: Partial<MoltbotHooksConfig> | undefined;
+      const root = configPath && projectRootFor(configPath, 'moltbot-hooks.json');
+      if (configPath && !root) {
+        if (!projectInstructionFileAllowed(configPath, this.workingDirectory)) return;
+        const result = readJsonAtomicSyncReadOnly<Partial<MoltbotHooksConfig>>(configPath);
+        if (result.status === 'ok') fileConfig = result.value;
+      } else {
+        fileConfig = readProjectFile(root || this.workingDirectory, 'moltbot-hooks.json');
       }
-      const fileConfig = result.value;
-
+      if (!fileConfig || typeof fileConfig !== 'object' || Array.isArray(fileConfig)) return;
       if (fileConfig.intro) {
         this.introManager.updateConfig(fileConfig.intro);
       }

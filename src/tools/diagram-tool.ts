@@ -1,3 +1,4 @@
+import { sessionDirectory, sessionOutputPath } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { spawn, execSync } from 'child_process';
@@ -27,7 +28,7 @@ export interface DiagramResult {
  * Supports Mermaid syntax for rich diagrams and ASCII art for terminal display
  */
 export class DiagramTool {
-  private readonly outputDir = path.join(process.cwd(), '.codebuddy', 'diagrams');
+  private get outputDir(): string { return path.join(sessionDirectory(), '.codebuddy', 'diagrams'); }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -54,7 +55,7 @@ export class DiagramTool {
 
       const timestamp = Date.now();
       const filename = `diagram_${timestamp}.${outputFormat}`;
-      const outputPath = options.outputPath || path.join(this.outputDir, filename);
+      const outputPath = options.outputPath ? sessionOutputPath(options.outputPath) : path.join(this.outputDir, filename);
 
       // Check for mermaid-cli
       const hasMermaidCli = await this.checkMermaidCli();

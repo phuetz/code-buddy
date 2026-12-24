@@ -214,7 +214,7 @@ explicitement distinguées du canon.
 
 ### Jardinier de sites
 
-Pour `patricehuetz.fr` et les sites autorisés : liens cassés, accessibilité,
+Pour `example.com` et les sites autorisés : liens cassés, accessibilité,
 performance, SEO, fraîcheur, pages manquantes et cohérence avec les livres.
 Code Buddy prépare une branche ou une preview avec comparaison avant/après ; la
 production reste intacte pendant la nuit.

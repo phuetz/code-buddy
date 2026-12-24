@@ -3,6 +3,7 @@
  * Tests API client initialization, chat completion, streaming, error handling, and request formatting
  */
 
+import { modelFetch } from '../../src/providers/model-egress.js';
 import { resetOllamaEndpointCache } from '../../src/codebuddy/providers/ollama-native-transport.js';
 import {
   CodeBuddyClient,
@@ -119,6 +120,7 @@ describe('CodeBuddyClient', () => {
         expect(MockedOpenAI).toHaveBeenCalledWith({
           apiKey: mockApiKey,
           baseURL: 'https://api.x.ai/v1',
+          fetch: modelFetch,
           timeout: 360000,
         });
       });

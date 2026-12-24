@@ -1,3 +1,5 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Recherche communautaire : ce que les GENS disent, pas ce que les éditeurs publient.
  *
@@ -83,12 +85,13 @@ interface SourceResult {
 async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
   // Le garde SSRF s'applique ici comme partout ailleurs : ces hôtes sont publics
   // et stables, mais l'URL est construite à partir d'une requête utilisateur.
+  checkRequestAddress(url);
   const check = await assertSafeUrl(url);
   if (!check.safe) {
     throw new Error(`URL bloquée par le garde SSRF : ${check.reason}`);
   }
 
-  const response = await fetch(url, {
+  const response = await modelFetch(url, {
     signal,
     headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
   });
@@ -226,10 +229,11 @@ async function searchArxiv(query: string, days: number, signal: AbortSignal): Pr
     + encodeURIComponent(`all:${query}`)
     + '&sortBy=submittedDate&sortOrder=descending&max_results=12';
 
+  checkRequestAddress(url);
   const check = await assertSafeUrl(url);
   if (!check.safe) throw new Error(`URL bloquée par le garde SSRF : ${check.reason}`);
 
-  const response = await fetch(url, { signal, headers: { 'User-Agent': USER_AGENT } });
+  const response = await modelFetch(url, { signal, headers: { 'User-Agent': USER_AGENT } });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const xml = await response.text();
 

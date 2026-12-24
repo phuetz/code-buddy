@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * OpenRouter Provider Plugin (Bundled)
  *
@@ -36,7 +37,7 @@ export function createOpenRouterProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      const response = await modelFetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

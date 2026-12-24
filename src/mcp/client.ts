@@ -316,7 +316,12 @@ export class MCPManager extends EventEmitter {
     this.emit('serverRemoved', serverName);
   }
 
-  async callTool(toolName: string, arguments_: Record<string, unknown>): Promise<CallToolResult> {
+  /** `signal` makes the SDK send `notifications/cancelled`; a server may ignore it. */
+  async callTool(
+    toolName: string,
+    arguments_: Record<string, unknown>,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<CallToolResult> {
     const tool = this.tools.get(toolName);
     if (!tool) {
       throw new Error(`Tool ${toolName} not found`);
@@ -330,10 +335,10 @@ export class MCPManager extends EventEmitter {
     // Extract the original tool name (remove mcp__servername__ prefix)
     const originalToolName = toolName.replace(`mcp__${tool.serverName}__`, '');
 
-    return await client.callTool({
-      name: originalToolName,
-      arguments: arguments_
-    }) as CallToolResult;
+    const request = { name: originalToolName, arguments: arguments_ };
+    return (options.signal
+      ? await client.callTool(request, undefined, { signal: options.signal })
+      : await client.callTool(request)) as CallToolResult;
   }
 
   getTools(): MCPTool[] {

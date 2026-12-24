@@ -36,14 +36,31 @@ export function registerSpeakCommand(program: Command): void {
           return;
         }
         const { renderSpeechFile, SpeechError } = await import('../../voice/speech-service.js');
-        if (!['wav', 'ogg', 'mp3'].includes(opts.format)) throw new SpeechError('INVALID_REQUEST', 'tts');
-        const result = await renderSpeechFile(textParts.join(' '), { engine: opts.engine, voice: opts.voice, language: opts.language, outputPath: opts.out, format: opts.format as 'wav' | 'ogg' | 'mp3' });
-        if (opts.out) { console.log(JSON.stringify(result)); return; }
-        const { runSpeechCommand } = await import('../../voice/speech-adapters.js');
-        const { unlink } = await import('node:fs/promises');
         try {
-          await runSpeechCommand(process.platform === 'darwin' ? 'afplay' : 'aplay', [result.outputPath], { signal: AbortSignal.timeout(120_000), remainingMs: () => Infinity });
-        } finally { await unlink(result.outputPath).catch(() => {}); }
+          const format = opts.format.trim().toLowerCase();
+          if (format !== 'wav' && format !== 'ogg' && format !== 'mp3') {
+            throw new SpeechError('INVALID_REQUEST', 'tts');
+          }
+          const result = await renderSpeechFile(textParts.join(' '), {
+            engine: opts.engine, voice: opts.voice, language: opts.language, outputPath: opts.out, format,
+          });
+          if (opts.out) {
+            console.log(JSON.stringify(result));
+            return;
+          }
+          const { runSpeechCommand } = await import('../../voice/speech-adapters.js');
+          const { unlink } = await import('node:fs/promises');
+          try {
+            await runSpeechCommand(process.platform === 'darwin' ? 'afplay' : 'aplay', [result.outputPath], {
+              signal: AbortSignal.timeout(120_000), remainingMs: () => Infinity,
+            });
+          } finally {
+            await unlink(result.outputPath).catch(() => {});
+          }
+        } catch (error) {
+          console.error(error instanceof SpeechError ? error.message : 'Speech synthesis or playback failed.');
+          process.exitCode = 1;
+        }
         return;
       }
       // Engine selection: explicit --engine wins, else CODEBUDDY_TTS_ENGINE, else audioreader.

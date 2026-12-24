@@ -25,6 +25,8 @@ describe('buddy git commit-and-push outside a repository', () => {
       GROK_BASE_URL: 'http://127.0.0.1:9/v1',
     };
     delete env.CODEBUDDY_PROVIDER;
+    delete env.OLLAMA_HOST;
+    delete env.OLLAMA_BASE_URL;
     const result = spawnSync(process.execPath, [tsxCli, path.join(repoRoot, 'src', 'index.ts'), 'git', 'commit-and-push'], {
       cwd: scratch,
       encoding: 'utf8',

@@ -7,11 +7,15 @@ import { validateStrategyProposal, staticStrategyProblems, type StrategyEvaluato
 import { StrategyStore } from '../../../src/agent/self-improvement/strategy-store.js';
 import { BASELINE_STRATEGY, type StrategyProposal, type StrategySpec, type StrategyEvaluation } from '../../../src/agent/self-improvement/strategy-types.js';
 
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
+
 let dir: string;
 let store: StrategyStore;
 beforeEach(() => {
   dir = path.join(os.tmpdir(), `strat-gate-${randomUUID()}`);
-  store = new StrategyStore({ dir });
+  store = new StrategyStore({ workDir: dir });
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 

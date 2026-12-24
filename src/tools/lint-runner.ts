@@ -11,6 +11,7 @@
  * - PHPStan (phpstan.neon)
  */
 
+import { sessionDirectory } from '../workspace/workspace-isolation.js';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
@@ -242,7 +243,7 @@ async function runLinter(config: LinterConfig, files?: string[]): Promise<LintRe
   const { command, args } = buildLintCommand(config, files, false);
 
   const result = spawnSync(command, args, {
-    cwd: process.cwd(),
+    cwd: sessionDirectory(),
     encoding: 'utf-8',
     timeout: 60000,
     maxBuffer: 5 * 1024 * 1024,
@@ -284,7 +285,7 @@ async function fixLinter(config: LinterConfig, files?: string[]): Promise<LintRe
   const { command, args } = buildLintCommand(config, files, true);
 
   const result = spawnSync(command, args, {
-    cwd: process.cwd(),
+    cwd: sessionDirectory(),
     encoding: 'utf-8',
     timeout: 60000,
     maxBuffer: 5 * 1024 * 1024,

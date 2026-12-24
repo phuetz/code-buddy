@@ -1,4 +1,5 @@
 
+import { sessionDirectory, sessionWritePath } from '../workspace/workspace-isolation.js';
 import { BaseTool } from './base-tool.js';
 import { DockerSandbox } from '../sandbox/docker-sandbox.js';
 import { ToolResult } from '../types/index.js';
@@ -14,12 +15,14 @@ export class RunScriptTool extends BaseTool {
   readonly name = 'run_script';
   readonly description = 'Execute a Python, TypeScript, or JavaScript script in a secure sandboxed environment (Docker). Supports external dependencies.';
   
-  private workspacePath: string;
 
-  constructor(workspacePath?: string) {
+  constructor(private readonly configuredWorkspace?: string) {
     super();
-    // Default to a temporary workspace if not provided
-    this.workspacePath = workspacePath || path.join(process.cwd(), '.codebuddy', 'workspace');
+  }
+
+  /** One instance serves every session: the default is found at each use. */
+  private get workspacePath(): string {
+    return this.configuredWorkspace || path.join(sessionDirectory(), '.codebuddy', 'workspace');
   }
 
   protected getParameters(): Record<string, ParameterDefinition> {
@@ -87,11 +90,11 @@ export class RunScriptTool extends BaseTool {
 
     const runId = randomUUID().slice(0, 8);
     const filename = `script_${runId}.${this.getExtension(language)}`;
-    const hostFilePath = path.join(this.workspacePath, filename);
     const containerFilePath = `/workspace/${filename}`;
 
     try {
       // 1. Write script to host workspace
+      const hostFilePath = sessionWritePath(path.join(this.workspacePath, filename), this.name);
       fs.ensureDirSync(this.workspacePath);
       await fs.writeFile(hostFilePath, script);
 

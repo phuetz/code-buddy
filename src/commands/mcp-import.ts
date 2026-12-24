@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -22,7 +23,7 @@ export function importMCPFile(filename: string, source: 'hermes' | 'openclaw', o
     const target = fs.lstatSync(output);
     if (!target.isFile() || target.isSymbolicLink() || target.size > 1024 * 1024) throw new Error('Invalid existing MCP target');
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(output, 'utf8'));
+      const parsed: unknown = JSON.parse(previewText(output));
       if (!object(parsed) || (parsed.mcpServers !== undefined && !object(parsed.mcpServers))) throw new Error();
       existing = parsed;
     } catch { throw new Error('Existing MCP configuration is invalid; not replaced'); }

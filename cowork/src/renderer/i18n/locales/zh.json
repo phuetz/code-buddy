@@ -1100,6 +1100,7 @@
     }
   },
   "messageCard": {
+    "interrupted": "回复已停止。上方为已接收的内容。",
     "request": "请求",
     "queued": "排队中",
     "cancelled": "已取消",
@@ -1672,6 +1673,7 @@
     "tabHint": "可选启用崩溃报告、OTel 跟踪和使用统计"
   },
   "settingsServer": {
+    "portHint": "WebSocket 使用同一端口上的 /ws。",
     "title": "内置服务器",
     "hintShort": "配置端口、JWT 和 websocket"
   },
@@ -4053,6 +4055,7 @@
       "template": "模板",
       "templateTitle": "基于模板生成（快速，无需 AI）",
       "destinationFolder": "目标文件夹",
+      "destinationNeedsWorkspace": "请先选择工作文件夹：目标必须是其中的完整路径。",
       "generateWithAI": "用 AI 生成",
       "generateWithAITitle": "智能体会读取所选设计系统，生成定制的品牌化应用",
       "stackLabel": "应用类型（技术栈）",
@@ -4652,7 +4655,7 @@
       "stop": "停止 Code Buddy 服务器",
       "tooltipRunning": "停止 Code Buddy 服务器（运行于 {{host}}:{{port}}{{websocket}}）——右键打开活动面板",
       "tooltipError": "启动 Code Buddy 服务器——上次错误：{{error}}",
-      "tooltipStopped": "启动 Code Buddy 服务器（端口 3000 + WS 网关 3001）——右键打开面板"
+      "tooltipStopped": "启动 Code Buddy 服务器（端口 3000，WebSocket /ws）——右键打开面板"
     }
   },
   "navigation": {

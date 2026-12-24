@@ -20,6 +20,9 @@ Le client PWA s'authentifie avec `approvalCapable: true`, la portée `tools` et 
 `buddy token` ajoute `approvals` au rôle `user`. `buddy fleet token` ne l'ajoute pas : un socket `tools` + `approvalCapable` sans `approvals` n'est pas une surface d'approbation.
 L'appareil Android du propriétaire (`profile: agent`, `identity: owner`) reste une surface sans cette portée.
 Un `/fleet listen` n'est pas une surface d'approbation.
+Quand `CODEBUDDY_OWNER_USER_ID` est défini, seuls ce propriétaire et les administrateurs voient les confirmations et y
+répondent, même si l'agent est partagé. Les autres utilisateurs gardent l'application, leurs sessions et le compagnon ;
+les onglets Statut, Runs et Album restent vides pour eux.
 
 L'exploitant du service mobile doit ajouter `CODEBUDDY_MOBILE_PWA=true` à
 son fichier d'environnement, sinon le téléphone n'a plus de PWA ni de pont.
@@ -82,8 +85,9 @@ d'elle-même reparler de « la photo du lac de l'autre jour ».
 L'onglet **Album** de la PWA affiche dans une même grille les photos partagées
 et les selfies de Lisa, triés par date, avec lightbox, favori ❤️ et suppression
 confirmée. Il est servi par `GET /__codebuddy__/mobile/album` et
-`GET /__codebuddy__/mobile/album/<hash>`, **authentifiés** (JWT `Bearer`, ou
-requête loopback directe — aucune assertion de proxy n'est acceptée). La réponse
+`GET /__codebuddy__/mobile/album/<hash>`, **authentifiés** (JWT `Bearer`). Seul un
+serveur sans authentification (`buddy daemon`, `--no-auth`) les ouvre sans jeton, à
+la machine elle-même. La réponse
 ne contient que des empreintes : aucun chemin de fichier n'en sort. Sans
 `CODEBUDDY_MOBILE_PWA=true`, ces routes répondent 404 comme le reste de la PWA.
 
@@ -204,7 +208,7 @@ Derrière un JWT portant la portée dédiée `sessions` (ou `admin`, jamais une 
 - `GET /__codebuddy__/mobile/sessions/:id` — messages user/assistant, secrets masqués
 - `POST /__codebuddy__/mobile/sessions/:id/continue` — ajoute un tour et réutilise le chemin d'agent HTTP déjà en place
 
-L'onglet **Reprendre** charge cette liste. Ouvrir une session bascule le chat en assistant Agent, affiche le fil, et les messages WebSocket portent le `sessionId` pour continuer le même historique. Une session taguée `ownerUserId` n'est visible que par ce sujet JWT ou les profils explicitement listés dans `metadata.authorizedUserIds`. Une session CLI sans propriétaire exige `CODEBUDDY_OWNER_USER_ID` non vide et égal au sujet JWT ; sans cette configuration, elle n'est ni listée, ni lisible, ni reprenable. Une liste `authorizedUserIds` ne suffit pas pour une session sans propriétaire. Le premier tour du propriétaire configuré peut lui attribuer la session ; un autre sujet ne peut jamais la revendiquer. Les jetons ne sont jamais renvoyés.
+L'onglet **Reprendre** charge cette liste. Ouvrir une session bascule le chat en assistant Agent, affiche le fil, et les messages WebSocket portent le `sessionId` pour continuer le même historique. Une session taguée `ownerUserId` n'est visible que par ce sujet JWT ou les profils explicitement listés dans `metadata.authorizedUserIds`. Par `/api/sessions`, ces profils en lisent les échanges, secrets masqués comme ici, et peuvent en faire une copie à eux (`/fork`), sans le dossier, les coûts ni les résultats d'outils du propriétaire ; la modifier, y ajouter un message ou la supprimer reste réservé à son propriétaire. Une session CLI sans propriétaire exige `CODEBUDDY_OWNER_USER_ID` non vide et égal au sujet JWT ; sans cette configuration, elle n'est ni listée, ni lisible, ni reprenable. Une liste `authorizedUserIds` ne suffit pas pour une session sans propriétaire. Le premier tour du propriétaire configuré peut lui attribuer la session ; un autre sujet ne peut jamais la revendiquer. Les jetons ne sont jamais renvoyés. Quand `CODEBUDDY_OWNER_USER_ID` est défini, un profil autorisé peut lire le fil partagé, mais seuls ce propriétaire et les administrateurs peuvent le continuer avec l'agent. L'album suit la même règle.
 
 La base SQLite Electron de Cowork n'est pas lue en direct : un export handoff (`metadata.handoffSource = cowork`, id `cowork-…`) apparaît comme origine Cowork.
 

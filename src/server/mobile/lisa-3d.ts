@@ -19,7 +19,7 @@ export function withMobileLisa3d(html: string): string {
  * Changing the server flag must never replay a cached enabled shell offline.
  */
 export function withMobileLisa3dWorker(worker: string): string {
-  return worker.replace("'codebuddy-mobile-v14'", "'codebuddy-mobile-v14-lisa-3d-1'")
+  return worker.replace("'codebuddy-mobile-v15'", "'codebuddy-mobile-v15-lisa-3d-1'")
     .replace("'/__codebuddy__/mobile/',", '')
     .replace("'/__codebuddy__/mobile/assets/index.html',", '')
     .replace("self.addEventListener('fetch', (event) => {", `self.addEventListener('fetch', (event) => {

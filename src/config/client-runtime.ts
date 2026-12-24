@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeBaseURL, normalizeLocalV1BaseURL } from '../utils/base-url.js';
+import { isMissingConfigFile } from '../utils/config-file.js';
+import { logger } from '../utils/logger.js';
 import bundled from './data/client-runtime.json' with { type: 'json' };
 
 type ClientRuntime = typeof bundled;
@@ -37,7 +39,7 @@ function mergeValidated(base: unknown, update: unknown, key: string): unknown {
 export function parseClientRuntime(overlay: unknown = {}): ClientRuntime {
   const config = mergeValidated(bundled, overlay, 'client-runtime') as ClientRuntime;
   normalizeBaseURL(config.endpoints.lmStudio);
-  for (const pattern of [config.endpoints.geminiPath, config.endpoints.chatgptPath, config.endpoints.localPortPattern]) {
+  for (const pattern of [config.endpoints.geminiPath, config.endpoints.chatgptPath, config.endpoints.localPortPattern, ...config.agentDefaults.hostedModelPatterns]) {
     new RegExp(pattern);
   }
   for (const endpoint of [config.endpoints.chatgpt, config.endpoints.geminiCli, config.endpoints.agyCli, config.endpoints.claudeCli]) {
@@ -60,13 +62,15 @@ export function loadClientRuntime(env: NodeJS.ProcessEnv = process.env): ClientR
   const defaults = parseClientRuntime(bundled);
   const home = defaults.locations.homeEnv.map(name => env[name]?.trim()).find(Boolean) ?? homedir();
   const file = join(home, ...defaults.locations.directory, defaults.locations.filename);
-  let text: string;
-  try { text = readFileSync(file, 'utf8'); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaults;
-    throw error;
+  let overlay: unknown;
+  try {
+    overlay = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (isMissingConfigFile(file, error)) return defaults;
+    logger.warn(`Client runtime overlay ignored: ${file} (${(error as Error).message})`);
+    return defaults;
   }
-  return parseClientRuntime(JSON.parse(text));
+  return parseClientRuntime(overlay);
 }
 
 export const CLIENT_RUNTIME = loadClientRuntime();

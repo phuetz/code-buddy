@@ -68,8 +68,12 @@ describe('HOME jetable posé avant les imports', () => {
   });
 
   it('un chemin figé au chargement d’un module (jeton Codex de /logout) tombe dans le HOME jetable', () => {
+    // Depuis le profil de travail, le jeton suit CODEBUDDY_HOME, posé dans la racine jetable.
     const authPath = getCodexAuthFilePath();
-    expect(authPath).toBe(path.join(os.homedir(), '.codebuddy', 'codex-auth.json'));
+    const profile = process.env.CODEBUDDY_HOME ?? '';
+    expect(profile).not.toBe('');
+    expect(authPath).toBe(path.join(profile, 'codex-auth.json'));
+    expect(isSameOrInside(authPath, path.dirname(os.homedir()))).toBe(true);
     expect(authPath).not.toBe(path.join(callerHome, '.codebuddy', 'codex-auth.json'));
   });
 

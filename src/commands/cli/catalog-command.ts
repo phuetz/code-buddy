@@ -6,27 +6,49 @@ import { fileURLToPath } from 'node:url';
 import type { Command } from 'commander';
 import { buildCatalog, renderCatalogMarkdown, type CatalogOptions } from '../../catalog/status.js';
 
-function defaultOptions(): CatalogOptions {
-  const root = fileURLToPath(new URL('../../../', import.meta.url));
-  let revision: string | null = null;
+/**
+ * Version of the installed npm package when `executable` is one of its CLI
+ * entry modules. `dist/cli-boot.js` is the declared bin; `dist/index.js` is
+ * the program it loads, and launchers may execute it directly.
+ */
+export function installedPackageVersion(root: string, executable: string): string | null {
   try {
-    revision = execFileSync('git', withGitSafety(['rev-parse', 'HEAD'], root), {
-      cwd: root, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch { /* npm packages normally have no Git metadata. */ }
-
-  let installed: CatalogOptions['installed'];
-  try {
-    const executable = realpathSync(process.argv[1] ?? '');
-    const packageName = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { name?: string; version?: string };
+    // Both sides real: a root reached through a symbolic link (macOS tmpdir) must still match.
+    const packageRoot = realpathSync(root);
+    const realExecutable = realpathSync(executable);
+    const packageName = JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { name?: string; version?: string };
     const packageSegment = path.join('node_modules', '@phuetz', 'code-buddy');
+    const entries = ['cli-boot.js', 'index.js'].map((name) => path.join(packageRoot, 'dist', name));
     if (packageName.name === '@phuetz/code-buddy'
       && typeof packageName.version === 'string'
-      && root.includes(packageSegment)
-      && executable === path.join(root, 'dist', 'cli-boot.js')) {
-      installed = { confirmed: true, version: packageName.version };
+      && packageRoot.includes(packageSegment)
+      && entries.includes(realExecutable)) {
+      return packageName.version;
     }
   } catch { /* A source checkout does not establish deployment. */ }
+  return null;
+}
+
+/**
+ * HEAD of the checkout whose top level is `root`. An installed package nested
+ * in another repository (a project's node_modules) has no revision of its own.
+ */
+export function checkoutRevision(root: string): string | null {
+  try {
+    const [topLevel, head] = execFileSync('git', withGitSafety(['rev-parse', '--show-toplevel', 'HEAD'], root), {
+      cwd: root, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim().split(/\r?\n/);
+    if (!topLevel || !head || realpathSync(topLevel) !== realpathSync(root)) return null;
+    return head;
+  } catch { /* npm packages normally have no Git metadata. */ }
+  return null;
+}
+
+function defaultOptions(): CatalogOptions {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const revision = checkoutRevision(root);
+  const version = installedPackageVersion(root, process.argv[1] ?? '');
+  const installed: CatalogOptions['installed'] = version ? { confirmed: true, version } : undefined;
   return { root, revision, installed };
 }
 

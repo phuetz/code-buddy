@@ -8,18 +8,31 @@
  */
 
 import { logger } from '../utils/logger.js';
-import { loadModelCapabilityData } from './model-capability-data.js';
+import { findRuntimeProvider } from '../providers/provider-catalog.js';
+import { getSessionLlmRoute } from '../providers/session-llm-route.js';
+import { findUserModelSettings, getModelSettings, refreshModelSettings, resetModelSettings } from './model-capability-data.js';
+import { bareModelName, matchModel } from './model-name-match.js';
+import { findNearestRelative } from './model-family.js';
+import { findModelFacts, listModelFacts, modelFactsRevision, rememberContextWindow, resetModelFacts, type ModelFacts } from './model-facts.js';
+import { UNKNOWN_MODEL_LIMITS } from './model-limits.js';
+import { providerAt } from './model-price-sources.js';
+import { findPublicModel, listPublicModels } from './public-model-catalog.js';
 import { installCataloguePriceOverlays } from './model-pricing.js';
 import type { ModelStrength } from './model-strengths.js';
 
 export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
 /** Native Messages capabilities, documented 2026-10-16. Unknown models fail closed. */
-export function getAnthropicCapabilities(model: string): { midConversationSystem: boolean; adaptiveThinking: boolean } {
+export function getAnthropicCapabilities(model: string, baseURL?: string): { midConversationSystem: boolean; adaptiveThinking: boolean } {
   const name = bareModelName(model).toLowerCase();
   const midConversationSystem = /^claude-(?:(?:fable|mythos)-5(?:-1)?|opus-(?:5(?:-5)?|4-8)|(?:sonnet|haiku)-5-5)(?:-latest|-\d{8})?$/.test(name);
   const adaptiveThinking = midConversationSystem || /^claude-(?:opus|sonnet)-(?:4-[678]|5)(?:-latest|-\d{8})?$/.test(name);
-  return { midConversationSystem, adaptiveThinking };
+  const announced = findModelFacts(model, baseURL)?.facts;
+  const catalog = findPublicModel('anthropic', name);
+  return {
+    midConversationSystem: announced?.midConversationSystem ?? catalog?.midConversationSystem ?? midConversationSystem,
+    adaptiveThinking: announced?.adaptiveThinking ?? catalog?.adaptiveThinking ?? adaptiveThinking,
+  };
 }
 
 export interface ModelToolConfig {
@@ -86,36 +99,15 @@ export interface ModelToolConfig {
  * (plus the per-user overlay, see `model-capability-data.ts`) on first use.
  * Models are matched in order — first match wins.
  */
-let defaultModelConfigs: ModelToolConfig[] | undefined;
-
 function getDefaultModelConfigs(): ModelToolConfig[] {
-  defaultModelConfigs ??= loadModelCapabilityData();
-  return defaultModelConfigs;
+  return getModelSettings().table;
 }
 
 /** Test seam: reload the capability table (and its overlay) on next use. */
 export function resetModelToolConfigData(): void {
-  defaultModelConfigs = undefined;
+  resetModelSettings();
   _configCache.clear();
   resetModelStrengthsCache();
-}
-
-/**
- * Match a model name against a pattern with glob-like wildcards.
- */
-/** Tags de routage que les passerelles accolent au nom (`:free`, `:batch`…) — ce n'est pas une taille. */
-const ROUTING_TAGS = /:(free|batch|nitro|floor|online|exacto|latest)$/i;
-
-/**
- * Nom « nu » d'un modèle : sans préfixe fournisseur (`moonshotai/kimi-k3` → `kimi-k3`) ni tag
- * de routage (`minimax/minimax-m3:free` → `minimax-m3`). Les passerelles servent les mêmes poids
- * sous des préfixes différents ; c'est le second essai de `getModelToolConfig` quand le nom
- * complet ne correspond à aucun motif. Un tag de taille Ollama (`qwen3.8:27b`) est conservé.
- */
-export function bareModelName(modelName: string): string {
-  const trimmed = modelName.trim();
-  const bare = trimmed.slice(trimmed.lastIndexOf('/') + 1).replace(ROUTING_TAGS, '');
-  return bare || trimmed;
 }
 
 interface ModelConfigMatch {
@@ -136,67 +128,16 @@ function findConfigMatch(modelName: string, configs: ModelToolConfig[]): ModelCo
   return null;
 }
 
-function matchModel(modelName: string, pattern: string): boolean {
-  // Escape regex metacharacters FIRST (except the glob wildcards * and ?), THEN
-  // expand the wildcards. Without escaping, a literal '.' in a version pattern
-  // like `gpt-5.5` / `gpt-4.1` acted as regex "any char" and could match the
-  // wrong family (e.g. `gpt-4.1` matching `gpt-4o1`), assigning a model the
-  // wrong context/output caps.
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  // `*` never crosses a `/`: a generic family such as `deepseek*` or `mistral*`
-  // must not swallow `deepseek/deepseek-v4-pro` or `mistralai/mistral-large` on
-  // the FULL name with its conservative local-runtime caps. Vendor-prefixed
-  // names are matched on their bare name in a second pass (see findConfigMatch),
-  // where the hosted families declared above take precedence.
-  const regex = new RegExp('^' + escaped.replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '$', 'i');
-  return regex.test(modelName);
-}
-
 /**
  * Get the tool configuration for a specific model.
  * Falls back to permissive defaults if no match.
  * Results are cached per model name (when no custom configs are provided).
  */
-const _configCache = new Map<string, ModelToolConfig>();
+const _configCache = new Map<string, ExplainedModelConfig>();
 export type RuntimeContextSource = 'local' | 'catalog';
-
-interface RuntimeContextCacheEntry {
-  contextWindow: number;
-  source: RuntimeContextSource;
-}
-
-const _runtimeContextWindows = new Map<string, RuntimeContextCacheEntry>();
 
 function modelCacheKey(modelName: string): string {
   return modelName.trim().toLowerCase();
-}
-
-function applyRuntimeContextWindow(
-  modelName: string,
-  config: ModelToolConfig,
-  byFamily = false,
-): ModelToolConfig {
-  const runtimeContext = _runtimeContextWindows.get(modelCacheKey(modelName));
-  if (runtimeContext === undefined) return config;
-
-  // A declaration matched on the FULL name is an intentional ceiling, not merely
-  // documentation. The runtime can reveal that less context is actually served,
-  // but can never enlarge a configured cap (for example the deliberately
-  // conservative Gemma profiles above). A FAMILY match (bare name, see
-  // `bareModelName`) is only an estimate of the weights: what the serving
-  // catalogue publishes for this exact model replaces it, in both directions.
-  // Hosted catalogues are not runtime truth for a nominative declaration:
-  // providers occasionally publish placeholder metadata (for example a
-  // catalogue entry that reports 32k while the named model is documented at
-  // 128k). A local runtime still measures the context it actually serves and
-  // may lower the nominative declaration.
-  if (runtimeContext.source === 'catalog' && !byFamily && config.contextWindow !== undefined) {
-    return config;
-  }
-  const contextWindow = config.contextWindow === undefined || byFamily
-    ? runtimeContext.contextWindow
-    : Math.min(config.contextWindow, runtimeContext.contextWindow);
-  return contextWindow === config.contextWindow ? config : { ...config, contextWindow };
 }
 
 /**
@@ -212,30 +153,18 @@ function applyEnvContextOverride(config: ModelToolConfig): ModelToolConfig {
   return contextWindow === config.contextWindow ? config : { ...config, contextWindow };
 }
 
-/**
- * Prime the synchronous hot-path cache with a limit measured asynchronously.
- * Invalid values are ignored so discovery stays fail-open. Direct callers
- * default to `local` for backwards compatibility; catalogue probes pass their
- * source explicitly from `local-runtime-context.ts`.
- */
+// Legacy callers with no endpoint supply only a local estimate. A measured
+// serving address is recorded directly by primeLocalRuntimeModelConfig.
 export function cacheRuntimeModelContextWindow(
-  modelName: string,
-  contextWindow: number,
-  source: RuntimeContextSource = 'local',
+  modelName: string, contextWindow: number, source: RuntimeContextSource = 'local',
 ): void {
-  if (!modelName.trim() || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return;
-
-  const normalizedModel = modelCacheKey(modelName);
-  _runtimeContextWindows.set(normalizedModel, { contextWindow, source });
-  for (const cachedModel of _configCache.keys()) {
-    if (modelCacheKey(cachedModel) === normalizedModel) _configCache.delete(cachedModel);
-  }
-  resetModelStrengthsCache();
+  const match = findConfigMatch(modelName, getDefaultModelConfigs());
+  const ceiling = source === 'local' && !match?.byFamily ? match?.config.contextWindow : undefined;
+  rememberContextWindow(source, getSessionLlmRoute()?.baseURL ?? '', modelName, Math.min(ceiling ?? Infinity, contextWindow));
 }
 
-/** Test seam: restore the pre-probe behaviour and clear derived memos. */
 export function resetRuntimeModelContextCache(): void {
-  _runtimeContextWindows.clear();
+  resetModelFacts();
   _configCache.clear();
   resetModelStrengthsCache();
 }
@@ -250,18 +179,6 @@ export interface ModelCatalogueCapabilityOverlay {
 }
 
 const _catalogueOverlays = new Map<string, ModelCatalogueCapabilityOverlay>();
-
-function applyCatalogueOverlay(modelName: string, config: ModelToolConfig): ModelToolConfig {
-  const extra = _catalogueOverlays.get(modelCacheKey(modelName));
-  if (!extra) return config;
-  const next: ModelToolConfig = { ...config };
-  if (extra.contextWindow !== undefined) next.contextWindow = extra.contextWindow;
-  if (extra.maxOutputTokens !== undefined) next.maxOutputTokens = extra.maxOutputTokens;
-  if (extra.supportsReasoning !== undefined) next.supportsReasoning = extra.supportsReasoning;
-  if (extra.supportsVision !== undefined) next.supportsVision = extra.supportsVision;
-  if (extra.supportsToolCalls !== undefined) next.supportsToolCalls = extra.supportsToolCalls;
-  return next;
-}
 
 /** Pose les surcharges utilisateur. `null` retire tout. N'affecte pas le catalogue intégré. */
 export function installModelCatalogueOverlays(
@@ -303,41 +220,137 @@ export function listDefaultModelToolConfigs(): readonly Readonly<ModelToolConfig
   return getDefaultModelConfigs().map((config) => Object.freeze({ ...config }));
 }
 
+export { bareModelName };
+
+/** Where a value comes from, from the strongest to the weakest. */
+export type ModelLimitSource = 'user' | 'provider' | 'shipped' | 'catalogue' | 'estimated' | 'fallback';
+
+type LimitField = 'contextWindow' | 'maxOutputTokens' | 'supportsVision' | 'supportsToolCalls' | 'supportsReasoning';
+const LIMIT_FIELDS: readonly LimitField[] = [
+  'contextWindow', 'maxOutputTokens', 'supportsVision', 'supportsToolCalls', 'supportsReasoning',
+];
+
+export interface ExplainedModelConfig {
+  config: ModelToolConfig;
+  sources: Record<LimitField, ModelLimitSource>;
+  /** Relative the « estimated » values were taken from. */
+  estimatedFrom?: string;
+  provider?: string;
+}
+
+const LOCAL_RUNTIMES = new Set(['ollama', 'lmstudio', 'lemonade', 'vllm']);
+
+/** Models the provider is known to serve, with their limits, to find a relative of a new one. */
+function relativesAt(provider: string, baseURL: string | undefined): Array<{ id: string; facts: ModelFacts }> {
+  const announced = listModelFacts(baseURL);
+  const listed = (findRuntimeProvider(provider)?.models ?? []).flatMap((id) => {
+    const match = findConfigMatch(id, getDefaultModelConfigs());
+    if (!match) return [];
+    const { chatGptContextWindow, ...config } = match.config;
+    return [{
+      id,
+      facts: { ...config, contextWindow: (provider === 'chatgpt' ? chatGptContextWindow : undefined) ?? config.contextWindow },
+    }];
+  });
+  return [...announced, ...listPublicModels(provider), ...listed];
+}
+
+function computeModelConfig(
+  modelName: string,
+  customConfigs: ModelToolConfig[] | undefined,
+  baseURL: string | undefined,
+): ExplainedModelConfig {
+  const table = [...(customConfigs ?? []), ...getDefaultModelConfigs()];
+  const first = findConfigMatch(modelName, table);
+  // An entry the user added completes what is known of the model, it does not hide it.
+  const added = first && getModelSettings().added.has(first.config) ? first.config : undefined;
+  const match = added ? findConfigMatch(modelName, table.filter(config => !getModelSettings().added.has(config))) : first;
+  const provider = providerAt(baseURL, modelName);
+  let config: ModelToolConfig;
+  let estimatedFrom: string | undefined;
+  const sources = {} as Record<LimitField, ModelLimitSource>;
+  const mark = (fields: object, source: ModelLimitSource): void => {
+    for (const field of LIMIT_FIELDS) if ((fields as ModelToolConfig)[field] !== undefined) sources[field] = source;
+  };
+  const put = (facts: ModelFacts, source: ModelLimitSource): void => {
+    const { price: _price, ...limits } = facts;
+    const changed = LIMIT_FIELDS.some(field => limits[field] !== undefined && limits[field] !== config[field]);
+    if (changed) config = { ...config, ...Object.fromEntries(LIMIT_FIELDS.flatMap(field => limits[field] === undefined ? [] : [[field, limits[field]]])) };
+    mark(limits, source);
+  };
+
+  if (match) {
+    config = match.config;
+    for (const field of LIMIT_FIELDS) sources[field] = 'fallback';
+    mark(match.config, 'shipped');
+    logger.debug('Model tool config matched', { model: modelName, pattern: match.config.model, byFamily: match.byFamily });
+  } else {
+    config = { model: modelName, ...UNKNOWN_MODEL_LIMITS, patchFormat: 'search_replace' };
+    mark(config, 'fallback');
+    logger.debug('No model tool config match, using defaults', { model: modelName });
+  }
+
+  // Apply each field independently, from the weakest evidence to the strongest.
+  if (provider && !LOCAL_RUNTIMES.has(provider)) {
+    const known = findPublicModel(provider, modelName);
+    if (known && (!match || baseURL || getSessionLlmRoute()?.baseURL)) put(known, 'catalogue');
+    else if (!match) {
+      const relative = findNearestRelative(modelName, relativesAt(provider, baseURL));
+      if (relative) {
+        put(relative.facts, 'estimated');
+        estimatedFrom = relative.id;
+      }
+    }
+  }
+  const announced = findModelFacts(modelName, baseURL);
+  if (announced) put(announced.facts, 'provider');
+
+  const overlay = _catalogueOverlays.get(modelCacheKey(modelName));
+  if (overlay) put(overlay, 'user');
+  const chosen = findUserModelSettings(modelName, provider);
+  if (added) config = { ...config, ...added };
+  if (chosen) put(chosen, 'user');
+  return { config, sources, ...(estimatedFrom ? { estimatedFrom } : {}), ...(provider ? { provider } : {}) };
+}
+
+let factsRevision = -1;
+
+function explained(modelName: string, customConfigs: ModelToolConfig[] | undefined, baseURL: string | undefined): ExplainedModelConfig {
+  if (refreshModelSettings()) {
+    _configCache.clear();
+    resetModelStrengthsCache();
+  }
+  if (customConfigs) return computeModelConfig(modelName, customConfigs, baseURL);
+  // The same name can have other limits at another address.
+  const key = `${baseURL ?? getSessionLlmRoute()?.baseURL ?? ''}\0${modelName}`;
+  let entry = factsRevision === modelFactsRevision() ? _configCache.get(key) : undefined;
+  if (!entry) {
+    entry = computeModelConfig(modelName, undefined, baseURL);
+    if (factsRevision !== modelFactsRevision()) {
+      _configCache.clear();
+      resetModelStrengthsCache();
+      factsRevision = modelFactsRevision();
+    }
+    _configCache.set(key, entry);
+  }
+  return entry;
+}
+
+/** Effective limits of a model at an address (default: the session), and where each one comes from. */
+export function explainModelToolConfig(modelName: string, baseURL?: string): ExplainedModelConfig {
+  const entry = explained(modelName, undefined, baseURL);
+  const config = applyEnvContextOverride(entry.config);
+  const sources = { ...entry.sources };
+  for (const field of LIMIT_FIELDS) if (config[field] !== entry.config[field]) sources[field] = 'user';
+  return { ...entry, config, sources };
+}
+
 export function getModelToolConfig(
   modelName: string,
   customConfigs?: ModelToolConfig[],
+  baseURL?: string,
 ): ModelToolConfig {
-  // Use cache for default config lookups (hot path)
-  if (!customConfigs && _configCache.has(modelName)) {
-    return applyEnvContextOverride(applyCatalogueOverlay(modelName, _configCache.get(modelName)!));
-  }
-
-  const configs = [...(customConfigs || []), ...getDefaultModelConfigs()];
-  const match = findConfigMatch(modelName, configs);
-  if (match) {
-    logger.debug('Model tool config matched', {
-      model: modelName,
-      pattern: match.config.model,
-      byFamily: match.byFamily,
-    });
-    const resolved = applyRuntimeContextWindow(modelName, match.config, match.byFamily);
-    if (!customConfigs) _configCache.set(modelName, resolved);
-    return applyEnvContextOverride(applyCatalogueOverlay(modelName, resolved));
-  }
-
-  // Permissive fallback
-  logger.debug('No model tool config match, using defaults', { model: modelName });
-  const fallback: ModelToolConfig = {
-    model: modelName,
-    supportsReasoning: false,
-    supportsToolCalls: true,
-    supportsVision: false,
-    contextWindow: _runtimeContextWindows.get(modelCacheKey(modelName))?.contextWindow ?? 32768,
-    maxOutputTokens: 4096,
-    patchFormat: 'search_replace',
-  };
-  if (!customConfigs) _configCache.set(modelName, fallback);
-  return applyEnvContextOverride(applyCatalogueOverlay(modelName, fallback));
+  return applyEnvContextOverride(explained(modelName, customConfigs, baseURL).config);
 }
 
 // ─── Model strengths (single source of truth) ───────────────────────
@@ -355,8 +368,8 @@ const NAME_FRENCH = /mistral|qwen|gemma|mixtral/i;
 
 /** Fallback-only heuristics — applied ONLY when no glob matched (the config
  * booleans are authoritative for reasoning/vision when a glob DID match). */
-const NAME_REASONING_FALLBACK = /opus|gpt-5|o1|o3|reason|think|r1|qwq|deepseek|gemini|sonnet|grok-[34]/i;
-const NAME_VISION_FALLBACK = /vision|gpt-4o|gpt-5|gemini/i;
+const NAME_REASONING_FALLBACK = /opus|gpt-[56]|o1|o3|o4|reason|think|r1|qwq|deepseek|gemini|sonnet|grok-[34]/i;
+const NAME_VISION_FALLBACK = /vision|gpt-4o|gpt-[56]|gemini/i;
 const NAME_LONG_CONTEXT_FALLBACK = /gemini|pro|opus|sonnet|long|1m|200k|128k/i;
 
 function matchModelConfig(modelName: string): { cfg: ModelToolConfig; matched: boolean } {

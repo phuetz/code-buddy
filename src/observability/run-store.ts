@@ -17,7 +17,6 @@ import { writePrivateOutput, ensurePrivateOutputDirectory, createPrivateOutputSt
 import { RunEventWriter, type RunPersistenceStatus } from './run-event-writer.js';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import { randomBytes } from 'crypto';
 import type Database from 'better-sqlite3';
 import {
@@ -30,6 +29,7 @@ import { logger } from '../utils/logger.js';
 import { executeHermesLifecycleHook } from '../hooks/hermes-lifecycle-hooks.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { auditLogger } from '../security/audit-logger.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 // ──────────────────────────────────────────────────────────────────
 // Types
@@ -263,7 +263,7 @@ export class RunStore {
 
    constructor(runsDir?: string) {
     this.runsDir =
-      runsDir || process.env.CODEBUDDY_RUNS_DIR || path.join(os.homedir(), '.codebuddy', 'runs');
+      runsDir || process.env.CODEBUDDY_RUNS_DIR || getCodeBuddyProfilePath('runs');
     this.ensureDir(this.runsDir);
     this.loadSummaries();
   }
@@ -401,7 +401,7 @@ export class RunStore {
 
     // Initialize audit logger in production where RunStore starts
     try {
-      const auditDir = process.env.CODEBUDDY_AUDIT_DIR || path.join(os.homedir(), '.codebuddy');
+      const auditDir = process.env.CODEBUDDY_AUDIT_DIR || getCodeBuddyProfilePath();
       auditLogger.init({ logDir: auditDir, sessionId: metadata?.sessionId });
     } catch {
       // Ignore

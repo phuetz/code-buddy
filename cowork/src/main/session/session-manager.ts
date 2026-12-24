@@ -328,6 +328,16 @@ export interface SessionMemoryPreview {
 }
 
 const WORKSPACE_MOUNT_VIRTUAL_PATH = '/mnt/workspace';
+async function generateOptionalLocalTitle(prompt: string, normalTitle: () => Promise<string | null>): Promise<string | null> {
+  if (process.env.CODEBUDDY_LOCAL_SUBTASKS === 'true') {
+    const { loadCoreModule } = await import('../utils/core-loader');
+    const core = await loadCoreModule<typeof import('@codebuddy/providers/local-subtasks.js')>('providers/local-subtasks.js');
+    const title = normalizeGeneratedTitle(await core?.tryLocalSubtask([{ role: 'user', content: prompt }]));
+    if (title) return title;
+  }
+  return normalTitle();
+}
+
 const TITLE_GENERATION_TIMEOUT_MS = 20000;
 
 function extractSessionTags(title: string): string[] {
@@ -1444,11 +1454,12 @@ export class SessionManager {
       return 'New Session';
     }
 
-    const generated = await this.withTimeout(
-      this.generateTitleWithConfig(buildTitlePrompt(normalizedPrompt)),
+    const titlePrompt = buildTitlePrompt(normalizedPrompt);
+    const generated = await generateOptionalLocalTitle(titlePrompt, () => this.withTimeout(
+      this.generateTitleWithConfig(titlePrompt),
       TITLE_GENERATION_TIMEOUT_MS,
       'session-title-preview'
-    );
+    ));
     const normalizedGenerated = normalizeGeneratedTitle(generated);
     return normalizedGenerated ?? getDefaultTitleFromPrompt(normalizedPrompt);
   }
@@ -1989,11 +2000,11 @@ export class SessionManager {
           if (shouldAbort()) {
             return null;
           }
-          const title = await this.withTimeout(
+          const title = await generateOptionalLocalTitle(titlePrompt, () => this.withTimeout(
             this.generateTitleWithConfig(titlePrompt),
             TITLE_GENERATION_TIMEOUT_MS,
             session.id
-          );
+          ));
           return normalizeGeneratedTitle(title);
         },
         getLatestTitle: () => this.db.sessions.get(session.id)?.title ?? null,

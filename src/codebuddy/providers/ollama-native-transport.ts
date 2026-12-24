@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/model-egress.js';
 /**
  * Ollama transport that can actually carry a context limit.
  *
@@ -144,7 +145,7 @@ async function probeOllamaTags(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CLIENT_RUNTIME.defaults.ollamaTagsTimeoutMs);
   try {
-    const response = await fetchImpl(`${root}/api/tags`, {
+    const response = await guardedModelFetch(fetchImpl)(`${root}/api/tags`, {
       method: 'GET',
       redirect: 'error',
       signal: controller.signal,
@@ -203,8 +204,8 @@ export function ollamaNativeChatUrl(baseURL: string): string {
  * `getModelToolConfig`, so `CODEBUDDY_MAX_CONTEXT` — applied there at call
  * time, above the declared table AND above runtime discovery — wins here too.
  */
-export function resolveOllamaNumCtx(model: string): number | undefined {
-  const { contextWindow } = getModelToolConfig(model);
+export function resolveOllamaNumCtx(model: string, baseURL?: string): number | undefined {
+  const { contextWindow } = getModelToolConfig(model, undefined, baseURL);
   return Number.isSafeInteger(contextWindow) && (contextWindow ?? 0) > 0 ? contextWindow : undefined;
 }
 

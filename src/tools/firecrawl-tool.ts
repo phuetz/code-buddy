@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Firecrawl Tool
  *
@@ -80,7 +81,7 @@ async function firecrawlRequest<T>(
   const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT);
 
   try {
-    const response = await fetch(url, {
+    const response = await modelFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

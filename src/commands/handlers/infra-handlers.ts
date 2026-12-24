@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Infra Handlers
  *
@@ -29,7 +30,7 @@ interface EndpointStatus {
 async function checkEndpoint(name: string, url: string, timeoutMs = 4000): Promise<EndpointStatus> {
   const start = Date.now();
   try {
-    const response = await fetch(url, {
+    const response = await modelFetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
     });
     const latencyMs = Date.now() - start;

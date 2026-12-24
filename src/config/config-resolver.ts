@@ -1,3 +1,5 @@
+import { pairedKey } from '../utils/base-url.js';
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Configuration Resolver
  *
@@ -122,7 +124,9 @@ export class ConfigResolver extends EventEmitter {
   private resolveFromCLI(cli: CLIOverrides): ResolvedConfig {
     return {
       baseURL: cli.baseURL || process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
-      apiKey: cli.apiKey || process.env.GROK_API_KEY || '',
+      apiKey: pairedKey(cli.baseURL || process.env.GROK_BASE_URL || 'https://api.x.ai/v1', {
+        baseURL: process.env.GROK_BASE_URL || 'https://api.x.ai/v1', apiKey: process.env.GROK_API_KEY,
+      }, cli.apiKey) || '',
       model: cli.model || process.env.GROK_MODEL || MODEL_DEFAULTS.xai,
       provider: cli.provider || this.detectProvider(cli.baseURL) || 'grok',
       source: 'cli',
@@ -142,7 +146,7 @@ export class ConfigResolver extends EventEmitter {
 
     return {
       baseURL: cli?.baseURL || profile.baseURL,
-      apiKey: cli?.apiKey || profile.apiKey || '',
+      apiKey: pairedKey(cli?.baseURL || profile.baseURL, profile, cli?.apiKey) || '',
       model: cli?.model || profile.model || MODEL_DEFAULTS.xai,
       provider: cli?.provider || profile.provider,
       profileId: profile.id,
@@ -415,11 +419,11 @@ export class ConfigResolver extends EventEmitter {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeout);
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           method: 'GET',
           signal: controller.signal,
           headers: {
-            'Authorization': `Bearer ${profile.apiKey || 'test'}`,
+            'Authorization': `Bearer ${pairedKey(baseUrl, profile) || 'test'}`,
           },
         });
 
@@ -476,7 +480,7 @@ export class ConfigResolver extends EventEmitter {
         const startTime = Date.now();
         const url = `${profile.baseURL}/models`;
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           method: 'GET',
           headers: {
             'Authorization': `Bearer ${profile.apiKey || ''}`,

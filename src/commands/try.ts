@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * `buddy try` — an isolated, zero-configuration coding-agent demonstration.
  *
@@ -20,6 +21,8 @@ import { getModelToolConfig } from '../config/model-tools.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { hasCodexCredentials } from '../providers/codex-oauth.js';
+import { readSavedKey } from '../config/saved-key.js';
+import { resolveModelAccess } from '../providers/model-access.js';
 import { resolveProviderFromCatalog } from '../providers/provider-catalog.js';
 import { localModelPurpose } from '../wizard/environment-detection.js';
 
@@ -196,7 +199,7 @@ async function probeFirstModel(
 ): Promise<string | undefined> {
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const response = await fetchImpl(`${baseURL}/models`, {
+    const response = await guardedModelFetch(fetchImpl)(`${baseURL}/models`, {
       signal: AbortSignal.timeout(options.ollamaProbeTimeoutMs ?? OLLAMA_PROBE_TIMEOUT_MS),
     });
     if (!response.ok) return undefined;
@@ -214,7 +217,7 @@ async function answersWithList(
   options: ResolveTryProviderOptions,
 ): Promise<boolean> {
   try {
-    const response = await (options.fetchImpl ?? fetch)(url, {
+    const response = await guardedModelFetch(options.fetchImpl)(url, {
       signal: AbortSignal.timeout(options.ollamaProbeTimeoutMs ?? OLLAMA_PROBE_TIMEOUT_MS),
     });
     if (!response.ok) return false;
@@ -264,7 +267,7 @@ export async function resolveTryProvider(
     return {
       kind: 'ollama',
       label: `Explicit endpoint (${baseURL} · ${model})`,
-      apiKey: env.OPENAI_API_KEY ?? env.GROK_API_KEY ?? 'local',
+      apiKey: resolveModelAccess({ flags: { baseURL }, saved: readSavedKey(), env }).apiKey ?? 'local',
       baseURL,
       model,
     };
@@ -305,7 +308,7 @@ export async function resolveTryProvider(
   const host = normalizeTryOllamaHost(getOllamaBaseUrl(env));
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const response = await fetchImpl(`${host}/api/tags`, {
+    const response = await guardedModelFetch(fetchImpl)(`${host}/api/tags`, {
       signal: AbortSignal.timeout(options.ollamaProbeTimeoutMs ?? OLLAMA_PROBE_TIMEOUT_MS),
     });
     if (!response.ok) return null;

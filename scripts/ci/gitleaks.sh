@@ -20,6 +20,14 @@ SUM=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 BINARY_SUM=88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 
+cleanup() {
+  if [[ "${CODEBUDDY_KEEP_QA_ARTIFACTS:-}" == true ]]; then
+    printf 'Gitleaks QA artifacts retained: %s\n' "$@"
+  else
+    rm -rf -- "$@"
+  fi
+}
+
 refuse_null_ignore() {
   echo "gitleaks ${VERSION} charge toujours .gitleaksignore à la racine de --source." >&2
   echo "--gitleaks-ignore-path /dev/null ne désactive pas cette liste, ni un dossier vide." >&2
@@ -59,20 +67,20 @@ if [[ -x "$bin" ]] && ! printf '%s  %s\n' "$BINARY_SUM" "$bin" | sha256sum -c - 
 fi
 if [[ ! -x "$bin" ]]; then
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  trap 'cleanup "$tmp"' EXIT
   url="https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${TARBALL}"
   curl -fsSL "$url" -o "${tmp}/${TARBALL}"
   echo "${SUM}  ${tmp}/${TARBALL}" | sha256sum -c -
   tar -xzf "${tmp}/${TARBALL}" -C "$tmp" gitleaks
   printf '%s  %s\n' "$BINARY_SUM" "${tmp}/gitleaks" | sha256sum -c -
   install -m 0755 "${tmp}/gitleaks" "$bin"
-  rm -rf "$tmp"
+  cleanup "$tmp"
   trap - EXIT
 fi
 
 scan="$(mktemp -d)"
 scan="$(cd "$scan" && pwd -P)"
-trap 'rm -rf "$scan"' EXIT
+trap 'cleanup "$scan"' EXIT
 exported=false
 if [[ -e "$ROOT/.git" || -L "$ROOT/.git" ]]; then
   # A broken .git must fail, never downgrade to an exported-tree scan.
@@ -102,7 +110,7 @@ if [[ "$exported" == true ]]; then exit 0; fi
 # fichiers. Préserver leurs chemins relatifs dans une seconde surface isolée.
 work="$(mktemp -d)"
 list="$(mktemp)"
-trap 'rm -rf "$scan" "$work"; rm -f "$list"' EXIT
+trap 'cleanup "$scan" "$work" "$list"' EXIT
 (
   cd "$ROOT"
   git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' path; do

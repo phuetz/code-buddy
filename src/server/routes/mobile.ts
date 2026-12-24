@@ -4,7 +4,7 @@ import { EventEmitter } from 'events';
 import path from 'path';
 import fs from 'fs';
 import { logger } from '../../utils/logger.js';
-import { isDirectLoopbackRequest } from '../middleware/auth.js';
+import { isLocalOperatorRequest } from '../middleware/auth.js';
 import { buildMobileSupervisionGatewayContract } from '../../observability/mobile-supervision-gateway-contract.js';
 import { buildMobileSupervisionSnapshot } from '../../observability/mobile-supervision-snapshot.js';
 import { buildMobileSupervisionGatewayReviewDraft } from '../../observability/mobile-supervision-gateway-policy.js';
@@ -125,7 +125,7 @@ function isValidToken(token: string): boolean {
  * IPv4 loopback as the IPv4-mapped IPv6 form `::ffff:127.0.0.1`.
  */
 export function isLoopbackRequest(req: Request): boolean {
-  return isDirectLoopbackRequest(req.socket?.remoteAddress, req.headers ?? {});
+  return isLocalOperatorRequest(req);
 }
 
 /**
@@ -429,6 +429,11 @@ mobileRouter.get('/runs/:runId/artifacts/*artifactPath', async (req: Request, re
       res.status(500).json({ ok: false, error: 'RunStore not initialized' });
       return;
     }
+    // Express decodes %2F inside a parameter: the id must be a plain name.
+    if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(String(runId))) {
+      res.status(400).json({ ok: false, error: 'Invalid runId' });
+      return;
+    }
     const runDir = path.join(runStore.getRunsDir(), String(runId));
     if (!fs.existsSync(runDir)) {
       res.status(404).json({ ok: false, error: 'Run not found' });
@@ -452,6 +457,12 @@ mobileRouter.get('/runs/:runId/artifacts/*artifactPath', async (req: Request, re
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) {
       res.status(400).json({ ok: false, error: 'Target path is not a file' });
+      return;
+    }
+
+    // A link inside the folder must not lead out of it.
+    if (!isPathInsideDirectory(fs.realpathSync(artifactDir), fs.realpathSync(filePath))) {
+      res.status(403).json({ ok: false, error: 'Access denied: Path traversal detected' });
       return;
     }
 

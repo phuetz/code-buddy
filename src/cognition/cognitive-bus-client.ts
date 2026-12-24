@@ -1,3 +1,4 @@
+import { guardedModelFetch, checkRequestAddress } from '../providers/model-egress.js';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { WebSocket, type RawData } from 'ws';
@@ -443,6 +444,7 @@ export class CognitiveBusClient extends EventEmitter {
   }
 
   private async openConnection(): Promise<void> {
+    checkRequestAddress(this.wsUrl.href);
     const socket = new WebSocket(this.wsUrl, {
       maxPayload: SERVER_CONFIG.WS_MAX_PAYLOAD_BYTES,
     });
@@ -747,7 +749,7 @@ export class CognitiveBusClient extends EventEmitter {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
     try {
-      const response = await this.fetchImpl(url, {
+      const response = await guardedModelFetch(this.fetchImpl)(url, {
         method: 'GET',
         headers: {
           accept: 'application/json',

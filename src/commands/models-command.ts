@@ -8,9 +8,9 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { Command } from 'commander';
+import { t, type I18nStrings } from '../i18n/index.js';
 
 import {
-  CatalogueConfigError,
   type CatalogueDocument,
   type CatalogueEntry,
   aliasMap,
@@ -19,13 +19,21 @@ import {
   capabilityOverlays,
   mergeCatalogue,
   parseCatalogueConfig,
-  resolveRole,
   selectionFromDocument,
 } from '../config/model-catalogue.js';
-import { findModelToolConfig, getModelToolConfig } from '../config/model-tools.js';
+import { fastSessionModel, previewSessionModel } from '../config/session-model.js';
+import { modelSettingsPath } from '../config/model-capability-data.js';
+import { UNKNOWN_MODEL_LIMITS } from '../config/model-limits.js';
+import { getModelPriceSource, getModelPricing } from '../config/model-pricing.js';
+import {
+  explainModelToolConfig, findModelToolConfig, getModelToolConfig, type ModelLimitSource,
+} from '../config/model-tools.js';
 import { canonicalModelProvider, readModelsCache, refreshModels } from '../config/model-discovery-cache.js';
-import { modelProviderEndpoint, resolveModelRole, MODEL_ROLE_NAMES } from '../config/model-role-resolver.js';
-import { findRuntimeProvider } from '../providers/provider-catalog.js';
+import { modelProviderEndpoint, resolveModelRole, MODEL_ROLE_NAMES, type ModelRoleOptions } from '../config/model-role-resolver.js';
+import { refreshPublicCatalog } from '../config/public-model-catalog.js';
+import { resolveAuxiliaryLlm, visionModel } from '../providers/auxiliary-llm.js';
+import { resolveModelAccess } from '../providers/model-access.js';
+import { detectConfiguredProvider, savedLocalAddress } from '../utils/configured-provider.js';
 import { ROLE_COMPATIBILITY_FALLBACKS } from '../config/model-fallbacks.js';
 
 export interface ModelsCommandIO {
@@ -38,17 +46,15 @@ export interface ModelsCommandIO {
 }
 
 function loadDocument(options: ModelsCommandIO): CatalogueDocument {
-  if (options.configText !== undefined) return parseCatalogueConfig(options.configText, 'texte fourni');
+  if (options.configText !== undefined) return parseCatalogueConfig(options.configText, t('models.provided'));
   if (options.configPath) {
     if (!existsSync(options.configPath)) {
-      throw new CatalogueConfigError(
-        `fichier introuvable : ${options.configPath}. Créez-le, ou retirez --config.`,
-      );
+      throw new Error(t('models.file', { path: options.configPath }));
     }
     return parseCatalogueConfig(readFileSync(options.configPath, 'utf8'), options.configPath);
   }
   const env = options.env ?? process.env;
-  return assertUserCatalogue(env, true) ?? parseCatalogueConfig('', 'texte fourni');
+  return assertUserCatalogue(env, true) ?? parseCatalogueConfig('', t('models.provided'));
 }
 
 function mergedEntries(document: CatalogueDocument, options: ModelsCommandIO): Record<string, CatalogueEntry> {
@@ -80,8 +86,8 @@ function shownCapabilities(entry: CatalogueEntry, document: CatalogueDocument): 
   const overlays = capabilityOverlays(document);
   const extra = overlays[entry.id.toLowerCase()] ?? (entry.modelId ? overlays[entry.modelId.toLowerCase()] : undefined);
   return {
-    contextWindow: extra?.contextWindow ?? base.contextWindow ?? 32768,
-    maxOutputTokens: extra?.maxOutputTokens ?? base.maxOutputTokens ?? 4096,
+    contextWindow: extra?.contextWindow ?? base.contextWindow ?? UNKNOWN_MODEL_LIMITS.contextWindow,
+    maxOutputTokens: extra?.maxOutputTokens ?? base.maxOutputTokens ?? UNKNOWN_MODEL_LIMITS.maxOutputTokens,
     supportsReasoning: extra?.supportsReasoning ?? entry.reasoning ?? Boolean(base.supportsReasoning),
     supportsVision: extra?.supportsVision ?? entry.vision ?? Boolean(base.supportsVision),
     supportsToolCalls: extra?.supportsToolCalls ?? entry.tools ?? Boolean(base.supportsToolCalls),
@@ -91,27 +97,62 @@ function shownCapabilities(entry: CatalogueEntry, document: CatalogueDocument): 
 function origin(entry: CatalogueEntry, document: CatalogueDocument, field: string, integrated: boolean): string {
   const patch = document.models[entry.id];
   if (patch?.present.has(field)) return 'configuration';
-  if (['reasoning', 'vision', 'tools'].includes(field) && Object.prototype.hasOwnProperty.call(entry, field)) return 'découverte';
-  return integrated ? 'intégré' : 'repli';
+  if (['reasoning', 'vision', 'tools'].includes(field) && Object.prototype.hasOwnProperty.call(entry, field)) return t('models.discovery');
+  return integrated ? t('models.built_in') : t('models.fallback');
 }
 
 export function renderModelsList(options: ModelsCommandIO = {}): string {
   const document = loadDocument(options);
-  const entries = mergedEntries(document, options);
+  const session = previewSessionModel({ ...options, document });
+  const entries = mergedEntries(document, { ...options, provider: session.provider, baseURL: session.baseURL });
   const lines = [
     'mode: merge',
-    `principal: ${resolveRole(document) ?? '(non fixé)'}`,
-    'modèles:',
+    `${t('models.primary')}: ${describeChoice(session)}`,
+    t('models.models') + ':',
   ];
   const ids = Object.keys(entries).sort();
   for (const id of ids) {
     const entry = entries[id];
     if (!entry) continue;
-    const user = document.models[id] ? 'surcharge' : builtinCatalogueEntries()[id] ? 'intégré' : 'découvert';
+    const user = document.models[id] ? t('models.override') : builtinCatalogueEntries()[id] ? t('models.built_in') : t('models.discovered');
     const shown = shownCapabilities(entry, document);
-    lines.push(`- ${id} [${user}] contexte=${shown.contextWindow}`);
+    lines.push(`- ${id} [${user}] ${t('models.context')}=${shown.contextWindow}`);
   }
   return `${lines.join('\n')}\n`;
+}
+
+const SOURCE_LABELS: Record<Exclude<ModelLimitSource, 'estimated'>, keyof I18nStrings> = {
+  user: 'models.setting', provider: 'models.provider', shipped: 'models.shipped',
+  catalogue: 'models.catalogue', fallback: 'models.safe',
+};
+
+/** What the engine really uses, and where each value comes from. */
+function effectiveLines(
+  model: string,
+  baseURL: string | undefined,
+  configured: ReturnType<typeof capabilityOverlays>[string] = {},
+): string[] {
+  const { config: engine, sources: origins, estimatedFrom, provider } = explainModelToolConfig(model, baseURL);
+  const config = { ...engine, ...Object.fromEntries(Object.entries(configured)
+    .filter(([field]) => origins[field as keyof typeof origins] !== 'user')) };
+  const sources = { ...origins, ...Object.fromEntries(Object.keys(configured).map(field => [field, 'user' as const])) };
+  const yesNo = (value: boolean | undefined) => t(value ? 'common.yes' : 'common.no').toLowerCase();
+  const from = (source: ModelLimitSource): string =>
+    source === 'estimated' ? t('models.estimated', { model: estimatedFrom ?? '' }) : t(SOURCE_LABELS[source]);
+  const price = getModelPricing(model, 0, baseURL);
+  const priceSource = getModelPriceSource(model, baseURL);
+  return [
+    ...(provider ? [`- ${t('models.served')}: ${provider}`] : []),
+    `- ${t('models.context')}: ${config.contextWindow} (${from(sources.contextWindow)})`,
+    `- ${t('models.max_output')}: ${config.maxOutputTokens} (${from(sources.maxOutputTokens)})`,
+    `- vision: ${yesNo(config.supportsVision)} (${from(sources.supportsVision)})`,
+    `- ${t('models.tools')}: ${yesNo(config.supportsToolCalls !== false)} (${from(sources.supportsToolCalls)})`,
+    `- ${t('models.reasoning')}: ${yesNo(config.supportsReasoning)} (${from(sources.supportsReasoning)})`,
+    priceSource === 'unknown'
+      ? `- ${t('models.price')}: ${t('models.unknown')}`
+      : `- ${t('models.price')}: ${price.inputPerMillion} $ / ${price.outputPerMillion} $ ${t('models.per_million')} (${from(priceSource)})`,
+    `- ${t('models.edit')}: ${modelSettingsPath()}`,
+  ];
 }
 
 export function renderModelShow(model: string, options: ModelsCommandIO = {}): string {
@@ -128,45 +169,95 @@ export function renderModelShow(model: string, options: ModelsCommandIO = {}): s
     || candidate.modelId?.toLowerCase() === choice.model.toLowerCase(),
   ) ?? entries[choice.model];
   if (!entry) {
-    throw new CatalogueConfigError(
-      `« ${model} » est inconnu du catalogue. Déclarez-le dans [models.<nom>], ou choisissez un nom connu. Aucun autre modèle n'est affiché à sa place`,
-    );
+    // A model released after this version is not in the table: say what is known of it.
+    const explained = explainModelToolConfig(choice.model, options.baseURL);
+    if (explained.sources.contextWindow === 'fallback' && !explained.provider) {
+      throw new Error(t('models.absent', { model }));
+    }
+    return `${[`id: ${choice.model}`, ...effectiveLines(choice.model, options.baseURL), `${t('models.requested')}: ${choice.requested}`, `source: ${choice.source}`].join('\n')}\n`;
   }
   const shown = shownCapabilities(entry, document);
   const integrated = findModelToolConfig(entry.modelId || entry.id) !== null;
   const lines = [
     `id: ${entry.id}`,
-    `contexte: ${shown.contextWindow} (${origin(entry, document, 'contextWindow', integrated)})`,
-    `sortie: ${shown.maxOutputTokens} (${origin(entry, document, 'maxTokens', integrated)})`,
-    `raisonnement: ${String(shown.supportsReasoning)} (${origin(entry, document, 'reasoning', integrated)})`,
+    `${t('models.context')}: ${shown.contextWindow} (${origin(entry, document, 'contextWindow', integrated)})`,
+    `${t('models.output')}: ${shown.maxOutputTokens} (${origin(entry, document, 'maxTokens', integrated)})`,
+    `${t('models.reasoning')}: ${String(shown.supportsReasoning)} (${origin(entry, document, 'reasoning', integrated)})`,
     `vision: ${String(shown.supportsVision)} (${origin(entry, document, 'vision', integrated)})`,
-    `outils: ${String(shown.supportsToolCalls)} (${origin(entry, document, 'tools', integrated)})`,
-    `demandé: ${choice.requested}`,
+    `${t('models.tools')}: ${String(shown.supportsToolCalls)} (${origin(entry, document, 'tools', integrated)})`,
+    `${t('models.requested')}: ${choice.requested}`,
     `source: ${choice.source}`,
   ];
-  if (choice.provider) lines.push(`fournisseur: ${choice.provider}`);
+  if (choice.provider) lines.push(`${t('models.provider')}: ${choice.provider}`);
   if (choice.baseUrl) lines.push(`url: ${choice.baseUrl}`);
+  lines.push(t('models.effective') + ':', ...effectiveLines(
+    entry.modelId || entry.id,
+    choice.baseUrl ?? options.baseURL,
+    capabilityOverlays(document)[entry.id.toLowerCase()],
+  ));
   return `${lines.join('\n')}\n`;
+}
+
+function auxiliaryModel(role: 'reasoning' | 'vision', session: ReturnType<typeof previewSessionModel>, options: ModelRoleOptions) {
+  const env = options.env ?? process.env;
+  const pendingVision = role === 'vision' && !session.model
+    ? env.CODEBUDDY_MODEL_VISION?.trim() || (session.provider === 'ollama' ? env.CODEBUDDY_VISION_MODEL?.trim() : undefined)
+    : undefined;
+  const decision = resolveAuxiliaryLlm({
+    role, env, ownRoleOnly: true, allowAmbient: false,
+    // Inspect routing without loading or printing the session key.
+    session: session.baseURL
+      ? { ...session, baseURL: session.baseURL, model: session.model || pendingVision || '', apiKey: 'preview' }
+      : null,
+  });
+  if (decision.status !== 'resolved') {
+    if (!session.baseURL && !session.model && (decision.status === 'absent' || !decision.reason)) {
+      const explicit = env[`CODEBUDDY_AUXILIARY_${role.toUpperCase()}_MODEL`]?.trim() || pendingVision;
+      if (explicit) return { provider: session.provider, model: explicit, source: 'env' };
+    }
+    if (!session.model && (decision.status === 'absent' || !decision.reason)) return session;
+    return { provider: session.provider, model: t('models.unavailable'), source: decision.status };
+  }
+  const { provider, defaultModel: model, baseURL } = decision.provider;
+  const source = decision.source === 'explicit' ? 'env' : decision.source;
+  if (role === 'reasoning') return { provider, model, source };
+  const choice = visionModel({ provider, baseURL, model }, options);
+  return { provider, model: choice?.model ?? t('models.unavailable'),
+    source: choice?.source === 'session' ? source : choice?.source ?? 'unsupported' };
+}
+
+function describeChoice(choice: { model: string | null; provider: string; source: string }): string {
+  const pending = choice.provider === 'ollama' ? t('models.probe') : t('models.unavailable');
+  return `${choice.model ?? pending} [${choice.provider}; ${choice.source}]`;
 }
 
 export function renderModelsRoles(options: ModelsCommandIO = {}): string {
   const document = loadDocument(options);
   const env = options.env ?? process.env;
-  const labels: Record<string, string> = { primary: 'principal', fast: 'rapide', companion: 'compagnon', reasoning: 'raisonnement' };
+  const context = { ...options, document, env };
+  const session = previewSessionModel(context);
+  const labels: Record<string, string> = {
+    primary: t('models.primary'), fast: t('models.fast'), companion: t('models.companion'), reasoning: t('models.reasoning'),
+  };
   const lines = MODEL_ROLE_NAMES.map(role => {
-    const surface = role === 'companion' || role === 'video' || role === 'a2a' ? role : null;
-    const provider = surface ? ROLE_COMPATIBILITY_FALLBACKS[surface].provider : options.provider;
-    const baseURL = surface === 'video'
+    const label = labels[role] ?? role;
+    const line = (choice: Parameters<typeof describeChoice>[0], surface = 'session') =>
+      `${label}: ${describeChoice(choice)} surface=${surface}`;
+    if (role === 'primary') return line(session);
+    if (role === 'fast') return line(fastSessionModel(context, session));
+    if (role === 'reasoning' || role === 'vision') {
+      const auxiliary = auxiliaryModel(role, session, context);
+      return line(auxiliary);
+    }
+    const provider = ROLE_COMPATIBILITY_FALLBACKS[role].provider;
+    const baseURL = role === 'video'
       ? env.CODEBUDDY_VIDEO_CLOUD_BASE_URL ?? modelProviderEndpoint('gemini', {})
-      : surface ? modelProviderEndpoint(provider!, env) : options.baseURL;
-    const explicit = surface === 'video' ? env.CODEBUDDY_VIDEO_CLOUD_MODEL
-      : surface === 'a2a' ? env.A2A_BRIDGE_DEFAULT_MODEL : undefined;
-    const decision = resolveModelRole(role, {
-      env, document, provider, baseURL, explicit, profile: options.profile,
-    });
-    return `${labels[role] ?? role}: ${decision.model} [${decision.provider}; ${decision.source}] surface=${surface ? labels[surface] ?? surface : 'session (indicatif)'}`;
+      : modelProviderEndpoint(provider, env);
+    const explicit = role === 'video' ? env.CODEBUDDY_VIDEO_CLOUD_MODEL
+      : role === 'a2a' ? env.A2A_BRIDGE_DEFAULT_MODEL : undefined;
+    return line(resolveModelRole(role, { env, document, provider, baseURL, explicit, profile: options.profile }), label);
   });
-  return `Défauts par rôle, hors options explicites d'appel ; rôles de session indicatifs.\n${lines.join('\n')}\n`;
+  return `${t('models.roles')}\n${lines.join('\n')}\n`;
 }
 
 export function createModelsCommand(): Command {
@@ -179,13 +270,15 @@ export function createModelsCommand(): Command {
     .option('--force', 'Bypass a fresh cache')
     .action(async (requested: string | undefined, options: { baseUrl?: string; force?: boolean }) => {
       try {
-        const provider = canonicalModelProvider(requested ?? process.env.CODEBUDDY_PROVIDER ?? 'grok');
-        const baseURL = options.baseUrl ?? modelProviderEndpoint(provider);
-        if (!baseURL) throw new Error(`URL de catalogue non configurée pour ${provider}. Utilisez --base-url.`);
-        const entry = findRuntimeProvider(provider);
-        const apiKey = entry?.apiKeyEnvKeys.map(key => process.env[key]?.trim()).find(Boolean);
-        const result = await refreshModels({ provider, baseURL, apiKey, force: options.force });
-        process.stdout.write(`${provider}: ${result.models.length} modèles [${result.source}]\ndate: ${result.updatedAt}\nTTL: ${result.ttlMs} ms\n`);
+        const provider = canonicalModelProvider(requested ?? process.env.CODEBUDDY_PROVIDER ?? detectConfiguredProvider()?.provider ?? 'grok');
+        const baseURL = options.baseUrl ?? savedLocalAddress(provider) ?? modelProviderEndpoint(provider);
+        if (!baseURL) throw new Error(t('models.url', { provider }));
+        const { apiKey } = resolveModelAccess({ named: { provider }, flags: { baseURL } });
+        const [result] = await Promise.all([
+          refreshModels({ provider, baseURL, apiKey, force: options.force }),
+          refreshPublicCatalog({ force: options.force }),
+        ]);
+        process.stdout.write(`${provider}: ${result.models.length} ${t('models.models')} [${result.source}]\ndate: ${result.updatedAt}\nTTL: ${result.ttlMs} ms\n`);
         for (const model of result.models) process.stdout.write(`- ${model.id}\n`);
         if (result.warning) process.stderr.write(`${result.warning}\n`);
       } catch (error) { failCommand(error); }
@@ -223,9 +316,15 @@ export function createModelsCommand(): Command {
     .description('Show the effective model details')
     .option('--config <path>', 'TOML configuration file')
     .option('--profile <name>', 'Named profile')
-    .action((model: string, options: { config?: string; profile?: string }) => {
+    .option('--provider <name>', 'Show the limits of the model at this provider')
+    .option('--base-url <url>', 'Show the limits of the model at this address')
+    .action((model: string, options: { config?: string; profile?: string; provider?: string; baseUrl?: string }) => {
       try {
+        const baseURL = options.baseUrl ?? (options.provider
+          ? savedLocalAddress(options.provider) ?? modelProviderEndpoint(canonicalModelProvider(options.provider))
+          : detectConfiguredProvider()?.baseURL);
         process.stdout.write(renderModelShow(model, {
+          ...(baseURL ? { baseURL } : {}),
           ...(options.config ? { configPath: options.config } : {}),
           ...(options.profile ? { profile: options.profile } : {}),
         }));

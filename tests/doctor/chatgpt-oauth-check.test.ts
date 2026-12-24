@@ -21,10 +21,15 @@ vi.mock('os', async () => {
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-doctor-chatgpt-'));
+  // writeAuthFile() écrit dans le profil par défaut (~/.codebuddy) : aucun CODEBUDDY_HOME distinct.
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('CODEBUDDY_HOME', undefined);
   vi.resetModules();
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   vi.restoreAllMocks();
 });

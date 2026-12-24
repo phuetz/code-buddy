@@ -187,15 +187,13 @@ export class SmartHookRunner {
     const renderedPrompt = this.renderTemplate(hook.prompt, input);
 
     try {
-      const { CodeBuddyClient } = await import('../codebuddy/client.js');
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
+      const { hasAuxiliaryLlm, createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+      if (!hasAuxiliaryLlm('hooks')) {
         logger.warn('No API key set, prompt hook returning rendered prompt', { source: 'SmartHookRunner' });
         return { ok: true, output: renderedPrompt };
       }
 
-      const client = new CodeBuddyClient(apiKey);
+      const client = createRequiredAuxiliaryClient('hooks', { ...(hook.model ? { model: hook.model } : {}) });
       const response = await client.chat(
         [{ role: 'user', content: renderedPrompt }],
         [],
@@ -232,15 +230,13 @@ export class SmartHookRunner {
     const maxTurns = hook.maxTurns ?? 5;
 
     try {
-      const { CodeBuddyClient } = await import('../codebuddy/client.js');
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
+      const { hasAuxiliaryLlm, createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+      if (!hasAuxiliaryLlm('hooks')) {
         logger.warn('No API key set, agent hook returning rendered prompt', { source: 'SmartHookRunner' });
         return { ok: true, output: renderedPrompt };
       }
 
-      const client = new CodeBuddyClient(apiKey);
+      const client = createRequiredAuxiliaryClient('hooks', { ...(hook.model ? { model: hook.model } : {}) });
       const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: renderedPrompt },
         { role: 'user', content: `Context:\n${JSON.stringify(input, null, 2)}\n\nEvaluate this context and respond with your decision. Include "ALLOW" or "DENY" in your response.` },

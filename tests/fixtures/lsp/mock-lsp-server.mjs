@@ -21,7 +21,7 @@ function handle(message) {
   const params = message.params ?? {};
 
   if (method === 'textDocument/didOpen') {
-    send({
+    const response = {
       jsonrpc: '2.0',
       method: 'textDocument/publishDiagnostics',
       params: {
@@ -34,11 +34,17 @@ function handle(message) {
             },
             severity: 2,
             source: 'mock-ts',
-            message: 'Mock warning for answer',
+            message: 'Mock warning for answer — type inattendu',
           },
         ],
       },
-    });
+    };
+    if (process.argv.includes('--split-diagnostics')) {
+      setTimeout(() => send({ ...response, params: { ...response.params, diagnostics: [] } }), 2_100);
+      setTimeout(() => send(response), 2_250);
+    } else {
+      send(response);
+    }
     return;
   }
 

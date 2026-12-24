@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, readdirSync, existsSync, rmSync } from 'fs';
+import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join, normalize, sep } from 'path';
 import {
   assertNoProtectedChanges,
   changedPathsVsBase,
@@ -42,6 +42,58 @@ describe('protected-paths', () => {
     ]) {
       expect(isProtectedPath(p), p).toBe(true);
     }
+  });
+
+  it('protects every Vitest setup and global setup file the unit-test fitness loads', () => {
+    const config = readFileSync(join(process.cwd(), 'vitest.config.ts'), 'utf8');
+    const lists = [...config.matchAll(/(?:setupFiles|globalSetup):\s*\[([^\]]*)\]/g)].map((m) => m[1] ?? '');
+    const files = lists.flatMap((list) => [...list.matchAll(/'([^']+)'/g)].map((m) => (m[1] ?? '').replace(/^\.\//, '')));
+    expect(files).toContain('tests/setup/home-isolation.ts');
+    for (const file of files) expect(isProtectedPath(file), file).toBe(true);
+  });
+
+  // A judged test that imports an unprotected helper or bench script can be
+  // neutered from there (skip the broken test, register a dummy one) while
+  // the passed count stays constant. Walk every relative import, transitively.
+  it('protects every non-src file the judged self-improvement tests load (imports and Vitest aliases)', () => {
+    const toPosix = (p: string): string => p.split(sep).join('/');
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const full = join(dir, e.name);
+        return e.isDirectory() ? walk(full) : [full];
+      });
+    const resolveImport = (from: string, spec: string): string | undefined => {
+      const base = normalize(join(dirname(from), spec));
+      return [base, base.replace(/\.js$/, '.ts'), base.replace(/\.mjs$/, '.mts'), `${base}.ts`, join(base, 'index.ts')]
+        .find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+    };
+    const pending = walk(join('tests', 'agent', 'self-improvement')).filter((f) => /\.(m?[jt]s)$/.test(f));
+    const seen = new Set<string>();
+    const loaded = new Set<string>();
+    const importRe = /(?:from\s+|import\s*\(\s*|require\(\s*|import\s+)['"](\.{1,2}\/[^'"]+)['"]/g;
+    while (pending.length > 0) {
+      const file = pending.pop()!;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const match of readFileSync(file, 'utf8').matchAll(importRe)) {
+        const target = resolveImport(file, match[1] ?? '');
+        if (!target || toPosix(target).startsWith('src/')) continue; // src/ is what a variant may evolve
+        loaded.add(toPosix(target));
+        pending.push(target);
+      }
+    }
+    const config = readFileSync(join(process.cwd(), 'vitest.config.ts'), 'utf8');
+    for (const match of config.matchAll(/path\.resolve\(configDir,\s*'\.\/([^']+)'\)/g)) {
+      const target = match[1] ?? '';
+      if (!target.startsWith('src')) loaded.add(target);
+    }
+    expect([...loaded]).toEqual(expect.arrayContaining([
+      'tests/helpers/tmp.ts',
+      'tests/helpers/git-fixture.ts',
+      'tests/support/jest-globals.ts',
+      'scripts/bench-strategy-compose.ts',
+    ]));
+    for (const file of loaded) expect(isProtectedPath(file), file).toBe(true);
   });
 
   it('does NOT protect ordinary source (so the agent CAN evolve real code)', () => {

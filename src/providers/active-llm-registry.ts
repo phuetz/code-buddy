@@ -1,3 +1,4 @@
+import { isLocalOnly, isOnThisComputer } from './address-key.js';
 import { getModelPricing, hasModelPricing } from '../config/model-pricing.js';
 import { UNKNOWN_MODEL_PRICE } from '../config/model-price-data.js';
 
@@ -25,6 +26,7 @@ import {
 import {
   resolveRuntimeFallbackProviders,
   type RuntimeFallbackProvider,
+  isLocalFailoverCandidate,
 } from './provider-fallback.js';
 import { hasCodexCredentials } from './codex-oauth.js';
 import { xaiOauthDefaultModel } from '../config/xai-oauth-model.js';
@@ -193,7 +195,8 @@ export async function buildActiveLlmRegistry(
 ): Promise<ActiveLlmRegistry> {
   const env = opts.env ?? process.env;
   const policy = opts.policy ?? 'resilience';
-  const hasOAuth = hasCodexCredentials();
+  const localOnly = opts.localOnly || isLocalOnly(env) || isLocalOnly();
+  const hasOAuth = !localOnly && hasCodexCredentials();
   const primaryProvider = canonicalProviderId(opts.primary?.provider) ??
     (opts.primary?.apiKey === 'claude-cli' || opts.primary?.baseURL?.startsWith('claude-cli://')
       ? 'claude-cli' : null);
@@ -221,7 +224,7 @@ export async function buildActiveLlmRegistry(
 
     // xAI subscription login (no GROK_API_KEY) — the catalog can't see the
     // OAuth token, so resolve it directly.
-    if (!resolved && entry.id === 'grok') {
+    if (!localOnly && !resolved && entry.id === 'grok') {
       resolved = await resolveXaiOAuthProvider(entry, env);
     }
     if (!resolved) continue;
@@ -238,7 +241,7 @@ export async function buildActiveLlmRegistry(
 
     const isGateway = LOCAL_GATEWAY_PROVIDERS.has(entry.id);
     const isLocal = (entry.authMode ?? resolved.authMode) === 'local' && !isGateway;
-    if (opts.localOnly && !isLocal) continue;
+    if (localOnly && (!isLocal || !isOnThisComputer(entry.id, resolved.baseURL))) continue;
     // The catalog reports a local provider as "configured" even when it isn't
     // running — only keep locals we actually probed as reachable, and use their
     // real installed model (not the catalog default, which may not be pulled).
@@ -272,6 +275,7 @@ export async function buildActiveLlmRegistry(
   })) {
     const key = `${canonicalProviderId(f.provider)}:${f.baseURL.replace(/\/+$/, '')}`;
     if (seen.has(key)) continue;
+    if (localOnly && !isLocalFailoverCandidate(f)) continue;
     seen.add(key);
     const pricing = f.model ? getModelPricing(f.model) : UNKNOWN_MODEL_PRICE;
     fallbacks.push({

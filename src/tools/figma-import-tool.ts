@@ -3,7 +3,7 @@ import path from 'node:path';
 import { importFigma } from '../figma/import-figma.js';
 import { FigmaImportError } from '../figma/types.js';
 import type { ToolResult } from '../types/index.js';
-import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { resolveSessionPath, sessionDirectory, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 export interface FigmaImportToolArgs {
   jsonPath?: string;
@@ -22,14 +22,14 @@ export class FigmaImportTool {
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
     try {
       const args = parseArgs(input);
-      const cwd = process.cwd();
+      const cwd = sessionDirectory();
       const validateDestination = (destination: string): void => {
         const checked = validateWorkspacePath(destination, this.name, 'write');
         if (!checked.valid) throw new Error(`Figma output refused: ${checked.error ?? 'invalid output path'}`);
       };
       if (args.outDir && !args.dryRun) validateDestination(path.resolve(cwd, args.outDir));
       const result = await importFigma({
-        jsonPath: args.jsonPath,
+        jsonPath: args.jsonPath && resolveSessionPath(args.jsonPath, this.name),
         fileKey: args.fileKey,
         token: args.token,
         outDir: args.outDir,

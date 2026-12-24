@@ -114,38 +114,35 @@ so choose your own Windows file path and quote paths containing spaces.
 | Continue a command | trailing backtick | trailing `^` |
 | Read JSON | `ConvertFrom-Json` | save with `> result.json` (no built-in JSON parser) |
 
-For a local Ollama server with a tool-capable model **already installed**, replace
-`qwen3:4b` below with its exact name from `ollama list`. These commands do not pull
-a model. PowerShell:
+With Ollama running and a tool-capable model already installed, use the same
+commands in PowerShell, cmd.exe or a Unix shell. No model name or file edit is needed.
 
-```powershell
-$env:CODEBUDDY_PROVIDER = 'ollama'
-$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
-buddy doctor --fix
-buddy --model qwen3:4b --prompt "Explain README.md" --output-format text
+```sh
+buddy provider use ollama
+buddy models list
+buddy models roles
+buddy -p "Explain README.md" --output-format text
 ```
 
-cmd.exe:
+`provider use ollama` keeps an installed choice or uses the same recommendation
+as `buddy doctor --fix`. It never pulls a model. If the check fails, start Ollama
+and check `ollama list` before retrying. You can also choose any installed name
+with `buddy provider model <name>`. [Local model selection](providers.md#choosing-a-local-model)
+covers the other servers and the warnings for unverified choices.
 
-```bat
-set "CODEBUDDY_PROVIDER=ollama"
-set "OLLAMA_HOST=http://127.0.0.1:11434"
-buddy doctor --fix
-buddy --model qwen3:4b --prompt "Explain README.md" --output-format text
-```
-
-`buddy doctor --fix` saves a suitable already-installed model for later runs.
 Plain `buddy doctor` can report "not ready" and exit with status 1 on a fresh
 profile even when Ollama is reachable, because no model selection is saved yet.
 
 If running directly from source, replace `buddy` with
-`node "C:\path to\code-buddy\dist\cli-boot.js"`. When opening another terminal,
-set the variables there again. `jq`, `openssl`, `qrencode`, Bash and Unix utilities
+`node "C:\path to\code-buddy\dist\cli-boot.js"`. `jq`, `openssl`, `qrencode`, Bash and Unix utilities
 are not included with Windows or required for this first run. In PowerShell,
 read headless JSON with `(buddy -p "Explain README.md" | ConvertFrom-Json).result`;
 in cmd.exe, use `buddy -p "Explain README.md" > result.json`.
 
 ## Interactive terminal
+
+`buddy --setup` needs input. If the input closes before the last answer, setup
+exits with a nonzero status and saves nothing. For scripts, use `buddy provider use`.
 
 The compact Ink interface shows the active provider/model, edit permissions and a multiline draft. It stays editable while the agent works: pressing Enter during a reply queues the next message; starting that queued turn preserves your newer draft.
 
@@ -253,7 +250,7 @@ are opt-in and stay out of your way until you go looking for them.
 | `buddy -p "…"` | One-shot / headless (great for scripts and CI). |
 | `buddy doctor [--fix]` | Am I ready? Auto-fix the fixable. |
 | `buddy doctor --json --offline` | Stable JSON report with no network call (no live key check, no OAuth refresh, no local probe) plus the Integrations section: LM Resizer protocol, Code Explorer freshness, MCP config, resource catalog, skills. `--integrations` adds that section to the text output. |
-| `buddy triage [--json] [--out <dir>]` | Local support bundle: offline doctor (no child process), versions, recent failed runs, a bounded masked log tail and config **key names** only, plus a prompt ≤ 8 KiB. Written 0600 in a fresh 0700 directory (default `~/.codebuddy/triage/`). Nothing is sent and no agent is started; a section the secret scanner still flags is withheld, and nothing is written if the scan fails. Review `prompt.md`, then run the printed command yourself. |
+| `buddy triage [--json] [--out <dir>]` | Listed in `buddy --help-all`. Local support bundle: offline doctor (no child process), versions, recent failed runs, a bounded masked log tail and config **key names** only, plus a prompt ≤ 8 KiB. Written 0600 in a fresh 0700 directory (default `~/.codebuddy/triage/`). Nothing is sent and no agent is started; a section the secret scanner still flags is withheld, and nothing is written if the scan fails. Review `prompt.md`, then run the printed command yourself. |
 | `buddy --continue` | Resume your last session. |
 | `buddy --init` | Drop a `.codebuddy/` + `AGENTS.md` into the current repo. |
 
@@ -273,10 +270,9 @@ Code Buddy includes standalone CLI utilities for cost tracking, changelog genera
 | `buddy explain`     | One-shot repository explanation report (conventions, hotspots, risks) as Markdown or self-contained HTML | `--out <f.md\|.html>`, `--depth <quick\|deep>`, `--html` |
 | `buddy dev explain` | Summarise repository conventions, architecture, critical paths, and workflows from a fresh repo profile                        | `buddy dev explain`                                                                             |
 
-`buddy changelog` reads the local Git history. It must be run from a Git checkout;
-an installation npm pack does not include the `.git` directory. From
-an npm installation, the command exits with an explicit “Ce dossier n’est pas
-un dépôt Git” message rather than pretending to generate release notes.
+Run `buddy changelog` in a Git checkout. Outside a checkout it exits with
+“This directory is not a Git repository” followed by the directory path.
+For local installation npm pack creates an archive without the `.git` directory.
 
 ## In-Chat Context & Code Intelligence: @file Mentions and LSP Tools
 
@@ -365,7 +361,8 @@ Electron app, generated by `cowork/e2e/onboarding-ollama-screens.spec.ts`.)_
 
 `buddy -p` prints a JSON object on stdout by default; add `--output-format text`
 for the plain answer. Command-line `--api-key` and `--base-url` overrides apply only to the current
-launch. Use `--save-settings` explicitly to store them for future launches;
+launch. Use `--save-settings` explicitly to store them for future launches, the key
+and its address together or neither;
 `buddy onboard` remains the guided way to configure a provider. A model Code Buddy
 treats as chat-only (qwen2.5 under 14B) gets no tools: the run warns on stderr.
 
@@ -375,6 +372,9 @@ buddy -p "create a hello world Express app" --output-format json > result.json
 
 # Pipe into other tools
 buddy -p "explain this code" --output-format json 2>/dev/null | jq '.result'
+
+# Opt in to live tool events and a final summary as newline-delimited JSON
+CODEBUDDY_HEADLESS_LIVE_EVENTS=true buddy -p "inspect the project" --output-format stream-json
 
 # CI with full autonomy
 buddy -p "run tests and fix failures" \
@@ -398,6 +398,17 @@ completion; Windows `timeout.exe` pauses a shell and does not limit a child
 process's runtime (unlike GNU `timeout`).
 
 Create your own `schema.json` before using the schema-validation example.
+
+For a headless model turn with `CODEBUDDY_HEADLESS_LIVE_EVENTS=true`, `stream-json` emits `start`,
+`tool_use` and `tool_result` events as work proceeds, followed by one `summary`
+after final-response validation. Tool events carry `tool_call_id` when the
+provider supplied an ID. The same ID can recur in a later provider response.
+This mode sends the final answer in `summary.result` and omits text tokens.
+An interrupted run or a failed output validation can end without a `summary`.
+Check the exit code and require a terminal `summary` before accepting the final
+answer. With the variable absent, `stream-json` retains its historical buffered
+message format. Other output formats and headless slash commands keep their
+existing output contracts.
 
 `-o`/`--output-last-message <file>` writes the agent's last text response
 directly and atomically to a file — handy when you only want the answer, not
@@ -447,8 +458,37 @@ finding and resuming work, while `--continue`, `--resume`, and
 the local SQLite FTS index when available and falls back to JSON session
 files. Results include parent lineage and a compact matching snippet so
 you can decide what to resume without opening every session.
-`CODEBUDDY_HOME` controls the home directory for new installs; the
-historical `GROK_HOME` alias still works.
+
+### Choose a working profile
+
+Export `CODEBUDDY_HOME` from your shell before starting Code Buddy. The launch
+environment selects the profile. The `.env` of a project you approved with
+`buddy trust` can still supply ordinary application settings. The CLI resolves a relative profile path from its launch
+directory, even when you pass `--directory`. The profile stores CLI sessions,
+peer sessions, interaction logs, checkpoints and Code Buddy's ChatGPT
+credentials. The user TOML keeps
+its existing location at `$CODEBUDDY_HOME/.codebuddy/config.toml`, with
+`CODEBUDDY_CONFIG` taking precedence.
+
+Agent tools (file reads and writes, shell paths, archives, `--add-dir`) refuse
+the private stores of the selected profile: `sessions/`, `peer-sessions/`,
+`fleet/`, `ruche/`, `.codebuddy/tls/`, `codebuddy.db` and its journal files,
+the Code Buddy credential files (`codex-auth.json`, `xai-auth.json`,
+`gemini-auth.json`, `nous_auth.json`, `mcp-tokens.json`) and `vision.env`,
+`lisa.env`. The rest of the profile directory follows the ordinary rules, so a
+profile may be your HOME above your projects without blocking project files
+such as `src/auth.ts`. Interaction logs and checkpoints are not in this list.
+If the profile is a project directory, the
+entries of that list at the project root are treated as private, and the
+shell is closed when Git tracks one of them. Prefer a dedicated directory.
+
+If you already used a separate profile with an older release, your existing
+Code Buddy credentials and sessions may be in `~/.codebuddy`. To connect the
+selected profile, run `buddy login chatgpt` with that profile selected. Code
+Buddy keeps the older files in their original location. Start Code Buddy with
+`CODEBUDDY_HOME` unset to use its default credentials and to find and resume
+those older sessions. Borrowing credentials from the Codex CLI remains a
+read-only feature of the default profile.
 
 ## Typical Workflow
 

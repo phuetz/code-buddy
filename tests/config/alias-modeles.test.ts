@@ -15,6 +15,11 @@ import { setConfigValue } from '../../src/config/config-mutator.js';
 import { resolveStartupModel } from '../../src/config/model-catalogue.js';
 import { resetModelRegistry } from '../../src/config/model-registry.js';
 import { assessUserConfigText, parseTOML, resetConfigManager } from '../../src/config/toml-config.js';
+import { launchFromAlias } from '../helpers/alias-launch.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// La fusion ne lit le fichier d'un projet que dans un dossier approuvé.
+trustProjectFixtures();
 
 const previousHome = process.env.HOME;
 const previousCodebuddyHome = process.env.CODEBUDDY_HOME;
@@ -80,7 +85,7 @@ describe('résolution avant le catalogue', () => {
     expect(() => startup(
       '[model_aliases]\ncourt = "pas-un-modele"\n',
       { cli: 'court', env: { CODEBUDDY_MODEL: 'gpt-4o' } },
-    )).toThrow(/inconnu/);
+    )).toThrow(/unknown model/i);
   });
 
   it('un nom qui n\'est pas un alias reste tel quel, même s\'il est absent du catalogue', () => {
@@ -115,7 +120,7 @@ describe('alias intégrés surchargeables', () => {
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
     }
-    expect(message).toMatch(/inconnu/);
+    expect(message).toMatch(/unknown model/i);
     expect(message).toMatch(/pas-un-modele/);
     expect(message).not.toContain('claude-sonnet-4-20250514');
   });
@@ -202,8 +207,7 @@ describe('provider et base_url de l\'alias', () => {
       'base_url = "https://models.example/v1"',
       '',
     ].join('\n'), { cli: 'local' });
-    const { sessionLaunchFromDecision } = await import('../../src/config/alias-session.js');
-    const launched = sessionLaunchFromDecision(
+    const launched = launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detecte.example/v1', model: 'ancien' },
       decision,
       { OPENAI_API_KEY: 'sk-alias-example' },
@@ -229,8 +233,7 @@ describe('provider et base_url de l\'alias', () => {
       'base_url = "https://models.example/v1"',
       '',
     ].join('\n'), { cli: 'local' });
-    const { sessionLaunchFromDecision } = await import('../../src/config/alias-session.js');
-    const launched = sessionLaunchFromDecision(
+    const launched = launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detecte.example/v1', model: 'ancien' },
       decision,
       {},
@@ -250,40 +253,37 @@ describe('provider et base_url de l\'alias', () => {
       'base_url = "https://models.example/v1"',
       '',
     ].join('\n'), { cli: 'local' });
-    const { sessionLaunchFromDecision } = await import('../../src/config/alias-session.js');
-    expect(() => sessionLaunchFromDecision(
+    expect(() => launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detecte.example/v1', model: 'ancien' },
       decision,
       {},
-    )).toThrow(/aucune clé/);
+    )).toThrow(/No key for/);
   });
 
-  it('une URL seule change l\'URL et garde la clé déjà choisie', async () => {
-    const decision = startup([
+  it('une URL seule ne reçoit pas la clé trouvée pour un autre service', async () => {
+    const alias = (url: string) => startup([
       ATELIER,
       '[model_aliases.local]',
       'model = "atelier-local"',
-      'base_url = "https://models.example/v1"',
+      `base_url = "${url}"`,
       '',
     ].join('\n'), { cli: 'local' });
-    expect(decision.provider).toBeUndefined();
-    const { sessionLaunchFromDecision } = await import('../../src/config/alias-session.js');
-    const launched = sessionLaunchFromDecision(
-      { apiKey: 'cle-detectee', baseURL: 'https://detecte.example/v1', model: 'ancien' },
-      decision,
-      {},
-    );
-    expect(launched.apiKey).toBe('cle-detectee');
-    expect(launched.baseURL).toBe('https://models.example/v1');
-    expect(launched.model).toBe('atelier-local');
+    expect(alias('https://models.example/v1').provider).toBeUndefined();
+    const launch = (url: string, baseURL = 'https://detecte.example/v1', cli = {}) =>
+      launchFromAlias({ apiKey: 'cle-detectee', baseURL, model: 'ancien' }, alias(url), {}, cli);
+    expect(() => launch('https://models.example/v1')).toThrow(/No key for/);
+    // Un serveur de l'utilisateur n'a pas besoin de clé : rien n'est emprunté.
+    expect(launch('http://127.0.0.1:8080/v1')).toEqual({ apiKey: 'local', baseURL: 'http://127.0.0.1:8080/v1', model: 'atelier-local' });
+    // La même adresse, ou une clé donnée, change l'URL et garde la clé.
+    expect(launch('https://detecte.example')).toMatchObject({ apiKey: 'cle-detectee', baseURL: 'https://detecte.example' });
+    expect(launch('https://models.example/v1', undefined, { apiKey: 'cle-ligne' })).toMatchObject({ apiKey: 'cle-ligne', baseURL: 'https://models.example/v1' });
   });
 
   it('un alias sans provider ni URL ne change ni la clé ni l\'URL', async () => {
     const decision = startup('[model_aliases]\ncourt = "grok-4"\n', { cli: 'court' });
     expect(decision.provider).toBeUndefined();
     expect(decision.baseUrl).toBeUndefined();
-    const { sessionLaunchFromDecision } = await import('../../src/config/alias-session.js');
-    const launched = sessionLaunchFromDecision(
+    const launched = launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detecte.example/v1', model: 'ancien' },
       decision,
       {},
@@ -314,8 +314,7 @@ describe('provider et base_url de l\'alias', () => {
       'base_url = "https://models.example/v1"',
       '',
     ].join('\n'), { cli: 'local' });
-    const { sessionLaunchFromDecision } = await import('../../src/config/alias-session.js');
-    const launched = sessionLaunchFromDecision(
+    const launched = launchFromAlias(
       { apiKey: 'cle-ligne', baseURL: 'https://ligne.example/v1', model: 'ancien' },
       decision,
       {},
@@ -338,10 +337,10 @@ describe('provider et base_url de l\'alias', () => {
       ].join('\n'),
     });
     expect(shown).toContain('id: atelier-local');
-    expect(shown).toContain('fournisseur: openai');
+    expect(shown).toContain('provider: openai');
     expect(shown).toContain('url: https://models.example/v1');
     expect(shown).not.toContain('sk-');
-    expect(shown).toContain('demandé: local');
+    expect(shown).toContain('requested: local');
   });
 });
 
@@ -368,8 +367,8 @@ describe('écriture, étendue et non dupliquée', () => {
   });
 
   it('refuse toujours une cible inconnue et une boucle', () => {
-    expect(assessUserConfigText('[model_aliases]\nmonalias = "cible-inconnue"\n')).toMatch(/inconnu/);
-    expect(assessUserConfigText('[model_aliases]\na = "b"\nb = "a"\n')).toMatch(/circulaire/);
+    expect(assessUserConfigText('[model_aliases]\nmonalias = "cible-inconnue"\n')).toMatch(/unknown model/i);
+    expect(assessUserConfigText('[model_aliases]\na = "b"\nb = "a"\n')).toMatch(/is circular/);
   });
 
   it('le projet remplace l\'alias de l\'utilisateur', () => {

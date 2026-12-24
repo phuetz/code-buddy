@@ -332,6 +332,7 @@ hard_stop_enabled = true
 # of that tool during the turn, even when the arguments change — keep it high
 # if a search is allowed to retry. exact_failure can also stop a legitimate
 # retry of the same arguments after a changing external error.
+# A successful edit or shell write restarts exact_failure for a failing command.
 exact_failure = 2
 same_tool_failure = 0
 idempotent_no_progress = 5
@@ -378,9 +379,45 @@ billing token counts.
 recoverable with `context_expand`; the existing compactor provides the token
 reduction. Offline measurements and limitations: Internal validation record (not included in the public tree).
 
+### Folders you have not approved
+
+A cloned repository chooses the content of its `.env` and of the settings files of
+its `.codebuddy/`. Until you run `buddy trust` in the folder:
+
+- `.env` is not read, not even for a key: it would replace yours, or move the
+  session to another account;
+- `settings.json`, `settings.local.json` and `config.toml` only choose the display
+  (`theme`, `[ui]`). Models, addresses, profiles, limits, goals and instruction
+  files are ignored;
+- `channels.json`, `ssh-hosts.json`, `mcp.json`, `mcp-servers.json`, `hooks.json`,
+  `autonomy.json`, `security.json`, `approval-mode.json`, `permissions.json`, the
+  tools the agent wrote there, `extensions/`, `plugins/` and the WhatsApp session
+  are ignored. Your own files in `~/.codebuddy` are used instead.
+
+A file you name yourself (`--config`, `CODEBUDDY_CHANNEL_CONFIG`) is your choice and
+is read.
+
+One line per file says so. A model you choose in such a folder is saved in your own
+settings.
+
+The decision is made before the first request, in a terminal as with `-p`.
+
 ### Config Profiles
 
 Named profiles are deep-merged with base config. Use via `buddy --profile <name>`.
+
+A profile may name an address. A key found on the machine is only used with its
+own service, so the key of a profile comes from, in this order: `-k`, the
+`provider` written next to `baseURL` (its environment key), or the environment key
+of the service that has this address. A local or private server needs none.
+Otherwise Code Buddy stops before any request.
+
+```toml
+[profiles.gateway]
+provider = "openai"
+baseURL = "https://models.example/v1"
+model = "example-model"
+```
 
 ### Config Mutator
 

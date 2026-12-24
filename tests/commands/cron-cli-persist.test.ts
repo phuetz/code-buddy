@@ -64,6 +64,31 @@ describe('buddy cron add — CLI persistence', () => {
     await fs.rm(tempCronHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
+  it.each(['remove', 'pause', 'resume'])('fails %s when a peer removes the selected job', async action => {
+    const program = await buildProgram();
+    await program.parseAsync(['cron', 'add', 'race', '--every', '60000', '--message', 'sample'], { from: 'user' });
+    const job = (await readJobs())[0]!;
+    const { CronScheduler, getCronScheduler } = await import('../../src/scheduler/cron-scheduler.js');
+    const peer = new CronScheduler({ persistPath: path.join(tempCronHome, 'jobs.json') });
+    const storage = getCronScheduler() as unknown as { persistJobs(change: unknown): Promise<void> };
+    const persist = storage.persistJobs.bind(storage);
+    const save = vi.spyOn(storage, 'persistJobs').mockImplementationOnce(async change => {
+      expect(await peer.removeJob(job.id)).toBe(true);
+      return persist(change);
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+    logSpy.mockClear();
+    try {
+      const flags = action === 'remove' ? [] : ['--json'];
+      await expect(program.parseAsync(['cron', action, job.id, ...flags], { from: 'user' })).rejects.toThrow('exit');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(error).toHaveBeenCalledWith('Cron job not found: ' + job.id);
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(await readJobs()).toEqual([]);
+    } finally { exit.mockRestore(); error.mockRestore(); save.mockRestore(); }
+  });
+
   it('executes a manual script through the real bridge without consuming its quota', async () => {
     const marker = path.join(tempCronHome, 'executed.txt');
     const command = { executable: process.execPath, args: ['-e',

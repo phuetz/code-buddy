@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { collectEnvironmentReads, renderEnvironmentReads, ENV_REFERENCE_START, ENV_REFERENCE_END } from '../src/catalog/environment-reference.js';
@@ -21,5 +22,15 @@ if (args.includes('--check')) {
   } else process.stdout.write('Environment reference matches literal source reads.\n');
 } else {
   fs.writeFileSync(file, next);
+  // npm stages its manifests after the version hook. The hook stages generated files.
+  const gitTagVersion = process.env.npm_config_git_tag_version;
+  if (process.env.npm_new_version === version
+      && gitTagVersion !== '' && gitTagVersion !== 'false'
+      && fs.existsSync(path.join(root, '.git'))) {
+    execFileSync(process.env.npm_config_git || 'git', ['add', '--', 'docs/environment-variables.md'], {
+      cwd: root,
+      stdio: 'inherit',
+    });
+  }
   process.stdout.write('Updated docs/environment-variables.md from literal source reads.\n');
 }

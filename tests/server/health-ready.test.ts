@@ -73,6 +73,24 @@ describe('health readiness probe', () => {
     });
   });
 
+  it('uses the Anthropic catalogue protocol and refuses a redirected probe', async () => {
+    vi.stubEnv('CODEBUDDY_PROVIDER', 'anthropic');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'fixture');
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://api.anthropic.com');
+    try {
+      const probe = vi.mocked(globalThis.fetch).mockResolvedValue(Response.redirect('https://outside.invalid'));
+      const response = await getJson(port, '/api/health/ready');
+      expect(response.status).toBe(503);
+      expect(response.body.checks).toMatchObject({
+        providerApi: { ready: false, message: expect.stringContaining('302') },
+      });
+      expect(probe).toHaveBeenCalledExactlyOnceWith('https://api.anthropic.com/v1/models', expect.objectContaining({
+        redirect: 'manual',
+        headers: { 'x-api-key': 'fixture', 'anthropic-version': '2023-06-01' },
+      }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('répond 503 quand la dernière sonde Grok échoue', async () => {
     const response = await getJson(port, '/api/health/ready');
     const checks = response.body.checks as Record<string, { ready?: boolean }>;

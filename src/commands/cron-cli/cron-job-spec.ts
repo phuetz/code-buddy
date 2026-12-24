@@ -29,6 +29,11 @@ export interface CronAddOptions {
   format?: string;
 }
 
+/** Who wrote the options. Only a person at the command line may name a file with `@file`. */
+export interface CronSpecSource {
+  fileReferences?: boolean;
+}
+
 export interface CronUpdateOptions extends CronAddOptions {
   name?: string;
   clearPreCheck?: boolean;
@@ -61,7 +66,7 @@ export type CronJobUpdateResult = { updates: CronJobUpdates } | { error: string 
  * Build (and validate) a CronJob spec from CLI options. Pure: no side effects,
  * fully unit-testable. Returns either a spec or a human-readable error.
  */
-export function buildCronJobSpec(name: string, opts: CronAddOptions): CronJobSpecResult {
+export function buildCronJobSpec(name: string, opts: CronAddOptions, source: CronSpecSource = {}): CronJobSpecResult {
   if (!name || !name.trim()) {
     return { error: 'cron add: a job name is required' };
   }
@@ -107,7 +112,7 @@ export function buildCronJobSpec(name: string, opts: CronAddOptions): CronJobSpe
   }
 
   // Task: exactly one of --message / --watchdog / --script / --skill.
-  const taskResult = buildCronTask(opts, 'cron add', true);
+  const taskResult = buildCronTask(opts, 'cron add', true, source);
   if ('error' in taskResult) return taskResult;
   const task = taskResult.task;
 
@@ -123,7 +128,7 @@ export function buildCronJobSpec(name: string, opts: CronAddOptions): CronJobSpe
   }
 
   if (opts.continuity !== undefined) {
-    const parsed = parseJsonOption(opts.continuity, '--continuity');
+    const parsed = parseJsonOption(opts.continuity, '--continuity', source);
     if ('error' in parsed) return parsed;
     try { spec.continuity = validateContinuity(parsed.value); }
     catch (error) { return { error: `Invalid --continuity: ${String(error)}` }; }
@@ -131,7 +136,7 @@ export function buildCronJobSpec(name: string, opts: CronAddOptions): CronJobSpe
 
   // Optional pre-check gate.
   if (opts.preCheck !== undefined) {
-    const parsed = parseJsonOption(opts.preCheck, '--pre-check');
+    const parsed = parseJsonOption(opts.preCheck, '--pre-check', source);
     if ('error' in parsed) return parsed;
     const preCheck = parsed.value as CronJob['preCheck'];
     if (!preCheck || (preCheck.type !== 'file_changed' && preCheck.type !== 'command')) {
@@ -156,7 +161,7 @@ export function buildCronJobSpec(name: string, opts: CronAddOptions): CronJobSpe
   return { spec };
 }
 
-export function buildCronJobUpdates(job: CronJob, opts: CronUpdateOptions): CronJobUpdateResult {
+export function buildCronJobUpdates(job: CronJob, opts: CronUpdateOptions, source: CronSpecSource = {}): CronJobUpdateResult {
   const updates: CronJobUpdates = {};
 
   if (opts.name !== undefined) {
@@ -198,7 +203,7 @@ export function buildCronJobUpdates(job: CronJob, opts: CronUpdateOptions): Cron
     opts.script !== undefined ||
     opts.skill !== undefined;
   if (taskGiven) {
-    const taskResult = buildCronTask(opts, 'cron update', false);
+    const taskResult = buildCronTask(opts, 'cron update', false, source);
     if ('error' in taskResult) return taskResult;
     updates.task = taskResult.task;
   }
@@ -216,7 +221,7 @@ export function buildCronJobUpdates(job: CronJob, opts: CronUpdateOptions): Cron
   }
 
   if (opts.continuity !== undefined) {
-    const parsed = parseJsonOption(opts.continuity, '--continuity');
+    const parsed = parseJsonOption(opts.continuity, '--continuity', source);
     if ('error' in parsed) return parsed;
     try { updates.continuity = validateContinuity(parsed.value); }
     catch (error) { return { error: `Invalid --continuity: ${String(error)}` }; }
@@ -228,7 +233,7 @@ export function buildCronJobUpdates(job: CronJob, opts: CronUpdateOptions): Cron
   if (opts.clearPreCheck) {
     updates.preCheck = undefined;
   } else if (opts.preCheck !== undefined) {
-    const parsed = parseJsonOption(opts.preCheck, '--pre-check');
+    const parsed = parseJsonOption(opts.preCheck, '--pre-check', source);
     if ('error' in parsed) return parsed;
     const preCheck = parsed.value as CronJob['preCheck'];
     if (!preCheck || (preCheck.type !== 'file_changed' && preCheck.type !== 'command')) {
@@ -271,6 +276,7 @@ function buildCronTask(
   opts: CronAddOptions,
   ctx: string,
   messageRequired: boolean,
+  source: CronSpecSource,
 ): { task: CronJob['task'] } | { error: string } {
   const provided = [opts.message, opts.watchdog, opts.script, opts.skill].filter(
     (v) => v !== undefined,
@@ -280,7 +286,7 @@ function buildCronTask(
   }
 
   if (opts.watchdog !== undefined) {
-    const parsed = parseJsonOption(opts.watchdog, '--watchdog');
+    const parsed = parseJsonOption(opts.watchdog, '--watchdog', source);
     if ('error' in parsed) return parsed;
     const watchdog = parsed.value as CronJob['task']['watchdog'];
     if (!watchdog || !Array.isArray(watchdog.checks) || watchdog.checks.length === 0) {
@@ -290,7 +296,7 @@ function buildCronTask(
   }
 
   if (opts.script !== undefined) {
-    const parsed = parseJsonOption(opts.script, '--script');
+    const parsed = parseJsonOption(opts.script, '--script', source);
     if ('error' in parsed) return parsed;
     const command = parsed.value as CronJob['task']['command'];
     if (!command || typeof command.executable !== 'string' || command.executable.trim().length === 0) {
@@ -328,9 +334,11 @@ function buildCronTask(
 function parseJsonOption(
   raw: string,
   flag: string,
+  source: CronSpecSource,
 ): { value: unknown } | { error: string } {
   let text = raw;
   if (raw.startsWith('@')) {
+    if (!source.fileReferences) return { error: `${flag}: expected JSON, not the name of a file` };
     const filePath = raw.slice(1);
     try {
       text = fs.readFileSync(filePath, 'utf-8');

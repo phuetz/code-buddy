@@ -37,17 +37,17 @@ describe('Doctor', () => {
     expect(nodeCheck!.message).toContain('>= 22.23.4');
   });
 
-  describe('checkNodeVersion (>=22.23.4 minimum + October 2026 security advisory)', () => {
-    it('exports a dated and sourced security release table without network usage', () => {
-      expect(NODE_SECURITY_RELEASE_TABLE).toBeDefined();
-      expect(NODE_SECURITY_RELEASE_TABLE.publishedAt).toBe('2026-10-21');
-      expect(NODE_SECURITY_RELEASE_TABLE.advisoryUrl).toBe(
-        'https://nodejs.org/en/blog/vulnerability/october-2026-security-releases'
-      );
+  describe('checkNodeVersion (>=22.23.4 minimum + the last security advisory of each series)', () => {
+    it.each([
+      [22, '22.24.0', '2026-12-07', 'december-2026-security-releases'],
+      [24, '24.24.0', '2026-12-07', 'december-2026-security-releases'],
+      [26, '26.15.1', '2026-12-17', 'december-2026-json-parse-vulnerability'],
+    ] as const)('has a dated and sourced security release for Node %i: %s', (major, version, releasedAt, advisory) => {
+      const series = NODE_SECURITY_RELEASE_TABLE.maintainedSeries[major];
+      expect(series).toMatchObject({ major, minimumSafeVersion: version, releasedAt });
+      expect(series.minimumSafeTuple.join('.')).toBe(version);
+      expect(series.advisoryUrl).toBe(`https://nodejs.org/en/blog/vulnerability/${advisory}`);
       expect(NODE_SECURITY_RELEASE_TABLE.minimumSupportedVersion).toBe('22.23.4');
-      expect(NODE_SECURITY_RELEASE_TABLE.maintainedSeries[22].minimumSafeVersion).toBe('22.23.4');
-      expect(NODE_SECURITY_RELEASE_TABLE.maintainedSeries[24].minimumSafeVersion).toBe('24.22.1');
-      expect(NODE_SECURITY_RELEASE_TABLE.maintainedSeries[26].minimumSafeVersion).toBe('26.12.1');
     });
 
     it.each(['v18.19.1', 'v19.9.0', 'v20.0.0', 'v20.20.2', 'v21.7.3'])(
@@ -60,28 +60,27 @@ describe('Doctor', () => {
     );
 
     it.each([
-      ['v22.0.0', '22.23.4'],
-      ['v22.12.0', '22.23.4'],
-      ['v22.23.3', '22.23.4'],
-      ['v24.0.0', '24.22.1'],
-      ['v24.14.1', '24.22.1'],
-      ['v24.22.0', '24.22.1'],
-      ['v26.0.0', '26.12.1'],
-      ['v26.12.0', '26.12.1'],
+      ['v22.0.0', '22.24.0', '2026-12-07', 'december-2026-security-releases'],
+      ['v22.23.3', '22.24.0', '2026-12-07', 'december-2026-security-releases'],
+      ['v22.23.5', '22.24.0', '2026-12-07', 'december-2026-security-releases'],
+      ['v24.0.0', '24.24.0', '2026-12-07', 'december-2026-security-releases'],
+      ['v24.23.0', '24.24.0', '2026-12-07', 'december-2026-security-releases'],
+      ['v26.0.0', '26.15.1', '2026-12-17', 'december-2026-json-parse-vulnerability'],
+      ['v26.12.1', '26.15.1', '2026-12-17', 'december-2026-json-parse-vulnerability'],
+      ['v26.15.0', '26.15.1', '2026-12-17', 'december-2026-json-parse-vulnerability'],
     ])(
       'warns (status=warn, not error) when maintained Node %s is below security patch %s',
-      (version, expectedPatch) => {
+      (version, expectedPatch, releasedAt, advisory) => {
         const result = checkNodeVersion(version);
         expect(result.status).toBe('warn');
-        expect(result.message).toContain(expectedPatch);
-        expect(result.message).toContain('2026-10-21');
+        expect(result.message).toContain(`v${expectedPatch} `);
         expect(result.message).toContain(
-          'https://nodejs.org/en/blog/vulnerability/october-2026-security-releases'
+          `${releasedAt}: https://nodejs.org/en/blog/vulnerability/${advisory})`
         );
       }
     );
 
-    it.each(['v22.23.4', 'v22.24.0', 'v23.0.0', 'v24.22.1', 'v24.23.0', 'v26.12.1', 'v26.13.0'])(
+    it.each(['v22.24.0', 'v22.24.1', 'v23.0.0', 'v24.24.0', 'v24.25.0', 'v26.15.1', 'v26.16.0'])(
       'passes with status=ok on patched or newer Node %s',
       version => {
         const result = checkNodeVersion(version);
@@ -136,5 +135,44 @@ describe('Doctor', () => {
     const diskCheck = checks.find(c => c.name === 'Disk space');
     expect(diskCheck).toBeDefined();
     expect(['ok', 'warn']).toContain(diskCheck!.status);
+  });
+});
+
+describe('local provider diagnostics', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  async function readiness(id: string, models?: string[], offline = false) {
+    vi.stubEnv('CODEBUDDY_PROVIDER', id);
+    vi.stubEnv('OLLAMA_HOST', undefined);
+    vi.stubEnv('LMSTUDIO_HOST', undefined);
+    const detection = await import('../../src/wizard/environment-detection.js');
+    vi.spyOn(detection, 'detectEnvironment').mockResolvedValue({
+      ready: false,
+      capabilities: [{
+        id, kind: 'local', label: id, available: false, free: true,
+        detail: models ? 'running' : 'not running', models,
+      }],
+    });
+    const results = await runDoctorChecks(process.cwd(), { offline, noSubprocess: true });
+    return results.find(check => check.name === 'AI provider ready');
+  }
+
+  it.each(['ollama', 'lmstudio'])('distinguishes configured but unreachable %s', async id => {
+    const check = await readiness(id);
+    expect(check?.status).toBe('warn');
+    expect(check?.message).toContain(id);
+    expect(check?.message).toContain('unreachable');
+    expect(check?.fix).toBeUndefined();
+  });
+
+  it('does not claim the server is unreachable when offline', async () => {
+    expect((await readiness('ollama', undefined, true))?.message).toContain('not probed');
+  });
+
+  it('distinguishes an empty model list from an unavailable server', async () => {
+    expect((await readiness('lmstudio', []))?.message).toContain('no model');
   });
 });

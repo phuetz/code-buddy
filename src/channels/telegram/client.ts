@@ -191,6 +191,7 @@ export class TelegramChannel extends BaseChannel {
           ? { ...this.telegramConfig.ciWatch, mutedPatterns: this.telegramConfig.ciWatch.mutedPatterns || [] }
           : undefined,
         enhancedCommands: this.telegramConfig.enhancedCommands,
+        scopedAuth: this.telegramConfig.scopedAuth,
       });
     }
     return this._pro!;
@@ -915,13 +916,12 @@ export class TelegramChannel extends BaseChannel {
     return [userId, ...(username ? [username, `@${username}`] : [])];
   }
 
-  private inboundAccess(msg: TelegramMessage): InboundSenderAccess {
+  private async inboundAccess(msg: TelegramMessage): Promise<InboundSenderAccess> {
     return resolveInboundSenderAccess({
       allowedUsers: this.config.allowedUsers,
       identities: this.inboundIdentities(msg),
       pairingRequired: getDMPairing().requiresPairing('telegram'),
-      pairingApproved: getDMPairing().isApproved('telegram', msg.from?.id?.toString() ?? '')
-        && !getDMPairing().isBlocked(`telegram:${msg.from?.id?.toString() ?? ''}`),
+      pairingApproved: await this.isPairedSender('telegram', msg.from?.id?.toString()),
       isDirect: msg.chat.type === 'private',
     });
   }
@@ -940,7 +940,7 @@ export class TelegramChannel extends BaseChannel {
       return;
     }
 
-    const access = this.inboundAccess(msg);
+    const access = await this.inboundAccess(msg);
     if (access === 'ignore') return;
     if (access === 'refuse') {
       await this.refuseUnpairedSender(chatId);
@@ -985,7 +985,7 @@ export class TelegramChannel extends BaseChannel {
     if (!representative) return;
     const userId = representative.from?.id?.toString() ?? '';
     const chatId = representative.chat.id.toString();
-    const access = gate.skipPairing ? 'allow' : this.inboundAccess(representative);
+    const access = gate.skipPairing ? 'allow' : await this.inboundAccess(representative);
     if (access === 'ignore') return;
     if (access === 'refuse') {
       await this.refuseUnpairedSender(chatId);
@@ -1093,11 +1093,6 @@ export class TelegramChannel extends BaseChannel {
       const userId = query.from.id.toString();
       const chatId = query.message.chat.id.toString();
 
-      // Route pro feature callbacks
-      const handled = await this.routeProCallback(query.data, userId, chatId);
-      if (handled) return;
-
-      // Emit as a command-like message (default behavior)
       const message: InboundMessage = {
         id: query.id,
         channel: this.convertChat(query.message.chat),
@@ -1111,9 +1106,25 @@ export class TelegramChannel extends BaseChannel {
         raw: query,
       };
 
+      // A button follows the same sender rules as a text message.
+      const username = query.from.username;
+      const access = await this.checkInteractionAccess(message, [userId, username, username ? `@${username}` : undefined]);
+      if (!access.allowed) {
+        if (access.reply) await this.send({ channelId: chatId, content: access.reply });
+        return;
+      }
+      if (this.telegramConfig.scopedAuth && !access.approvalOwner
+        && !this.scopedAuth.checkScope(userId, 'read-only').allowed) return;
+      if (!this.acceptsInboundMessage(message)) return;
+
+      // Route pro feature callbacks
+      const handled = await this.routeProCallback(query.data, userId, chatId);
+      if (handled) return;
+
       // Attach session key for session isolation
       message.sessionKey = this.scopeSessionKey(getSessionKey(message));
 
+      // Emit as a command-like message (default behavior)
       if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
     }

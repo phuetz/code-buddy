@@ -101,16 +101,16 @@ describe('CodeBuddyClient Gemini malformed recovery', () => {
     expect(response.choices[0].message.tool_calls?.[0].function.name).toBe('create_file');
   });
 
-  it('falls back to gemini default model when an incompatible model is provided with Gemini base URL', () => {
+  it('keeps an explicit non-Gemini name on the Gemini API', () => {
     const client = new CodeBuddyClient(
       'test-gemini-key',
       'grok-3-latest',
       'https://generativelanguage.googleapis.com/v1beta',
     );
-    expect(client.getCurrentModel()).toBe(MODEL_DEFAULTS.google);
+    expect(client.getCurrentModel()).toBe('grok-3-latest');
   });
 
-  it('sends the fallback model to the provider already built, not the incompatible one', async () => {
+  it('sends the exact name chosen on the Gemini API', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -131,12 +131,12 @@ describe('CodeBuddyClient Gemini malformed recovery', () => {
     await client.chat([{ role: 'user', content: 'ping' }]);
 
     const url = String(fetchMock.mock.calls[0]?.[0]);
-    expect(client.getCurrentModel()).toBe(MODEL_DEFAULTS.google);
-    expect(url).toContain(`/models/${MODEL_DEFAULTS.google}:generateContent`);
-    expect(url).not.toContain('grok-code-fast-1');
+    expect(client.getCurrentModel()).toBe('grok-code-fast-1');
+    expect(url).toContain('/models/grok-code-fast-1:generateContent');
+    expect(url).not.toContain(MODEL_DEFAULTS.google);
   });
 
-  it('retries with fallback Gemini model on model-not-found 404', async () => {
+  it('returns the model error and waits for an explicit retry', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({
         ok: false,
@@ -162,13 +162,16 @@ describe('CodeBuddyClient Gemini malformed recovery', () => {
       'gemini-2.5-flash',
       'https://generativelanguage.googleapis.com/v1beta',
     );
-    const response = await client.chat(
-      [{ role: 'user', content: 'ping' }],
-      [],
-      { model: 'grok-3-latest' },
-    );
-
+    await expect(client.chat([{ role: 'user', content: 'ping' }], [], { model: 'grok-3-latest' }))
+      .rejects.toThrow(/404|not found/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(client.getCurrentModel()).toBe('gemini-2.5-flash');
+    const response = await client.chat([{ role: 'user', content: 'ping' }]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(response.choices[0].message.content).toBe('ok');
   });
+});
+
+it('retains the explicit model on the Google API', () => {
+  expect(new CodeBuddyClient('fake', 'sun-new', 'https://generativelanguage.googleapis.com/v1beta').getCurrentModel()).toBe('sun-new');
 });

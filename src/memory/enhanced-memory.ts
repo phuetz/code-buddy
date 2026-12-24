@@ -21,6 +21,7 @@ import { getMemoryRepository, MemoryRepository } from '../database/repositories/
 import type { Memory as DBMemory, MemoryType as DBMemoryType } from '../database/schema.js';
 import { getEmbeddingProvider } from '../embeddings/embedding-provider.js';
 import { logger } from '../utils/logger.js';
+import { redactCredentials, redactCredentialsDeep } from '../fleet/privacy-lint.js';
 import { readJsonAtomic, readTextAtomic, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 import { BayesianQualifier } from '../ml/bayesian-qualifier.js';
 import { mmrSelect, type RankedCandidate } from './hybrid-mmr.js';
@@ -113,6 +114,8 @@ export interface ConversationSummary {
   todos: string[];
   timestamp: Date;
   messageCount: number;
+  /** Project of the conversation; absent on summaries stored before it was recorded. */
+  projectId?: string;
 }
 
 export interface UserProfile {
@@ -147,6 +150,8 @@ export interface UserHistory {
 }
 
 export interface MemorySearchOptions {
+  /** Search the memories of every project (maintenance). Default: see `belongsHere`. */
+  allProjects?: boolean;
   query?: string;
   types?: MemoryType[];
   tags?: string[];
@@ -479,6 +484,14 @@ export class EnhancedMemory extends EventEmitter {
     expiresIn?: number; // days
   }): Promise<MemoryEntry> {
     await this.ready;
+    // Everything below is written to disk and injected into later prompts.
+    options = {
+      ...options,
+      content: redactCredentials(options.content),
+      ...(options.summary ? { summary: redactCredentials(options.summary) } : {}),
+      ...(options.tags ? { tags: options.tags.map(redactCredentials) } : {}),
+      ...(options.metadata ? { metadata: redactCredentialsDeep(options.metadata) } : {}),
+    };
     const id = crypto.randomBytes(8).toString('hex');
     const now = new Date();
 
@@ -511,8 +524,8 @@ export class EnhancedMemory extends EventEmitter {
       const dbMemory: Omit<DBMemory, 'access_count' | 'created_at' | 'last_accessed'> = {
         id,
         type: options.type as DBMemoryType,
-        scope: options.projectId ? 'project' : 'user',
-        project_id: options.projectId || this.currentProjectId || undefined,
+        scope: memory.projectId ? 'project' : 'user',
+        project_id: memory.projectId,
         content: options.content,
         embedding: memory.embedding ? new Float32Array(memory.embedding) : undefined,
         importance: memory.importance,
@@ -621,6 +634,16 @@ export class EnhancedMemory extends EventEmitter {
     return results;
   }
 
+  /**
+   * What one project stores is not shown in another. Preferences and memories
+   * saved for the user (`/memory remember … user`) follow the user everywhere.
+   */
+  private belongsHere(memory: MemoryEntry): boolean {
+    return !memory.projectId || memory.projectId === this.currentProjectId
+      || memory.type === 'preference'
+      || (memory.tags[1] === 'user' && typeof memory.metadata?.commandMemoryOwner === 'string');
+  }
+
   /** Select candidates without changing access statistics or persisting them. */
   private async selectMemories(options: MemorySearchOptions): Promise<MemoryEntry[]> {
     await this.ready;
@@ -647,6 +670,8 @@ export class EnhancedMemory extends EventEmitter {
     // Filter by project
     if (options.projectId) {
       results = results.filter(m => m.projectId === options.projectId);
+    } else if (!options.allProjects) {
+      results = results.filter(m => this.belongsHere(m));
     }
 
     // Filter by importance
@@ -991,12 +1016,13 @@ export class EnhancedMemory extends EventEmitter {
     const summary: ConversationSummary = {
       id: crypto.randomBytes(8).toString('hex'),
       sessionId: options.sessionId,
-      summary: options.summary,
-      topics: options.topics,
-      decisions: options.decisions || [],
-      todos: options.todos || [],
+      summary: redactCredentials(options.summary),
+      topics: options.topics.map(redactCredentials),
+      decisions: (options.decisions || []).map(redactCredentials),
+      todos: (options.todos || []).map(redactCredentials),
       timestamp: new Date(),
       messageCount: options.messageCount,
+      projectId: this.currentProjectId ?? undefined,
     };
 
     this.summaries.push(summary);
@@ -1153,7 +1179,8 @@ export class EnhancedMemory extends EventEmitter {
 
     // Add recent summaries
     if (options.includeRecentSummaries) {
-      const recentSummaries = this.summaries.slice(-3);
+      const project = this.currentProjectId ?? undefined;
+      const recentSummaries = this.summaries.filter(s => s.projectId === project).slice(-3);
       if (recentSummaries.length > 0) {
         parts.push('\nRecent conversation context:');
         for (const summary of recentSummaries) {

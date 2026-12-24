@@ -1308,6 +1308,15 @@ export interface MessageMetadata {
     status: 'delivered' | 'queued_fallback';
     sourceIntentId?: string;
   };
+  /**
+   * Set on the assistant message that keeps the text already shown when a
+   * turn was stopped before its end. The text is the visible fragment only.
+   */
+  interruption?: {
+    reason: 'cancelled';
+    partial: true;
+    at: number;
+  };
   recovery?: {
     kind: 'turn_interrupted' | 'user_turn_recovered';
     source: 'turn_journal';
@@ -1674,7 +1683,7 @@ export interface CheckpointTurn {
   turn: number;
   startedAt: number;
   endedAt?: number;
-  state: 'running' | 'applied' | 'undone';
+  state: 'running' | 'applied' | 'undone' | 'recovery-required';
   /** Files changed by the turn, relative to the session workspace. */
   files: string[];
   beforeCommit: string;

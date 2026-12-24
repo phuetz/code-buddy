@@ -1,3 +1,4 @@
+import { modelFetch } from './model-egress.js';
 import { ANTHROPIC_MODEL_CATALOG, getAnthropicModel } from '../config/model-defaults.js';
 import { getPricingPer1M } from '../config/model-pricing.js';
 
@@ -51,6 +52,7 @@ export class ClaudeProvider extends BaseProvider {
       const module = await import('@anthropic-ai/sdk');
       const Anthropic = module.default;
       this.client = new Anthropic({
+        fetch: modelFetch,
         apiKey: config.apiKey,
         baseURL: config.baseUrl,
         timeout: config.timeout || 120000,

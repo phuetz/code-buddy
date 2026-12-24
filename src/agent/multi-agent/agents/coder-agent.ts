@@ -82,7 +82,6 @@ For modifications, use the str_replace_editor tool directly.`,
     "bash",
     "multi_edit",
   ],
-  model: "grok-3-latest",
   maxRounds: 40,
   temperature: 0.3, // Lower temperature for more consistent code
 };

@@ -334,7 +334,7 @@ describe('agent-reply ACT model routing', () => {
         const reply = makeAgentReply({ summarize: async (output) => output });
         await expect(reply('Pourquoi le ciel est bleu ?')).resolves.toBe('Route prête.');
         expect(routingState.routes).toEqual([
-          { model, apiKey: 'ollama', baseURL: 'http://127.0.0.1:11435/v1' },
+          { model, apiKey: 'local', baseURL: 'http://127.0.0.1:11435/v1' },
         ]);
       });
     },
@@ -354,7 +354,7 @@ describe('agent-reply ACT model routing', () => {
     const reply = makeAgentReply({ summarize: async (output) => output });
     await reply('inspecte le dépôt');
     expect(routingState.routes).toEqual([
-      { model: 'qwen3:14b', apiKey: 'local-test-key', baseURL: localURL },
+      { model: 'qwen3:14b', apiKey: apiKey === 'oauth-chatgpt' ? 'local' : 'local-test-key', baseURL: localURL },
     ]);
   });
 });

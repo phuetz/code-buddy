@@ -73,7 +73,7 @@ describe('dynamic models', () => {
     writeFileSync(join(home, 'blocked'), 'file');
     const unwritable = await refreshModels({ ...target, env: { ...env, CODEBUDDY_HOME: join(home, 'blocked') } });
     expect(unwritable.source).toBe('network');
-    expect(unwritable.warning).toMatch(/non écrit/);
+    expect(unwritable.warning).toMatch(/not written/);
     expect(unwritable.models[0]?.id).toBe('new-local:latest');
   });
   it('selects explicit > env > TOML role > discovered > centralized fallback', async () => {
@@ -103,7 +103,7 @@ describe('dynamic models', () => {
     const doc = parseCatalogueConfig('[model_roles]\nfast = "quick"\nvision = "camera"\ncompanion = "friend"\nvideo = "movie"\n');
     expect(doc.roles.fast).toBe('quick');
     expect(resolveModelRole('rapide', { env, document: doc }).model).toBe('quick');
-    expect(renderModelsRoles({ configText: '[model_roles]\nfast = "quick"', env })).toContain('rapide: quick');
+    expect(renderModelsRoles({ configText: '[model_roles]\nfast = "quick"', env })).toContain('fast: quick');
     expect(createModelsCommand().commands.map(c => c.name())).toEqual(expect.arrayContaining(['list', 'show', 'refresh', 'roles']));
   });
   it('applies profile roles without losing other roles in the document', () => {

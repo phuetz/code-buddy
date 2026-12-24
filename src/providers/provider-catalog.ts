@@ -1,4 +1,4 @@
-import { normalizeLocalV1BaseURL } from '../utils/base-url.js';
+import { DEFAULT_BASE_URL, isSameDestination, normalizeLocalV1BaseURL } from '../utils/base-url.js';
 import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 /**
@@ -207,9 +207,9 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     apiMode: 'openai-compatible',
     runtimeSupport: 'direct',
     priority: 20,
-    apiKeyEnvKeys: [],
+    apiKeyEnvKeys: ['OLLAMA_API_KEY'],
     baseUrlEnvKeys: ['OLLAMA_HOST', 'OLLAMA_BASE_URL'],
-    modelEnvKeys: ['GROK_MODEL', 'OLLAMA_MODEL'],
+    modelEnvKeys: ['OLLAMA_MODEL', 'GROK_MODEL'],
     defaultBaseURL: getOllamaV1BaseUrl({}),
     defaultModel: providerModels['ollama'].defaultModel,
     apiKeyPlaceholder: 'ollama',
@@ -231,7 +231,7 @@ export const RUNTIME_PROVIDER_CATALOG: RuntimeProviderCatalogEntry[] = [
     defaultModel: providerModels['lemonade'].defaultModel,
     apiKeyPlaceholder: 'lemonade',
     models: providerModels['lemonade'].models,
-    notes: 'Local Ryzen AI runtime; installed models are discovered from /v1/models.',
+    notes: 'Local Ryzen AI runtime; installed models are discovered from /api/v1/models.',
   },
   {
     id: 'lmstudio',
@@ -1179,6 +1179,21 @@ export function findRuntimeProvider(idOrAlias: string | undefined | null): Runti
   });
 }
 
+/** Provider served at this address: the one configured there, else the one whose official address it is. */
+export function findRuntimeProviderByBaseURL(
+  baseURL: string | undefined | null,
+  env: EnvLike = process.env,
+): RuntimeProviderCatalogEntry | undefined {
+  if (!baseURL) return undefined;
+  const direct = getDirectRuntimeProviderCatalog();
+  const configuredAt = (entry: RuntimeProviderCatalogEntry): boolean => {
+    const configured = firstEnvValue(env, entry.baseUrlEnvKeys);
+    return Boolean(configured) && isSameDestination(normalizeProviderBaseURL(configured ?? '', entry), baseURL);
+  };
+  return direct.find(configuredAt)
+    ?? direct.find((entry) => entry.id !== 'custom' && isSameDestination(entry.defaultBaseURL, baseURL));
+}
+
 export function resolveProviderFromCatalog(
   options: ProviderCatalogResolveOptions = {},
 ): ResolvedRuntimeProvider | null {
@@ -1280,7 +1295,11 @@ function resolveEntry(
     firstEnvValue(env, entry.baseUrlEnvKeys) || entry.defaultBaseURL,
     entry,
   );
-  const defaultModel = firstEnvValue(env, entry.modelEnvKeys) || entry.defaultModel;
+  // The fleet checks the legacy GROK_MODEL fallback for compatibility.
+  const modelEnvKeys = entry.id === 'ollama'
+    ? entry.modelEnvKeys.filter(key => key !== 'GROK_MODEL')
+    : entry.modelEnvKeys;
+  const defaultModel = firstEnvValue(env, modelEnvKeys) || entry.defaultModel;
 
   if (options.requireConfigured && !apiKey && entry.authMode === 'api-key') {
     return null;
@@ -1344,7 +1363,21 @@ function normalizeProviderId(value: string | undefined | null): string {
 /** Entries at or above this priority (imported free tiers) are opt-in only: excluded from env auto-detection. */
 export const AUTO_DETECT_PRIORITY_CEILING = 300;
 
-function normalizeProviderBaseURL(value: string, entry: RuntimeProviderCatalogEntry): string {
+// Old settings writers seeded xAI even when a local runtime had been selected.
+export function savedProviderAddress(provider?: string, address?: string): string | undefined {
+  const entry = findRuntimeProvider(provider);
+  if (entry?.authMode === 'local' && isSameDestination(address, DEFAULT_BASE_URL)) return undefined;
+  // Run as a program: an address left in the file is the one of the previous provider.
+  if (entry && !/^https?:\/\//i.test(entry.defaultBaseURL)) return undefined;
+  return address;
+}
+
+export function normalizeProviderBaseURL(value: string, entry: RuntimeProviderCatalogEntry): string {
+  if (entry.id === 'lemonade') {
+    const host = value.trim().replace(/\/+$/, '');
+    const url = /^https?:\/\//i.test(host) ? host : `http://${host}`;
+    return /^https?:\/\/[^/]+$/i.test(url) ? `${url}/api/v1` : normalizeLocalV1BaseURL(url);
+  }
   const v1Local = entry.id === 'ollama' || entry.id === 'lmstudio' || entry.id === 'vllm' || entry.id === 'omniroute';
   return v1Local ? normalizeLocalV1BaseURL(value) : value.trim().replace(/\/+$/, '');
 }

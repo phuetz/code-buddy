@@ -107,3 +107,22 @@ it.each([
   expect(result.success, result.error).toBe(true);
   expect(result.data?.text).toBe(expected);
 });
+
+it('decodes Windows punctuation in raw and escaped RTF with a Latin-1 runtime fallback', async () => {
+  const NativeDecoder = globalThis.TextDecoder;
+  class LegacyDecoder extends NativeDecoder {
+    override decode(input?: AllowSharedBufferSource, options?: TextDecodeOptions) {
+      if (this.encoding === 'windows-1252' && input instanceof Uint8Array) {
+        return Buffer.from(input).toString('latin1');
+      }
+      return super.decode(input, options);
+    }
+  }
+  try {
+    globalThis.TextDecoder = LegacyDecoder;
+    const bytes = Buffer.from(String.raw`{\rtf1\ansi\ansicpg1252 \'93` + '\x80' + String.raw`\'94}`, 'latin1');
+    expect((await read('rtf', bytes)).data?.text).toBe('“€”');
+  } finally {
+    globalThis.TextDecoder = NativeDecoder;
+  }
+});

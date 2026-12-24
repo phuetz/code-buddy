@@ -400,25 +400,39 @@ export class ToolExecutor {
         return await this.textEditor.view(args.path as string, range);
       }
 
-      case "create_file":
+      case "create_file": {
         // Create checkpoint before creating file
-        this.checkpointManager.checkpointBeforeCreate(args.path as string);
-        return await this.textEditor.create(
+        const preCheckpoint = this.checkpointManager.checkpointBeforeCreate(args.path as string);
+        const created = await this.textEditor.create(
           args.path as string,
           args.content as string
         );
+        if (created.success) {
+          this.checkpointManager.recordAfterEdit?.(args.path as string);
+        } else if (preCheckpoint?.id) {
+          this.checkpointManager.discardCheckpointIfUnchanged?.(preCheckpoint.id);
+        }
+        return created;
+      }
 
-      case "str_replace_editor":
+      case "str_replace_editor": {
         // Create checkpoint before editing file
-        this.checkpointManager.checkpointBeforeEdit(args.path as string);
-        return await this.textEditor.strReplace(
+        const preCheckpoint = this.checkpointManager.checkpointBeforeEdit(args.path as string);
+        const replaced = await this.textEditor.strReplace(
           args.path as string,
           args.old_str as string,
           args.new_str as string,
           args.replace_all as boolean | undefined
         );
+        if (replaced.success) {
+          this.checkpointManager.recordAfterEdit?.(args.path as string);
+        } else if (preCheckpoint?.id) {
+          this.checkpointManager.discardCheckpointIfUnchanged?.(preCheckpoint.id);
+        }
+        return replaced;
+      }
 
-      case "edit_file":
+      case "edit_file": {
         if (!this.morphEditor) {
           return {
             success: false,
@@ -426,11 +440,19 @@ export class ToolExecutor {
               "Morph Fast Apply not available. Please set MORPH_API_KEY environment variable to use this feature.",
           };
         }
-        return await this.morphEditor.editFile(
+        const preCheckpoint = this.checkpointManager.checkpointBeforeEdit?.(args.target_file as string);
+        const edited = await this.morphEditor.editFile(
           args.target_file as string,
           args.instructions as string,
           args.code_edit as string
         );
+        if (edited.success) {
+          this.checkpointManager.recordAfterEdit?.(args.target_file as string);
+        } else if (preCheckpoint?.id) {
+          this.checkpointManager.discardCheckpointIfUnchanged?.(preCheckpoint.id);
+        }
+        return edited;
+      }
 
       case "bash":
         return await this.bash.execute(args.command as string);

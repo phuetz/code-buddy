@@ -95,7 +95,7 @@ describe('runDaemonService', () => {
     });
     expect(code).toBe(1);
     expect(defaults.start).toHaveBeenCalledWith(false);
-    expect(defaults.startServer).toHaveBeenCalledWith({ port: 3456, host: '127.0.0.1', authEnabled: false });
+    expect(defaults.startServer).toHaveBeenCalledWith({ port: 3456, host: '127.0.0.1', authEnabled: false, daemonHeartbeatControl: true });
     expect(defaults.releaseOwnPid).toHaveBeenCalledOnce();
     expect(await readServiceState(path.join(dir, 'daemon', 'daemon-service-state.json')))
       .toMatchObject({ state: 'failed', error: 'QA_DEFAULT_SERVER' });

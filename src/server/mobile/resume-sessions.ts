@@ -155,6 +155,15 @@ export function resumeAuthorizedUserIds(session: { metadata?: Record<string, unk
   return ids;
 }
 
+/** Whether the session is this user's own: theirs by its tag, or untagged on the machine of the configured owner. */
+export function ownsResumeSession(
+  session: { metadata?: Record<string, unknown> },
+  userId: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return Boolean(userId) && userId === (resumeSessionOwner(session) ?? (env.CODEBUDDY_OWNER_USER_ID ?? '').trim());
+}
+
 /**
  * A session tagged with ownerUserId is visible to that JWT subject and to
  * profiles listed in metadata.authorizedUserIds. Untagged local (CLI)
@@ -167,16 +176,11 @@ export function canAccessResumeSession(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (!userId) return false;
-  const owner = resumeSessionOwner(session);
-  if (owner) {
-    if (owner === userId) return true;
-    return resumeAuthorizedUserIds(session).includes(userId);
-  }
-  const configured = (env.CODEBUDDY_OWNER_USER_ID ?? '').trim();
-  return Boolean(configured) && userId === configured;
+  if (ownsResumeSession(session, userId, env)) return true;
+  return Boolean(resumeSessionOwner(session)) && resumeAuthorizedUserIds(session).includes(userId);
 }
 
-function redactText(text: string): string {
+export function redactText(text: string): string {
   try {
     return getDataRedactionEngine().redact(text).redacted;
   } catch {
@@ -199,7 +203,7 @@ function nextSeq(session: Session): number {
   return current + 1;
 }
 
-function visibleMessages(session: Session): ResumeSessionMessage[] {
+function visibleMessages(session: Session, limit = MAX_DETAIL_MESSAGES): ResumeSessionMessage[] {
   const out: ResumeSessionMessage[] = [];
   for (const message of session.messages) {
     if (message.type !== 'user' && message.type !== 'assistant') continue;
@@ -216,7 +220,7 @@ function visibleMessages(session: Session): ResumeSessionMessage[] {
       row.seq = message.seq;
     }
     out.push(row);
-    if (out.length >= MAX_DETAIL_MESSAGES) break;
+    if (out.length >= limit) break;
   }
   return out;
 }
@@ -229,6 +233,25 @@ function toSummary(session: Session): ResumeSessionSummary {
     createdAt: iso(session.createdAt),
     updatedAt: iso(session.lastAccessedAt),
     messageCount: session.messages.length,
+  };
+}
+
+/**
+ * What a guest gets of a session shared with them, to read, export or copy: its
+ * turns, redacted like on the mobile page. The folder, the costs, the results of
+ * tools and the other guests stay with its owner.
+ */
+export function guestView(session: Session): Pick<Session, 'encrypted' | 'id' | 'name' | 'model' | 'createdAt' | 'lastAccessedAt' | 'messages' | 'metadata'> {
+  const { title, origin } = toSummary(session);
+  return {
+    ...(session.encrypted ? { encrypted: true } : {}),
+    id: session.id,
+    name: title,
+    model: session.model,
+    createdAt: session.createdAt,
+    lastAccessedAt: session.lastAccessedAt,
+    messages: visibleMessages(session, Infinity).map(({ role, ...message }) => ({ type: role, ...message })),
+    metadata: { origin },
   };
 }
 

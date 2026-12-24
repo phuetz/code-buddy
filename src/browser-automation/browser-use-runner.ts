@@ -1,3 +1,4 @@
+import { checkRequestAddress, isLocalOnly } from '../providers/model-egress.js';
 /**
  * Browser Use Runner
  *
@@ -20,6 +21,7 @@
  * gracefully (typed error result, never throws) when nothing is configured.
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { spawn, spawnSync } from 'child_process';
 import { logger } from '../utils/logger.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
@@ -99,7 +101,7 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 /** Local agentic navigation is multi-step against a local model — give it room. */
 const DEFAULT_LOCAL_TIMEOUT_MS = 180_000;
 const BROWSER_USE_API_URL = 'https://api.browser-use.com/api/v1/run-task';
-const DEFAULT_LOCAL_MODEL = 'qwen2.5:7b-instruct';
+const DEFAULT_LOCAL_MODEL = fallbackData.autonomyDefaults.localModel;
 const DEFAULT_OLLAMA_HOST = getOllamaBaseUrl();
 
 /** Sentinel the Python entrypoint wraps its JSON result with, so we can pull it
@@ -426,7 +428,15 @@ async function runLocalBrowserUse(
   const python = resolvePython(options);
   const timeoutMs = options.timeout ?? DEFAULT_LOCAL_TIMEOUT_MS;
   const model = options.model ?? (process.env.CODEBUDDY_BROWSER_USE_MODEL?.trim() || DEFAULT_LOCAL_MODEL);
-  const ollamaHost = options.ollamaHost ?? (process.env.OLLAMA_HOST?.trim() || DEFAULT_OLLAMA_HOST);
+  const host = options.ollamaHost ?? (process.env.OLLAMA_HOST?.trim() || DEFAULT_OLLAMA_HOST);
+  const ollamaHost = isLocalOnly() && host.trim() && !host.includes('://')
+    ? getOllamaBaseUrl({ OLLAMA_HOST: host }) : host;
+  try {
+    checkRequestAddress(ollamaHost);
+    if (url) checkRequestAddress(url);
+  } catch (error) {
+    return { ok: false, error: (error as Error).message };
+  }
   const chromePath = options.chromePath ?? (process.env.CODEBUDDY_BROWSER_USE_CHROME?.trim() || '');
   const noSandbox = resolveNoSandbox(options);
   const useVision = resolveUseVision(options);
@@ -532,7 +542,7 @@ function classifyLocalError(output: string): string {
   }
 
   if (/ConnectionError|Connection refused|Failed to connect|11434/i.test(text)) {
-    return 'Could not reach the local Ollama server. Start Ollama (default http://127.0.0.1:11434) or set OLLAMA_HOST, and pull a tool-calling model (e.g. qwen2.5:7b-instruct).';
+    return `Could not reach the local Ollama server. Start Ollama (default http://127.0.0.1:11434) or set OLLAMA_HOST, and pull a tool-calling model (e.g. ${fallbackData.autonomyDefaults.toolCapableExample}).`;
   }
 
   const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? text.slice(0, 200);

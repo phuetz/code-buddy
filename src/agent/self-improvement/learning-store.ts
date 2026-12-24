@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../../providers/model-egress.js';
 import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * LearningStore — git-backed reversibility for the self-improvement engine.
@@ -342,6 +343,7 @@ export class LearningStore {
     if (!remotes.stdout.trim()) {
       return { pushed: false, reason: 'no git remote configured for the learning store' };
     }
+    if (isLocalOnly()) return { pushed: false, reason: 'Local-only mode refuses remote sync' };
     const result = await this.runGit(['push']);
     return result.code === 0
       ? { pushed: true }

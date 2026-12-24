@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
+import { resolveSessionPath } from '../workspace/workspace-isolation.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 import { inferColumnTypes, numericStats, parseCsv } from './csv/csv-parse.js';
 
@@ -71,7 +72,7 @@ async function resolveReadableCsvPath(inputPath: string): Promise<string> {
     throw new Error('path must not contain NUL bytes');
   }
 
-  const resolved = path.resolve(inputPath);
+  const resolved = resolveSessionPath(inputPath, 'csv_analyze');
   const verdict = checkSecretFileAccess(resolved, 'read');
   if (verdict.secret) throw new Error(formatSecretRefusal(resolved, verdict));
   const root = path.parse(resolved).root;

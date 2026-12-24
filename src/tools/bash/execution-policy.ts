@@ -6,7 +6,7 @@
  * moment a command runs.
  */
 
-import { initializeExecPolicy, type ShellPolicyEvaluation } from '../../sandbox/execpolicy.js';
+import { initializeExecPolicy, type ExecPolicy, type ShellPolicyEvaluation } from '../../sandbox/execpolicy.js';
 import {
   createSandboxForMode,
   detectCapabilities,
@@ -36,6 +36,7 @@ import type { DockerReadOnlyMount } from '../../sandbox/docker-sandbox.js';
 import { resolveWorkspaceReadOnlyRoots } from '../../security/native-sandbox.js';
 
 import { protectedUserDataPaths, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
+import { isPlainReader, plainSegments } from '../../security/plain-command.js';
 
 const LOCAL_WORKSPACE_SANDBOX_IMAGE = 'codebuddy-workspace-sandbox:1';
 
@@ -182,6 +183,23 @@ export interface SandboxedExecution {
   reason?: string;
 }
 
+/**
+ * True for scripts of `package.json` and plain reads, side by side, when the
+ * bundled rule on package managers is the only reason to ask. That rule groups a
+ * script with installation and publication, which need the network and the host.
+ * Every other form, and a rule added by the operator, keeps its decision.
+ */
+function asksOnlyForPackageScript(policy: ExecPolicy, command: string, evaluation: ShellPolicyEvaluation): boolean {
+  const isScript = ([manager = '', action = '']: readonly string[]): boolean =>
+    ['npm', 'yarn', 'pnpm'].includes(manager) && ['run', 'run-script'].includes(action);
+  const segments = plainSegments(command);
+  // The parser must have seen the same commands.
+  return segments?.length === evaluation.segmentEvaluations.length
+    && segments.every((words) => isScript(words) || isPlainReader(words))
+    && evaluation.segmentEvaluations.filter((segment) => segment.action === 'ask').every((segment) =>
+      isScript([segment.command, ...segment.args]) && policy.isOnlyAskingRule('builtin-pkg-managers', segment));
+}
+
 export async function evaluateShellExecution(
   command: string,
   cwd: string
@@ -250,6 +268,18 @@ export async function evaluateShellExecution(
       ...marked,
       action: 'sandbox',
       reason: 'Declarative allow accepted; workspace sandbox remains enforced',
+    };
+  }
+
+  // While user data is protected, `ask` can only end in a refusal: the host would
+  // run without the read-only mounts. A package script runs in the sandbox instead,
+  // like `npm test`; the data stays read-only there and nothing goes to the host.
+  if (evaluation.action === 'ask' && !marked.sensitiveCommand && getTurnOrigin() !== 'voice'
+    && protectedUserDataPaths().length > 0 && asksOnlyForPackageScript(policy, command, evaluation)) {
+    return {
+      ...marked,
+      action: 'sandbox',
+      reason: 'Package script confined to the workspace sandbox while user data is protected',
     };
   }
 
@@ -430,9 +460,10 @@ export async function executeInWorkspaceSandbox(
         XDG_CACHE_HOME: '/tmp/codebuddy-cache',
       },
       readOnlyMounts: [...readOnlyDependencyMounts, ...readOnlyRoots.map(source => ({ source, target: source }))],
-      tmpfsMounts: readOnlyDependencyMounts.map(({ target }) =>
-        path.posix.join(target, '.vite-temp'),
-      ),
+      // Docker cannot create a mountpoint inside a read-only bind mount.
+      tmpfsMounts: readOnlyDependencyMounts
+        .filter(({ source }) => fs.lstatSync(path.join(source, '.vite-temp'), { throwIfNoEntry: false })?.isDirectory())
+        .map(({ target }) => path.posix.join(target, '.vite-temp')),
       timeout,
     });
     if (!dockerAvailable) {

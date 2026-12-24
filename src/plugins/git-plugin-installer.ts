@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Install a PluginManager plugin from a git repository (`/plugins install
  * owner/repo --ref v1.2.0`).
@@ -120,6 +121,7 @@ async function resolveCommit(runGit: GitRunner, repoDir: string, ref: string): P
 }
 
 export async function installPluginFromGit(options: GitPluginInstallOptions): Promise<GitPluginInstallResult> {
+  checkAutomaticNetwork('plugin download');
   const runGit = options.runGit ?? defaultRunGit;
   const url = resolveGitPluginUrl(options.source.trim());
   if (options.ref !== undefined) validateGitRef(options.ref);

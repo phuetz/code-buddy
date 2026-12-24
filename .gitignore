@@ -4,6 +4,7 @@
 fleet-*-artifact.json
 !LICENSE
 !README.md
+!buddy-vision/requirements.txt
 # Committed test baselines (surface snapshots) — not artifacts
 !tests/**/*.baseline.txt
 full-test-log*.txt

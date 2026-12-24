@@ -106,7 +106,7 @@ describe('LLM Provider', () => {
     it('should have correct type and name', () => {
       expect(provider.type).toBe('openai');
       expect(provider.name).toBe('GPT (OpenAI)');
-      expect(provider.defaultModel).toBe('gpt-4o');
+      expect(provider.defaultModel).toBe('gpt-6.1-terra');
     });
 
     it('should return models list', async () => {

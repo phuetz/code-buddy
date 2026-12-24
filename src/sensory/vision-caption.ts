@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Vision caption — the French, short, sober Telegram line for a camera motion.
  *
@@ -131,7 +132,7 @@ export function defaultVisionDetailReformulator(
   const base = env.CODEBUDDY_SENSORY_SPEAK_BASE_URL?.trim().replace(/\/+$/, '');
   if (!model || model === 'auto' || !base || !isLoopbackUrl(base)) return undefined;
   return async ({ description }) => {
-    const res = await fetchImpl(`${base}/chat/completions`, {
+    const res = await guardedModelFetch(fetchImpl)(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

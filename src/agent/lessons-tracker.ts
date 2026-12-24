@@ -16,6 +16,7 @@
  *  INSIGHT — Non-obvious observation useful for future tasks
  */
 
+import { containsCredential } from '../fleet/privacy-lint.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -356,7 +357,14 @@ export function lessonFormatProblem(content: string, context?: string): string |
   if (ctx !== undefined && (/[\r\n]/.test(ctx) || ctx.includes('<!--') || ctx.includes('-->'))) {
     return 'lesson context must be a single line without HTML comment markers';
   }
-  return null;
+  return credentialProblem(content, context);
+}
+
+/** Lessons are kept in clear and injected into every turn. */
+function credentialProblem(...texts: Array<string | undefined>): string | null {
+  return texts.some(text => text && containsCredential(text))
+    ? 'lesson holds a credential: name the environment variable instead'
+    : null;
 }
 
 // ============================================================================
@@ -589,6 +597,8 @@ export class LessonsTracker {
     this.load();
     const item = this.items.find(i => i.id === id);
     if (!item) return undefined;
+    const problem = credentialProblem(patch.content, patch.context ?? undefined);
+    if (problem) throw new Error(problem);
     // The line format is `- [id] content <!-- date source[:context] -->`:
     // the parser cuts content at the first `<!--`; context is a single
     // token (hyphens allowed, e.g. audit-execution) and must stay one line.

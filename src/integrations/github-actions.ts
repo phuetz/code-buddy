@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { withGitSafety } from '../utils/git-safety.js';
 /**
  * GitHub Actions Integration
@@ -814,6 +815,7 @@ export class GitHubActionsManager extends EventEmitter {
 
   private execGh(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
+      checkAutomaticNetwork('GitHub Actions');
       const proc = spawn('gh', args, { stdio: ['ignore', 'pipe', 'pipe'] });
 
       let stdout = '';

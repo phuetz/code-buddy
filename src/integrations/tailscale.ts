@@ -1,3 +1,4 @@
+import { modelFetch, isLocalOnly } from '../providers/model-egress.js';
 /**
  * Tailscale Integration
  *
@@ -146,6 +147,7 @@ export class TailscaleManager {
    * endpoints with the models they expose.
    */
   async discoverOllamaPeers(): Promise<TailnetOllamaPeer[]> {
+    if (isLocalOnly()) return [];
     const payload = await this.readStatusPayload();
     if (!payload) return [];
 
@@ -169,6 +171,7 @@ export class TailscaleManager {
    * Start Tailscale Serve (tailnet-only HTTPS).
    */
   async serve(port: number, path?: string): Promise<boolean> {
+    if (isLocalOnly()) return false;
     const servePath = path || '/';
     const target = `http://127.0.0.1:${port}`;
 
@@ -203,6 +206,7 @@ export class TailscaleManager {
    * Start Tailscale Funnel (public HTTPS).
    */
   async funnel(port: number, path?: string): Promise<boolean> {
+    if (isLocalOnly()) return false;
     const servePath = path || '/';
     const target = `http://127.0.0.1:${port}`;
 
@@ -362,7 +366,7 @@ export class TailscaleManager {
     const probeUrls = [`${baseURL}/models`, `${baseURL.replace(/\/v1$/, '')}/api/tags`];
     for (const url of probeUrls) {
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(8_000) });
+        const response = await modelFetch(url, { signal: AbortSignal.timeout(8_000) });
         if (!response.ok) continue;
         const json = await response.json() as { data?: Array<{ id?: unknown }>; models?: Array<{ model?: unknown; name?: unknown }> };
         const ids = (json.data ?? json.models ?? [])

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import bundled from './data/voice-edges.json' with { type: 'json' };
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -79,7 +80,7 @@ export function loadVoiceEdgeSettings(env: NodeJS.ProcessEnv = process.env): Voi
   try {
     content = readFileSync(path, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return base;
+    if (isMissingConfigFile(path, error)) return base;
     logger.warn(`Voice edges overlay ignored: ${path} (${(error as Error).message})`);
     return base;
   }

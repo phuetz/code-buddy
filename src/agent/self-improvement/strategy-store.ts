@@ -10,7 +10,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { readProjectFile } from '../../security/project-file.js';
 import { logger } from '../../utils/logger.js';
 import {
   BASELINE_STRATEGY,
@@ -23,8 +24,6 @@ import {
 export interface StrategyStoreOptions {
   /** Workspace root (default cwd). The store lives at `<workDir>/.codebuddy/strategies`. */
   workDir?: string;
-  /** Override the directory outright (tests). */
-  dir?: string;
 }
 
 type ActiveMap = Partial<Record<StrategyScope, string>>;
@@ -32,9 +31,11 @@ type ActiveMap = Partial<Record<StrategyScope, string>>;
 export class StrategyStore {
   readonly dir: string;
   private readonly activeFile: string;
+  private readonly root: string;
 
   constructor(options: StrategyStoreOptions = {}) {
-    this.dir = options.dir ?? path.join(options.workDir ?? process.cwd(), '.codebuddy', 'strategies');
+    this.root = options.workDir ?? process.cwd();
+    this.dir = path.join(this.root, '.codebuddy', 'strategies');
     this.activeFile = path.join(this.dir, 'active.json');
   }
 
@@ -42,9 +43,9 @@ export class StrategyStore {
   get(id: string): StrategySpec | null {
     if (id === BASELINE_STRATEGY.id) return BASELINE_STRATEGY;
     if (!/^[a-z0-9][a-z0-9-]{2,63}$/.test(id)) return null;
+    const raw = readProjectFile(this.root, `strategies/${id}.json`);
+    if (raw === undefined) return null;
     const file = path.join(this.dir, `${id}.json`);
-    if (!fs.existsSync(file)) return null;
-    const raw = readJsonAtomicSync<unknown>(file, null);
     const parsed = strategySpecSchema.safeParse(raw);
     if (!parsed.success) {
       logger.warn(`Strategy file ignored (invalid): ${file}`);
@@ -62,9 +63,9 @@ export class StrategyStore {
   }
 
   list(): StrategySpec[] {
-    if (!fs.existsSync(this.dir)) return [];
+    const files = readProjectFile(this.root, 'strategies') ?? [];
     const out: StrategySpec[] = [];
-    for (const name of fs.readdirSync(this.dir).sort()) {
+    for (const name of files.sort()) {
       if (!name.endsWith('.json') || name === 'active.json') continue;
       const spec = this.get(name.slice(0, -'.json'.length));
       if (spec) out.push(spec);
@@ -82,8 +83,7 @@ export class StrategyStore {
   }
 
   private readActive(): ActiveMap {
-    if (!fs.existsSync(this.activeFile)) return {};
-    const raw = readJsonAtomicSync<unknown>(this.activeFile, null);
+    const raw = readProjectFile(this.root, 'strategies/active.json');
     if (!raw || typeof raw !== 'object') return {};
     const out: ActiveMap = {};
     for (const scope of STRATEGY_SCOPES) {

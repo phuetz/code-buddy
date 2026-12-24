@@ -53,7 +53,7 @@ describe('model-defaults', () => {
 
     it('should have the expected default model for each provider', () => {
       expect(MODEL_DEFAULTS.xai).toBe('grok-code-fast-1');
-      expect(MODEL_DEFAULTS.openai).toBe('gpt-4o');
+      expect(MODEL_DEFAULTS.openai).toBe('gpt-6.1-terra');
       expect(MODEL_DEFAULTS.anthropic).toBe('claude-sonnet-5-5');
       expect(MODEL_DEFAULTS.google).toBe('gemini-2.5-flash');
       expect(MODEL_DEFAULTS.ollama).toBe('llama3.2');
@@ -82,7 +82,7 @@ describe('model-defaults', () => {
   describe('getProviderDefaultModel', () => {
     it('should return static default when no env var is set', () => {
       expect(getProviderDefaultModel('xai')).toBe('grok-code-fast-1');
-      expect(getProviderDefaultModel('openai')).toBe('gpt-4o');
+      expect(getProviderDefaultModel('openai')).toBe('gpt-6.1-terra');
       expect(getProviderDefaultModel('google')).toBe('gemini-2.5-flash');
       expect(getProviderDefaultModel('anthropic')).toBe('claude-sonnet-5-5');
     });

@@ -147,8 +147,13 @@ buddy onboard
 ```
 
 The package name is scoped: install `@phuetz/code-buddy`, not the unscoped
-`code-buddy` name. The npm release may lag the source checkout; confirm the
-installed version with `buddy --version`.
+`code-buddy` name. This source tree is **2.4.0**; the published npm `@latest`
+release stays 2.2.0 until 2.4.0 is published. Confirm the installed package
+version, attested source revision, binary provenance, and any guide discrepancy
+with `buddy --version` and `buddy runtime status`.
+The 2.4.0 candidate tarball is approximately 12 MB, excluding dependencies.
+The npm `preinstall` check exits with status 1 and reports the required minimum
+when Node.js is older than 22.23.4. At launch, `buddy` stops on Node.js majors below 22.
 
 From source (newest features):
 
@@ -254,6 +259,10 @@ profile require administrator privileges; the AppImage's temporary mount path
 does not use this fixed-path profile. Do not turn off Chromium's sandbox or the
 system-wide user namespace restriction. Update a source checkout with
 `git pull --ff-only && npm install && npm run build` (+ `cd cowork && npm run build:vite`).
+
+## Editor integrations
+
+The [JetBrains plugin](../jetbrains-plugin/build.gradle.kts) is a demo for IntelliJ platform builds 241–243. The repository includes a [VS Code scaffold](../src/ide/vscode-extension.ts). Code Buddy ships no packaged VS Code extension.
 
 ## First run — free, no env var to edit
 

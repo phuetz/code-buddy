@@ -5,7 +5,7 @@
  * Ensures the conversation fits within the LLM's context window while
  * preserving critical information (system prompt, recent messages).
  *
- * @note V3 is used by the server API routes. The main agents use ContextManagerV2
+ * @note The main agents use ContextManagerV2
  * from context-manager-v2.ts for backwards compatibility. V3 differs from V2:
  * - Uses external ContextCompressor module instead of inline summarization
  * - Has higher default token limits (128k vs 4k)
@@ -157,12 +157,13 @@ export class ContextManagerV3 {
    * @returns A potentially reduced set of messages that fits within the limits.
    */
   prepareMessages(messages: CodeBuddyMessage[]): CodeBuddyMessage[] {
+    messages = repairToolCallPairs(messages);
     const stats = this.getStats(messages);
     const effectiveLimit = this.config.maxContextTokens - this.config.responseReserveTokens;
     this.rejectIfCurrentRequestExceedsBudget(messages, effectiveLimit);
 
     if (stats.totalTokens <= effectiveLimit) {
-      return repairToolCallPairs(messages);
+      return messages;
     }
 
     logger.info(`Context limit exceeded (${stats.totalTokens} > ${effectiveLimit}). Compressing...`);

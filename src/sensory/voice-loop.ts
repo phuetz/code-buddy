@@ -1,3 +1,5 @@
+import { guardedModelFetch, isLocalOnly, keyForAddress, assertAddressAllowed } from '../providers/address-key.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { observeBenchPlayback, isBenchMonitor } from './voice-playback-observer.js';
 /**
  * Voice loop — closes the perception→cognition→action loop into speech. Given a
@@ -30,6 +32,7 @@ import { join } from 'path';
 import { logger } from '../utils/logger.js';
 import { CHATGPT_OAUTH_SENTINEL, CHATGPT_RESPONSES_BASE_URL } from '../codebuddy/client.js';
 import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
+import { hasCodexProfileCredentials } from '../providers/codex-auth-file.js';
 import { getAvatarEventBus } from '../avatar/avatar-event-bus.js';
 import {
   createAvatarTurnId,
@@ -1154,7 +1157,7 @@ export interface VoiceModelResolverDeps {
   history?: ConversationTurn[];
   /** Summaries/utility calls stay on the fast lane even if their transcript looks factual. */
   forceFastLane?: boolean;
-  /** Test seam: whether ChatGPT/Codex OAuth creds exist (default: checks ~/.codebuddy/codex-auth.json). */
+  /** Test seam for the selected profile's ChatGPT/Codex OAuth credentials. */
   hasCodexOAuth?: () => boolean;
   selectFastestModel?: (
     heard: string,
@@ -1201,7 +1204,7 @@ function refreshVoiceRoute(
       if (!selected) return null;
       const route: VoiceModelRoute = {
         model: selected.model,
-        apiKey: selected.apiKey ?? fallback.apiKey,
+        apiKey: selected.apiKey ?? keyForAddress(selected.baseURL ?? fallback.baseURL, { env: deps.env }) ?? 'local',
         baseURL: selected.baseURL ?? fallback.baseURL,
         reason: selected.reason,
       };
@@ -1232,7 +1235,7 @@ function refreshVoiceRoute(
  */
 export function codexOAuthVoiceRoute(
   model: string,
-  hasOAuth: () => boolean = () => existsSync(join(homedir(), '.codebuddy', 'codex-auth.json')),
+  hasOAuth: () => boolean = hasCodexProfileCredentials,
 ): { apiKey: string; baseURL: string } | null {
   if (!isChatGptSubscriptionModel(model)) return null;
   if (!hasOAuth()) return null;
@@ -1257,11 +1260,11 @@ export async function resolveVoiceModel(
 ): Promise<VoiceModelRoute> {
   const env = deps.env ?? process.env;
   const now = deps.now ?? (() => Date.now());
-  const apiKey = env.OLLAMA_API_KEY || 'ollama';
   const baseURL =
     env.CODEBUDDY_SENSORY_SPEAK_BASE_URL ||
     env.CODEBUDDY_VISION_BASE_URL ||
     getOllamaV1BaseUrl(env);
+  const apiKey = keyForAddress(baseURL, { env }) || 'local';
   const fastOverride = env.CODEBUDDY_SENSORY_SPEAK_MODEL;
   const factOverride = env.CODEBUDDY_SENSORY_SPEAK_FACT_MODEL?.trim();
   const useFactLane =
@@ -1276,6 +1279,7 @@ export async function resolveVoiceModel(
       ? codexOAuthVoiceRoute(override, deps.hasCodexOAuth)
       : codexOAuthVoiceRoute(override);
     if (oauth) {
+      assertAddressAllowed('chatgpt', oauth.baseURL, 'voice', env);
       return {
         model: override,
         apiKey: oauth.apiKey,
@@ -1285,6 +1289,7 @@ export async function resolveVoiceModel(
           : 'pinned via ChatGPT OAuth (CODEBUDDY_SENSORY_SPEAK_MODEL)',
       };
     }
+    assertAddressAllowed(undefined, baseURL, 'voice', env);
     return {
       model: override,
       apiKey,
@@ -1295,7 +1300,7 @@ export async function resolveVoiceModel(
     };
   }
 
-  const localOnly = env.CODEBUDDY_SENSORY_SPEAK_LOCAL_ONLY === 'true';
+  const localOnly = isLocalOnly(env) || isLocalOnly() || env.CODEBUDDY_SENSORY_SPEAK_LOCAL_ONLY === 'true';
   if (!deps.forceFastLane) {
     try {
       const resolveCompanionModelRoute =
@@ -1345,9 +1350,9 @@ export async function resolveVoiceModel(
 
   // Fallback: the documented default (may be silent if not pulled — readiness warns). Note we do
   // NOT reuse `override` here: reaching this point means override was empty or 'auto' (a real pin
-  // already returned at the top), and `'auto' || 'llama3.2'` would wrongly yield the literal model
+  // already returned at the top), and `'auto' || <default>` would wrongly yield the literal model
   // name 'auto' → the LLM endpoint 404s and the robot stays silent.
-  return { model: 'llama3.2', apiKey, baseURL, reason: 'fallback default' };
+  return { model: fallbackData.roleModels.voice, apiKey, baseURL, reason: 'fallback default' };
 }
 
 // Deliberately substantive: when a reviewed companion profile is active, boot
@@ -1438,7 +1443,7 @@ export async function prewarmVoiceModel(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await (options.fetchFn ?? fetch)(endpoint, {
+    const response = await guardedModelFetch(options.fetchFn)(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -2032,7 +2037,7 @@ export async function defaultReply(
       reply = (turnResult.spokenText ?? turnResult.text).trim();
       if (futureCommitmentsEnabled(process.env)) replyOpts?.onCommitmentsGuarded?.();
     } else {
-      const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL);
+      const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL, { enableFallbacks: false });
       const resp = await client.chat(
         [
           { role: 'system', content: systemPrompt },
@@ -2095,7 +2100,7 @@ export async function defaultSpokenPrefix(
     const { CodeBuddyClient, route } = prepared;
     replyOpts?.onProviderResolved?.(route);
     reportReplyTimingPhase(replyOpts, 'prefix_prompt_ready');
-    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL);
+    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL, { enableFallbacks: false });
     const response = await client.chat(
       [
         { role: 'system', content: `${prepared.systemPrompt}\n\n${SPOKEN_PREFIX_SYSTEM_APPEND}` },
@@ -2180,7 +2185,7 @@ export async function* streamCompanionReply(
     cognitiveLease = prepared.cognitiveLease;
     replyOpts?.onProviderResolved?.(route);
     logger.debug(`[voice] stream reply model: ${route.model} — ${route.reason}`);
-    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL);
+    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL, { enableFallbacks: false });
     // Keep the unfinished sentence upstream of the safety guard, memory and TTS:
     // a provider length stop must never release an orphaned sentence opening.
     const spokenBuffer = new SpokenReplyBuffer(Boolean(acknowledgement || replyOpts?.spokenPrefix));

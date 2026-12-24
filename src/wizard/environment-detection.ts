@@ -1,3 +1,7 @@
+import { readCatalogueBody } from '../providers/model-discovery.js';
+import { findRuntimeProvider, savedProviderAddress } from '../providers/provider-catalog.js';
+import { modelFetch } from '../providers/model-egress.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 import { getSettingsManager } from '../utils/settings-manager.js';
 /**
@@ -71,9 +75,9 @@ const LMSTUDIO_DEFAULT_HOST = 'http://localhost:1234';
 
 async function fetchJson(url: string, timeoutMs = 1500): Promise<unknown | null> {
   try {
-    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    const res = await modelFetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
-    return await res.json();
+    return await readCatalogueBody(res);
   } catch {
     return null;
   }
@@ -96,18 +100,19 @@ export function resolveOllamaProbeHost(env: NodeJS.ProcessEnv, savedBaseURL?: st
   return OLLAMA_DEFAULT_HOST;
 }
 
-function savedOllamaBaseURL(): string | undefined {
+function savedLocalBaseURL(provider: string): string | undefined {
   try {
     const saved = getSettingsManager().readUserSettingsIfPresent({ preserveMissingModelFields: true });
-    return saved?.provider === 'ollama' ? saved.baseURL : undefined;
+    return findRuntimeProvider(saved?.provider)?.id === provider ? savedProviderAddress(provider, saved?.baseURL) : undefined;
   } catch {
     return undefined;
   }
 }
 
 /** Probe the Ollama runtime (OLLAMA_HOST, else the saved server, else local). */
-export async function detectOllama(): Promise<DetectedCapability> {
-  const host = normalizeHost(resolveOllamaProbeHost(process.env, savedOllamaBaseURL()));
+export async function detectOllama(baseURL?: string): Promise<DetectedCapability> {
+  const host = baseURL ? getOllamaBaseUrl({ OLLAMA_HOST: baseURL })
+    : normalizeHost(resolveOllamaProbeHost(process.env, savedLocalBaseURL('ollama')));
   const body = (await fetchJson(`${host}/api/tags`)) as {
     models?: Array<{
       name: string;
@@ -158,14 +163,16 @@ export async function detectOllama(): Promise<DetectedCapability> {
     modelDetails,
     detail: models.length
       ? `running · ${models.length} model${models.length === 1 ? '' : 's'}`
-      : 'running · no model pulled yet (run: ollama pull qwen3:8b)',
-    setupCommand: models.length ? undefined : 'ollama pull qwen3:8b',
+      : `running · no model pulled yet (run: ollama pull ${getStartupProviderModels().ollama.defaultModel})`,
+    setupCommand: models.length ? undefined : `ollama pull ${getStartupProviderModels().ollama.defaultModel}`,
   };
 }
 
 /** Probe a local LM Studio server. */
 export async function detectLmStudio(): Promise<DetectedCapability> {
-  const host = normalizeHost(process.env.LMSTUDIO_HOST || LMSTUDIO_DEFAULT_HOST);
+  const host = normalizeHost(process.env.LMSTUDIO_HOST || process.env.LM_STUDIO_HOST ||
+    process.env.LMSTUDIO_BASE_URL || process.env.LM_STUDIO_BASE_URL ||
+    savedLocalBaseURL('lmstudio') || LMSTUDIO_DEFAULT_HOST).replace(/\/v1$/, '');
   const body = (await fetchJson(`${host}/v1/models`)) as { data?: { id: string }[] } | null;
   const base: DetectedCapability = {
     id: 'lmstudio',

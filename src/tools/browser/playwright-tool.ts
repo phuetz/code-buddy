@@ -5,6 +5,7 @@
  * interacting with elements, and taking screenshots/PDFs.
  */
 
+import { sessionDirectory, sessionWritePath } from '../../workspace/workspace-isolation.js';
 import { chromium, Browser, Page, BrowserContext } from 'playwright-core';
 import { logger } from '../../utils/logger.js';
 import * as path from 'path';
@@ -221,7 +222,7 @@ export class BrowserTool {
 
   async screenshot(options?: { path?: string; fullPage?: boolean }): Promise<string> {
     const page = this.getActivePage();
-    const screenshotPath = options?.path || path.join(process.cwd(), `.codebuddy/screenshots/screenshot-${Date.now()}.png`);
+    const screenshotPath = sessionWritePath(options?.path || path.join(sessionDirectory(), `.codebuddy/screenshots/screenshot-${Date.now()}.png`), 'browser');
     
     try {
       await page.screenshot({ path: screenshotPath, fullPage: options?.fullPage });
@@ -234,7 +235,7 @@ export class BrowserTool {
 
   async pdf(options?: { path?: string }): Promise<string> {
     const page = this.getActivePage();
-    const pdfPath = options?.path || path.join(process.cwd(), `.codebuddy/screenshots/page-${Date.now()}.pdf`);
+    const pdfPath = sessionWritePath(options?.path || path.join(sessionDirectory(), `.codebuddy/screenshots/page-${Date.now()}.pdf`), 'browser');
     
     try {
       await page.pdf({ path: pdfPath });

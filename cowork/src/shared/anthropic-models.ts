@@ -1,15 +1,17 @@
 /**
- * Claude models offered by Cowork — the only place in `cowork/src` that names them.
+ * Claude models offered by Cowork, from the catalogue shared with the CLI
+ * (`src/config/data/provider-models.json`).
  *
  * Fallback list, not a contract: `GET https://api.anthropic.com/v1/models` is the
- * source of truth (checked 2026-10-08: the 5.5 trio is served; every `claude-3-*`
- * id and `claude-*-4-20250514` answers 404 `not_found_error`).
+ * source of truth.
  * The default model of a profile is the user's own setting (`profiles.anthropic.model`);
  * `ANTHROPIC_MODEL` overrides the built-in fallback in the main process.
  */
-export const ANTHROPIC_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
+import providerModels from '../../../src/config/data/provider-models.json';
 
-export const ANTHROPIC_DEFAULT_MODEL = 'claude-sonnet-5-5';
+export const ANTHROPIC_MODELS: readonly string[] = providerModels.anthropic.models;
+
+export const ANTHROPIC_DEFAULT_MODEL: string = providerModels.anthropic.defaultModel;
 
 /** Built-in default, overridable by `ANTHROPIC_MODEL` where `process` exists (main process, tests). */
 export function anthropicDefaultModel(): string {

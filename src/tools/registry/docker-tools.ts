@@ -7,6 +7,7 @@
  */
 
 import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
+import { scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
 import type { ToolResult } from '../../types/index.js';
 import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { DockerTool } from '../docker-tool.js';
@@ -16,10 +17,13 @@ import { DockerTool } from '../docker-tool.js';
 // ============================================================================
 
 let dockerInstance: DockerTool | null = null;
+let dockerDirectory: string | undefined;
 
 function getDocker(): DockerTool {
-  if (!dockerInstance) {
-    dockerInstance = new DockerTool();
+  const directory = scopedSessionDirectory();
+  if (!dockerInstance || dockerDirectory !== directory) {
+    dockerInstance = new DockerTool(directory);
+    dockerDirectory = directory;
   }
   return dockerInstance;
 }

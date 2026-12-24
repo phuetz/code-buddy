@@ -16,6 +16,7 @@ import { UnifiedVfsRouter } from "../services/vfs/unified-vfs-router.js";
 import { diffHeaderPath, generateDiff as sharedGenerateDiff, PROPOSED_CHANGE_PREFIX } from "../utils/diff-generator.js";
 import { detectOmissionPlaceholders, formatOmissionError } from "./omission-placeholder-detector.js";
 import { maybeReviewGatedWrite } from "./review-gate-helper.js";
+import { recordAgentFileModification } from "../checkpoints/agent-write-ledger.js";
 import { postWriteSyntaxWarning } from "./post-write-syntax-check.js";
 import { checkGeneratedCode } from "./generated-code-check.js";
 import { adaptNewStrEol, readEditableText, usesCrlf } from "../utils/edit-safety.js";
@@ -464,6 +465,7 @@ export class TextEditorTool implements Disposable {
       if (!gate.gated) {
         await this.vfs.writeFile(resolvedPath, newContent, "utf-8");
       }
+      recordAgentFileModification(resolvedPath);
 
       this.appliedReplacements.set(replacementKey, this.computeHash(newContent));
       this.editHistory.push({
@@ -593,6 +595,7 @@ export class TextEditorTool implements Disposable {
         return { success: false, error: gate.error, actionDecision: gate.actionDecision };
       }
       if (gate.gated && gate.ok) {
+        recordAgentFileModification(resolvedPath);
         this.selfWritten.set(resolvedPath, this.computeHash(content));
         this.editHistory.push({
           command: "create",
@@ -612,6 +615,7 @@ export class TextEditorTool implements Disposable {
       const dir = path.dirname(resolvedPath);
       if (!await this.vfs.exists(dir)) await this.vfs.ensureDir(dir);
       await this.vfs.writeFile(resolvedPath, content, "utf-8");
+      recordAgentFileModification(resolvedPath);
       this.selfWritten.set(resolvedPath, this.computeHash(content));
 
       this.editHistory.push({
@@ -758,6 +762,7 @@ export class TextEditorTool implements Disposable {
       if (!gate.gated) {
         await this.vfs.writeFile(resolvedPath, newFileContent, "utf-8");
       }
+      recordAgentFileModification(resolvedPath);
 
       this.editHistory.push({
         command: "str_replace",
@@ -884,6 +889,7 @@ export class TextEditorTool implements Disposable {
       if (!gate.gated) {
         await this.vfs.writeFile(resolvedPath, newContent, "utf-8");
       }
+      recordAgentFileModification(resolvedPath);
 
       this.editHistory.push({
         command: "insert",
@@ -975,6 +981,8 @@ export class TextEditorTool implements Disposable {
         default:
           return { success: false, error: `Cannot undo ${lastEdit.command}: unsupported operation.` };
       }
+
+      recordAgentFileModification(target);
 
       // Only create restores known own output. Undoing an edit may restore user data.
       if (lastEdit.command === 'create') {

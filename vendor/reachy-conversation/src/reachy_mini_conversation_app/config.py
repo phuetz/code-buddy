@@ -103,7 +103,7 @@ HF_REALTIME_SESSION_PROXY_URL = "https://pollen-robotics-reachy-mini-realtime-ur
 class HFBackendDefaults:
     """Defaults for the Hugging Face realtime backend."""
 
-    # modifié par Agile Up, 2026 : audio exclusivement en boucle locale.
+    # modifié par Agile Up, 2026 : boucle locale par défaut.
     connection_mode: str = HF_LOCAL_CONNECTION_MODE
     # App-managed Hugging Face Space proxy. The Space forwards to the current
     # session allocator, so allocator changes do not require app releases.
@@ -559,15 +559,17 @@ def get_hf_connection_selection() -> HFConnectionSelection:
     session_url = get_hf_session_url()
     direct_ws_url = get_hf_direct_ws_url()
     mode = normalize_hf_connection_mode(getattr(config, "HF_REALTIME_CONNECTION_MODE", None))
-    # modifié par Agile Up, 2026 : même les réglages persistés ne permettent pas le cloud.
-    from urllib.parse import urlsplit
-
-    target_url = urlsplit(direct_ws_url or "")
-    if mode != HF_LOCAL_CONNECTION_MODE or (direct_ws_url and (
-        target_url.scheme != "ws" or target_url.hostname != "127.0.0.1"
-        or target_url.username or target_url.password or target_url.fragment
-    )):
-        raise RuntimeError("Code Buddy Reachy exige local et ws://127.0.0.1 exclusivement")
+    # modifié par Agile Up, 2026 : le processus parent autorise explicitement l'hébergement.
+    if mode == HF_DEPLOYED_CONNECTION_MODE:
+        if os.getenv("CODEBUDDY_REACHY_ALLOW_HOSTED") != "true" or not (config.HF_TOKEN or "").strip():
+            raise RuntimeError("Code Buddy Reachy exige un choix explicite et un jeton pour le mode hébergé")
+    else:
+        target_url = urlsplit(direct_ws_url or "")
+        if mode != HF_LOCAL_CONNECTION_MODE or (direct_ws_url and (
+            target_url.scheme != "ws" or target_url.hostname != "127.0.0.1"
+            or target_url.username or target_url.password or target_url.fragment
+        )):
+            raise RuntimeError("Code Buddy Reachy exige ws://127.0.0.1 pour le mode local")
 
     target = direct_ws_url if mode == HF_LOCAL_CONNECTION_MODE else session_url
 

@@ -32,6 +32,35 @@ describe('Processus Reachy opt-in', () => {
     expect(() => reachyConfigSchema.parse({ ...config, deployed: true })).toThrow();
   });
 
+  it('choisit le moteur local par défaut et autorise un profil hébergé sans URL locale', () => {
+    expect(reachyConfigSchema.parse(config).engine).toBe('local');
+    const noUrl = { ...config, realtimeUrl: undefined };
+    expect(() => reachyConfigSchema.parse(noUrl)).toThrow();
+    expect(reachyConfigSchema.parse({ ...noUrl, engine: 'hosted' }).engine).toBe('hosted');
+    expect(() => reachyConfigSchema.parse({ ...config, engine: 'deployed' })).toThrow();
+  });
+
+  it('accepte uniquement des noms PipeWire explicites dans le mode matériel', () => {
+    const devices = { ...config, audioMode: 'devices', inputNode: 'alsa_input.usb-mic', outputNode: 'alsa_output.usb-audio' };
+    expect(reachyConfigSchema.parse(devices).audioMode).toBe('devices');
+    for (const inputNode of ['default', '0', '123', '--help', 'mic;id']) {
+      expect(() => reachyConfigSchema.parse({ ...devices, inputNode })).toThrow();
+    }
+  });
+
+  it.skipIf(process.platform !== 'linux')('refuse une surcharge hébergée sans jeton avant de créer le profil', async () => {
+    const dir = await mkdtemp(join(process.cwd(), '_qa/reachy-test-'));
+    directories.push(dir);
+    const file = join(dir, 'config.json');
+    await writeFile(file, JSON.stringify({ ...config, stateDir: dir }));
+    vi.stubEnv('CODEBUDDY_VOICE_REACHY', 'true');
+    vi.stubEnv('CODEBUDDY_VOICE_REACHY_CONFIG', file);
+    vi.stubEnv('CODEBUDDY_VOICE_REACHY_ENGINE', 'hosted');
+    vi.stubEnv('CODEBUDDY_VOICE_REACHY_HF_TOKEN', undefined);
+    await expect(startReachyProcess('http://127.0.0.1:5799')).rejects.toThrow('CODEBUDDY_VOICE_REACHY_HF_TOKEN');
+    expect(await readdir(dir)).toEqual(['config.json']);
+  });
+
   it('transcrit en français par défaut et n’accepte qu’un code de langue ou « auto »', () => {
     expect(reachyConfigSchema.parse(config).transcriptionLanguage).toBe('fr');
     expect(reachyConfigSchema.parse({ ...config, transcriptionLanguage: 'auto' }).transcriptionLanguage).toBe('auto');

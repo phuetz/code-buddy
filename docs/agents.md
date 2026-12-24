@@ -1,8 +1,8 @@
 # Agents and Orchestration
 
-## Multi-Agent Orchestration (5-Tool API)
+## Multi-Agent Thread API
 
-Code Buddy provides 5 LLM-callable tools for agent orchestration:
+The thread manager defines five operations.
 
 | Tool | Purpose |
 |:-----|:--------|
@@ -17,6 +17,14 @@ Code Buddy provides 5 LLM-callable tools for agent orchestration:
 - Nickname pool (24 names) with generation suffixes
 - `yield: true` on `spawn_agent` suspends the parent until the sub-agent completes (`YIELD_SIGNAL`)
 - `memory` option enables persistent agent memory across sessions
+
+The thread manager requires Git to create the requested worktree before it registers an agent with `isolation: 'worktree'`. If Git fails, the caller receives an error and the parent keeps its turn.
+
+The CLI's conversational tools `spawn_subagent` and `spawn_parallel_agents` accept `isolation: 'worktree'`. For a parallel call, put it on the call to isolate every task, or on individual tasks. Git prepares every requested checkout before any child starts. If one checkout fails, the whole call is refused.
+
+Each checkout starts from the committed `HEAD` and uses the parent's relative directory inside that checkout. Code Buddy stores it under the profile's `worktrees/` directory, which must be outside the parent checkout. The child uses the active provider and the file tools allowed by its role and the session. A shared task in the same batch uses those tools in the parent directory. This delegation surface exposes file tools. It reports when the shell is unavailable and refuses a `test-runner` task that needs the shell to run tests.
+
+A clean checkout is removed. If it contains local work, the result gives its path and, for a batch, the task ID. The CLI reports retained paths on the terminal or stderr after cancellation or when the cost limit ends the turn. Child model requests contribute to the session cost, and the next request is refused once the limit has been reached.
 
 ## Agent Roles
 
@@ -127,6 +135,7 @@ Implementation of the Google A2A spec for inter-agent communication:
 - **Task lifecycle**: submit, cancel, status polling
 - **Client/Server**: `A2AAgentServer` (executor callback) + `A2AAgentClient` (registry + skill discovery)
 - HTTP endpoints: `POST /api/a2a/tasks/send`, `GET /api/a2a/tasks/:id`, `POST /api/a2a/tasks/:id/cancel`
+- Registering, keeping alive or removing a remote agent (`/api/a2a/agents/*`) needs the `admin` scope
 
 ## Agent Teams (Tmux)
 

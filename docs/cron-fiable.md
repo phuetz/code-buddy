@@ -2,6 +2,45 @@
 
 Première brique d'autonomie (écarts Hermes, 31/10/2026). Le mode fiable est **opt-in**. Même sans cette variable, un job `every` en retard est désormais replanifié après son exécution lorsque le planificateur est démarré.
 
+## Arrêt, reprise et sauvegarde
+
+Dans les deux modes, `buddy cron`, `buddy server` et `buddy daemon` peuvent partager le même `jobs.json` sur une machine. Une instance garde un seul registre en mémoire. Chaque passage du planificateur et chaque demande HTTP de liste ou de déclenchement le mettent à jour. L’arrêt coupe les minuteurs avant d’attendre les écritures.
+
+Chaque écriture relit le fichier sous verrou et applique uniquement l’opération demandée. Une fin d’exécution peut ajouter ses compteurs sans annuler une pause, une reprise ou un changement d’horaire. Elle ne recrée pas une tâche supprimée. Si une autre instance abaisse `maxRuns` pendant une exécution planifiée, la réussite compte pour la nouvelle limite. À la limite, la tâche active passe à `completed`. Un nouvel horaire posé pendant la dernière exécution permise n’en ajoute pas une autre. Un nouvel essai réussi efface l’attente après erreur, un essai raté la conserve sauf si l’horaire a été remplacé. Si une tâche disparaît après sa sélection, `buddy cron remove`, `pause` et `resume` signalent son absence et sortent avec le code 1. Un verrou distinct par tâche évite que deux démons lancent la même échéance. Il laisse les autres tâches et les modifications accessibles pendant l’exécution. Un lancement manuel reste une demande distincte.
+
+Utiliser un disque local et la même version du planificateur dans tous les processus. Arrêter les anciens démons avant la mise à jour. Les anciens dossiers de verrouillage ne participent plus à la coordination. Si un marqueur désigne un autre processus vivant, un avertissement invite à vérifier les anciens démons. Il ne bloque pas la prise du verrou, car le système peut avoir réattribué le numéro. Un volume réseau qui ne garantit pas les verrous de fichiers SQLite ne convient pas à ce partage.
+
+Les fichiers `jobs.json.lock.sqlite` et `jobs.json.run-….lock.sqlite` restent sur disque. Ne pas les supprimer pendant le fonctionnement. Ils ne contiennent aucune tâche. Chaque propriétaire ouvre une transaction SQLite avec `BEGIN IMMEDIATE` et garde la connexion pendant l’écriture ou pendant toute l’exécution. Le système rend le verrou à la fermeture ou à la mort du processus, même si son numéro est réutilisé. Utiliser Node.js 22.23.4 ou plus récent avec `node:sqlite` activé. Au premier chargement, le planificateur filtre uniquement l’avertissement expérimental de SQLite. Le démarrage de développement sous Bun utilise `bun:sqlite`.
+
+Une contention produit un avertissement par verrou et par minute au maximum. Pour écrire, l’attente entre deux essais augmente de 50 à 500 ms. Après dix secondes, un dernier essai précède l’erreur, qui indique le chemin et la dernière cause. Si le dossier est inaccessible ou en lecture seule, vérifier les droits et le montage dès le premier refus. Une tâche déjà en cours garde son verrou sans limite de durée. Une panne entre un effet externe et sa sauvegarde peut laisser une exécution sans compte rendu et entraîner une répétition.
+
+### Si un verrou est abîmé
+
+Le diagnostic indique le fichier concerné. Si le verrou d’une tâche est abîmé, les autres tâches restent planifiées. Le verrou du registre protège les écritures de toutes les tâches. Le démon signale la même erreur au plus une fois par minute pour chaque tâche.
+
+1. Arrêter tous les démons, serveurs et commandes qui utilisent ce registre sur la machine.
+2. Uniquement si le diagnostic indique un verrou abîmé, retirer le seul fichier `.lock.sqlite` désigné. Conserver `jobs.json`, ses sauvegardes et les autres verrous.
+3. Redémarrer les processus avec la même version. Le verrou sera recréé à la prochaine utilisation. Vérifier les échéances et les dernières exécutions avec `buddy cron list --json`.
+
+### Prochaine échéance dans les deux modes
+
+| Événement et processus | `cron` | `at` | `every` |
+| --- | --- | --- | --- |
+| Démarrage après une échéance manquée, sans repli | Prochaine minute prévue | Pas de rattrapage, échéance expirée signalée | Exécution dès le démarrage puis reprise de la période |
+| Renommage ou échec manuel, ici ou depuis une autre instance | Minute en cours de planification conservée | Échéance conservée si elle était en attente | Même période depuis la création ou le dernier passage |
+| Échec planifié, démon exécutant et autres instances | Date de reprise partagée | Minuteur réarmé pour la reprise | Le repli remplace temporairement la période |
+| Redémarrage pendant un repli | Attendre la reprise ou la tenter si elle est due | Même règle | Même règle |
+| Réussite planifiée, tous les processus | Prochaine minute prévue | Échéance consommée | Dernier démarrage plus la période |
+| Autre instance qui remplace l’horaire ou le type | Nouveau calendrier | Nouvelle date, y compris si elle vient de passer entre deux lectures | Nouvelle période |
+
+Le repli passe de 1 à 5, puis 15 et enfin 60 minutes après des échecs successifs. Une réussite planifiée ou un remplacement d’horaire le réinitialise. Les passages du démon continuent à lire les ajouts pendant une exécution longue. Les champs `status`, `lastError`, `nextRunAt` et `nextRetryAt` sont visibles avec `buddy cron list --json`. Une modification ou une suppression vérifie à nouveau la présence de la tâche sous verrou. Un changement d’horaire incompatible avec le type courant est refusé.
+
+### Récupération du registre
+
+Un fichier absent donne un registre vide. Si la lecture échoue, l’écriture est refusée et la prochaine opération réessaie. Pour du JSON abîmé, le lecteur cherche une sauvegarde ou un fichier temporaire valide, puis se replie sur une liste vide. Avant de remplacer le fichier abîmé, il en conserve une copie `jobs.json.corrupt-…` dans le même dossier.
+
+Un refus d’écriture de `jobs.json` lors d’une de ces opérations est signalé à l’appelant. La modification refusée ne remplace pas l’état accepté. Cette protection ne rend pas atomiques les écritures séparées de l’historique et du bloc-notes. En mode ordinaire, une exécution déjà commencée peut finir après l’arrêt. Le mode fiable attend aussi ces exécutions. Une modification de la tâche `every` en cours ne démarre pas une deuxième exécution de la même échéance.
+
 ## Le problème (mesuré sur `b3d2516fab`)
 
 Sans la variable, un job créé par `buddy cron add` **ne s'exécute jamais seul**, et les lancements manuels mentent :

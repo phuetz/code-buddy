@@ -5,7 +5,11 @@ import { repoScratchRoot } from '../helpers/tmp.js';
 import { describe, expect, it } from 'vitest';
 
 describe('isolation du banc vocal', () => {
-  it.skipIf(process.platform === 'win32')('a readiness failure cannot reach Pocket/uvx or a local TTS server', () => {
+  it.skipIf(process.platform === 'win32')('a readiness failure cannot reach Pocket/uvx or a local TTS server', context => {
+    for (const [bin, arg] of [['espeak-ng', '--version'], ['ffmpeg', '-version']] as const) {
+      const probe = spawnSync(bin, [arg], { encoding: 'utf8', timeout: 5000 });
+      if (probe.status !== 0) context.skip(`${bin} indisponible : ${probe.error?.message ?? probe.stderr}`);
+    }
     const root = mkdtempSync(join(repoScratchRoot(process.cwd()), 'dialogue-bench-fault-'));
     try {
       // The bench enforces an isolated _qa/.../home; keep it inside this fixture.
@@ -21,7 +25,8 @@ describe('isolation du banc vocal', () => {
       writeFileSync(stt, `#!${process.execPath}\nsetTimeout(() => {}, 5000);\n`, { mode: 0o755 });
       const result = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/voice-bench/dialogue-stages.ts',
         '--output', join(root, 'run'), '--tts', 'espeak', '--audio', 'none'], {
-        encoding: 'utf8', timeout: 20_000,
+        // Input WAV preparation also runs in this process, before the 1 ms readiness check.
+        encoding: 'utf8', timeout: 45_000,
         env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`,
           CODEBUDDY_SPEECH_ENGINE: 'sherpa-rs', CODEBUDDY_SPEECH_LANG: 'fr', CODEBUDDY_SPEECH_WORKER: 'true',
           CODEBUDDY_PARAKEET_MODEL_DIR: model, BUDDY_SENSE_STT_MODEL_DIR: model,
@@ -30,7 +35,9 @@ describe('isolation du banc vocal', () => {
       });
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(1);
-      const summary = JSON.parse(readFileSync(join(root, 'run/summary.json'), 'utf8'));
+      const summaryPath = join(root, 'run/summary.json');
+      expect(existsSync(summaryPath), result.stderr).toBe(true);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
       const rows = JSON.parse(readFileSync(join(root, 'run/results.json'), 'utf8'));
       expect(summary).toMatchObject({ attempted: 1, successful: 0, renders: 0 });
       expect(rows).toMatchObject([{ sttFailed: true, timedOut: false, ok: false }]);
@@ -45,5 +52,5 @@ describe('isolation du banc vocal', () => {
         }, null, 2));
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 25_000);
+  }, 60_000);
 });

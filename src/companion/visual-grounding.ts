@@ -1,3 +1,5 @@
+import { serviceKeyAt } from '../providers/key-destination.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Explicit, one-shot visual grounding for the companion.
  *
@@ -321,24 +323,8 @@ function createTimedAbortSignal(
 }
 
 function visualApiKey(env: NodeJS.ProcessEnv, baseURL: string): string {
-  if (env.CODEBUDDY_VISION_API_KEY) return env.CODEBUDDY_VISION_API_KEY;
-
-  try {
-    const url = new URL(baseURL);
-    const host = url.hostname.toLowerCase();
-    if (host === 'api.openai.com' && url.protocol === 'https:') {
-      return env.OPENAI_API_KEY || '';
-    }
-    if (isLoopbackHost(host)) {
-      return env.OLLAMA_API_KEY || 'ollama';
-    }
-  } catch {
-    // The client will report an invalid endpoint; never attach an unrelated key.
-  }
-
-  // A custom/GPU node endpoint receives no ambient provider credential. Set
-  // CODEBUDDY_VISION_API_KEY explicitly when that endpoint requires auth.
-  return 'ollama';
+  assertAddressAllowed(undefined, baseURL, 'visual grounding', env);
+  return env.CODEBUDDY_VISION_API_KEY?.trim() || serviceKeyAt(baseURL, env)?.apiKey || 'ollama';
 }
 
 async function defaultAnalyzeVisualFrame(input: VisualAnalysisInput): Promise<string> {
@@ -360,7 +346,7 @@ async function defaultAnalyzeVisualFrame(input: VisualAnalysisInput): Promise<st
     [image],
     'high',
   );
-  const client = new CodeBuddyClient(input.apiKey, input.model, input.baseURL);
+  const client = new CodeBuddyClient(input.apiKey, input.model, input.baseURL, { enableFallbacks: false });
   const response = await client.chat(
     [
       {

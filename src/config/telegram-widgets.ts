@@ -1,7 +1,9 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { z } from 'zod';
+import { isMissingConfigFile } from '../utils/config-file.js';
+import { logger } from '../utils/logger.js';
 import defaults from './data/telegram-widgets.json' with { type: 'json' };
 
 const schema = z.object({
@@ -21,7 +23,14 @@ export type TelegramWidgetsConfig = z.infer<typeof schema>;
 export function widgetsEnabled(): boolean { return process.env.CODEBUDDY_TELEGRAM_WIDGETS === 'true'; }
 export function loadTelegramWidgetsConfig(): TelegramWidgetsConfig {
   const file = process.env.CODEBUDDY_TELEGRAM_WIDGETS_CONFIG || join(homedir(), '.codebuddy', 'telegram-widgets.json');
-  const override: unknown = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  let override: unknown;
+  try {
+    override = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (isMissingConfigFile(file, error)) return schema.parse(defaults);
+    logger.warn(`Telegram widgets overlay ignored: ${file} (${(error as Error).message})`);
+    return schema.parse(defaults);
+  }
   const partial = schema.partial().parse(override);
   return schema.parse({ ...defaults, ...partial });
 }

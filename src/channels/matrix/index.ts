@@ -590,7 +590,7 @@ export class MatrixChannel extends BaseChannel {
    */
   private registerEventHandlers(client: MatrixClient): void {
     const c = client;
-    let initialSyncComplete = false;
+    let acceptingMessages = false;
     // Rooms whose join has been processed: every later message is newer.
     const openRooms = new Set<string>();
     const userId = this.matrixConfig.userId;
@@ -602,8 +602,8 @@ export class MatrixChannel extends BaseChannel {
     // Room timeline events (messages)
     c.on('Room.timeline', (event: IncomingMatrixEvent, room: MatrixSdkRoom | undefined,
       toStartOfTimeline: boolean, removed: boolean, data?: MatrixTimelineData) => {
-      // Initial /sync appends history with liveEvent=true before the client is prepared.
-      if (c !== this.client || !initialSyncComplete || toStartOfTimeline || removed || data?.liveEvent === false) {
+      // Initial and recovery /sync batches can append history with liveEvent=true.
+      if (c !== this.client || !acceptingMessages || toStartOfTimeline || removed || data?.liveEvent === false) {
         return;
       }
       const normalized = timelineEvent(event);
@@ -647,10 +647,11 @@ export class MatrixChannel extends BaseChannel {
         for (const room of c.getRooms()) {
           if (room.getMyMembership() === 'join') openRooms.add(room.roomId);
         }
-        initialSyncComplete = true;
+        acceptingMessages = true;
         if (this.status.authenticated) this.status.connected = true;
         this.reconnectionManager.onConnected();
       } else if (state === 'ERROR') {
+        acceptingMessages = false;
         logger.debug('Matrix: sync error, scheduling reconnect');
         this.status.connected = false;
         this.emit('error', 'matrix', new Error('Matrix sync error'));
@@ -666,6 +667,7 @@ export class MatrixChannel extends BaseChannel {
           this.reconnectionManager.onConnected();
         });
       } else if (state === 'RECONNECTING') {
+        acceptingMessages = false;
         logger.debug('Matrix: reconnecting');
       }
     });

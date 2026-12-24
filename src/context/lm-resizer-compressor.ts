@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Safe client for the Rust `lm-resizer`.
  *
@@ -573,7 +574,7 @@ async function discoverSidecar(
   try {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (token) headers['x-lm-resizer-token'] = token;
-    const response = await fetchImpl(endpoint, {
+    const response = await guardedModelFetch(fetchImpl)(endpoint, {
       method: 'GET',
       headers,
       signal: scope.signal,
@@ -627,7 +628,7 @@ async function requestHttp(
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (token) headers['x-lm-resizer-token'] = token;
-    const response = await fetchImpl(endpoint, {
+    const response = await guardedModelFetch(fetchImpl)(endpoint, {
       method: 'POST',
       headers,
       body: want === 'tool-output'
@@ -823,7 +824,10 @@ async function runCli(
     });
     child.stdin?.on('error', (error) => fail(`stdin: ${msg(error)}`));
     try {
-      child.stdin?.end(stdin);
+      // end('') still writes. A fast --help process may already have closed
+      // its input, producing EPIPE even though its complete output is ready.
+      if (stdin.length === 0) child.stdin?.end();
+      else child.stdin?.end(stdin);
     } catch (error) {
       fail(`stdin: ${msg(error)}`);
     }

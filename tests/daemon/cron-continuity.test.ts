@@ -343,7 +343,7 @@ describe('cron per-job continuity', () => {
     scheduler = getCronScheduler({
       persistPath: path.join(tmpDir, 'custom', 'jobs.json'), historyPath: path.join(tmpDir, 'custom', 'runs'),
     });
-    vi.stubEnv('GROK_API_KEY', mode === 'provider' ? 'fixture-key' : '');
+    vi.stubEnv('GROK_API_KEY', 'fixture-key'); // a message job needs a provider in both modes
     vi.stubEnv('XAI_API_KEY', '');
     mockLearningEnabled.mockReturnValue(mode === 'learning');
     const previousListeners = new Set(process.listeners('SIGTERM'));

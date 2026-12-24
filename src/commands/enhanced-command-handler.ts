@@ -364,7 +364,7 @@ export class EnhancedCommandHandler {
       this.createBatchSpawnFn(),
     )],
     ['__CLEAR_CHAT__', () => handleClearChat()],
-    ['__CHANGE_MODEL__', (args) => handleChangeModel(args, this.agentProxy?.getCurrentModel())],
+    ['__CHANGE_MODEL__', (args) => handleChangeModel(args, this.agentProxy?.getCurrentModel(), this.codebuddyClient)],
     ['__CHANGE_MODE__', (args) => handleChangeMode(args)],
     ['__PLAN_MODE__', () => handleChangeMode(['plan'])],
     ['__STATUS__', () => handleStatus(this.agentProxy?.getCurrentModel())],
@@ -391,7 +391,7 @@ export class EnhancedCommandHandler {
       ]);
       return handleResumeText(args, getSessionStore());
     }],
-    ['__NEW__', (args) => handleNew(args)],
+    ['__NEW__', (args) => handleNew(args, this.codebuddyClient)],
     ['__ULTRAPLAN__', (args) => handleUltraplan(args)],
     ['__LIST_CHECKPOINTS__', (args) => handleListCheckpoints(args)],
     ['__RESTORE_CHECKPOINT__', (args) => handleRestoreCheckpoint(args)],

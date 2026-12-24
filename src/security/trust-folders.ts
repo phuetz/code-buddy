@@ -217,21 +217,20 @@ export class TrustFolderManager {
       return;
     }
     try {
-      if (fs.existsSync(TRUST_FILE)) {
-        const data = JSON.parse(fs.readFileSync(TRUST_FILE, 'utf-8'));
-        if (Array.isArray(data.folders)) {
-          for (const folder of data.folders) {
-            if (typeof folder === 'string' && !this.isBlocked(folder)) {
-              this.trustedFolders.add(path.resolve(folder));
-            }
+      if (!fs.lstatSync(TRUST_FILE, { throwIfNoEntry: false })) return;
+      const data = JSON.parse(fs.readFileSync(TRUST_FILE, 'utf-8'));
+      if (Array.isArray(data.folders)) {
+        for (const folder of data.folders) {
+          if (typeof folder === 'string' && !this.isBlocked(folder)) {
+            this.trustedFolders.add(path.resolve(folder));
           }
         }
-        if (typeof data.enforcement === 'boolean') {
-          this.enforcementEnabled = data.enforcement;
-        }
+      }
+      if (typeof data.enforcement === 'boolean') {
+        this.enforcementEnabled = data.enforcement;
       }
     } catch (error) {
-      logger.debug('Failed to load trusted folders', { error });
+      logger.warn(`Failed to load trusted folders: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

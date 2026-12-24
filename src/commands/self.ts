@@ -3,6 +3,7 @@ import {
   renderEvolutionNotesMarkdown,
 } from './changelog.js';
 import {
+  PRODUCT_CHANGELOG_PATH,
   queryEvolutionNotes,
   readEvolutionNotes,
   type EvolutionNote,
@@ -44,7 +45,7 @@ export function createSelfCommand(dependencies: SelfCommandDependencies = {}): C
   command
     .command('evolution')
     .description('Show documented Code Buddy evolution')
-    .option('--since <YYYY-MM-DD>', 'inclusive start date')
+    .option('--since <YYYY-MM-DD>', 'inclusive start date for dated notes')
     .option('--subject <subject>', 'filter by subject')
     .option('--limit <n>', 'maximum number of notes', '5')
     .option('--json', 'JSON output', false)
@@ -54,14 +55,18 @@ export function createSelfCommand(dependencies: SelfCommandDependencies = {}): C
           throw new Error('--since doit être une date YYYY-MM-DD.');
         }
         const cwd = dependencies.cwd ?? process.cwd();
-        const notes = await (dependencies.readEvolutionNotes ?? (async (workDir: string) => readEvolutionNotes({ workDir })))(cwd);
+        const notes = await (dependencies.readEvolutionNotes?.(cwd) ?? readEvolutionNotes());
         const selected = queryEvolutionNotes(notes, {
           ...(options.since ? { since: options.since } : {}),
           ...(options.subject ? { subject: options.subject } : {}),
           limit: limitValue(options.limit),
         });
         if (options.json) {
-          writeStdout(JSON.stringify({ kind: 'self_evolution', notes: selected }, null, 2), dependencies.stdout);
+          writeStdout(JSON.stringify({
+            kind: 'self_evolution',
+            ...(!dependencies.readEvolutionNotes ? { source: PRODUCT_CHANGELOG_PATH } : {}),
+            notes: selected,
+          }, null, 2), dependencies.stdout);
         } else {
           writeStdout(renderEvolutionNotesMarkdown(selected), dependencies.stdout);
         }

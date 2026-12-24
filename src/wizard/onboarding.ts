@@ -1,3 +1,5 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
+import { findRuntimeProvider } from '../providers/provider-catalog.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { getAnthropicModel } from '../config/model-defaults.js';
 import { getStartupProviderModels } from '../config/provider-model-data.js';
@@ -120,6 +122,7 @@ export const PROVIDER_GUIDES: OnboardingProviderGuide[] = [
     authMode: 'oauth',
     envVar: '',
     defaultModel: onboardingModels.chatgpt,
+    baseURL: findRuntimeProvider('chatgpt')?.defaultBaseURL,
     setupCommand: 'buddy login',
     verifyCommand: 'buddy whoami',
     help: 'One browser login unlocks the ChatGPT-backed Codex route; no OPENAI_API_KEY is required.',
@@ -303,24 +306,16 @@ export async function persistProviderSelection(
   model: string,
   apiKey: string
 ): Promise<void> {
-  {
-    const { getSettingsManager } = await import('../utils/settings-manager.js');
-    getSettingsManager().saveUserSettings({
-      provider: guide.id,
-      defaultModel: model,
-      model,
-      models: [model],
-      ...(guide.baseURL ? { baseURL: guide.baseURL } : {}),
-    });
-  }
-
-  if (guide.authMode === 'api-key' && apiKey) {
-    {
-      const { getCredentialManager } = await import('../security/credential-manager.js');
-      getCredentialManager().setApiKey(apiKey);
-    }
-    if (guide.envVar) process.env[guide.envVar] = apiKey;
-  }
+  const typedKey = guide.authMode === 'api-key' && apiKey ? apiKey : undefined;
+  const { saveProvider } = await import('../config/saved-key.js');
+  saveProvider({
+    provider: guide.id,
+    defaultModel: model,
+    model,
+    models: [model],
+    ...(guide.baseURL ? { baseURL: guide.baseURL } : {}),
+  }, typedKey);
+  if (typedKey && guide.envVar) process.env[guide.envVar] = typedKey;
 
   if (guide.id === 'ollama' && !process.env.OLLAMA_HOST) {
     process.env.OLLAMA_HOST = getOllamaBaseUrl();
@@ -377,6 +372,7 @@ export function getProviderGuide(provider: string): OnboardingProviderGuide {
       authMode: 'oauth',
       envVar: '',
       defaultModel: onboardingModels.chatgpt,
+      baseURL: findRuntimeProvider('chatgpt')?.defaultBaseURL,
       setupCommand: 'buddy login',
       verifyCommand: 'buddy whoami',
       help: 'Use ChatGPT OAuth.',
@@ -572,6 +568,7 @@ async function pullOllamaModel(model: string): Promise<string | null> {
   return new Promise((resolve) => {
     try {
       console.log(`\n  Pulling ${model} with Ollama (this can take a few minutes)…\n`);
+      checkAutomaticNetwork('Ollama model download');
       const child = spawn('ollama', ['pull', model], { stdio: 'inherit' });
       child.on('error', () => resolve(null));
       child.on('close', (code) => resolve(code === 0 ? model : null));
@@ -709,7 +706,7 @@ export async function offerOnboardingDemo(rl: readline.Interface, result: Onboar
           apiKey: result.provider === 'chatgpt' ? 'oauth-chatgpt' : 'local',
           baseURL: result.provider === 'chatgpt'
             ? 'https://chatgpt.com/backend-api/codex'
-            : getSettingsManager().getBaseURL(),
+            : getSettingsManager().getSavedBaseURL()!, // A local runtime has one.
           model: result.model,
         }),
       });

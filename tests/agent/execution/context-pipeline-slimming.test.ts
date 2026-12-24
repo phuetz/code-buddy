@@ -135,8 +135,7 @@ describe('prepareTurnMessages tool-output slimming', () => {
 
     expect(repairToolCallPairs).toHaveBeenCalledTimes(1);
     expect(prepared).toEqual([
-      call('missing'),
-      expect.objectContaining({ role: 'tool', tool_call_id: 'missing' }),
+      { role: 'assistant', content: '[Missing tool result: view_file (missing)]' },
     ]);
   });
 });
@@ -147,7 +146,7 @@ it('M-017 keeps an exact recoverable ID inside the slimmed native observation', 
   const raw = 'EXACT_OBSERVATION '.repeat(1000);
   const store = new RestorableCompressor();
   store.writeToolResult(id, raw, process.cwd(), 'session-plan', 'view_file', false);
-  const prepared = prepareTurnMessages(thresholdManager(250), [call(id), result(id, raw)]);
+  const prepared = prepareTurnMessages(thresholdManager(250), [call(id), result(id, raw), { role: 'user', content: 'next' }]);
   const native = toOllamaNativeMessages(prepared as Array<Record<string, unknown>>);
   const content = native[1]!.content as string;
   expect(content).toContain(`restore_context(${JSON.stringify({ identifier: id })})`);

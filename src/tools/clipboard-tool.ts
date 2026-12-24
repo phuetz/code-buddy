@@ -2,7 +2,7 @@ import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { spawn, execSync, spawnSync } from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
-import { resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { resolveSessionPath, sessionOutputPath, resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 /**
  * Escape a string for safe use in shell commands
@@ -136,7 +136,7 @@ export class ClipboardTool {
     try {
       const platform = process.platform;
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const imagePath = path.resolve(outputPath || path.join(this.imageOutputDir, `clipboard_${timestamp}.png`));
+      const imagePath = path.resolve(outputPath ? sessionOutputPath(outputPath) : path.join(this.imageOutputDir, `clipboard_${timestamp}.png`));
       const checked = validateWorkspacePath(imagePath, 'clipboard', 'write');
       if (!checked.valid) {
         return { success: false, error: `Clipboard output refused: ${checked.error ?? 'invalid output path'}` };
@@ -216,7 +216,7 @@ end try`;
    */
   async writeImage(imagePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), imagePath);
+      const resolvedPath = resolveSessionPath(imagePath, 'clipboard');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -315,7 +315,7 @@ end try`;
    */
   async copyFilePath(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'clipboard');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -338,7 +338,7 @@ end try`;
    */
   async copyFileContent(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'clipboard');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

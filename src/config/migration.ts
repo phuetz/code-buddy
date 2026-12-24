@@ -4,6 +4,9 @@
  * Handles migration from old settings format to the new connection profiles system.
  */
 
+import { findRuntimeProvider, savedProviderAddress } from '../providers/provider-catalog.js';
+import { DEFAULT_BASE_URL, isSameDestination } from '../utils/base-url.js';
+import { serviceOfKey } from './key-prefix.js';
 import { logger } from '../utils/logger.js';
 import {
   ConnectionConfig,
@@ -59,6 +62,18 @@ function generateProfileId(baseName: string, existingIds: Set<string>): string {
 }
 
 /**
+ * A key saved with an address goes to that address only. Without one, it is the
+ * key of the provider written next to it, unless its prefix names another
+ * service; a local server or a login needs none.
+ */
+function isKeyForProfile({ apiKey, baseURL: saved }: LegacyUserSettings, provider: string, baseURL: string): boolean {
+  if (saved) return isSameDestination(saved, baseURL);
+  const entry = findRuntimeProvider(provider);
+  const service = apiKey && serviceOfKey(apiKey);
+  return entry?.authMode === 'api-key' && (!service || service === entry.id);
+}
+
+/**
  * Create a profile from legacy settings
  */
 export function createProfileFromLegacy(
@@ -66,13 +81,15 @@ export function createProfileFromLegacy(
   name: string = 'Migrated Configuration'
 ): ConnectionProfile {
   const provider = detectProviderFromSettings(settings);
+  const baseURL = savedProviderAddress(provider, settings.baseURL)
+    ?? findRuntimeProvider(provider)?.defaultBaseURL ?? DEFAULT_BASE_URL;
 
   return {
     id: 'migrated',
     name,
     provider,
-    baseURL: settings.baseURL || 'https://api.x.ai/v1',
-    apiKey: settings.apiKey,
+    baseURL,
+    apiKey: isKeyForProfile(settings, provider, baseURL) ? settings.apiKey : undefined,
     model: settings.model || settings.defaultModel,
     isDefault: true,
     enabled: true,
@@ -110,6 +127,7 @@ export function migrateSettings(oldSettings: LegacyUserSettings): ModernUserSett
 
   // Check if there's meaningful custom configuration
   const hasCustomConfig = !!(
+    oldSettings.provider ||
     (oldSettings.apiKey && oldSettings.apiKey !== process.env.GROK_API_KEY) ||
     (oldSettings.baseURL && !oldSettings.baseURL.includes('api.x.ai'))
   );
@@ -121,16 +139,8 @@ export function migrateSettings(oldSettings: LegacyUserSettings): ModernUserSett
     const profileId = generateProfileId(provider, defaultIds);
 
     const migratedProfile: ConnectionProfile = {
+      ...createProfileFromLegacy(oldSettings, `${provider.charAt(0).toUpperCase() + provider.slice(1)} (Migrated)`),
       id: profileId,
-      name: `${provider.charAt(0).toUpperCase() + provider.slice(1)} (Migrated)`,
-      provider,
-      baseURL: oldSettings.baseURL || 'https://api.x.ai/v1',
-      apiKey: oldSettings.apiKey,
-      model: oldSettings.model || oldSettings.defaultModel,
-      isDefault: true,
-      enabled: true,
-      description: 'Automatically migrated from previous configuration',
-      createdAt: new Date().toISOString(),
     };
 
     profiles.push(migratedProfile);

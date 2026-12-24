@@ -5,6 +5,7 @@
  */
 
 import { Router, Request, Response } from 'express';
+import { ContextCompactionError } from '../../context/context-manager-v2.js';
 import { randomBytes } from 'crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { requireScope, asyncHandler, ApiServerError, validateRequired } from '../middleware/index.js';
@@ -290,6 +291,7 @@ function getProviderStatus(error: unknown): number | undefined {
 }
 
 function toProviderApiError(error: unknown): ApiServerError {
+  if (error instanceof ContextCompactionError) return new ApiServerError(error.message, 'BAD_REQUEST', 413);
   if (error instanceof ApiServerError) return error;
   const message = getErrorMessage(error, 'Unknown provider error');
   const providerStatus = getProviderStatus(error);
@@ -588,6 +590,7 @@ async function handleStreamingChat(
     };
 
     if (connection.canWrite()) {
+      if (!res.headersSent && error instanceof ContextCompactionError) res.status(apiError.status);
       res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
       res.end();
     }

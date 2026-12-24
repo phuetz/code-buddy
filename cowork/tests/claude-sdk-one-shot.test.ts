@@ -163,6 +163,23 @@ describe('probeWithClaudeSdk', () => {
     });
   });
 
+  it('uses the personal context and output even for a registry entry', async () => {
+    const config = createConfig({ contextWindow: 48000, maxTokens: 3072 });
+    await probeWithClaudeSdk({ provider: 'openai', model: config.model, apiKey: 'fixture' }, config);
+    expect(mocks.completeSimple.mock.calls[0]?.[0]).toMatchObject({ contextWindow: 48000, maxTokens: 3072 });
+  });
+
+  it('keeps the saved key off a new address even when the draft omits the key field', async () => {
+    const input = { provider: 'openai' as const, model: 'sun', baseUrl: 'https://other.invalid/v1' };
+    const result = await probeWithClaudeSdk(input, createConfig());
+    expect(result.errorType).toBe('missing_key');
+    expect(mocks.completeSimple).not.toHaveBeenCalled();
+    await probeWithClaudeSdk({ ...input, apiKey: 'fixture' }, createConfig());
+    expect(mocks.completeSimple.mock.calls[0]?.[0].baseUrl).toBe(input.baseUrl);
+    expect(mocks.completeSimple.mock.calls[0]?.[2].apiKey).toBe('fixture');
+    expect(mocks.setRuntimeApiKey).not.toHaveBeenCalled();
+  });
+
   it('does not fall back to saved api key when the draft explicitly clears it', async () => {
     const result = await probeWithClaudeSdk(
       {
@@ -417,6 +434,9 @@ describe('probeWithClaudeSdk', () => {
       'openai',
       'http://localhost:11434/v1',
       'openai-completions',
+      undefined,
+      expect.any(Number), // limits of the model, from the engine
+      expect.any(Number),
     );
   });
 
@@ -453,6 +473,9 @@ describe('probeWithClaudeSdk', () => {
       'openai',
       'https://openrouter.ai/api/v1',
       'openai-completions',
+      undefined,
+      expect.any(Number), // limits of the model, from the engine
+      expect.any(Number),
     );
   });
 });
@@ -493,4 +516,24 @@ describe('generateTitleWithClaudeSdk', () => {
     const payload = await options?.onPayload?.({ model: 'gpt-5.4', messages: [] }, {});
     expect(payload === undefined || !(payload as Record<string, unknown>).reasoning_effort).toBe(true);
   });
+});
+
+it('stops redirects inside the Pi transport without changing an unrelated fetch', async () => {
+  const transport = vi.fn(async () => Response.redirect('https://outside.invalid'));
+  vi.stubGlobal('fetch', transport);
+  mocks.resolvePiRegistryModel.mockReturnValue({
+    id: 'sun', provider: 'openai', api: 'openai-completions', baseUrl: 'http://localhost:9000/v1',
+  });
+  mocks.completeSimple.mockImplementation(async () => {
+    await fetch('http://localhost:9000/v1/chat/completions');
+    return { content: [{ type: 'text', text: 'sdk_probe_ok' }] };
+  });
+  try {
+    const input = { provider: 'openai' as const, model: 'sun', apiKey: 'fixture', baseUrl: 'http://localhost:9000/v1' };
+    const result = await probeWithClaudeSdk(input, createConfig(input));
+    expect(result.ok).toBe(false);
+    expect(result.details).toMatch(/redirect.*HTTP 302/i);
+    expect(transport).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ redirect: 'manual' }));
+    expect(globalThis.fetch).toBe(transport);
+  } finally { vi.unstubAllGlobals(); }
 });

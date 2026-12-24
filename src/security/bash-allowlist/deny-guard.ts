@@ -17,6 +17,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { getCodeBuddyHome } from '../../utils/codebuddy-home.js';
+import { isMissingConfigFile } from '../../utils/config-file.js';
+import { logger } from '../../utils/logger.js';
 import { bashDenyCandidates } from '../declarative-rules.js';
 
 import { matchApprovalPattern } from './pattern-matcher.js';
@@ -31,22 +33,28 @@ export interface DenyRuleVerdict {
 }
 
 let cache: { mtimeMs: number; patterns: ApprovalPattern[] } | null = null;
+let warnedReadFailure = false;
 
 function storePath(): string {
   return path.join(getCodeBuddyHome(), 'exec-approvals.json');
 }
 
 function loadDenyPatterns(): ApprovalPattern[] {
+  const file = storePath();
   try {
-    const file = storePath();
     const stat = fs.statSync(file);
     if (cache && cache.mtimeMs === stat.mtimeMs) return cache.patterns;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { patterns?: ApprovalPattern[] };
     const patterns = (parsed.patterns ?? []).filter((p) => p.enabled && p.decision === 'deny');
     cache = { mtimeMs: stat.mtimeMs, patterns };
+    warnedReadFailure = false;
     return patterns;
-  } catch {
+  } catch (error) {
     // No store / unreadable / invalid JSON → no user deny rules.
+    if (!isMissingConfigFile(file, error) && !warnedReadFailure) {
+      warnedReadFailure = true;
+      logger.warn(`Failed to load command deny rules: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return [];
   }
 }
@@ -54,6 +62,7 @@ function loadDenyPatterns(): ApprovalPattern[] {
 /** Test hook: drop the mtime cache so the next check re-reads the store. */
 export function resetDenyGuardCache(): void {
   cache = null;
+  warnedReadFailure = false;
 }
 
 /**

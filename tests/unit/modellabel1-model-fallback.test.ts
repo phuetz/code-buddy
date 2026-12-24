@@ -91,6 +91,7 @@ vi.mock('../../src/utils/model-utils.js', () => ({
 
 vi.mock('../../src/config/model-tools.js', () => ({
   getModelToolConfig: vi.fn(() => ({ contextWindow: 32768, maxOutputTokens: 4096 })),
+  explainModelToolConfig: () => ({ config: { maxOutputTokens: 4096 }, sources: {} }),
 }));
 
 vi.mock('../../src/providers/provider-fallback.js', async (importOriginal) => ({
@@ -201,7 +202,7 @@ describe('MODELLABEL1 - Integration Test', () => {
 
 describe('MODELLABEL1 - modèle effectif du provider ChatGPT en streaming (chemin headless)', () => {
   it('rapporte le modèle réellement servi, pas celui demandé, après un chatStream', async () => {
-    const client = new CodeBuddyClient(CHATGPT_OAUTH_SENTINEL, 'https://chatgpt.com/backend-api/codex', 'gpt-6-astra');
+    const client = new CodeBuddyClient(CHATGPT_OAUTH_SENTINEL, 'gpt-6-astra', 'https://chatgpt.com/backend-api/codex');
     const chunks: unknown[] = [];
     for await (const chunk of client.chatStream([{ role: 'user', content: 'OK' }], [], { model: 'gpt-6-astra' })) {
       chunks.push(chunk);

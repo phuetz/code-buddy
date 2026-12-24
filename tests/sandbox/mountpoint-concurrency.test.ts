@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { OSSandbox } from '../../src/sandbox/os-sandbox.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 
 const protectedNames = ['.git', '.codebuddy', '.ssh', '.gnupg', '.aws'];
 
@@ -26,7 +27,8 @@ function sandboxConfig(root: string, readOnlyExtra: string[] = []) {
 
 it.skipIf(process.platform !== 'linux')(
   'concurrent bwrap runs neither create host mountpoints nor reopen protected paths',
-  async () => {
+  async context => {
+    requireLinuxSandbox(context);
     const parent = path.resolve('_qa');
     await fs.mkdir(parent, { recursive: true });
     const root = await fs.mkdtemp(path.join(parent, 'mountpoint-race-'));
@@ -91,7 +93,8 @@ it.skipIf(process.platform !== 'linux')(
 
 it.skipIf(process.platform !== 'linux')(
   'existing .ssh .gnupg .aws masks and a .ssh symlink stay closed',
-  async () => {
+  async context => {
+    requireLinuxSandbox(context);
     const parent = path.resolve('_qa');
     await fs.mkdir(parent, { recursive: true });
     const root = await fs.mkdtemp(path.join(parent, 'mountpoint-masks-'));

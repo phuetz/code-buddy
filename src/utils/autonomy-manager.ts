@@ -1,9 +1,10 @@
+import { readProjectFile } from '../security/project-file.js';
 import { existsSync } from "fs";
 import fse from "fs-extra";
 import * as path from "path";
 import { logger } from "./logger.js";
 import { allowProjectConfig } from '../security/project-trust.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
+import { writeJsonAtomicSync } from './atomic-write.js';
 
 export type AutonomyLevel = "suggest" | "confirm" | "auto" | "full" | "yolo";
 
@@ -159,12 +160,10 @@ export class AutonomyManager {
     if (existsSync(this.configPath)
       && allowProjectConfig(path.dirname(path.dirname(this.configPath)), '.codebuddy/autonomy.json')) {
       try {
-        const saved = readJsonAtomicSync<Record<string, unknown> | null>(this.configPath, null, {
-          mode: 0o600,
-          isValid: (value): value is Record<string, unknown> => Boolean(
-            value && typeof value === 'object' && !Array.isArray(value),
-          ),
-        });
+        const saved = readProjectFile<Record<string, unknown>>(
+          path.dirname(path.dirname(this.configPath)), 'autonomy.json',
+          (value): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value)),
+        );
         if (!saved) return defaultConfig;
         return {
           ...defaultConfig,

@@ -25,6 +25,10 @@ import { CostLimitMiddleware } from '../../src/agent/middleware/cost-limit.js';
 import { TurnLimitMiddleware } from '../../src/agent/middleware/turn-limit.js';
 import { getAutonomyManager } from '../../src/utils/autonomy-manager.js';
 import { getConfigManager, resetConfigManager } from '../../src/config/toml-config.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 interface AgentPeek {
   maxToolRounds: number;

@@ -142,6 +142,8 @@ describe('CLI help output', () => {
       const result = await runCli(['mcp', '--help'], {
         cwd: workDir,
         env: {
+          // The tools written in a project are reloaded in an approved folder only.
+          CODEBUDDY_TRUST_PROJECT: 'true',
           CODEBUDDY_LOAD_AUTHORED_TOOLS: 'true',
           NODE_ENV: 'development',
         },

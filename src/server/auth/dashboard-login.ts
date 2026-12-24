@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'crypto';
 import type { Application, Request } from 'express';
-import { isDirectLoopbackRequest } from '../middleware/auth.js';
+import { isLocalOperatorRequest } from '../middleware/auth.js';
 
 const COOKIE = 'cb_dashboard_session';
 const LIFE_MS = 30 * 60 * 1000;
@@ -10,7 +10,7 @@ export function createDashboardLogin(app: Application, port: () => number) {
   let ticket: string | undefined = randomBytes(32).toString('hex');
   const ticketExpiry = Date.now() + 5 * 60 * 1000;
   const sessions = new Map<string, number>();
-  const local = (req: Request) => isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)
+  const local = (req: Request) => isLocalOperatorRequest(req)
     && req.headers.host === `127.0.0.1:${port()}`;
   const origin = (req: Request) => req.headers.origin === `${req.secure ? 'https' : 'http'}://127.0.0.1:${port()}`;
   const equal = (a: string, b: string) => {

@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 import { AnthropicAdvisor, advisorCostParts, advisorHeartbeats } from './anthropic-advisor.js';
 import Anthropic from '@anthropic-ai/sdk';
 import type { ChatCompletionChunk } from 'openai/resources/chat';
@@ -46,7 +47,7 @@ export class AnthropicMessagesProvider implements Provider {
       fetch: async (url, init) => {
         const measurement = measureAnthropicRequest(String(init?.body));
         this.recordDiagnostic(measurement);
-        const response = await globalThis.fetch(url, init as RequestInit);
+        const response = await modelFetch(url, init as RequestInit);
         this.requests.set(response, measurement);
         return response;
       },
@@ -54,6 +55,11 @@ export class AnthropicMessagesProvider implements Provider {
   }
 
   resetConversation(): void { this.advisor = new AnthropicAdvisor(); }
+
+  /** Output asked when a call names none. */
+  setDefaultMaxTokens(value: number): void {
+    this.options.defaultMaxTokens = value;
+  }
 
   setModel(model: string): void { this.model = model; }
 
@@ -84,7 +90,7 @@ export class AnthropicMessagesProvider implements Provider {
   }
 
   private buildRequest(messages: CodeBuddyMessage[], tools: CodeBuddyTool[], opts: ChatOptions, stream: boolean) {
-    const capabilities = getAnthropicCapabilities(opts.model ?? this.model);
+    const capabilities = getAnthropicCapabilities(opts.model ?? this.model, this.options.baseURL);
     const converted = toAnthropicMessages(messages, capabilities.midConversationSystem);
     if (opts.responseFormat === 'json') converted.system.push({ type: 'text', text: 'Respond with a valid JSON object only.' });
     const manualThinking = getExtendedThinking().getThinkingConfig().thinking;

@@ -1,3 +1,4 @@
+import { previewText } from './project-file.js';
 /**
  * Declarative Permission Rules
  *
@@ -417,10 +418,12 @@ export function clearPermissionsCache(): void {
 
 function settingsStamp(settingsPath: string): string {
   try {
+    const entry = fs.lstatSync(settingsPath, { throwIfNoEntry: false });
+    if (!entry) return 'absent';
     const stat = fs.statSync(settingsPath);
     return `${stat.mtimeMs}:${stat.size}`;
   } catch {
-    return 'absent';
+    return 'present-unreadable';
   }
 }
 
@@ -440,7 +443,7 @@ export function loadPermissions(projectRoot: string = process.cwd()): Declarativ
 
   if (!stamp.startsWith('absent:')) {
     try {
-      const raw = fs.readFileSync(settingsPath, 'utf-8');
+      const raw = previewText(settingsPath);
       const settings = JSON.parse(raw);
       if (settings.permissions) {
         const allow: string[] = Array.isArray(settings.permissions.allow) ? settings.permissions.allow : [];

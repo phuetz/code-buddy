@@ -343,6 +343,14 @@ export const MessageCard = memo(function MessageCard({
                     message={message}
                   />
                 ))}
+                {message.metadata?.interruption && (
+                  <p
+                    className="text-xs italic text-text-muted"
+                    data-testid={`message-interrupted-${message.id}`}
+                  >
+                    {t('messageCard.interrupted', 'Response stopped. The text above is what was received.')}
+                  </p>
+                )}
                 {activityBlocks.length > 0 && (
                   <ActivityGroupBlock
                     blocks={activityBlocks}

@@ -5,12 +5,14 @@
  * Supports text and regex patterns, dry-run preview, and safety limits.
  */
 
+import { currentTurnSignal, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
+import { sessionDirectory } from '../workspace/workspace-isolation.js';
 import { rootForms } from '../security/protected-project-paths.js';
 import { checkSecretFileAccess } from '../security/secret-files.js';
 import { writeGuardRefusal } from '../security/write-guard.js';
@@ -90,13 +92,15 @@ export async function codebaseReplace(
   rgGlobs.push('--glob', '!.codebuddy/screenshots');
   rgGlobs.push('--glob', '!.codebuddy/tool-results');
 
+  const signal = currentTurnSignal();
+  const cwd = sessionDirectory();
   let matchingFiles: string[];
   try {
-    const cwd = process.cwd();
     const rg = getRipgrepPath();
     const { stdout: fileList } = await execFileAsync(rg, ['--files', '-0', '--no-messages', ...rgGlobs, '.'], {
       cwd,
       maxBuffer: 16 * 1024 * 1024,
+      signal,
     });
     const safeFiles = fileList.split('\0').filter((file) =>
       file.length > 0 && !checkSecretFileAccess(path.resolve(cwd, file), 'read').secret,
@@ -108,13 +112,14 @@ export async function codebaseReplace(
       if (!isRegex) flags.push('-F');
       flags.push('--', searchPattern, ...safeFiles.slice(index, index + 200));
       try {
-        const { stdout } = await execFileAsync(rg, flags, { cwd, maxBuffer: 1024 * 1024 });
+        const { stdout } = await execFileAsync(rg, flags, { cwd, maxBuffer: 1024 * 1024, signal });
         matchingFiles.push(...stdout.split('\0').filter(Boolean));
       } catch (error: unknown) {
         if ((error as { code?: number }).code !== 1) throw error;
       }
     }
   } catch (error: unknown) {
+    if (signal?.aborted) throw new Error(TURN_CANCELLED_FEEDBACK);
     // rg returns exit code 1 when no matches found
     const exitCode = (error as { code?: number }).code;
     if (exitCode === 1) {
@@ -126,6 +131,9 @@ export async function codebaseReplace(
     }
     throw error;
   }
+
+  // The rest is synchronous: either every file is written, or none.
+  if (signal?.aborted) throw new Error(TURN_CANCELLED_FEEDBACK);
 
   // Safety check: too many files
   if (matchingFiles.length > maxFiles) {
@@ -139,7 +147,7 @@ export async function codebaseReplace(
   let totalReplacements = 0;
   const previewLines: string[] = [];
   const refusals: string[] = [];
-  const guardRoots = rootForms(process.cwd());
+  const guardRoots = rootForms(cwd);
 
   // Build the regex for replacement
   let regex: RegExp;
@@ -161,7 +169,7 @@ export async function codebaseReplace(
     isRegex ? text.replace(regex, replacement) : text.replace(regex, () => replacement);
 
   for (const file of matchingFiles) {
-    const filePath = path.resolve(process.cwd(), file);
+    const filePath = path.resolve(cwd, file);
     if (checkSecretFileAccess(filePath, 'read').secret) continue;
 
     // Skip binary files

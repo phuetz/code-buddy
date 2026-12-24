@@ -26,30 +26,47 @@ function alive(pid: number): boolean {
  * Does the process group still have a running member? On Linux, scans /proc for a member
  * whose state is neither Z nor X: kill(-pgid, 0) also succeeds while killed members wait
  * to be reaped, and under load the reaper (often a subreaper) can lag well past resolve
- * (G3, reproduced with a 0.8 s delayed subreaper). Elsewhere, kill(-pgid, 0) with a
+ * (G3, reproduced with a 0.8 s delayed subreaper). Elsewhere, kill(-pgid, 0). Both use a
  * bounded wait — far below the 30 s sleeps, so a group that really survived still fails.
  */
 async function groupHasRunningMember(pgid: number): Promise<boolean> {
-  if (process.platform === 'linux') {
-    for (const entry of fs.readdirSync('/proc')) {
-      if (!/^\d+$/.test(entry)) continue;
-      let fields: string[] | undefined;
-      try {
-        // comm (champ 2) peut contenir ') ' : couper après la DERNIÈRE parenthèse fermante.
-        const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
-        fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
-      } catch {
-        continue; // exited between readdir and read
-      }
-      const state = fields?.[0];
-      if (Number(fields?.[2]) === pgid && state !== 'Z' && state !== 'X') return true;
-    }
-    return false;
-  }
-  for (let i = 0; i < 40 && processGroupAlive(pgid); i += 1) {
+  const running = process.platform === 'linux' ? linuxGroupRunning : processGroupAlive;
+  const deadline = Date.now() + 2_000;
+  while (running(pgid) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  return processGroupAlive(pgid);
+  return running(pgid);
+}
+
+function linuxGroupRunning(pgid: number): boolean {
+  for (const entry of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    let fields: string[] | undefined;
+    try {
+      // comm (champ 2) peut contenir ') ' : couper après la DERNIÈRE parenthèse fermante.
+      const stat = fs.readFileSync(`/proc/${entry}/stat`, 'utf8');
+      fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+    } catch {
+      continue; // exited between readdir and read
+    }
+    const state = fields?.[0];
+    if (Number(fields?.[2]) === pgid && state !== 'Z' && state !== 'X') return true;
+  }
+  return false;
+}
+
+/**
+ * PIDs still running after a short bounded wait. A killed process closes its pipes (which is
+ * what settles spawnKillable) a few milliseconds before the kernel marks it Z, so an immediate
+ * read of /proc can still see it running under load. The 2 s bound stays far below the 30 s
+ * sleeps: a process that really survived still fails.
+ */
+async function survivors(pids: number[]): Promise<number[]> {
+  const deadline = Date.now() + 2_000;
+  while (pids.some(alive) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return pids.filter(alive);
 }
 
 async function readPids(file: string, count: number): Promise<number[]> {
@@ -102,7 +119,7 @@ describe.skipIf(process.platform === 'win32')('spawnKillable', () => {
     expect(res.aborted).toBe(true);
     expect(res.error?.message).toBe('aborted');
     expect(Date.now() - started).toBeLessThan(5_000);
-    expect(pids.filter(alive)).toEqual([]);
+    expect(await survivors(pids)).toEqual([]);
     expect(await groupHasRunningMember(res.pid)).toBe(false);
   });
 
@@ -117,7 +134,7 @@ describe.skipIf(process.platform === 'win32')('spawnKillable', () => {
     controller.abort();
     const res = await result;
     expect(res.aborted).toBe(true);
-    expect(pids.filter(alive)).toEqual([]);
+    expect(await survivors(pids)).toEqual([]);
   });
 
   it('reaps background jobs left by a turn that exited normally', async () => {
@@ -127,7 +144,7 @@ describe.skipIf(process.platform === 'win32')('spawnKillable', () => {
     spawned.push(...pids);
     expect(res.status).toBe(0);
     expect(res.aborted).toBe(false);
-    expect(pids.filter(alive)).toEqual([]);
+    expect(await survivors(pids)).toEqual([]);
   });
 
   it('times out and kills the tree', async () => {

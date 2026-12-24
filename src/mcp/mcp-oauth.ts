@@ -1,3 +1,4 @@
+import { checkRequestAddress, modelFetch } from '../providers/model-egress.js';
 /**
  * MCP OAuth Support
  *
@@ -417,6 +418,7 @@ export async function startCallbackServer(
  * Open a URL in the default browser (cross-platform)
  */
 export async function openBrowser(url: string): Promise<void> {
+  checkRequestAddress(url);
   const { exec } = await import('child_process');
 
   const command = process.platform === 'win32'
@@ -459,7 +461,7 @@ async function exchangeCodeForToken(
     params.set('client_secret', config.clientSecret);
   }
 
-  const response = await fetch(config.tokenUrl, {
+  const response = await modelFetch(config.tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -522,6 +524,7 @@ export class MCPOAuthManager {
     // Bind the loopback callback before opening the browser: a listen failure
     // must not launch a flow that can never complete (same contract as the SDK
     // provider path). Keep the manual URL if the opener fails.
+    checkRequestAddress(authUrl.toString());
     const session = startCallbackSession(redirectUri, state);
     await session.listening;
     logger.info('Opening browser for OAuth authorization...');
@@ -558,7 +561,7 @@ export class MCPOAuthManager {
       params.set('client_secret', config.clientSecret);
     }
 
-    const response = await fetch(config.tokenUrl, {
+    const response = await modelFetch(config.tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params.toString(),

@@ -12,6 +12,7 @@
  * own timer fired.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { EventEmitter } from 'node:events';
 import { resetExecPolicy } from '../../src/sandbox/execpolicy.js';
 import { clearPermissionsCache } from '../../src/security/declarative-rules.js';
@@ -61,7 +62,12 @@ function installSshBackendWithSuccessfulCommand(): void {
 }
 
 describe('sandbox bridge: timedOut must not be inferred from stderr text', () => {
+  let cwd: string;
+  let workspace: string;
   beforeEach(() => {
+    cwd = process.cwd();
+    workspace = makeTmpDir('timeout-workspace-');
+    process.chdir(workspace);
     delete process.env.CODEBUDDY_NATIVE_SANDBOX;
     delete process.env.CODEBUDDY_SANDBOX_BACKEND;
     delete process.env.CODEBUDDY_SSH_HOST;
@@ -75,6 +81,8 @@ describe('sandbox bridge: timedOut must not be inferred from stderr text', () =>
   });
 
   afterEach(() => {
+    process.chdir(cwd);
+    removeTestDir(workspace);
     delete process.env.CODEBUDDY_SANDBOX_BACKEND;
     delete process.env.CODEBUDDY_SSH_HOST;
     delete process.env.CODEBUDDY_SSH_HOSTS;

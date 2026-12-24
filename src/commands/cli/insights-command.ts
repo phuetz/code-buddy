@@ -113,10 +113,12 @@ function collectCostInsights(): CostInsights {
   };
 }
 
-function collectToolInsights(): ToolInsights {
+async function collectToolInsights(): Promise<ToolInsights> {
   let snapshot: ToolAnalyticsSnapshot;
   try {
-    snapshot = getToolAnalytics().getSnapshot();
+    const analytics = getToolAnalytics();
+    await analytics.ready();
+    snapshot = analytics.getSnapshot();
   } catch (error) {
     logger.warn(`insights: failed to read tool analytics: ${String(error)}`);
     return {
@@ -180,12 +182,12 @@ function collectActivityInsights(): ActivityInsights {
   return { totalRuns, byStatus, totalTokens, totalToolCalls, recentRuns };
 }
 
-function buildSummary(): InsightsSummary {
+async function buildSummary(): Promise<InsightsSummary> {
   return {
     generatedAt: new Date().toISOString(),
     schemaVersion: SCHEMA_VERSION,
     cost: collectCostInsights(),
-    tools: collectToolInsights(),
+    tools: await collectToolInsights(),
     activity: collectActivityInsights(),
   };
 }
@@ -298,8 +300,8 @@ export function registerInsightsCommands(program: Command): void {
     .command('insights')
     .description('Token, cost, and activity analytics (read-only)')
     .option('--json', 'Output machine-readable JSON')
-    .action((_options: OptionValues, command: Command) => {
-      const summary = buildSummary();
+    .action(async (_options: OptionValues, command: Command) => {
+      const summary = await buildSummary();
       if (wantsJson(command)) {
         console.log(JSON.stringify(summary, null, 2));
         return;
@@ -311,8 +313,8 @@ export function registerInsightsCommands(program: Command): void {
     .command('summary')
     .description('Aggregated token/cost/activity overview (default)')
     .option('--json', 'Output machine-readable JSON')
-    .action((_options: OptionValues, command: Command) => {
-      const summary = buildSummary();
+    .action(async (_options: OptionValues, command: Command) => {
+      const summary = await buildSummary();
       if (wantsJson(command)) {
         console.log(JSON.stringify(summary, null, 2));
         return;
@@ -343,8 +345,8 @@ export function registerInsightsCommands(program: Command): void {
     .command('tools')
     .description('Tool usage analytics')
     .option('--json', 'Output machine-readable JSON')
-    .action((_options: OptionValues, command: Command) => {
-      const tools = collectToolInsights();
+    .action(async (_options: OptionValues, command: Command) => {
+      const tools = await collectToolInsights();
       if (wantsJson(command)) {
         console.log(
           JSON.stringify(

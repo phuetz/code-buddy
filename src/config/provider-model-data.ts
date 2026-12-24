@@ -1,11 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { logger } from '../utils/logger.js';
 import bundled from './data/provider-models.json' with { type: 'json' };
 
-type ProviderModelData = typeof bundled;
+export type ProviderModelData = typeof bundled;
 
 const text = z.string().refine(value => value.trim().length > 0);
 const provider = z.object({
@@ -36,17 +37,35 @@ const ollamaOverlay = ollama.partial().strict();
 const groqOverlay = groq.partial().strict();
 const bedrockOverlay = bedrock.partial().strict();
 
-/** Load the shipped catalogue with an optional, validated per-user overlay. */
+/** Identity of an overlay file: a new version is read (and warned about) once. */
+export function overlayStamp(path: string): string {
+  try {
+    const stat = statSync(path);
+    return `${stat.mtimeMs}:${stat.size}`;
+  } catch (error) {
+    return isMissingConfigFile(path, error) ? 'absent' : 'unreadable';
+  }
+}
+
+let cache: { key: string; data: ProviderModelData } | undefined;
+
+/** Shipped catalogue with an optional, validated per-user overlay, read once per version of the file. */
 export function loadProviderModelData(env: NodeJS.ProcessEnv = process.env): ProviderModelData {
   const home = env.CODEBUDDY_HOME?.trim() || env.HOME?.trim() || homedir();
   const path = join(home, '.codebuddy', 'models', 'provider-models.json');
+  const key = `${path}\0${overlayStamp(path)}`;
+  if (cache?.key !== key) cache = { key, data: readProviderModelData(path) };
+  return structuredClone(cache.data);
+}
+
+function readProviderModelData(path: string): ProviderModelData {
   const result = structuredClone(bundled);
   try {
     let content: string;
     try {
       content = readFileSync(path, 'utf8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return result;
+      if (isMissingConfigFile(path, error)) return result;
       throw error;
     }
     const overlay: unknown = JSON.parse(content);

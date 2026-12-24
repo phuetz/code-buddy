@@ -1,3 +1,9 @@
+import { checkRequestAddress, isLoopbackHostOrAddress } from '../providers/model-egress.js';
+
+function registryTransport(url: string) {
+  checkRequestAddress(url);
+  return isLoopbackHostOrAddress(new URL(url).hostname) ? { proxy: false as const } : {};
+}
 /**
  * Plugin Marketplace System
  *
@@ -15,10 +21,10 @@
 import { EventEmitter } from 'events';
 import fs from 'fs-extra';
 import * as path from 'path';
-import * as os from 'os';
 import * as crypto from 'crypto';
 import axios from 'axios';
 import * as semver from 'semver';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 import { PluginSandbox, createPluginSandbox, SandboxPermission } from './sandbox-worker.js';
 
 export interface Plugin {
@@ -145,7 +151,8 @@ export type HookHandler = (data: unknown) => Promise<unknown>;
 export interface ToolDefinition {
   description: string;
   parameters: Record<string, unknown>;
-  execute: (params: Record<string, unknown>) => Promise<unknown>;
+  /** `context.signal` is aborted when the user cancels; honouring it is optional. */
+  execute: (params: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown>;
 }
 
 export interface ProviderDefinition {
@@ -207,7 +214,7 @@ export class PluginMarketplace extends EventEmitter {
   constructor(config: Partial<MarketplaceConfig> = {}) {
     super();
     this.config = { ...defaultConfig(), ...config };
-    this.pluginsDir = path.join(os.homedir(), '.codebuddy', 'plugins');
+    this.pluginsDir = getCodeBuddyProfilePath('plugins');
     this.initialize();
   }
 
@@ -284,6 +291,7 @@ export class PluginMarketplace extends EventEmitter {
 
     try {
       const response = await axios.get(`${this.config.registryUrl}/api/plugins/search`, {
+        ...registryTransport(this.config.registryUrl),
         params: {
           q: query,
           category: options.category,
@@ -312,7 +320,7 @@ export class PluginMarketplace extends EventEmitter {
     try {
       const response = await axios.get(
         `${this.config.registryUrl}/api/plugins/${pluginId}`,
-        { timeout: 10000 }
+        { ...registryTransport(this.config.registryUrl), timeout: 10000 }
       );
 
       return response.data;
@@ -352,6 +360,7 @@ export class PluginMarketplace extends EventEmitter {
       // Download plugin
       const downloadUrl = `${this.config.registryUrl}/api/plugins/${pluginId}/download`;
       const response = await axios.get(downloadUrl, {
+        ...registryTransport(downloadUrl),
         params: { version: version || plugin.version },
         responseType: 'arraybuffer',
         timeout: 60000,
@@ -773,13 +782,17 @@ export class PluginMarketplace extends EventEmitter {
   /**
    * Execute a plugin tool
    */
-  async executeTool(name: string, params: Record<string, unknown>): Promise<unknown> {
+  async executeTool(
+    name: string,
+    params: Record<string, unknown>,
+    context?: { signal?: AbortSignal },
+  ): Promise<unknown> {
     const tool = this.tools.get(name);
     if (!tool) {
       throw new Error(`Tool not found: ${name}`);
     }
 
-    return tool.tool.execute(params);
+    return context ? tool.tool.execute(params, context) : tool.tool.execute(params);
   }
 
   /**

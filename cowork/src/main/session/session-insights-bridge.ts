@@ -494,6 +494,15 @@ function getRecoveryMarkerTurnIds(messages: Message[]): Set<string> {
     if (recovery?.kind === 'turn_interrupted' && recovery.source === 'turn_journal') {
       turnIds.add(recovery.turnId);
     }
+    // A Stop already saved the fragment shown for this turn, with its own
+    // interruption state. A second marker would duplicate the interruption.
+    if (
+      message.role === 'assistant' &&
+      message.metadata?.interruption &&
+      message.metadata.turn?.id
+    ) {
+      turnIds.add(message.metadata.turn.id);
+    }
   }
   return turnIds;
 }

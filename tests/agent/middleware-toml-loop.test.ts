@@ -23,6 +23,10 @@ import { getFormalToolRegistry } from '../../src/tools/registry/index.js';
 
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent.js';
 import { getConfigManager, resetConfigManager } from '../../src/config/toml-config.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 const previous = {
   home: process.env.HOME,

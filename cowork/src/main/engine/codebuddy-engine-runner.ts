@@ -229,6 +229,12 @@ function deriveCoworkCanonicalTurn(currentMessage: Message): CoworkCanonicalTurn
   };
 }
 
+interface LiveTurn {
+  visible: string;
+  lastVisibleAt: number;
+  settled: boolean;
+}
+
 /** Callbacks injected by SessionManager */
 interface RunnerCallbacks {
   sendToRenderer: (event: ServerEvent) => void;
@@ -253,6 +259,11 @@ export class CodeBuddyEngineRunner {
   private semanticResponseLoader: SemanticResponseLoader;
   private postProcessingControllers = new Map<string, AbortController>();
   private cognitiveTurns = new Map<string, CoworkCognitiveTurn>();
+  /**
+   * Text already sent to the renderer for the turn in flight. Stop persists
+   * exactly this fragment, once, so the user keeps what was on screen.
+   */
+  private liveTurns = new Map<string, LiveTurn>();
 
   constructor(
     adapter: EngineAdapter,
@@ -301,6 +312,8 @@ export class CodeBuddyEngineRunner {
     const { sendToRenderer, saveMessage } = this.callbacks;
     const turnStartedAt = Date.now();
     const previousPostProcessing = this.postProcessingControllers.get(session.id);
+    // A superseded turn is an interruption too: keep what it already showed.
+    if (previousPostProcessing) this.persistInterruptedFragment(session.id);
     previousPostProcessing?.abort();
     // Register this run before awaiting cleanup from the previous one. Barge-in
     // must always have a current controller to abort, even during handover.
@@ -582,8 +595,12 @@ export class CodeBuddyEngineRunner {
         eventType,
       });
     };
+    const liveTurn: LiveTurn = { visible: '', lastVisibleAt: Date.now(), settled: false };
+    this.liveTurns.set(session.id, liveTurn);
     const emitRendererContent = (delta: string): void => {
       if (!delta) return;
+      liveTurn.visible += delta;
+      liveTurn.lastVisibleAt = Date.now();
       recordFirstVisibleEvent('content');
       sendToRenderer({
         type: 'stream.partial',
@@ -1027,6 +1044,7 @@ export class CodeBuddyEngineRunner {
             : [{ type: 'text', text: fullContent || '' } as TextContent],
         timestamp: Date.now(),
       };
+      liveTurn.settled = true;
       saveMessage(assistantMessage);
       if (!runtimeError && fullContent.trim()) {
         try {
@@ -1067,6 +1085,7 @@ export class CodeBuddyEngineRunner {
         content: [{ type: 'text', text: `**Error**: ${errorText}` }],
         timestamp: Date.now(),
       };
+      liveTurn.settled = true;
       saveMessage(assistantMessage);
       sendToRenderer({ type: 'stream.message', payload: { sessionId: session.id, message: assistantMessage } });
       sendToRenderer({
@@ -1088,6 +1107,7 @@ export class CodeBuddyEngineRunner {
       if (this.postProcessingControllers.get(session.id) === postProcessingController) {
         this.postProcessingControllers.delete(session.id);
       }
+      if (this.liveTurns.get(session.id) === liveTurn) this.liveTurns.delete(session.id);
       reasoningCapture.complete(fullContent || undefined);
       // The turn's end state makes it undoable (« Undo this turn », E8) before the idle signal.
       await this.completeTurnCheckpoint(session, snapshot);
@@ -1110,6 +1130,9 @@ export class CodeBuddyEngineRunner {
    */
   cancel(sessionId: string): void {
     try {
+      // Persist before aborting: an adapter blocked on a stalled stream may
+      // never return, and the fragment on screen must survive a restart.
+      this.persistInterruptedFragment(sessionId);
       this.postProcessingControllers.get(sessionId)?.abort();
       const cognitiveTurn = this.cognitiveTurns.get(sessionId);
       this.cognitiveTurns.delete(sessionId);
@@ -1118,6 +1141,37 @@ export class CodeBuddyEngineRunner {
       log('[CodeBuddyEngineRunner] cancelled', sessionId);
     } catch (error) {
       logError('[CodeBuddyEngineRunner] cancel failed', error);
+    }
+  }
+
+  /**
+   * Save the text already rendered for the live turn as an interrupted
+   * assistant message. Idempotent: a turn is settled at most once, by its
+   * final message, its error message or this fragment.
+   */
+  private persistInterruptedFragment(sessionId: string): void {
+    const liveTurn = this.liveTurns.get(sessionId);
+    if (!liveTurn || liveTurn.settled) return;
+    liveTurn.settled = true;
+    if (!liveTurn.visible.trim()) return;
+    const message: Message = {
+      id: uuidv4(),
+      sessionId,
+      role: 'assistant',
+      content: [{ type: 'text', text: liveTurn.visible } as TextContent],
+      timestamp: liveTurn.lastVisibleAt,
+      metadata: {
+        interruption: { reason: 'cancelled', partial: true, at: Date.now() },
+      },
+    };
+    try {
+      this.callbacks.saveMessage(message);
+      this.callbacks.sendToRenderer({
+        type: 'stream.message',
+        payload: { sessionId, message },
+      });
+    } catch (error) {
+      logError('[CodeBuddyEngineRunner] interrupted fragment not saved', error);
     }
   }
 

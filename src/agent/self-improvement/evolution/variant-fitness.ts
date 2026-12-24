@@ -371,7 +371,9 @@ export function detectRegressions(baseline: FitnessReport, current: ComponentRes
   for (const r of current) {
     const b = byName.get(r.name);
     if (!b) continue;
-    if (r.score < b.score - eps || (b.passed && !r.passed) || Object.entries(b.metrics ?? {}).some(([key, value]) => key.startsWith('task:') && (r.metrics?.[key] ?? -1) < value)) out.push(r.name);
+    // Fewer passing tests at an equal score means tests were skipped or removed.
+    const fewerPassed = b.metrics?.passed !== undefined && (r.metrics?.passed ?? -1) < b.metrics.passed;
+    if (r.score < b.score - eps || (b.passed && !r.passed) || fewerPassed || Object.entries(b.metrics ?? {}).some(([key, value]) => key.startsWith('task:') && (r.metrics?.[key] ?? -1) < value)) out.push(r.name);
   }
   for (const b of baseline.components) if (!current.some(c => c.name === b.name)) out.push(b.name);
   return out;

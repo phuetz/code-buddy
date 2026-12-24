@@ -201,7 +201,9 @@ describe('Grill decision interview', () => {
     expect(output.at(-1)).toContain('Answers exhausted');
     expect(output[0]).toContain('Round 1');
     expect(fs.existsSync(path.join(cwd, 'PLAN.md'))).toBe(false);
-    fs.writeFileSync(answers, '["yes","approve plan"]');
+    const digest = output.join('\n').match(/SHA-256 ([0-9a-f]{64})/)?.[1];
+    expect(digest).toBeDefined();
+    fs.writeFileSync(answers, JSON.stringify(['yes', `approve plan ${digest}`]));
     expect(await runGrill('App', { cwd, answers, lang: 'en' }, {
       client: fake(tree([q('Q1')]), tree([q('Q1')])), output: () => {},
     })).toBe(true);

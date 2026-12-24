@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 import type { MemoryProvider, MemoryRememberOptions } from '../memory-provider.js';
 import { LocalMemoryProvider } from '../local-memory-provider.js';
 import type { Memory, MemoryConfig } from '../persistent-memory.js';
@@ -72,7 +73,7 @@ async function httpJson<T = unknown>(req: HttpRequest): Promise<T> {
       init.headers = { 'Content-Type': 'application/json', ...init.headers };
       init.body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
     }
-    const res = await fetch(req.url, init);
+    const res = await modelFetch(req.url, init);
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}`);

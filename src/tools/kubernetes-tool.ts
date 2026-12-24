@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, EndpointRefusedError } from '../providers/model-egress.js';
 /**
  * Kubernetes Tool
  *
@@ -18,6 +19,12 @@ async function execKubectlSafe(
   cwd: string,
   timeout: number = 30000
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  try {
+    if (args[0] !== 'config') checkAutomaticNetwork('Kubernetes cluster');
+  } catch (error) {
+    if (!(error instanceof EndpointRefusedError)) throw error;
+    return { stdout: '', stderr: error.message, exitCode: 1 };
+  }
   const refusal = await trackedSecretShellRefusal(cwd);
   if (refusal) return { stdout: '', stderr: refusal, exitCode: 1 };
   return new Promise((resolve) => {
@@ -703,6 +710,12 @@ export class KubernetesTool {
     const refusal = await trackedSecretShellRefusal(this.cwd);
     if (refusal) return { success: false, error: refusal };
     // Start port-forward in background (it won't block)
+    try {
+      checkAutomaticNetwork('Kubernetes port forwarding');
+    } catch (error) {
+      if (!(error instanceof EndpointRefusedError)) throw error;
+      return { success: false, error: error.message };
+    }
     const proc = spawn('kubectl', args, {
       cwd: this.cwd,
       detached: true,

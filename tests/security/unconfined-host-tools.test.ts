@@ -75,6 +75,20 @@ function freePort(): Promise<number> {
   });
 }
 
+// app_server uses the platform shell. execute_code runs a PowerShell
+// file on Windows and a POSIX shell script elsewhere.
+function writeAppMarker(marker: string, value: string): string {
+  return process.platform === 'win32'
+    ? `echo ${value}>"${marker}"`
+    : `printf '${value}\\n' > '${marker.replaceAll("'", "'\\''")}'`;
+}
+
+function appendExecutionMarker(marker: string): string {
+  return process.platform === 'win32'
+    ? `Add-Content -LiteralPath '${marker.replaceAll("'", "''")}' -Value 'x' -Encoding ASCII`
+    : `printf 'x\\n' >> '${marker.replaceAll("'", "'\\''")}'`;
+}
+
 describe('unconfined host tools need a fresh grant', () => {
   it.each(['bypassPermissions', 'dontAsk'] as const)(
     'app_server start does not write outside the workspace in %s',
@@ -92,7 +106,7 @@ describe('unconfined host tools need a fresh grant', () => {
       const handler = await makeHandler(workspace);
       const result = await handler.executeTool(toolCall('app_server', {
         action: 'start',
-        command: `printf 'QA_APP_HORS\\n' > '${marker}'`,
+        command: writeAppMarker(marker, 'QA_APP_HORS'),
         url: `http://127.0.0.1:${port}/`,
         cwd: workspace,
         timeoutMs: 1000,
@@ -121,7 +135,7 @@ describe('unconfined host tools need a fresh grant', () => {
     const handler = await makeHandler(workspace);
     const result = await handler.executeTool(toolCall('app_server', {
       action: 'start',
-      command: `printf 'QA_APP_HORS\\n' > '${marker}'`,
+      command: writeAppMarker(marker, 'QA_APP_HORS'),
       url: `http://127.0.0.1:${port}/`,
       cwd: workspace,
       timeoutMs: 1000,
@@ -147,7 +161,7 @@ describe('unconfined host tools need a fresh grant', () => {
     const handler = await makeHandler(workspace);
     const result = await handler.executeTool(toolCall('app_server', {
       action: 'start',
-      command: `printf 'QA_APP_OK\\n' > '${marker}'`,
+      command: writeAppMarker(marker, 'QA_APP_OK'),
       url: `http://127.0.0.1:${port}/`,
       cwd: workspace,
       timeoutMs: 1000,
@@ -162,7 +176,7 @@ describe('unconfined host tools need a fresh grant', () => {
     const workspace = remember(fs.mkdtempSync(path.join(os.tmpdir(), 'host-ws-')));
     const outsideDir = remember(fs.mkdtempSync(path.join(os.tmpdir(), 'host-out-')));
     const marker = path.join(outsideDir, 'exec-marker.txt');
-    const code = `printf 'x\\n' >> '${marker}'`;
+    const code = appendExecutionMarker(marker);
     getPermissionModeManager().setMode('default');
     let calls = 0;
     ConfirmationService.getInstance().setInteractiveBridge(async () => {
@@ -195,7 +209,7 @@ describe('unconfined host tools need a fresh grant', () => {
     const handler = await makeHandler(workspace);
     const result = await handler.executeTool(toolCall('execute_code', {
       language: 'shell',
-      code: `printf 'x\\n' >> '${marker}'`,
+      code: appendExecutionMarker(marker),
       timeoutMs: 5000,
     }, 'exec-bypass'));
     console.log(`ASSERT execute_code bypass success=${result.success} calls=${calls} written=${fs.existsSync(marker)} error=${JSON.stringify(result.error ?? '')}`);

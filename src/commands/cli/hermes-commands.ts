@@ -1671,15 +1671,16 @@ function buildKanbanStore(boardSlug?: string): KanbanStore {
 }
 
 function parseKanbanStatus(value: string | undefined): KanbanStatus | undefined {
-  if (!value) return undefined;
+  if (value === undefined) return undefined;
+  const status = value.trim().toLowerCase().replace(/[-\s]+/g, '_');
   if (
-    value === 'todo' ||
-    value === 'in_progress' ||
-    value === 'blocked' ||
-    value === 'done' ||
-    value === 'archived'
+    status === 'todo' ||
+    status === 'in_progress' ||
+    status === 'blocked' ||
+    status === 'done' ||
+    status === 'archived'
   ) {
-    return value;
+    return status;
   }
   throw new Error('status must be one of: todo, in_progress, blocked, done, archived');
 }
@@ -2744,7 +2745,7 @@ function registerHermesKanbanCommands(hermes: Command): void {
     .command('list')
     .description('List Kanban cards')
     .option('--json', 'output JSON')
-    .option('--status <status>', 'filter by todo, in_progress, blocked, or done')
+    .option('--status <status>', 'filter by todo, in-progress (in_progress), blocked, done, or archived')
     .option('--priority <priority>', 'filter by low, medium, high, or urgent')
     .option('--assignee <assignee>', 'filter by assignee')
     .option('--tag <tag>', 'filter by tag')
@@ -3108,6 +3109,7 @@ export function registerHermesCommands(program: Command): void {
           `(${manifest.summary.covered} covered, ${manifest.summary.coveredPartial} covered/partial, ` +
           `${manifest.summary.partial} partial, ${manifest.summary.gaps} gaps)`,
       );
+      console.log(`Frozen audit (${manifest.officialSource.auditDate})`);
       console.log(`Official source: ${manifest.officialSource.repository} @ ${manifest.officialSource.inspectedCommit}`);
       console.log(`Audit: ${manifest.officialSource.auditDocument}`);
       console.log(`Command: ${manifest.command}`);

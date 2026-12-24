@@ -14,6 +14,7 @@ import { getCheckpointManager } from '../checkpoints/checkpoint-manager.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import { generateDiff as sharedGenerateDiff, PROPOSED_CHANGE_PREFIX } from '../utils/diff-generator.js';
 import { maybeReviewGatedWrite } from './review-gate-helper.js';
+import { recordAgentFileModification } from '../checkpoints/agent-write-ledger.js';
 import { checkGeneratedCode } from './generated-code-check.js';
 import { logger } from '../utils/logger.js';
 import { adaptNewStrEol, readEditableText } from '../utils/edit-safety.js';
@@ -203,8 +204,9 @@ export class MultiEditTool {
 
     if (!gate.gated) {
       // ── Create checkpoint before writing ────────────────────────
+      let preCheckpointId: string | undefined;
       try {
-        this.checkpointManager.checkpointBeforeEdit(filePath);
+        preCheckpointId = this.checkpointManager.checkpointBeforeEdit(filePath)?.id;
       } catch (err) {
         logger.warn('Failed to create checkpoint for multi-edit', {
           file: filePath,
@@ -216,10 +218,14 @@ export class MultiEditTool {
       try {
         await this.vfs.writeFile(resolvedPath, content, 'utf-8');
       } catch (error: unknown) {
+        if (preCheckpointId) {
+          this.checkpointManager.discardCheckpointIfUnchanged?.(preCheckpointId);
+        }
         const msg = error instanceof Error ? error.message : String(error);
         return { success: false, error: `Failed to write file: ${msg}` };
       }
     }
+    recordAgentFileModification(resolvedPath);
 
     // ── Build summary ─────────────────────────────────────────────
     const lineDiff = newLines.length - oldLines.length;

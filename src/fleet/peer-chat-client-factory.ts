@@ -23,13 +23,13 @@
  * A leftover ChatGPT id must never be sent to Ollama.
  */
 
+import { installedLocalModel } from '../config/model-choices.js';
 import { getAnthropicModel } from '../config/model-defaults.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 import { resolveOnboardedLocalProvider } from '../utils/onboarded-local-provider.js';
 import { getSettingsManager } from '../utils/settings-manager.js';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   CodeBuddyClient,
@@ -42,6 +42,7 @@ import {
 } from '../codebuddy/client.js';
 import { logger } from '../utils/logger.js';
 import { classifyProviderModelEgress, type ModelEgress } from '../providers/model-egress.js';
+import { hasFleetCodexCredentials } from '../providers/codex-auth-file.js';
 import { pickCompatibleModelForProvider } from './compatible-model.js';
 
 export type PeerChatProviderId =
@@ -122,7 +123,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
     defaultBaseUrl: CHATGPT_RESPONSES_BASE_URL,
     isLocal: false,
     resolve: () => {
-      if (!hasChatGptOAuthCredentials()) return null;
+      if (!hasFleetCodexCredentials()) return null;
       return {
         apiKey: CHATGPT_OAUTH_SENTINEL,
         baseUrl: CHATGPT_RESPONSES_BASE_URL,
@@ -281,24 +282,6 @@ const AUTO_DETECT_ORDER: PeerChatProviderId[] = [
   'openai',
 ];
 
-function hasChatGptOAuthCredentials(): boolean {
-  const explicitPath = process.env.CODEBUDDY_CODEX_AUTH_PATH?.trim();
-  const authPath =
-    explicitPath || path.join(os.homedir(), '.codebuddy', 'codex-auth.json');
-
-  try {
-    if (!fs.existsSync(authPath)) return false;
-    const raw = fs.readFileSync(authPath, 'utf-8').trim();
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as {
-      tokens?: { access_token?: unknown };
-    };
-    return typeof parsed.tokens?.access_token === 'string' &&
-      parsed.tokens.access_token.length > 0;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Locate the `gemini` binary on the host. Honours `GEMINI_CLI_PATH` if
@@ -451,7 +434,7 @@ function buildOne(
     explicitModel,
     allowGlobalModel,
     providerEnvModel: providerModel(id),
-    specDefaultModel: spec.defaultModel,
+    specDefaultModel: spec.isLocal ? installedLocalModel(resolved.baseUrl, spec.defaultModel) : spec.defaultModel,
   }).model;
   try {
     const client = new CodeBuddyClient(
@@ -516,7 +499,7 @@ export function resolveProviderFromEnv(
         provider: preferred,
         allowGlobalModel: true,
         providerEnvModel: providerModel(preferred),
-        specDefaultModel: spec.defaultModel,
+        specDefaultModel: spec.isLocal ? installedLocalModel(resolved.baseUrl, spec.defaultModel) : spec.defaultModel,
       }).model,
       isLocal: spec.isLocal,
       egress: classifyProviderModelEgress(preferred, resolved.baseUrl, spec.isLocal),
@@ -543,7 +526,7 @@ export function resolveProviderFromEnv(
           provider: id,
           allowGlobalModel: true,
           providerEnvModel: providerModel(id),
-          specDefaultModel: spec.defaultModel,
+          specDefaultModel: spec.isLocal ? installedLocalModel(resolved.baseUrl, spec.defaultModel) : spec.defaultModel,
         }).model,
         isLocal: spec.isLocal,
         egress: classifyProviderModelEgress(id, resolved.baseUrl, spec.isLocal),

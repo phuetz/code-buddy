@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../../providers/model-egress.js';
 import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Shared helpers for `buddy dev plan|run|pr|fix-ci`.
@@ -262,6 +263,7 @@ export function attemptPullRequest(
   execGh: (args: string[]) => { ok: boolean; output: string } = defaultGh,
 ): PullRequestAttempt {
   const result: PullRequestAttempt = { title, body, created: false, pushed: false };
+  if (isLocalOnly()) return { ...result, error: 'Local-only mode refuses GitHub publishing' };
   const gh = execGh(['pr', 'create', '--title', title, '--body', body]);
   if (gh.ok) {
     const url = gh.output.match(/https:\/\/\S+/)?.[0] ?? gh.output.trim();
@@ -286,6 +288,7 @@ export function attemptPullRequest(
 
 function defaultGh(args: string[]): { ok: boolean; output: string } {
   try {
+    if (isLocalOnly()) return { ok: false, output: 'Local-only mode refuses GitHub publishing' };
     const output = execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     return { ok: true, output };
   } catch (err) {

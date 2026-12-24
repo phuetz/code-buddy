@@ -564,6 +564,55 @@ export abstract class BaseChannel extends EventEmitter {
     return false;
   }
 
+  /** Buttons and slash commands accepted by `checkInteractionAccess`: they address the bot by nature. */
+  private acceptedInteractions = new WeakSet<InboundMessage>();
+
+  /**
+   * Whether a sender is paired and not blocked. Reads the saved list first:
+   * nothing else loads it for a group after a restart.
+   */
+  protected async isPairedSender(type: ChannelType, senderId: string | undefined): Promise<boolean> {
+    if (!senderId) return false;
+    const pairing = getDMPairing();
+    return await pairing.isSenderApproved(type, senderId) && !pairing.isBlocked(`${type}:${senderId}`);
+  }
+
+  /**
+   * Sender decision for a button or a slash command: the same rules as a text
+   * message (allowed channels, static allowlist, DM pairing, silent refusal in
+   * groups). `reply` is the text to show, when there is one.
+   */
+  protected async checkInteractionAccess(
+    message: InboundMessage,
+    identities: Array<string | undefined> = [message.sender.id],
+  ): Promise<{ allowed: boolean; reply?: string; approvalOwner?: boolean }> {
+    const accept = () => {
+      this.acceptedInteractions.add(message);
+      return { allowed: true };
+    };
+    const { channel, sender } = message;
+    if (!sender.id || !this.isChannelAllowed(channel.id)) return { allowed: false };
+    const pairing = getDMPairing();
+    // Owners named for approvals may answer an approval, and nothing else.
+    const owners = (this.config.options as { approvalOwners?: unknown } | undefined)?.approvalOwners;
+    if (/^\/(?:approve|deny)\s/i.test(message.content) && Array.isArray(owners) && owners.includes(sender.id)
+      && !pairing.isBlocked(`${channel.type}:${sender.id}`)) return { ...accept(), approvalOwner: true };
+    const access = resolveInboundSenderAccess({
+      allowedUsers: this.config.allowedUsers,
+      identities,
+      pairingRequired: pairing.requiresPairing(channel.type),
+      pairingApproved: await this.isPairedSender(channel.type, sender.id),
+      isDirect: channel.isDM === true,
+    });
+    if (access === 'allow') return accept();
+    if (access === 'ignore') return { allowed: false };
+    if (access === 'refuse') return { allowed: false, reply: UNPAIRED_SENDER_REPLY };
+    const status = await checkDMPairing(message, this.getAllowedUsers());
+    if (status.approved) return accept();
+    const reply = pairing.getPairingMessage(status) || (status.silent ? undefined : UNPAIRED_SENDER_REPLY);
+    return { allowed: false, ...(reply ? { reply } : {}) };
+  }
+
   /** Gate one inbound message once, including its paired message/command events. */
   acceptsInboundMessage(message: InboundMessage): boolean {
     const cached = this.inboundDecisions.get(message);
@@ -574,7 +623,7 @@ export abstract class BaseChannel extends EventEmitter {
     const requireMention = this.groupMentionPolicy.requireMention ?? patterns.length > 0;
     const result = getGroupSecurity().shouldProcess(message, {
       mentionPatterns: patterns,
-      requireMention: requireMention && !this.isNativelyAddressed(message),
+      requireMention: requireMention && !this.acceptedInteractions.has(message) && !this.isNativelyAddressed(message),
     });
     this.inboundDecisions.set(message, result.allowed);
     return result.allowed;

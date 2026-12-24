@@ -103,7 +103,7 @@ it('refuses the historical daemon when the requested reliable cron cannot start'
   for (const listener of process.listeners('SIGTERM')) if (!before.has(listener)) process.removeListener('SIGTERM', listener);
   expect(mocks.runDaemonService).not.toHaveBeenCalled();
   expect(mocks.start).toHaveBeenCalledWith(false);
-  expect(mocks.startServer).toHaveBeenCalledWith({ port: 3917, host: '127.0.0.1', authEnabled: false });
+  expect(mocks.startServer).toHaveBeenCalledWith({ port: 3917, host: '127.0.0.1', authEnabled: false, daemonHeartbeatControl: true });
   expect(mocks.attach).toHaveBeenCalledOnce();
   // Reconciliation 2026-10-31: Terra wins here. A requested reliable cron
   // is mandatory even without CODEBUDDY_SERVICE_RELIABILITY.

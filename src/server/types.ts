@@ -34,6 +34,8 @@ export interface ServerConfig {
   jwtExpiration: string;
   /** Enable WebSocket */
   websocketEnabled: boolean;
+  /** Enable private local heartbeat control for the daemon CLI. */
+  daemonHeartbeatControl?: boolean;
   /**
    * Start configured inbound channels (Telegram/Discord/Slack/…) at server boot
    * and wire the AI receiver loop, so inbound two-way messaging works without a
@@ -202,6 +204,8 @@ export interface AuthenticatedRequest {
     userId?: string;
     scopes: ApiScope[];
     type: 'api_key' | 'user';
+    /** Signed claim of the owner's paired phone. */
+    identity?: 'owner';
     /** True only when the server itself synthesized access for --no-auth mode. */
     anonymous?: boolean;
   };

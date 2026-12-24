@@ -64,6 +64,33 @@
       "checkedAt": "2026-09-29",
       "verified": false
     },
+    "gpt-6.2-sol": {
+      "inputPerMillion": 2,
+      "outputPerMillion": 10,
+      "cachedInputPerMillion": 0.1,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedAt": "2026-12-06",
+      "verified": true,
+      "scope": "Standard API text pricing, short context <= 272K tokens, USD per million tokens. Explicit cache writes (30m: 1.25x input; 12h: 2.5x input) are not enabled by Code Buddy and not represented by numeric fields."
+    },
+    "gpt-6.1-terra": {
+      "inputPerMillion": 1,
+      "outputPerMillion": 5,
+      "cachedInputPerMillion": 0.05,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedAt": "2026-12-06",
+      "verified": true,
+      "scope": "Standard API text pricing, short context <= 272K tokens, USD per million tokens. Explicit cache writes (30m: 1.25x input; 12h: 2.5x input) are not enabled by Code Buddy and not represented by numeric fields."
+    },
+    "gpt-6-luna": {
+      "inputPerMillion": 0.1,
+      "outputPerMillion": 0.5,
+      "cachedInputPerMillion": 0.01,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedAt": "2026-12-06",
+      "verified": true,
+      "scope": "Standard API text pricing, short context <= 272K tokens, USD per million tokens. Explicit cache writes (30m: 1.25x input; 12h: 2.5x input) are not enabled by Code Buddy and not represented by numeric fields."
+    },
     "gpt-5.6-sol": {
       "inputPerMillion": 5,
       "outputPerMillion": 30,
@@ -72,11 +99,13 @@
       "verified": false
     },
     "gpt-5.6-luna": {
-      "inputPerMillion": 1,
-      "outputPerMillion": 6,
-      "source": "repository estimate at 3c1289862",
-      "checkedAt": "2026-09-29",
-      "verified": false
+      "inputPerMillion": 0.2,
+      "outputPerMillion": 1.2,
+      "cachedInputPerMillion": 0.02,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedAt": "2026-12-06",
+      "verified": true,
+      "scope": "Standard API text pricing, short context <= 272K tokens, USD per million tokens."
     },
     "gpt-5.6": {
       "inputPerMillion": 5,
@@ -84,6 +113,24 @@
       "source": "repository estimate at 3c1289862",
       "checkedAt": "2026-09-29",
       "verified": false
+    },
+    "gpt-5.4-mini": {
+      "inputPerMillion": 0.75,
+      "outputPerMillion": 4.5,
+      "cachedInputPerMillion": 0.075,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedAt": "2026-12-06",
+      "verified": true,
+      "scope": "Standard API text pricing, short context <= 272K tokens, USD per million tokens."
+    },
+    "gpt-5.4-nano": {
+      "inputPerMillion": 0.2,
+      "outputPerMillion": 1.25,
+      "cachedInputPerMillion": 0.02,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checkedAt": "2026-12-06",
+      "verified": true,
+      "scope": "Standard API text pricing, short context <= 272K tokens, USD per million tokens."
     },
     "gpt-5": {
       "inputPerMillion": 1.25,
@@ -669,6 +716,24 @@
       "description": "Claude Haiku (128K output, fastest)",
       "fallbackRole": "light"
     },
+    "gpt-6.2-sol": {
+      "provider": "openai",
+      "model_id": "gpt-6.2-sol",
+      "max_context_tokens": 500000,
+      "description": "GPT-6.2 Sol (1.05M context, 128K output, vision, reasoning)"
+    },
+    "gpt-6.1-terra": {
+      "provider": "openai",
+      "model_id": "gpt-6.1-terra",
+      "max_context_tokens": 500000,
+      "description": "GPT-6.1 Terra (1.05M context, 128K output, vision, default OpenAI)"
+    },
+    "gpt-6-luna": {
+      "provider": "openai",
+      "model_id": "gpt-6-luna",
+      "max_context_tokens": 272000,
+      "description": "GPT-6 Luna (1.05M context, 128K output, vision, fast/low-cost)"
+    },
     "gpt-5.6-sol": {
       "provider": "openai",
       "model_id": "gpt-5.6-sol",
@@ -726,7 +791,7 @@
     },
     "grok-code-fast-1": {
       "name": "Grok Code Fast",
-      "contextWindow": 65536,
+      "contextWindow": 256000,
       "speed": "fast",
       "capabilities": [
         "coding",
@@ -736,7 +801,7 @@
     },
     "grok-2-latest": {
       "name": "Grok 2",
-      "contextWindow": 131072,
+      "contextWindow": 32768,
       "speed": "medium",
       "capabilities": [
         "coding",

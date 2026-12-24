@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createSandboxConfigForMode } from '../../src/sandbox/os-sandbox.js';
 import { setNativeSandboxAdditionalPaths } from '../../src/security/native-sandbox.js';
 import { executeInWorkspaceSandbox } from '../../src/tools/bash/execution-policy.js';
+import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 
 const run = promisify(execFile);
 let root: string;
@@ -57,10 +58,7 @@ it('explains unsafe Git linkage without running the shell', async () => {
 });
 
 it.skipIf(process.platform !== 'linux')('reads status, log, diff and writes to add-dir in the default sandbox while metadata writes and main siblings remain denied', async context => {
-  const probe = await executeInWorkspaceSandbox('true', linked, 15_000);
-  if (probe.result?.stderr.includes('bwrap: loopback: Failed to create NETLINK_ROUTE socket: Operation not permitted')) {
-    context.skip('Outer host sandbox denies bubblewrap NETLINK_ROUTE; mounts tested separately');
-  }
+  requireLinuxSandbox(context);
   const before = readFileSync(join(main, '.git/config'), 'utf8');
   writeFileSync(join(linked, 'base.txt'), 'changed\n');
   const result = await executeInWorkspaceSandbox(`git status --short && git log -1 --format=%s && git diff -- base.txt && printf 'livre\\n' > '${ext}/rapport.txt' && cat '${ext}/rapport.txt'`, linked, 15_000);

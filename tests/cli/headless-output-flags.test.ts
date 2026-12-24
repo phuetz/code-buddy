@@ -1,67 +1,20 @@
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { runCliWithFileOutput } from '../helpers/cli-process.js';
 import { repoScratchRoot } from '../helpers/tmp.js';
 
 const CLI_TIMEOUT_MS = 45_000;
 // Let the child close or hit its own watchdog before Vitest times out.
 const CLI_TEST_TIMEOUT_MS = CLI_TIMEOUT_MS + 15_000;
-// A CLI still running when Vitest gives up on a test kept loading the machine
-// during the next test: under load the seven cases failed one after another.
-let activeChild: ChildProcess | undefined;
-
 interface CliResult {
   exitCode: number | null;
   stdout: string;
   stderr: string;
 }
 
-function startProvider(responseContent: string): Promise<{
-  server: http.Server;
-  port: number;
-}> {
-  const server = http.createServer((request, response) => {
-    request.resume();
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({
-      id: 'chatcmpl-headless-output-flags',
-      object: 'chat.completion',
-      created: Math.floor(Date.now() / 1000),
-      model: 'qa-mock-model',
-      choices: [
-        {
-          index: 0,
-          message: {
-            role: 'assistant',
-            content: responseContent,
-          },
-          finish_reason: 'stop',
-        },
-      ],
-      usage: {
-        prompt_tokens: 1,
-        completion_tokens: 1,
-        total_tokens: 2,
-      },
-    }));
-  });
-
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        reject(new Error('Expected TCP server address'));
-        return;
-      }
-      resolve({ server, port: address.port });
-    });
-  });
-}
-
 function runCli(
-  port: number,
+  responseContent: string,
   tempDir: string,
   extraArgs: string[],
 ): Promise<CliResult> {
@@ -71,15 +24,16 @@ function runCli(
       (entry): entry is [string, string] => typeof entry[1] === 'string',
     ),
   );
-  const child = spawn(process.execPath, [
-    path.resolve('node_modules/tsx/dist/cli.mjs'),
+  const args = [
+    '--import', pathToFileURL(path.resolve('tests/fixtures/headless-scripted-provider.mjs')).href,
+    '--import', pathToFileURL(path.resolve('node_modules/tsx/dist/loader.mjs')).href,
     path.resolve('src/index.ts'),
     '--prompt',
     'HEADLESS_OUTPUT_FLAGS_PROBE',
     '--api-key',
     'test-key',
     '--base-url',
-    `http://127.0.0.1:${port}/v1`,
+    'https://offline.invalid/v1',
     '--model',
     'qa-mock-model',
     '--max-tool-rounds',
@@ -92,16 +46,22 @@ function runCli(
     '--output-format',
     'text',
     ...extraArgs,
-  ], {
+  ];
+  return runCliWithFileOutput(args, {
     // The test project, not the repository: from the repository root every start
     // read and style-analysed 7,408 source files (84 MB) that no assertion uses.
     cwd: tempDir,
+    outputDir: tempDir,
+    deadlineMs: CLI_TIMEOUT_MS,
     env: {
       ...cleanEnv,
       HOME: homeDir,
       USERPROFILE: homeDir,
       CODEBUDDY_SESSIONS_DIR: path.join(homeDir, '.codebuddy', 'sessions'),
       CODEBUDDY_RUNS_DIR: path.join(homeDir, '.codebuddy', 'runs'),
+      CODEBUDDY_PROVIDER: 'openai',
+      CB_TEST_TOOL_ACTIONS: '[]',
+      CB_TEST_REPLY: responseContent,
       CODEBUDDY_DISABLE_MCP: 'true',
       CODEBUDDY_HEADLESS: 'true',
       CODEBUDDY_REQUEST_TIMEOUT_MS: '5000',
@@ -109,64 +69,22 @@ function runCli(
       NODE_ENV: 'development',
       NO_COLOR: '1',
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  activeChild = child;
-
-  return new Promise((resolve, reject) => {
-    let stdout = '';
-    let stderr = '';
-    const timeout = setTimeout(() => {
-      child.kill();
-      reject(new Error(
-        `CLI timed out after ${CLI_TIMEOUT_MS}ms\nstdout:\n${stdout}\nstderr:\n${stderr}`,
-      ));
-    }, CLI_TIMEOUT_MS);
-
-    child.stdout.on('data', chunk => {
-      stdout += chunk;
-    });
-    child.stderr.on('data', chunk => {
-      stderr += chunk;
-    });
-    child.once('error', error => {
-      clearTimeout(timeout);
-      reject(error);
-    });
-    child.once('close', exitCode => {
-      clearTimeout(timeout);
-      resolve({ exitCode, stdout, stderr });
-    });
   });
 }
 
 describe('headless output file and schema flags', () => {
   let tempDir: string;
-  let provider: http.Server | undefined;
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(repoScratchRoot(process.cwd()), 'tmp-headless-output-flags-'));
   });
 
-  afterEach(async () => {
-    const child = activeChild;
-    activeChild = undefined;
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
-      child.kill('SIGKILL');
-      await closed;
-    }
-    if (provider) {
-      await new Promise<void>(resolve => provider?.close(() => resolve()));
-      provider = undefined;
-    }
+  afterEach(() => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  async function runWithResponse(responseContent: string, extraArgs: string[]): Promise<CliResult> {
-    const started = await startProvider(responseContent);
-    provider = started.server;
-    return runCli(started.port, tempDir, extraArgs);
+  function runWithResponse(responseContent: string, extraArgs: string[]): Promise<CliResult> {
+    return runCli(responseContent, tempDir, extraArgs);
   }
 
   function writeSchema(schema: object): string {

@@ -1,3 +1,4 @@
+import { modelHttp } from '../providers/model-http.js';
 import { renderOutput } from '../conversation/output-presentation.js';
 /**
  * Stock quote tool — real market quotes through a free-first provider ladder:
@@ -12,7 +13,6 @@ import { renderOutput } from '../conversation/output-presentation.js';
  *
  * @module tools/stock-quote
  */
-import axios from 'axios';
 import { createDecipheriv, createHash } from 'node:crypto';
 import type { ToolResult } from '../types/index.js';
 import type { StockWidgetData } from '../widgets/widget-types.js';
@@ -570,14 +570,14 @@ export class StockQuoteTool {
     if (this.finnhubKey) {
       try {
         const auth = { token: this.finnhubKey };
-        const quote = await axios.get(`${this.finnhubBaseUrl}/api/v1/quote`, {
+        const quote = await modelHttp.get(`${this.finnhubBaseUrl}/api/v1/quote`, {
           timeout: this.timeoutMs,
           params: { symbol: s, ...auth },
         });
         // Best-effort company profile for name/currency/exchange (don't fail if it 4xxs).
         let profile: unknown = null;
         try {
-          const p = await axios.get(`${this.finnhubBaseUrl}/api/v1/stock/profile2`, {
+          const p = await modelHttp.get(`${this.finnhubBaseUrl}/api/v1/stock/profile2`, {
             timeout: this.timeoutMs,
             params: { symbol: s, ...auth },
           });
@@ -599,7 +599,7 @@ export class StockQuoteTool {
     // Primary ($0): Yahoo Finance chart API (rich: price, change, OHLC, prev close, currency).
     try {
       const url = `${this.yahooBaseUrl}/v8/finance/chart/${encodeURIComponent(s)}?interval=1d&range=1d`;
-      const resp = await axios.get(url, {
+      const resp = await modelHttp.get(url, {
         timeout: this.timeoutMs,
         headers: { 'User-Agent': UA, Accept: 'application/json' },
       });
@@ -621,7 +621,7 @@ export class StockQuoteTool {
     if (cnbcSymbol) {
       try {
         const url = `${this.cnbcBaseUrl}/quote-html-webservice/restQuote/symbolType/symbol`;
-        const resp = await axios.get(url, {
+        const resp = await modelHttp.get(url, {
           timeout: this.timeoutMs,
           params: {
             symbols: cnbcSymbol,
@@ -653,7 +653,7 @@ export class StockQuoteTool {
     if (!/[.^]/.test(s)) {
       try {
         const url = `${this.nasdaqBaseUrl}/api/quote/${encodeURIComponent(s.toUpperCase())}/info?assetclass=stocks`;
-        const resp = await axios.get(url, {
+        const resp = await modelHttp.get(url, {
           timeout: this.timeoutMs,
           headers: { 'User-Agent': UA, Accept: 'application/json', 'Accept-Language': 'en-US,en;q=0.9' },
         });
@@ -670,14 +670,14 @@ export class StockQuoteTool {
     // dead Stooq endpoint, notably MC.PA/LVMH and ^FCHI/CAC 40.
     try {
       const searchQuery = s.toUpperCase() === '^FCHI' ? 'CAC 40' : s.replace(/\.[A-Z]{2}$/i, '');
-      const search = await axios.get(`${this.euronextBaseUrl}/en/instrumentSearch/searchJSON`, {
+      const search = await modelHttp.get(`${this.euronextBaseUrl}/en/instrumentSearch/searchJSON`, {
         timeout: this.timeoutMs,
         params: { q: searchQuery },
         headers: { 'User-Agent': UA, Accept: 'application/json', 'Accept-Language': 'en' },
       });
       const instrument = parseEuronextSearch(search.data, s);
       if (instrument) {
-        const productPage = await axios.get(`${this.euronextBaseUrl}${instrument.link}`, {
+        const productPage = await modelHttp.get(`${this.euronextBaseUrl}${instrument.link}`, {
           timeout: this.timeoutMs,
           headers: { 'User-Agent': UA, Accept: 'text/html', 'Accept-Language': 'en' },
         });
@@ -686,7 +686,7 @@ export class StockQuoteTool {
         if (key) {
           const productData = `${instrument.isin}-${instrument.mic}`;
           const quoteUrl = `${this.euronextBaseUrl}/en/ajax/getDetailedQuote/${encodeURIComponent(productData)}`;
-          const quote = await axios.get(quoteUrl, {
+          const quote = await modelHttp.get(quoteUrl, {
             timeout: this.timeoutMs,
             headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${this.euronextBaseUrl}${instrument.link}` },
           });
@@ -704,7 +704,7 @@ export class StockQuoteTool {
     try {
       const stooqSym = /[.^]/.test(s) ? s : `${s}.us`;
       const url = `${this.stooqBaseUrl}/q/l/?s=${encodeURIComponent(stooqSym.toLowerCase())}&f=sd2t2ohlcv&h&e=csv`;
-      const resp = await axios.get(url, { timeout: this.timeoutMs, responseType: 'text' });
+      const resp = await modelHttp.get(url, { timeout: this.timeoutMs, responseType: 'text' });
       const data = parseStooqCsv(String(resp.data), s);
       if (data) return succeed(quoteResult(data, 'Stooq', url));
     } catch {

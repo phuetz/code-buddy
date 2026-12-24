@@ -47,6 +47,7 @@ docs-generated-full/
 wiki/
 *.md
 !README.md
+!THIRD_PARTY_NOTICES.md
 # Keep the bundled SKILL.md files — `npm run build` copies them into dist/.
 # (Root-level `*.md` above does NOT match nested paths, but this guards a
 # future switch to `**/*.md`.)

@@ -5,6 +5,8 @@
  * a structured vulnerability report. Supports npm, pip, cargo, and go.
  */
 
+import { checkAutomaticNetwork, EndpointRefusedError } from '../providers/model-egress.js';
+import { sessionDirectory } from '../workspace/workspace-isolation.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execSync } from 'child_process';
@@ -78,6 +80,7 @@ export function detectPackageManagers(projectRoot: string): PackageManager[] {
 // ============================================================================
 
 function runCommand(cmd: string, cwd: string): string | null {
+  checkAutomaticNetwork('dependency vulnerability audit');
   try {
     return execSync(cmd, {
       cwd,
@@ -307,6 +310,7 @@ function auditGo(projectRoot: string): VulnerabilityReport {
  * Returns one VulnerabilityReport per detected package manager.
  */
 export async function scanDependencies(projectRoot: string): Promise<VulnerabilityReport[]> {
+  checkAutomaticNetwork('dependency vulnerability audit');
   const resolved = path.resolve(projectRoot);
   const managers = detectPackageManagers(resolved);
 
@@ -342,6 +346,7 @@ export async function scanDependencies(projectRoot: string): Promise<Vulnerabili
           });
       }
     } catch (err) {
+      if (err instanceof EndpointRefusedError) throw err;
       logger.error(`Failed to audit ${pm}: ${err instanceof Error ? err.message : String(err)}`);
       reports.push({
         packageManager: pm,
@@ -366,7 +371,7 @@ export async function executeScanVulnerabilities(args: {
   package_manager?: PackageManager;
 }): Promise<ToolResult> {
   try {
-    const projectRoot = args.path || process.cwd();
+    const projectRoot = args.path || sessionDirectory();
     const reports = await scanDependencies(projectRoot);
 
     if (reports.length === 0) {
@@ -419,6 +424,7 @@ export async function executeScanVulnerabilities(args: {
       output: sections.join('\n\n'),
     };
   } catch (err) {
+    if (err instanceof EndpointRefusedError) return { success: false, error: err.message };
     const msg = err instanceof Error ? err.message : String(err);
     logger.error(`scan_vulnerabilities error: ${msg}`);
     return { success: false, error: `Vulnerability scan failed: ${msg}` };

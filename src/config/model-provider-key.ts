@@ -15,3 +15,7 @@ export function inferProvider(modelId: string): ProviderKey | null {
 
   return null;
 }
+
+export function canonicalModelProvider(provider: string): string {
+  return ({ xai: 'grok', google: 'gemini', claude: 'anthropic', 'lm-studio': 'lmstudio', 'chatgpt-oauth': 'chatgpt' } as Record<string, string>)[provider] ?? provider;
+}

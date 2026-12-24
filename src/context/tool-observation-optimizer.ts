@@ -9,6 +9,7 @@
  * the recovery note.
  */
 
+import { CONVERSATION_WINDOW } from '../config/model-limits.js';
 import { annotateSuccessLines, failureHeaderFor } from './failure-view.js';
 import {
   isLmResizerEnabled,
@@ -23,7 +24,7 @@ const DEFAULT_SEMANTIC_THRESHOLD_BYTES = 1_024;
 const DEFAULT_GENERIC_THRESHOLD_BYTES = 4_096;
 const DEFAULT_MIN_BUDGET_TOKENS = 256;
 const DEFAULT_MAX_BUDGET_TOKENS = 8_192;
-const DEFAULT_CONTEXT_WINDOW = 128_000;
+const DEFAULT_CONTEXT_WINDOW = CONVERSATION_WINDOW;
 const DEFAULT_MIN_SAVINGS_BYTES = 256;
 const DEFAULT_MIN_SAVINGS_RATIO = 0.10;
 
@@ -190,6 +191,26 @@ export function calculateObservationBudget(
     remainingTokens,
     pressure: 1 - Math.min(1, remainingTokens / contextWindow),
   };
+}
+
+/** Smallest useful extract: a few lines and the restore_context pointer. */
+const STARVED_OUTPUT_TOKENS = 64;
+
+/**
+ * Hard limit for one tool output. The observation budget is a fraction of the
+ * SOURCE size, so `floorTokens` keeps ordinary outputs whole. That floor yields
+ * to the room left, and so does the minimum budget once the window is full.
+ */
+export function outputTokenLimit(
+  input: Pick<ToolObservationInput, 'contextWindow' | 'currentInputTokens' | 'responseReserveTokens'>,
+  budgetTokens: number,
+  floorTokens: number,
+): number {
+  const room = calculateObservationBudget(input, Number.MAX_SAFE_INTEGER);
+  const share = Math.floor(room.remainingTokens * 0.2);
+  return share < DEFAULT_MIN_BUDGET_TOKENS
+    ? Math.max(STARVED_OUTPUT_TOKENS, share)
+    : Math.max(budgetTokens, Math.min(floorTokens, room.tokenBudget));
 }
 
 function rawObservation(input: ToolObservationInput): string {

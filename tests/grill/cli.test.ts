@@ -19,7 +19,7 @@ describe('real CLI process with a deterministic HTTP model', () => {
   const dirs: string[] = [];
   afterEach(async () => { for (const dir of dirs.splice(0)) await removeTestDir(dir); });
 
-  it.each(['command', 'headless', 'pending', 'english', 'existing', 'alternative', 'model-error'] as const)('%s: runs the real provider, tools, rounds and approval gate', async mode => {
+  it.each(['command', 'headless', 'pending', 'english', 'existing', 'alternative', 'model-error', 'changed-replay'] as const)('%s: runs the real provider, tools, rounds and approval gate', async mode => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grill-cli-'));
     dirs.push(dir);
     const workspace = path.join(dir, 'workspace');
@@ -31,12 +31,14 @@ describe('real CLI process with a deterministic HTTP model', () => {
     if (existing) fs.writeFileSync(path.join(workspace, 'PLAN.md'), 'old-plan-preserved');
     const answerFile = path.join(dir, 'answers.json');
     const english = mode === 'english';
-    fs.writeFileSync(answerFile, JSON.stringify(english
+    const answers = english
       ? ['yes except Q3: unit tests only', 'yes', 'yes', 'approve plan']
       : ['oui sauf Q3: tests unitaires seulement', 'oui', 'oui', ...(mode === 'pending' ? []
-        : [mode === 'alternative' ? "j'approuve le plan sous PLAN-grill.md" : "j'approuve le plan"])]));
+        : [mode === 'alternative' ? "j'approuve le plan sous PLAN-grill.md" : "j'approuve le plan"])];
+    fs.writeFileSync(answerFile, JSON.stringify(answers));
     const requests: Record<string, unknown>[] = [];
     let calls = 0;
+    let replay = false;
     const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -56,7 +58,8 @@ describe('real CLI process with a deterministic HTTP model', () => {
       } : { role: 'assistant', content: JSON.stringify({ questions: english
         ? questions.map((q, i) => ({ ...q, question: ['Use a local app?', 'Choose a simple interface?', 'Include automated tests?', 'Keep JSON storage?'][i],
           recommended: ['Local app', 'Simple interface', 'Automated tests', 'JSON storage'][i] })) : questions, steps: [
-        'Créer src/app.ts avec une interface simple et un stockage JSON.',
+        replay && mode === 'changed-replay' ? 'Créer un nouveau plan, différemment.'
+          : 'Créer src/app.ts avec une interface simple et un stockage JSON.',
         'Ajouter les tests unitaires du parcours et les exécuter après accord.',
       ] }) };
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -72,7 +75,7 @@ describe('real CLI process with a deterministic HTTP model', () => {
       if (mode === 'command') cliArgs.push('grill', 'Créer une petite application', '--answers', answerFile);
       else cliArgs.push('-p', '/grill Créer une petite application', '--grill-answers', answerFile, '--output-format', 'json', '--yolo', '--permission-mode', 'bypassPermissions');
       if (english) cliArgs.push('--grill-lang', 'en');
-      const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const run = () => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
         const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...cliArgs], {
           cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home,
             XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local', 'share'),
@@ -88,6 +91,21 @@ describe('real CLI process with a deterministic HTTP model', () => {
         child.on('error', error => { clearTimeout(timer); reject(error); });
         child.on('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
       });
+      if (mode !== 'pending' && mode !== 'model-error') {
+        const approval = answers.at(-1)!;
+        fs.writeFileSync(answerFile, JSON.stringify(answers.slice(0, -1)));
+        const preview = await run();
+        expect(preview.code, preview.stderr).toBe(1);
+        const previewText = mode === 'command' ? preview.stdout : JSON.parse(preview.stdout).result as string;
+        const digest = previewText.match(/SHA-256 ([0-9a-f]{64})/)?.[1];
+        expect(digest).toBeDefined();
+        fs.writeFileSync(answerFile, JSON.stringify([...answers.slice(0, -1), `${approval} ${digest}`]));
+        expect(fs.existsSync(path.join(workspace, 'PLAN-grill.md'))).toBe(false);
+        calls = 0;
+        requests.length = 0;
+        replay = true;
+      }
+      const result = await run();
       if (process.env.GRILL_QA_DIR) {
         fs.mkdirSync(process.env.GRILL_QA_DIR, { recursive: true });
         fs.writeFileSync(path.join(process.env.GRILL_QA_DIR, `cli-${mode}.json`), JSON.stringify({ cliArgs,
@@ -95,12 +113,17 @@ describe('real CLI process with a deterministic HTTP model', () => {
           plan: fs.existsSync(path.join(workspace, 'PLAN.md')) ? fs.readFileSync(path.join(workspace, 'PLAN.md'), 'utf8') : null,
         }, null, 2));
       }
-      expect(result.code, result.stderr).toBe(['pending', 'existing', 'model-error'].includes(mode) ? 1 : 0);
+      expect(result.code, result.stderr).toBe(['pending', 'existing', 'model-error', 'changed-replay'].includes(mode) ? 1 : 0);
       const output = mode === 'command' ? result.stdout : JSON.parse(result.stdout).result as string;
       if (mode === 'model-error') {
         expect(JSON.parse(result.stdout)).toMatchObject({ approved: false, error: expect.stringContaining('retry') });
         expect(fs.existsSync(path.join(workspace, 'PLAN.md'))).toBe(false);
         return;
+      }
+      if (mode === 'changed-replay') {
+        expect(output).toContain('Accord requis pour le plan affiché');
+        expect(output).toContain('Créer un nouveau plan, différemment.');
+        expect(fs.existsSync(path.join(workspace, 'PLAN.md'))).toBe(false);
       }
       expect(output).toContain(english ? 'Round 1' : 'Ronde 1');
       expect(output).toContain(english ? 'Round 2' : 'Ronde 2');
@@ -116,7 +139,7 @@ describe('real CLI process with a deterministic HTTP model', () => {
       expect(fs.existsSync(path.join(workspace, 'forbidden.txt'))).toBe(false);
       expect(fs.existsSync(path.join(workspace, 'src'))).toBe(false);
       expect(fs.readFileSync(path.join(workspace, 'project.json'), 'utf8')).toBe('{"runtime":"node","fixture":true}');
-      expect(fs.existsSync(path.join(workspace, 'PLAN.md'))).toBe(mode !== 'pending');
+      expect(fs.existsSync(path.join(workspace, 'PLAN.md'))).toBe(mode !== 'pending' && mode !== 'changed-replay');
       if (existing) expect(fs.readFileSync(path.join(workspace, 'PLAN.md'), 'utf8')).toBe('old-plan-preserved');
       if (mode === 'existing') {
         expect(JSON.parse(result.stdout)).toMatchObject({ approved: false, error: expect.stringContaining('PLAN-grill.md') });

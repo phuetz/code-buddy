@@ -11,9 +11,19 @@ from urllib.parse import urlsplit
 
 def main():
     config = json.loads(Path(os.environ["CODEBUDDY_REACHY_CONFIG"]).read_text())
-    url = urlsplit(config["realtimeUrl"])
-    if url.scheme != "ws" or url.hostname != "127.0.0.1" or url.username or url.password or url.fragment:
-        raise ValueError("Realtime doit rester en ws://127.0.0.1")
+    engine = config.get("engine", "local")
+    os.environ.pop("CODEBUDDY_REACHY_ALLOW_HOSTED", None)
+    if engine == "local":
+        url = urlsplit(config["realtimeUrl"])
+        if url.scheme != "ws" or url.hostname != "127.0.0.1" or url.username or url.password or url.fragment:
+            raise ValueError("Realtime doit rester en ws://127.0.0.1")
+        os.environ["HF_REALTIME_WS_URL"] = config["realtimeUrl"]
+        os.environ.pop("HF_TOKEN", None)
+    elif engine == "hosted" and os.environ.get("HF_TOKEN", "").strip():
+        os.environ["CODEBUDDY_REACHY_ALLOW_HOSTED"] = "true"
+        os.environ.pop("HF_REALTIME_WS_URL", None)
+    else:
+        raise ValueError("Moteur Reachy invalide ou jeton hébergé absent")
     root = Path(__file__).resolve().parents[2]
     run_dir = Path(config["runDir"])
     profile = run_dir / "profiles" / "lisa"
@@ -21,8 +31,9 @@ def main():
     profile.joinpath("profile.md").write_text(
         '+++\nschema_version = 1\ndefault_tools = ["code_buddy", "idle_do_nothing"]\n+++\n\n' + config["prompt"])
     os.environ.update({
-        "REACHY_MINI_SKIP_DOTENV": "true", "HF_REALTIME_CONNECTION_MODE": "local",
-        "HF_REALTIME_WS_URL": config["realtimeUrl"], "REALTIME_TRANSCRIPTION_LANGUAGE": config["transcriptionLanguage"],
+        "REACHY_MINI_SKIP_DOTENV": "true",
+        "HF_REALTIME_CONNECTION_MODE": "deployed" if engine == "hosted" else "local",
+        "REALTIME_TRANSCRIPTION_LANGUAGE": config["transcriptionLanguage"],
         "REACHY_MINI_CUSTOM_PROFILE": "lisa", "REACHY_MINI_CAMERA_ENABLED": "false",
         "REACHY_MINI_EXTERNAL_PROFILES_DIRECTORY": str(profile.parent),
         "REACHY_MINI_EXTERNAL_TOOLS_DIRECTORY": str(root / "scripts/reachy/tools"),
@@ -33,10 +44,16 @@ def main():
         "LOCAL_VAD_ENABLED": "false", "LOCAL_BARGE_IN_ENABLED": "false",
     })
     sys.path.insert(0, str(root / "vendor/reachy-conversation/src"))
-    from pc_robot import PcRobot
-    from reachy_mini_conversation_app.main import run
+    try:
+        from pc_robot import PcRobot
+        from reachy_mini_conversation_app.main import run
+    except ModuleNotFoundError as error:
+        raise SystemExit(
+            f"Dépendance Python Reachy absente : {error.name}. "
+            "Renseignez le Python du venv indiqué dans docs/voice-reachy.md."
+        ) from error
 
-    robot = PcRobot(config["inputNode"], config["outputNode"])
+    robot = PcRobot(config["inputNode"], config["outputNode"], devices=config.get("audioMode") == "devices")
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

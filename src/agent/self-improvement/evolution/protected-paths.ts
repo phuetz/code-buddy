@@ -66,6 +66,15 @@ export const PROTECTED_GLOBS: readonly string[] = [
   'vitest.config.*',
   'vitest.workspace.*',
   'vitest.setup.*',
+  // Vitest setupFiles / globalSetup run before every judged test: a variant could
+  // skip the tests it breaks from here and still score 1.
+  'tests/setup/**',
+  'tests/hygiene/**',
+  // Loaded by the judged tests themselves: shared helpers (imported), the
+  // `@jest/globals` alias target, and the strategy bench a test drives.
+  'tests/helpers/**',
+  'tests/support/**',
+  'scripts/bench-strategy-compose.ts',
   'package.json',
 ];
 

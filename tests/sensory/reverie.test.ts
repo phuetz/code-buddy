@@ -257,6 +257,7 @@ describe('reverie — résolution de rôle, plafonds, sas atomique et non-promot
       maxAssociations: 3,
       maxCostUsd: 0.01,
       role: 'fast',
+      env: { CODEBUDDY_MODEL: 'test-session' },
       llmProvider: fakeProvider,
     });
 
@@ -309,6 +310,7 @@ describe('reverie — résolution de rôle, plafonds, sas atomique et non-promot
       sources: FIXTURE_SOURCES,
       maxAssociations: 2,
       maxCostUsd: 0,
+      env: { CODEBUDDY_MODEL: 'test-session' },
       llmProvider: zeroCostProvider,
     });
 
@@ -332,6 +334,7 @@ describe('reverie — résolution de rôle, plafonds, sas atomique et non-promot
       sources: FIXTURE_SOURCES,
       maxAssociations: 5,
       maxCostUsd: 0.005,
+      env: { CODEBUDDY_MODEL: 'test-session' },
       llmProvider: cappedProvider,
     });
 
@@ -504,4 +507,93 @@ describe('reverie — résolution de rôle, plafonds, sas atomique et non-promot
     expect(leads.length).toBeLessThanOrEqual(2);
     expect(leads[0]!.status).toBe('pending');
   });
+});
+
+it('uses the saved local model for fast reverie without a provider variable', async () => {
+  const { getSettingsManager } = await import('../../src/utils/settings-manager.js');
+  const settings = getSettingsManager();
+  const saved = { provider: 'ollama', model: 'local-chat', baseURL: 'http://localhost:11434/v1' };
+  const read = vi.spyOn(settings, 'readUserSettingsIfPresent').mockReturnValue(saved);
+  const model = vi.spyOn(settings, 'getCurrentModel').mockReturnValue(saved.model);
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'fast-role-'));
+  try {
+    const llmProvider = vi.fn(async () => null);
+    await runReveriePass({ cwd, env: {}, seed: 42, sources: FIXTURE_SOURCES, maxCostUsd: 1, llmProvider });
+    expect(llmProvider).toHaveBeenCalledWith(expect.objectContaining({ provider: 'ollama', model: saved.model }));
+  } finally {
+    read.mockRestore();
+    model.mockRestore();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('uses the inexpensive Grok model for budgeted reverie with discovery off', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'fast-grok-'));
+  try {
+    const llmProvider = vi.fn(async () => null);
+    await runReveriePass({ cwd, env: { GROK_API_KEY: 'test', GROK_MODEL: 'grok-4-latest' },
+      seed: 42, sources: FIXTURE_SOURCES, maxCostUsd: 1, llmProvider });
+    expect(llmProvider).toHaveBeenCalledWith(expect.objectContaining({ provider: 'grok', model: 'grok-code-fast-1' }));
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+it.each(['openai', undefined])('follows a live provider switch for fast reverie (route provider %s)', async provider => {
+  const { publishSessionLlmRoute, releaseSessionLlmRoute, runInSession } = await import('../../src/providers/session-llm-route.js');
+  const owner = {};
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'fast-switch-'));
+  publishSessionLlmRoute(owner, () => ({ provider, model: 'expensive', baseURL: 'https://api.openai.com/v1', apiKey: 'test' }));
+  try {
+    const llmProvider = vi.fn(async () => null);
+    await runInSession(owner, () => runReveriePass({ cwd, env: { GROK_API_KEY: 'test' }, seed: 42,
+      sources: FIXTURE_SOURCES, maxCostUsd: 1, llmProvider }));
+    expect(llmProvider).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openai', model: 'gpt-6-luna' }));
+  } finally {
+    releaseSessionLlmRoute(owner);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('sends the fast model to its own provider with another local runtime saved', async () => {
+  const { CodeBuddyClient } = await import('../../src/codebuddy/client.js');
+  const { getSettingsManager } = await import('../../src/utils/settings-manager.js');
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'fast-route-'));
+  const saved = { provider: 'ollama', model: 'local-tag', baseURL: 'http://127.0.0.1:11434/v1' };
+  vi.spyOn(getSettingsManager(), 'loadUserSettings').mockReturnValue(saved);
+  vi.stubEnv('OPENAI_API_KEY', 'test');
+  const chat = vi.spyOn(CodeBuddyClient.prototype, 'chat').mockRejectedValue(new Error('test stop'));
+  try {
+    await runReveriePass({ cwd, seed: 42, sources: FIXTURE_SOURCES, maxCostUsd: 1 });
+    const client = chat.mock.contexts[0] as CodeBuddyClient;
+    expect(client.getCurrentModel()).toBe('gpt-6-luna');
+    expect(client.getBaseURL()).toBe('https://api.openai.com/v1');
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it.each([undefined, 'openai'])('never sends the model of another provider to the session (route provider %s)', async provider => {
+  const { CodeBuddyClient } = await import('../../src/codebuddy/client.js');
+  const { publishSessionLlmRoute, releaseSessionLlmRoute, runInSession } = await import('../../src/providers/session-llm-route.js');
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'role-route-'));
+  const owner = {};
+  publishSessionLlmRoute(owner, () => ({ provider, model: 'expensive', baseURL: 'https://api.openai.com/v1', apiKey: 'test' }));
+  vi.stubEnv('CODEBUDDY_PROVIDER', 'gemini');
+  vi.stubEnv('GEMINI_API_KEY', 'other');
+  const chat = vi.spyOn(CodeBuddyClient.prototype, 'chat').mockRejectedValue(new Error('test stop'));
+  try {
+    await runInSession(owner, () => runReveriePass({ cwd, role: 'video', seed: 42, sources: FIXTURE_SOURCES, maxCostUsd: 1 }));
+    const clients = chat.mock.contexts as CodeBuddyClient[];
+    expect(clients.length).toBeGreaterThan(0);
+    for (const client of clients) {
+      expect(client.getCurrentModel()).toBe('gemini-2.5-flash');
+      expect(client.getBaseURL()).toContain('generativelanguage.googleapis.com');
+    }
+  } finally {
+    releaseSessionLlmRoute(owner);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

@@ -262,6 +262,48 @@ describe('CodeBuddyClient provider fallback', () => {
     ]);
   });
 
+  // Port 8000: on 11434 the client speaks to a real Ollama, past the mock.
+  it.each([
+    ['cloud to local', 'grok-code-fast-1', 'https://api.x.ai/v1', 'qwen3:8b', 'http://127.0.0.1:8000/v1', 'local'],
+    ['local to cloud', 'qwen3:8b', 'http://127.0.0.1:8000/v1', 'gpt-4o', 'https://api.openai.com/v1', 'api-key'],
+  ] as const)('names the model that answers: %s', async (_label, model, url, fallbackModel, fallbackUrl, authMode) => {
+    const target = (name: string, baseURL: string, mode: 'local' | 'api-key') => ({
+      provider: mode === 'local' ? 'vllm' : 'openai', label: name, apiMode: 'openai-compatible' as const,
+      authMode: mode, apiKey: 'clé', baseURL, defaultModel: name, source: 'override' as const, model: name,
+      rawSpec: name, fallbackSource: 'environment' as const,
+    });
+    const client = new CodeBuddyClient('clé', model, url, {
+      fallbackProviders: [target('panne', 'http://127.0.0.1:9/v1', 'local'), target(fallbackModel, fallbackUrl, authMode)] as never,
+    });
+    const now = () => [client.getServingModel(), client.getCurrentBaseUrl(), client.isEffectiveTargetLocal()];
+    const primary = now();
+    const primaryLocal = primary[2];
+    async function* broken(): AsyncGenerator<never> { throw new Error('panne'); }
+    async function* answer() {
+      yield { choices: [{ delta: { content: 'un' }, index: 0 }] };
+      yield { choices: [{ delta: { content: 'deux' }, index: 0 }] };
+    }
+    let healthy = true;
+    mockCreate.mockImplementation(async (request: { model: string }) =>
+      healthy && request.model === fallbackModel ? answer() : broken());
+    const seen: unknown[] = [];
+    for await (const _chunk of client.chatStream([{ role: 'user', content: 'x' }], [])) seen.push(now());
+    expect(seen).toEqual(Array(2).fill([fallbackModel, fallbackUrl, authMode === 'local']));
+    expect(primaryLocal).toBe(authMode !== 'local');
+    expect(now()).toEqual(primary);
+
+    // Every target fails, then the reader leaves early: back to the configured model.
+    healthy = false;
+    await expect(async () => {
+      for await (const _chunk of client.chatStream([{ role: 'user', content: 'x' }], [])) { /* drain */ }
+    }).rejects.toThrow();
+    expect(now()).toEqual(primary);
+    healthy = true;
+    for await (const _chunk of client.chatStream([{ role: 'user', content: 'x' }], [])) break;
+    expect(now()).toEqual(primary);
+    mockCreate.mockReset();
+  });
+
   it('does not restart on fallback after a partial primary stream', async () => {
     async function* partialPrimaryStream() {
       yield { choices: [{ delta: { content: 'partial' }, index: 0 }] };

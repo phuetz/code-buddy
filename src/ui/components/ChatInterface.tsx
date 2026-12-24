@@ -12,7 +12,7 @@ import { SessionResumePicker } from "./SessionResumePicker.js";
 import { onSessionPickerRequest } from "../../commands/session-picker-request.js";
 import { resumeIntoChat, type ResumableSessionRow } from "../../commands/handlers/resume-handler.js";
 import { ChatHistory } from "./ChatHistory.js";
-import { TabbedQuestion } from "./TabbedQuestion.js";
+import { TabbedQuestion, type TabbedQuestionProps } from "./TabbedQuestion.js";
 import { ChatInput } from "./ChatInput.js";
 import { MCPStatus } from "./McpStatus.js";
 import ConfirmationDialog from "./ConfirmationDialog.js";
@@ -29,6 +29,8 @@ import { ToastProvider } from "./ToastNotifications.js";
 import { getTTSManager } from "../../input/text-to-speech.js";
 import { setExitPlanModeUIProvider, resetExitPlanModeUIProvider } from '../../tools/exit-plan-mode-tool.js';
 import { renderApprovalPrompt } from '../../tools/exit-plan-mode-readline-provider.js';
+import { setAskHumanInkProvider } from '../../tools/ask-human-tool.js';
+import { setInkQuestionUIProvider } from '../../tools/ask-user-question-tool.js';
 import { runInteractiveShell } from '../interactive-shell-handoff.js';
 import type { StreamingChunk } from '../../agent/types.js';
 import {
@@ -43,6 +45,8 @@ interface ChatInterfaceProps {
   /** History of a resumed session, shown before the first new turn. */
   initialHistory?: ChatEntry[];
 }
+
+type QuestionPrompt = Omit<TabbedQuestionProps, 'onAnswer' | 'onCancel'>;
 
 // Main chat component that handles input when agent is available
 function ChatInterfaceWithAgent({
@@ -64,11 +68,9 @@ function ChatInterfaceWithAgent({
   const [currentActivity, setCurrentActivity] = useState<string>('');
   const [confirmationOptions, setConfirmationOptions] =
     useState<ConfirmationOptions | null>(null);
-  const [pendingQuestion, setPendingQuestion] = useState<{
-    question: string;
-    options: string[];
-    resolve: (answer: string) => void;
-  } | null>(null);
+  const [pendingQuestion, setPendingQuestion] = useState<(TabbedQuestionProps & { id: number }) | null>(null);
+  const activeQuestion = useRef<((answer: string | null | undefined) => void) | null>(null);
+  const nextQuestionId = useRef(0);
   const [resumeRows, setResumeRows] = useState<ResumableSessionRow[] | null>(null);
   const [_sessionStartTime] = useState(new Date());
   const scrollRef = useRef<DOMElement>(null);
@@ -77,27 +79,61 @@ function ChatInterfaceWithAgent({
   const confirmationService = ConfirmationService.getInstance();
   const keyboardHelp = useKeyboardHelp();
 
+  const requestQuestion = useCallback((prompt: QuestionPrompt, timeout?: number) => {
+    return new Promise<string | null | undefined>((resolve) => {
+      if (activeQuestion.current) { resolve(null); return; }
+      const finish = (answer: string | null | undefined) => {
+        if (activeQuestion.current !== finish) return;
+        clearTimeout(timer);
+        activeQuestion.current = null;
+        setPendingQuestion(null);
+        resolve(answer);
+      };
+      const timer = timeout === undefined ? undefined : setTimeout(() => finish(undefined), timeout * 1000);
+      activeQuestion.current = finish;
+      setPendingQuestion({ ...prompt, id: ++nextQuestionId.current, onAnswer: finish, onCancel: () => finish(null) });
+    });
+  }, []);
+
   useEffect(() => {
-    let cancel: (() => void) | undefined;
     setExitPlanModeUIProvider({
       isAvailable: () => true,
-      requestApproval: ({ planPath, input }) => new Promise((resolve) => {
+      requestApproval: async ({ planPath, input }) => {
         const summary = renderApprovalPrompt(planPath, input);
         setChatHistory((prev) => [...prev, { type: 'assistant', content: summary, timestamp: new Date() }]);
-        cancel = () => resolve({ approved: false, reason: 'UI closed' });
-        setPendingQuestion({
+        const answer = await requestQuestion({
           question: 'Approve and exit plan mode?',
           options: ['Approve', 'Reject'],
-          resolve: (answer) => {
-            setPendingQuestion(null);
-            cancel = undefined;
-            resolve({ approved: answer === 'Approve' });
-          },
         });
-      }),
+        return answer === null ? { approved: false, reason: 'Question cancelled' } : { approved: answer === 'Approve' };
+      },
     });
-    return () => { cancel?.(); resetExitPlanModeUIProvider(); };
-  }, []);
+    setAskHumanInkProvider(({ question, options }, timeout) => requestQuestion({ question, options: options ?? [] }, timeout));
+    setInkQuestionUIProvider({
+      isAvailable: () => true,
+      ask: async ({ questions }) => {
+        const answers: Record<string, string> = {};
+        for (const [index, item] of questions.entries()) {
+          const answer = await requestQuestion({
+            question: questions.length > 1 ? `[${index + 1}/${questions.length}] ${item.question}` : item.question,
+            options: item.options.map(option => option.label),
+            details: item.options.map(option => [option.description, option.preview].filter(Boolean).join('\n')),
+            multiSelect: item.multiSelect,
+          }, 300);
+          if (answer === null) throw new Error('Question cancelled');
+          if (answer === undefined) throw new Error('Question timed out');
+          answers[item.header] = answer;
+        }
+        return answers;
+      },
+    });
+    return () => {
+      activeQuestion.current?.(null);
+      resetExitPlanModeUIProvider();
+      setAskHumanInkProvider(null);
+      setInkQuestionUIProvider(null);
+    };
+  }, [requestQuestion]);
 
   // Help overlay now triggered via /help command (? removed — it interfered with typing)
 
@@ -181,6 +217,7 @@ function ChatInterfaceWithAgent({
     fileSuggestions,
     commandSuggestions,
     availableModels,
+    modelListNotice,
     autoEditEnabled,
     queuedMessageCount,
     busyMode,
@@ -207,10 +244,8 @@ function ChatInterfaceWithAgent({
 
   async function handleAgentQuestion(question: NonNullable<StreamingChunk['askUser']>): Promise<void> {
     setChatHistory((prev) => [...prev, { type: 'assistant', content: question.question, timestamp: new Date() }]);
-    const answer = await new Promise<string>((resolve) => {
-      setPendingQuestion({ question: question.question, options: question.options, resolve });
-    });
-    setPendingQuestion(null);
+    const answer = await requestQuestion({ question: question.question, options: question.options });
+    if (answer == null) return;
     setChatHistory((prev) => [...prev, { type: 'user', content: answer, timestamp: new Date() }]);
     if (question.interactiveShell) {
       if (answer === 'Yes, open interactive shell') {
@@ -541,14 +576,8 @@ function ChatInterfaceWithAgent({
       </Box>
 
       {/* Show tabbed question if one is pending */}
-      {pendingQuestion && (
-        <TabbedQuestion
-          question={pendingQuestion.question}
-          options={pendingQuestion.options}
-          onAnswer={(answer) => {
-            pendingQuestion.resolve(answer);
-          }}
-        />
+      {pendingQuestion && !confirmationOptions && (
+        <TabbedQuestion key={pendingQuestion.id} {...pendingQuestion} />
       )}
 
       {/* Show confirmation dialog if one is pending */}
@@ -644,6 +673,7 @@ function ChatInterfaceWithAgent({
             selectedIndex={selectedModelIndex}
             isVisible={showModelSelection}
             currentModel={agent.getCurrentModel()}
+            {...(modelListNotice ? { notice: modelListNotice } : {})}
           />
         </>
       )}

@@ -2,6 +2,7 @@
  * Tests for model utilities
  */
 
+import { getModelToolConfig } from '../../src/config/model-tools.js';
 import { MODEL_DEFAULTS } from '../../src/config/model-defaults.js';
 import {
   isSupportedModel,
@@ -41,7 +42,7 @@ describe('Model Utilities', () => {
     it('should return Ollama info for gemma4:12b', () => {
       const info = getModelInfo('gemma4:12b');
       expect(info.isSupported).toBe(true);
-      expect(info.maxTokens).toBe(8192);
+      expect(info.maxTokens).toBe(getModelToolConfig('gemma4:12b').contextWindow);
       expect(info.provider).toBe('ollama');
     });
 
@@ -112,7 +113,7 @@ describe('Model Utilities', () => {
     it('should return correct default for each provider', () => {
       expect(getDefaultModel('xai')).toBe(MODEL_DEFAULTS.xai);
       expect(getDefaultModel('anthropic')).toBe(MODEL_DEFAULTS.anthropic);
-      expect(getDefaultModel('openai')).toBe('gpt-4o');
+      expect(getDefaultModel('openai')).toBe(MODEL_DEFAULTS.openai);
       expect(getDefaultModel('google')).toBe('gemini-2.5-pro');
       expect(getDefaultModel('lmstudio')).toBe('local-model');
       expect(getDefaultModel('unknown')).toBe(MODEL_DEFAULTS.xai);

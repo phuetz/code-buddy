@@ -75,7 +75,7 @@ describe('fusion du cycle de vie daemon et du cron fiable', () => {
     async (...args) => {
       await run(args);
       expect(mocks.start).toHaveBeenCalledWith(false);
-      expect(mocks.startServer).toHaveBeenCalledWith({ port: 3456, host: '127.0.0.1', authEnabled: false });
+      expect(mocks.startServer).toHaveBeenCalledWith({ port: 3456, host: '127.0.0.1', authEnabled: false, daemonHeartbeatControl: true });
       expect(mocks.attach).toHaveBeenCalledWith(mocks.scheduler, {
         bridge: { notepadDir: '/isolated/notepad', runStore: {} },
       });

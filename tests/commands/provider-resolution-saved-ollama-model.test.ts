@@ -10,7 +10,12 @@ function mockSettings(provider: string, model: string): void {
   vi.doMock('../../src/utils/settings-manager.js', () => ({
     getSettingsManager: () => ({
       loadUserSettings: () => ({ provider, model }),
+      readUserSettingsIfPresent: () => ({ provider, model }),
+      getProjectModel: () => undefined,
       getCurrentModel: () => model,
+    // No key is saved on this machine.
+    getUserSetting: () => undefined,
+    getSavedBaseURL: () => 'https://api.x.ai/v1',
     }),
   }));
 }

@@ -11,6 +11,7 @@
  *   70–90% → warning
  *   > 90% → error
  */
+import { CONVERSATION_WINDOW } from '../../shared/model-data';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Scissors } from 'lucide-react';
@@ -57,7 +58,7 @@ export function ContextWindowGauge() {
     };
   }, [session?.model]);
 
-  const limit = capabilities?.contextWindow ?? 200_000;
+  const limit = capabilities?.contextWindow ?? CONVERSATION_WINDOW;
   const pct = Math.min(100, (tokensUsed / limit) * 100);
 
   const colorClass = useMemo(() => {

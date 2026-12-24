@@ -285,10 +285,7 @@ describe('MatrixChannel', () => {
         try {
           await channel.connect();
           deliver('paginated', false);
-          // A retry on the same SDK client keeps its incremental sync token.
-          emitClientEvent('sync', 'RECONNECTING', 'SYNCING');
           deliver(id);
-          emitClientEvent('sync', 'SYNCING', 'RECONNECTING');
           await new Promise<void>(resolve => setImmediate(resolve));
         } finally {
           await channel.disconnect();
@@ -1413,6 +1410,39 @@ describe('MatrixChannel', () => {
 
   describe('replays after a restart or a reconnection', () => {
     const roomId = '!room:matrix.org';
+
+    it.each(['RECONNECTING', 'ERROR'])('skips the recovery batch on the same client after %s', async state => {
+      const channel = new MatrixChannel(baseConfig);
+      const received: string[] = [];
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+      channel.on('error', () => undefined);
+      function deliver(id: string, sender: string, unsigned?: { age: number }) {
+        emitClientEvent('Room.timeline', {
+          event_id: id, room_id: roomId, sender,
+          type: 'm.room.message', content: { msgtype: 'm.text', body: id },
+          origin_server_ts: 1, unsigned,
+        }, null, false, false, { liveEvent: true });
+      }
+
+      try {
+        await connectChannel(channel);
+        emitClientEvent('sync', state, 'SYNCING');
+        deliver('during-outage-local', '@alice:matrix.org', { age: 0 });
+        deliver('during-outage-federated', '@alice:federated.example');
+        emitClientEvent('sync', 'SYNCING', state);
+        deliver('after-recovery', '@alice:federated.example');
+
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(mockCreateClient).toHaveBeenCalledTimes(1);
+        expect(received).toEqual(['after-recovery']);
+        expect(mockSendMessage.mock.calls.map(([, content]) => content.body)).toEqual(['after-recovery']);
+      } finally {
+        await channel.disconnect();
+      }
+    });
 
     async function flushUntil(condition: () => boolean) {
       for (let i = 0; i < 50 && !condition(); i++) {

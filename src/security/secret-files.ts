@@ -36,6 +36,7 @@ import dotenv from 'dotenv';
 import { isPathInside, isSamePath, pathForPlatform } from './path-comparison.js';
 import { canonicalViaExistingAncestor } from './protected-project-paths.js';
 import { operatorOnlyEnvValue } from './operator-env-snapshot.js';
+import { getConfiguredCodeBuddyHome } from '../utils/codebuddy-home.js';
 
 export type SecretFileAccess = 'read' | 'write';
 
@@ -58,6 +59,28 @@ const HOME_CREDENTIAL_ROOTS: readonly string[] = [
   '.claude',
   '.gemini',
   '.config',
+];
+
+/**
+ * Stores that Code Buddy keeps at the root of an explicit `CODEBUDDY_HOME`.
+ * The profile directory as a whole is never a credential root: it may be the
+ * HOME above the projects, or a project itself. Only these entries are private
+ * there, with the same rules as below `~/.codebuddy`.
+ */
+const PROFILE_SESSION_DIRS: readonly string[] = ['sessions', 'peer-sessions'];
+const PROFILE_CREDENTIAL_DIRS: readonly string[] = ['fleet', 'ruche', '.codebuddy/tls'];
+const PROFILE_CREDENTIAL_FILES: readonly string[] = [
+  'codebuddy.db',
+  'codebuddy.db-wal',
+  'codebuddy.db-shm',
+  'codebuddy.db-journal',
+  'codex-auth.json',
+  'xai-auth.json',
+  'gemini-auth.json',
+  'nous_auth.json',
+  'mcp-tokens.json',
+  'vision.env',
+  'lisa.env',
 ];
 
 /** Historical isolation denials, also required for tools that bypass the VFS. */
@@ -155,20 +178,49 @@ export function getHomeDirectories(platform: NodeJS.Platform = process.platform)
     .map((candidate) => paths.resolve(candidate))));
 }
 
-/** Lexical + canonical forms of the credential roots. */
-export function getHomeCredentialRoots(context: SecretPathContext = {}): string[] {
+interface CredentialRoots {
+  /** Directories and files that agent tools must not enter or archive. */
+  all: string[];
+  sessions: readonly string[];
+  /** Private files of an explicit profile, matched exactly. */
+  files: readonly string[];
+}
+
+function getCredentialRoots(context: SecretPathContext = {}): CredentialRoots {
   const platform = context.platform ?? process.platform;
   const paths = pathForPlatform(platform);
   const roots = new Set<string>();
-  for (const home of getHomeDirectories(platform)) {
+  const sessions = new Set<string>();
+  const files = new Set<string>();
+  const homes = getHomeDirectories(platform);
+  const profiles = homes.map(home => paths.join(home, '.codebuddy'));
+  const configured = getConfiguredCodeBuddyHome();
+  const profile = configured ? paths.resolve(configured) : undefined;
+  if (profile) profiles.push(profile);
+
+  const addAliases = (target: Set<string>, lexical: string): void => {
+    target.add(lexical);
+    const canonical = canonicalize(lexical, paths, platform);
+    if (canonical) target.add(canonical);
+  };
+  for (const home of homes) {
     for (const rel of [...HOME_CREDENTIAL_ROOTS, ...HOME_PRIVATE_ROOTS]) {
-      const lexical = paths.join(home, rel);
-      roots.add(lexical);
-      const canonical = canonicalize(lexical, paths, platform);
-      if (canonical) roots.add(canonical);
+      addAliases(roots, paths.join(home, rel));
     }
   }
-  return Array.from(roots);
+  if (profile) {
+    for (const rel of PROFILE_CREDENTIAL_DIRS) addAliases(roots, paths.join(profile, ...rel.split('/')));
+    for (const rel of PROFILE_CREDENTIAL_FILES) addAliases(files, paths.join(profile, rel));
+  }
+  for (const store of new Set(profiles)) {
+    for (const rel of PROFILE_SESSION_DIRS) addAliases(sessions, paths.join(store, rel));
+  }
+  return { all: [...new Set([...roots, ...sessions, ...files])], sessions: [...sessions], files: [...files] };
+}
+
+/** Lexical and canonical forms of the credential roots, private session roots and profile files. */
+export function getHomeCredentialRoots(context: SecretPathContext = {}): string[] {
+  return getCredentialRoots(context).all;
 }
 
 /** realpath through the nearest existing ancestor (null when nothing resolves). */
@@ -193,7 +245,7 @@ function canonicalize(p: string, paths: PathOps, platform: NodeJS.Platform): str
 }
 
 function classify(
-  absPath: string, roots: readonly string[], platform: NodeJS.Platform,
+  absPath: string, roots: CredentialRoots, platform: NodeJS.Platform,
   privateRoots?: ReadonlyMap<string, string>,
 ): string | null {
   const paths = pathForPlatform(platform);
@@ -203,6 +255,12 @@ function classify(
     return 'system password database';
   }
   if (isUniversalSecretBasename(base)) return `secret file name (${base})`;
+  if (roots.sessions.some(root => isPathInside(absPath, root, platform))) {
+    return 'private Code Buddy session';
+  }
+  if (roots.files.some(file => isSamePath(absPath, file, platform))) {
+    return `private Code Buddy profile file (${base})`;
+  }
   for (const home of getHomeDirectories(platform)) {
     for (const rel of HOME_PRIVATE_ROOTS) {
       const root = paths.join(home, rel);
@@ -215,13 +273,12 @@ function classify(
       if (isSamePath(absPath, paths.join(home, rel), platform)) return `private home file (${rel})`;
     }
   }
-  for (const root of roots) {
+  for (const root of roots.all) {
     if (isPathInside(absPath, root, platform) && !isSamePath(absPath, root, platform)) {
-      // path.relative is case-sensitive even on case-insensitive macOS volumes.
+      // Retain the historical case-insensitive directory names below .codebuddy.
       const relative = paths.normalize(absPath).slice(paths.normalize(root).length + 1);
-      if (paths.basename(root).toLowerCase() === '.codebuddy' &&
-        /^(sessions|peer-sessions)[\\/]/i.test(relative)) {
-        return `private Code Buddy session under ${root}`;
+      if (paths.basename(root).toLowerCase() === '.codebuddy' && /^(sessions|peer-sessions)[\\/]/i.test(relative)) {
+        return 'private Code Buddy session';
       }
       // Any path component below the root may name a secret store
       // (e.g. `~/.config/gh/hosts.yml`, `~/.codebuddy/skill-signing/key.pem`).
@@ -241,9 +298,9 @@ export function trackedNameClassifier(workTree: string): (name: string) => boole
 function makeTrackedNameClassifier(workTree: string, privateRoots?: ReadonlyMap<string, string>): (name: string) => boolean {
   const platform = process.platform;
   const paths = pathForPlatform(platform);
-  const roots = getHomeCredentialRoots();
+  const roots = getCredentialRoots();
   const special = [
-    ...roots,
+    ...roots.all,
     ...(privateRoots?.values() ?? []),
     ...getHomeDirectories().flatMap(home => HOME_PRIVATE_FILES.map(file => paths.join(home, file))),
     ...(platform === 'win32' ? [] : ['/etc']),
@@ -332,7 +389,7 @@ export function classifySecretPath(filePath: string, baseDir?: string, context: 
   const platform = context.platform ?? process.platform;
   const paths = pathForPlatform(platform);
   const lexical = baseDir ? paths.resolve(baseDir, filePath) : paths.resolve(filePath);
-  const roots = getHomeCredentialRoots(context);
+  const roots = getCredentialRoots(context);
   const lexicalReason = classify(lexical, roots, platform);
   if (lexicalReason) return { secret: true, matchedPath: lexical, reason: lexicalReason };
   const canonical = canonicalize(lexical, paths, platform);

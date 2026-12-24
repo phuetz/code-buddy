@@ -8,7 +8,7 @@
  *   /docs status             — Show generation status
  */
 
-import { fallbackData } from '../../config/model-fallbacks.js';
+import { createRequiredAuxiliaryClient } from '../../providers/auxiliary-llm.js';
 import { logger } from '../../utils/logger.js';
 
 export interface DocsCommandResult {
@@ -116,83 +116,33 @@ async function handleGenerate(noDiagrams: boolean, noMetrics: boolean): Promise<
   }
 }
 
+/** Text call at the endpoint of the documentation: one provider, with its own key and model. */
+function createDocsCall(maxTokens: number): (sys: string, user: string) => Promise<string> {
+  const client = createRequiredAuxiliaryClient('docs', { purpose: 'the documentation', ownRoleOnly: true });
+  return async (sys, user) => {
+    const response = await client.chat(
+      [{ role: 'system', content: sys }, { role: 'user', content: user }],
+      undefined,
+      { maxTokens, temperature: 0.2 },
+    );
+    return response.choices[0]?.message?.content ?? '';
+  };
+}
+
 async function handleGenerateWithLLM(thinkingLevelOverride?: 'minimal' | 'low' | 'medium' | 'high'): Promise<DocsCommandResult> {
   try {
     // Step 1: Generate raw docs first (fast, no LLM needed)
     const rawResult = await handleGenerate(false, false);
     if (!rawResult.success) return rawResult;
 
-    // Step 2: Set up LLM client for enrichment (use OpenAI SDK directly for reliability)
-    const apiKey = process.env.GROK_API_KEY || process.env.GOOGLE_API_KEY || process.env.OPENAI_API_KEY || '';
-    if (!apiKey) {
+    // Step 2: the provider of the session, or the one configured on this machine
+    let llmCall: (sys: string, user: string) => Promise<string>;
+    try {
+      llmCall = createDocsCall(5000);
+    } catch (error) {
       return {
-        output: rawResult.output + '\n\n(LLM enrichment skipped — no API key. Set GROK_API_KEY, GOOGLE_API_KEY, or OPENAI_API_KEY.)',
+        output: `${rawResult.output}\n\n(LLM enrichment skipped: ${error instanceof Error ? error.message : String(error)})`,
         success: true,
-      };
-    }
-
-    // Determine model and provider
-    const isGemini = !!(process.env.GOOGLE_API_KEY && !process.env.GROK_API_KEY);
-    const isOpenAI = !!(process.env.OPENAI_API_KEY && !process.env.GROK_API_KEY && !process.env.GOOGLE_API_KEY);
-
-    let model = process.env.GROK_MODEL || fallbackData.offlineGrokDefault;
-    if (isGemini) model = process.env.GEMINI_MODEL || fallbackData.docsGemini;
-    if (isOpenAI) model = fallbackData.roles.fast.openai;
-
-    let llmCall: (sys: string, user: string, thinking?: string) => Promise<string>;
-
-    if (isGemini) {
-      // Native Gemini API — supports thinkingLevel
-      const geminiBaseURL = 'https://generativelanguage.googleapis.com/v1beta';
-      llmCall = async (systemPrompt: string, userPrompt: string, thinkingLevel?: string): Promise<string> => {
-        const generationConfig: Record<string, unknown> = {
-          temperature: 0.2,
-          maxOutputTokens: 5000,
-        };
-        if (thinkingLevel) {
-          generationConfig.thinkingConfig = { thinkingLevel };
-        }
-
-        const res = await fetch(
-          `${geminiBaseURL}/models/${model}:generateContent?key=${apiKey}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              generationConfig,
-            }),
-          },
-        );
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(`Gemini ${res.status}: ${errText.substring(0, 200)}`);
-        }
-        const data = await res.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-        return data.candidates?.[0]?.content?.parts
-          ?.filter((p: { text?: string }) => p.text)
-          .map((p: { text?: string }) => p.text)
-          .join('') ?? '';
-      };
-    } else {
-      // OpenAI-compatible (Grok, OpenAI, LM Studio)
-      let baseURL = process.env.GROK_BASE_URL || 'https://api.x.ai/v1';
-      if (isOpenAI) baseURL = 'https://api.openai.com/v1';
-      const OpenAI = (await import('openai')).default;
-      const openaiClient = new OpenAI({ apiKey, baseURL });
-
-      llmCall = async (systemPrompt: string, userPrompt: string): Promise<string> => {
-        const response = await openaiClient.chat.completions.create({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          max_tokens: 5000,
-          temperature: 0.2,
-        });
-        return response.choices[0]?.message?.content ?? '';
       };
     }
 
@@ -265,47 +215,7 @@ async function handleGenerateV2(withLLM: boolean, thinkingLevel?: 'minimal' | 'l
     }
 
     // Set up LLM if requested
-    let llmCall: ((sys: string, user: string, thinking?: string) => Promise<string>) | undefined;
-    if (withLLM) {
-      const apiKey = process.env.GROK_API_KEY || process.env.GOOGLE_API_KEY || process.env.OPENAI_API_KEY || '';
-      if (apiKey) {
-        const isGemini = !!(process.env.GOOGLE_API_KEY && !process.env.GROK_API_KEY);
-        const isOpenAI = !!(process.env.OPENAI_API_KEY && !process.env.GROK_API_KEY && !process.env.GOOGLE_API_KEY);
-        let model = process.env.GROK_MODEL || fallbackData.offlineGrokDefault;
-        if (isGemini) model = process.env.GEMINI_MODEL || fallbackData.docsGemini;
-        if (isOpenAI) model = fallbackData.roles.fast.openai;
-
-        if (isGemini) {
-          const baseURL = 'https://generativelanguage.googleapis.com/v1beta';
-          llmCall = async (sys: string, user: string, _thinking?: string): Promise<string> => {
-            const res = await fetch(`${baseURL}/models/${model}:generateContent?key=${apiKey}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                contents: [{ role: 'user', parts: [{ text: user }] }],
-                systemInstruction: { parts: [{ text: sys }] },
-                generationConfig: { temperature: 0.2, maxOutputTokens: 8000 },
-              }),
-            });
-            if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text()).substring(0, 200)}`);
-            const data = await res.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-            return data.candidates?.[0]?.content?.parts?.filter((p: { text?: string }) => p.text).map((p: { text?: string }) => p.text).join('') ?? '';
-          };
-        } else {
-          let baseURL = process.env.GROK_BASE_URL || 'https://api.x.ai/v1';
-          if (isOpenAI) baseURL = 'https://api.openai.com/v1';
-          const OpenAI = (await import('openai')).default;
-          const client = new OpenAI({ apiKey, baseURL });
-          llmCall = async (sys: string, user: string): Promise<string> => {
-            const r = await client.chat.completions.create({
-              model, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
-              max_tokens: 8000, temperature: 0.2,
-            });
-            return r.choices[0]?.message?.content ?? '';
-          };
-        }
-      }
-    }
+    const llmCall = withLLM ? createDocsCall(8000) : undefined;
 
     // Run the V2 pipeline
     const { runDocsPipeline } = await import('../../docs/docs-pipeline.js');

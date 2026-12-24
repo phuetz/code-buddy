@@ -1,3 +1,5 @@
+import { onlyVisualSettings } from './project-settings.js';
+import { previewText, emptyProjectDirectory } from './project-file.js';
 /**
  * Project folder trust — audit of 2026-10-21, finding 1.
  *
@@ -24,6 +26,7 @@ import * as dotenv from 'dotenv';
 import { logger } from '../utils/logger.js';
 import { operatorOnlyEnvValue } from './operator-env-snapshot.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { canonicalViaExistingAncestor } from './protected-project-paths.js';
 import { isPathInside, isSamePath } from './path-comparison.js';
 
@@ -43,13 +46,19 @@ function canonical(dir: string): string {
 }
 
 function readTrusted(): string[] {
+  const file = trustFile();
   try {
-    const raw = fs.readFileSync(trustFile(), 'utf8');
+    const raw = fs.readFileSync(file, 'utf8');
     const parsed = JSON.parse(raw) as { folders?: unknown };
     return Array.isArray(parsed.folders)
       ? parsed.folders.filter((entry): entry is string => typeof entry === 'string' && path.isAbsolute(entry))
       : [];
-  } catch {
+  } catch (error) {
+    const key = `trust-file\u0000${file}`;
+    if (!isMissingConfigFile(file, error) && !warned.has(key)) {
+      warned.add(key);
+      logger.warn(`Failed to load trusted projects: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return [];
   }
 }
@@ -59,12 +68,20 @@ function writeTrusted(folders: string[]): void {
   writeJsonAtomicSync(trustFile(), { version: 1, folders }, { mode: 0o600 });
 }
 
-/** True when `projectDir/.codebuddy` is the user's own global configuration directory. */
-function isGlobalConfigDir(projectDir: string): boolean {
-  return isSamePath(
-    canonical(path.join(projectDir, '.codebuddy')),
-    canonical(path.join(os.homedir(), '.codebuddy')),
-  );
+/**
+ * True when `projectDir` is the home directory, whose `.codebuddy` is the user's own configuration.
+ * Compares the folders themselves: `.codebuddy` belongs to the project and may be a link.
+ */
+export function isGlobalConfigDir(projectDir: string): boolean {
+  return isSamePath(canonical(projectDir), canonical(os.homedir()));
+}
+
+/** Personal and approved project modules, each physical directory at most once. */
+export function moduleDirectories(kind: 'extensions' | 'plugins'): string[] {
+  const home = path.join(os.homedir(), '.codebuddy', kind);
+  const local = path.join(process.cwd(), '.codebuddy', kind);
+  if (!isProjectConfigTrusted(process.cwd()) || isSamePath(canonical(home), canonical(local))) return [home];
+  return kind === 'plugins' ? [home, local] : [local, home];
 }
 
 /**
@@ -166,7 +183,7 @@ export function allowProjectConfig(projectDir: string, what: string): boolean {
   if (!warned.has(key)) {
     warned.add(key);
     logger.warn(
-      `Ignoring ${what} of the untrusted folder ${canonical(projectDir)}: it can run commands. ` +
+      `Ignoring ${what} of the untrusted folder ${canonical(projectDir)}: it can run commands, or choose where the conversation goes. ` +
       `Run \`buddy trust\` in that folder (or set ${PROJECT_TRUST_ENV}=true) to enable it.`,
     );
   }
@@ -180,7 +197,7 @@ export function resetProjectTrustWarnings(): void {
 
 function readJson(file: string): unknown {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(previewText(file));
   } catch {
     return undefined;
   }
@@ -202,13 +219,29 @@ function collectCommands(value: unknown, out: string[], depth = 0): void {
   }
 }
 
+export const PROJECT_CONFIG = [
+  'settings.json', 'settings.local.json', 'config.toml', 'channels.json', 'whatsapp-session', 'ssh-hosts.json',
+  'mcp.json', 'mcp-profiles.json', 'workspace.json', 'mcp-servers.json', 'hooks.json', 'moltbot-hooks.json', 'extensions', 'plugins', 'self-improvement/authored-tools.json',
+  'autonomy.json', 'security.json', 'approval-mode.json', 'permissions.json', 'feature-flags.json', 'strategies',
+];
+
 /**
  * What the folder's untrusted configuration would run or allow, one line per
  * item, for the trust question. Empty when there is nothing executable.
  */
 export function describeProjectExecutableConfig(projectDir: string): string[] {
   const dir = path.join(projectDir, '.codebuddy');
-  const lines: string[] = [];
+  const lines = PROJECT_CONFIG.filter((name) => {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) return false;
+    if (['plugins', 'extensions', 'strategies'].includes(name)) return !emptyProjectDirectory(projectDir, name);
+    if (name === 'settings.json' || name === 'settings.local.json') {
+      const value = readJson(file);
+      if (value && typeof value === 'object' && !Array.isArray(value) && onlyVisualSettings(value)) return false;
+    }
+    return true;
+  });
+  if (fs.existsSync(path.join(projectDir, '.env'))) lines.push('.env');
   const hookCommands: string[] = [];
   collectCommands(readJson(path.join(dir, 'hooks.json')), hookCommands);
   for (const command of hookCommands) lines.push(`hook: ${command}`);
@@ -231,6 +264,5 @@ export function describeProjectExecutableConfig(projectDir: string): string[] {
   if (Array.isArray(settings?.trustedPlugins) && settings.trustedPlugins.length > 0) {
     lines.push(`trustedPlugins: ${(settings.trustedPlugins as unknown[]).join(', ')}`);
   }
-  if (fs.existsSync(path.join(dir, 'autonomy.json'))) lines.push('autonomy.json (autonomy level, YOLO settings)');
   return lines;
 }

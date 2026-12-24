@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Opt-in heartbeat treatment: add one cached Lisa selfie per beat when ComfyUI
  * is reachable and the machine load is low. Never throws. Stops (skips) when
@@ -145,7 +146,7 @@ async function defaultProbe(url: string): Promise<boolean> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 800);
     try {
-      const response = await fetch(`${url}/system_stats`, { method: 'GET', signal: controller.signal });
+      const response = await modelFetch(`${url}/system_stats`, { method: 'GET', signal: controller.signal });
       return response.ok;
     } finally {
       clearTimeout(timer);

@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../providers/model-egress.js';
 /**
  * `buddy onboard` offer to install Ollama when it is absent — only with the
  * user's yes (default No) and only through a package manager that never
@@ -53,6 +54,7 @@ export function planOllamaInstall(
 
 /** Run an installer on the user's terminal; resolves to its exit code, null if it could not start. */
 export function runInherited(command: string, args: string[]): Promise<number | null> {
+  if (isLocalOnly()) return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
       const child = spawn(command, args, { stdio: 'inherit' });
@@ -82,6 +84,7 @@ export async function offerOllamaInstall(
   const d = { ...defaultDeps, ...deps };
   if (d.findExecutable('ollama')) return 'already-installed';
 
+  if (isLocalOnly()) return 'instructions';
   const plan = planOllamaInstall(d.platform, d.findExecutable);
   if (plan.kind === 'manual') {
     d.log(`  Ollama (free local models) is not installed. To add it: ${plan.instruction}; then run buddy onboard again.`);

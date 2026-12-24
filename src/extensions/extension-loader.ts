@@ -1,3 +1,4 @@
+import { moduleDirectories } from '../security/project-trust.js';
 import { EventEmitter } from 'events';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -38,10 +39,7 @@ export class ExtensionLoader extends EventEmitter {
 
   constructor(searchPaths?: string[]) {
     super();
-    this.searchPaths = searchPaths || [
-      join(process.cwd(), '.codebuddy', 'extensions'),
-      join(process.env.HOME || '~', '.codebuddy', 'extensions'),
-    ];
+    this.searchPaths = searchPaths || moduleDirectories('extensions');
   }
 
   static parseManifest(dir: string): ExtensionManifest | null {

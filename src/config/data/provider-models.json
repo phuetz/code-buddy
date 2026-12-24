@@ -29,18 +29,18 @@
     "contextWindows": {
       "llama3": 8192,
       "llama3:70b": 8192,
-      "llama3.1": 131072,
-      "llama3.2": 131072,
+      "llama3.1": 8192,
+      "llama3.2": 8192,
       "mistral": 32768,
       "mixtral": 32768,
-      "codellama": 16384,
-      "phi3": 128000,
+      "codellama": 32768,
+      "phi3": 32768,
       "gemma": 8192,
       "gemma2": 8192,
       "qwen2": 32768,
-      "deepseek-coder": 16384,
-      "deepseek-coder-v2": 131072,
-      "command-r": 131072
+      "deepseek-coder": 32768,
+      "deepseek-coder-v2": 32768,
+      "command-r": 32768
     }
   },
   "lemonade": {
@@ -84,8 +84,14 @@
     ]
   },
   "openai": {
-    "defaultModel": "gpt-4o",
+    "defaultModel": "gpt-6.1-terra",
     "models": [
+      "gpt-6.1-terra",
+      "gpt-6-luna",
+      "gpt-6.2-sol",
+      "gpt-5.6-luna",
+      "gpt-5.4-mini",
+      "gpt-5.4-nano",
       "gpt-5.6-sol",
       "gpt-4o",
       "gpt-4o-mini",
