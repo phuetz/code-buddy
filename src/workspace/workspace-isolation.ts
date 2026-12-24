@@ -28,7 +28,7 @@ import {
 } from '../security/secret-files.js';
 import { isPathInside, isSamePath } from '../security/path-comparison.js';
 import { currentWorkspaceScope, runInWorkspaceScope, type WorkspaceScope } from './session-scope.js';
-import { canonicalViaExistingAncestor, rootForms } from '../security/protected-project-paths.js';
+import { canonicalViaExistingAncestor, realPathOf, rootForms } from '../security/protected-project-paths.js';
 import { writeGuardRefusal } from '../security/write-guard.js';
 
 // ============================================================================
@@ -253,7 +253,7 @@ export class WorkspaceIsolation extends EventEmitter {
 
     let canonicalRoot: string;
     try {
-      canonicalRoot = fs.realpathSync(lexicalRoot);
+      canonicalRoot = realPathOf(lexicalRoot);
       if (!fs.statSync(canonicalRoot).isDirectory()) {
         return Promise.reject(new Error(`Scoped workspace root is not a directory: ${workspaceRoot}`));
       }

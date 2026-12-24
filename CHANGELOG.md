@@ -60,6 +60,8 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 
 ### Corrections notables
 
+- Sous Windows, les fichiers protégés du projet et les fichiers d’identifiants le restent quand on les désigne par leur nom abrégé. Un dossier temporaire ou de travail désigné ainsi reste accessible.
+- Sur une machine Windows chargée, le contrôle Git qui précède chaque commande dispose de 20 secondes au lieu de 5.
 - Le bac à sable Docker surveille les créations tardives et réessaie les retraits en cas de panne passagère. À la fermeture, il limite le temps consacré à chaque appel pour pouvoir traiter les autres conteneurs. Il signale les retraits abandonnés et conserve le résultat de la commande.
 
 - Dossier de session : une session ouverte sur un projet reste dans ce projet pour tous les outils, même quand l’application a été lancée ailleurs ou dans un dossier parent (`--add-dir` pour en ouvrir un autre). Après `cd`, les outils suivent le dossier courant. Dans une telle session, l’agent ne gère plus les tâches planifiées, communes à toute la machine : utiliser `buddy cron` dans un terminal. Il en va de même après un `cd` approuvé vers un autre projet, jusqu’au retour.

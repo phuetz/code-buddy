@@ -1,6 +1,8 @@
 /**
  * macOS and Windows ignore case. The platform is simulated: this proves the
- * comparison, not the behaviour of a real macOS or Windows disk.
+ * comparison, not the behaviour of a real macOS disk. On Windows the folder
+ * has a drive letter, which a simulated macOS or Linux cannot read: the real
+ * platform is used there.
  */
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,12 +32,14 @@ describe('a workspace on a disk that ignores case', () => {
   const check = (file: string) => new WorkspaceIsolation({ workspaceRoot: root, logBlockedAccess: false })
     .validatePath(file, 'test', 'write');
 
-  it('accepts the other case on macOS, not on Linux, and still protects .git', () => {
+  it('accepts the other case on macOS and Windows, not on Linux, and still protects .git', () => {
     const other = root.replace('Casse-', 'casse-');
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const windows = process.platform === 'win32';
+    if (!windows) vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
     expect(check(path.join(other, 'a.txt')).valid).toBe(true);
     expect(check(path.join(other, '.GIT', 'config')).reason).toBe('protected_project_path');
     expect(check(`${other}-voisin/a.txt`).valid).toBe(false);
+    if (windows) return;
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     expect(check(path.join(other, 'a.txt')).valid).toBe(false);
   });

@@ -45,6 +45,24 @@ function canonical(dir: string): string {
   return canonicalViaExistingAncestor(resolved) ?? resolved;
 }
 
+/**
+ * Spellings under which `dir` may be recorded. Up to 2.3 Windows kept the drive
+ * letter or abbreviated name it was given: those decisions stay valid, and can
+ * still be revoked. The stored entry itself is never resolved again.
+ */
+function recordedForms(dir: string): string[] {
+  const real = canonical(dir);
+  if (process.platform !== 'win32') return [real];
+  const resolved = path.resolve(dir);
+  let existing = resolved;
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+  try {
+    return [...new Set([real, path.resolve(fs.realpathSync(existing), path.relative(existing, resolved))])];
+  } catch {
+    return [real];
+  }
+}
+
 function readTrusted(): string[] {
   const file = trustFile();
   try {
@@ -134,8 +152,8 @@ function operatorTrustsAllProjects(projectDir: string, env: NodeJS.ProcessEnv): 
 export function isProjectConfigTrusted(projectDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (operatorTrustsAllProjects(projectDir, env)) return true;
   if (isGlobalConfigDir(projectDir)) return true;
-  const real = canonical(projectDir);
-  return readTrusted().some((folder) => isSamePath(real, folder) || isPathInside(real, folder));
+  const forms = recordedForms(projectDir);
+  return readTrusted().some((folder) => forms.some((form) => isSamePath(form, folder) || isPathInside(form, folder)));
 }
 
 export type TrustResult = { ok: true; folder: string } | { ok: false; reason: string };
@@ -150,9 +168,10 @@ export function trustProject(dir: string): TrustResult {
     return { ok: false, reason: 'refusing to trust the whole home directory; trust each project instead' };
   }
   const folders = readTrusted();
-  if (!folders.some((folder) => isSamePath(folder, real))) {
-    folders.push(real);
-    writeTrusted(folders);
+  // One entry per folder: a former spelling left behind would survive a revocation.
+  const others = folders.filter((folder) => !recordedForms(dir).some((form) => isSamePath(folder, form)));
+  if (others.length !== folders.length - 1 || !folders.some((folder) => isSamePath(folder, real))) {
+    writeTrusted([...others, real]);
   }
   warned.clear();
   return { ok: true, folder: real };
@@ -160,9 +179,9 @@ export function trustProject(dir: string): TrustResult {
 
 /** Forget the trust decision recorded for exactly `dir`. */
 export function revokeProjectTrust(dir: string): boolean {
-  const real = canonical(dir);
+  const forms = recordedForms(dir);
   const folders = readTrusted();
-  const kept = folders.filter((folder) => !isSamePath(folder, real));
+  const kept = folders.filter((folder) => !forms.some((form) => isSamePath(folder, form)));
   if (kept.length === folders.length) return false;
   writeTrusted(kept);
   return true;

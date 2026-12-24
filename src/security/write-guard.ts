@@ -17,6 +17,7 @@ import {
   isProtectedProjectRelative,
   protectedProjectPathMessage,
   relativeInsideRoot,
+  rootForms,
 } from './protected-project-paths.js';
 
 export type WriteGuardReason = 'protected_project_path' | 'implementation_test_lock' | 'user_data_protected';
@@ -54,8 +55,10 @@ export function writeGuardRefusal(input: WriteGuardInput): { error: string; reas
     return { reason: 'user_data_protected', error: USER_DATA_REFUSAL };
   }
 
+  // A root can be given under a second name (link, abbreviated Windows name).
+  const workspaceRoots = [...new Set(input.workspaceRoots.flatMap(rootForms))];
   for (const candidate of candidates) {
-    for (const root of input.workspaceRoots) {
+    for (const root of workspaceRoots) {
       const rel = relativeInsideRoot(root, candidate);
       if (rel && isProtectedProjectRelative(rel)) {
         return {

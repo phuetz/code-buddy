@@ -5,10 +5,14 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { gitNullDevice, withGitSafety } from '../utils/git-safety.js';
 import { isPathInside } from './path-comparison.js';
+import { realPathOf } from './protected-project-paths.js';
 import { classifySecretPath, scanTrackedNames, toolsWithoutCommandExecution } from './secret-files.js';
 
 const protectedRepo = 'TRACKED_SECRET: shell execution refused because this workspace tracks a classified credential.';
 const unknownRepo = 'GIT_INVENTORY_UNVERIFIED: shell execution refused because Git metadata could not be inspected safely.';
+
+/** Two short Git reads. A loaded Windows machine took 6 s: past the delay, the shell stays refused. */
+const GIT_INVENTORY_TIMEOUT_MS = 20_000;
 
 function repositoryRoots(directories: string[]): Set<string> {
   const repos = new Set<string>();
@@ -22,7 +26,7 @@ function repositoryRoots(directories: string[]): Set<string> {
       if (parent === base) throw new Error('missing filesystem root');
       base = parent;
     }
-    let current = fs.realpathSync.native(base);
+    let current = realPathOf(base);
     while (!visited.has(current)) {
       visited.add(current);
       const metadata = path.join(current, '.git');
@@ -55,7 +59,7 @@ async function containsTrackedSecret(repo: string, git: string): Promise<boolean
   const names = async (args: string[]) => {
     const { stdout } = await run(git, withGitSafety([
       '--git-dir', path.join(repo, '.git'), '--work-tree', repo, ...args,
-    ]), { cwd: repo, env, timeout: 5000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    ]), { cwd: repo, env, timeout: GIT_INVENTORY_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
     if (stdout && !stdout.endsWith('\0')) throw new Error('incomplete Git inventory');
     return stdout ? stdout.slice(0, -1).split('\0') : [];
   };
@@ -94,7 +98,7 @@ export async function trackedSecretShellRefusal(cwd: string): Promise<string | u
     const candidates = executableCandidates(token, cwd, process.env).filter(path.isAbsolute);
     const git = candidates.find(candidate => {
       try {
-        const real = fs.realpathSync.native(candidate);
+        const real = realPathOf(candidate);
         fs.accessSync(real, fs.constants.X_OK);
         return fs.statSync(real).isFile() && [...repos].every(repo =>
           !isPathInside(candidate, repo) && !isPathInside(real, repo));

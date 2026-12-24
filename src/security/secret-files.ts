@@ -270,7 +270,11 @@ function classify(
       }
     }
     for (const rel of HOME_PRIVATE_FILES) {
-      if (isSamePath(absPath, paths.join(home, rel), platform)) return `private home file (${rel})`;
+      const file = paths.join(home, rel);
+      if (isSamePath(absPath, file, platform) ||
+        isSamePath(absPath, privateRoots?.get(file) ?? canonicalize(file, paths, platform) ?? file, platform)) {
+        return `private home file (${rel})`;
+      }
     }
   }
   for (const root of roots.all) {
@@ -296,13 +300,25 @@ export function trackedNameClassifier(workTree: string): (name: string) => boole
 }
 
 function makeTrackedNameClassifier(workTree: string, privateRoots?: ReadonlyMap<string, string>): (name: string) => boolean {
+  // Private roots are resolved: judge the names under the real worktree too.
+  const real = canonicalize(workTree, pathForPlatform(), process.platform);
+  const spelled = classifierForTree(workTree, privateRoots);
+  if (!real || isSamePath(real, workTree, process.platform)) return spelled;
+  const resolved = classifierForTree(real, privateRoots);
+  return name => spelled(name) || resolved(name);
+}
+
+function classifierForTree(workTree: string, privateRoots?: ReadonlyMap<string, string>): (name: string) => boolean {
   const platform = process.platform;
   const paths = pathForPlatform(platform);
   const roots = getCredentialRoots();
   const special = [
     ...roots.all,
     ...(privateRoots?.values() ?? []),
-    ...getHomeDirectories().flatMap(home => HOME_PRIVATE_FILES.map(file => paths.join(home, file))),
+    ...getHomeDirectories().flatMap(home => HOME_PRIVATE_FILES.flatMap(rel => {
+      const file = paths.join(home, rel);
+      return privateRoots ? [file] : [file, canonicalize(file, paths, platform) ?? file];
+    })),
     ...(platform === 'win32' ? [] : ['/etc']),
   ];
   // Ordinary worktrees need only the basename rule, even for a large index.
@@ -334,7 +350,7 @@ export function scanTrackedNames(
   const paths = pathForPlatform();
   const privateRoots = new Map<string, string>();
   for (const home of getHomeDirectories()) {
-    for (const rel of HOME_PRIVATE_ROOTS) {
+    for (const rel of [...HOME_PRIVATE_ROOTS, ...HOME_PRIVATE_FILES]) {
       const root = paths.join(home, rel);
       privateRoots.set(root, canonicalize(root, paths, 'win32') ?? root);
     }
@@ -423,7 +439,9 @@ export function checkSecretFileAccess(
   const platform = options.platform ?? process.platform;
   const roots = getHomeCredentialRoots(options);
   const matched = verdict.matchedPath ?? '';
-  const inCredentialRoot = roots.some((root) => isPathInside(matched, root, platform));
+  // The name alone may have settled the verdict: compare the real path as well.
+  const forms = [matched, canonicalize(matched, pathForPlatform(platform), platform) ?? matched];
+  const inCredentialRoot = roots.some((root) => forms.some((form) => isPathInside(form, root, platform)));
   return inCredentialRoot ? verdict : { secret: false };
 }
 

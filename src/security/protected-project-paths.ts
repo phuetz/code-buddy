@@ -44,6 +44,20 @@ function entryExists(target: string): boolean {
 const MAX_SYMLINK_HOPS = 40;
 
 /**
+ * Real spelling of an existing path. On Windows an entry can carry a second,
+ * abbreviated name; only the native call returns the full one, the JavaScript
+ * one keeps the spelling it was given. The latter still serves on the volumes
+ * where the native call fails.
+ */
+export function realPathOf(target: string): string {
+  try {
+    return fs.realpathSync.native(target);
+  } catch {
+    return fs.realpathSync(target);
+  }
+}
+
+/**
  * Lexical path plus its form through the nearest existing real ancestor.
  *
  * The nearest ancestor is found with `lstat`, so a dangling symlink counts as
@@ -64,7 +78,7 @@ export function canonicalViaExistingAncestor(resolvedPath: string): string | nul
     }
     const suffix = path.relative(ancestor, current);
     try {
-      const realAncestor = fs.realpathSync(ancestor);
+      const realAncestor = realPathOf(ancestor);
       return suffix ? path.resolve(realAncestor, suffix) : realAncestor;
     } catch {
       // The entry exists but does not resolve: a dangling symlink (or a loop).
