@@ -39,19 +39,19 @@
     "moduleResolution": "Bundler",
     "allowSyntheticDefaultImports": true,
 
-    // Path aliases for cleaner imports (use @agent/foo instead of ../../agent/foo)
-    "baseUrl": ".",
+    // Path aliases for cleaner imports (use @agent/foo instead of ../../agent/foo).
+    // No "baseUrl": TypeScript 7 removed it (TS5102); targets are relative to this file.
     "paths": {
-      "@agent/*": ["src/agent/*"],
-      "@tools/*": ["src/tools/*"],
-      "@utils/*": ["src/utils/*"],
-      "@config/*": ["src/config/*"],
-      "@channels/*": ["src/channels/*"],
-      "@server/*": ["src/server/*"],
-      "@persistence/*": ["src/persistence/*"],
-      "@security/*": ["src/security/*"],
-      "@daemon/*": ["src/daemon/*"],
-      "@analytics/*": ["src/analytics/*"]
+      "@agent/*": ["./src/agent/*"],
+      "@tools/*": ["./src/tools/*"],
+      "@utils/*": ["./src/utils/*"],
+      "@config/*": ["./src/config/*"],
+      "@channels/*": ["./src/channels/*"],
+      "@server/*": ["./src/server/*"],
+      "@persistence/*": ["./src/persistence/*"],
+      "@security/*": ["./src/security/*"],
+      "@daemon/*": ["./src/daemon/*"],
+      "@analytics/*": ["./src/analytics/*"]
     }
   },
   "include": ["src/**/*"],

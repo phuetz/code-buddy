@@ -120,12 +120,13 @@ describe('ModelRoutingFacade — Phase T3', () => {
   });
 
   describe('routing toggles', () => {
-    it('setModelRouting flips the public flag without touching the router', () => {
+    it('setModelRouting synchronizes the facade and the router', () => {
       const { deps, routerMocks } = buildDeps();
       const f = new ModelRoutingFacade(deps);
       f.setModelRouting(true);
       expect(f.isModelRoutingEnabled()).toBe(true);
-      expect(routerMocks.updateConfig).not.toHaveBeenCalled();
+      expect(f.isAutoRoutingEnabled()).toBe(true);
+      expect(routerMocks.updateConfig).toHaveBeenCalledWith({ enabled: true });
     });
 
     it('setAutoRouting(true) cascades: enables both flags AND calls modelRouter.updateConfig', () => {

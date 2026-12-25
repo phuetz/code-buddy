@@ -1,0 +1,3 @@
+revue λ commande-inexistante "REVUE-ATTENDUE-LF-841"
+bash: commande-inexistante: command not found
+revue λ 

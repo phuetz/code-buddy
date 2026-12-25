@@ -1,3 +1,4 @@
+import supportedModels from '../config/data/supported-models.json' with { type: 'json' };
 /**
  * KV-Cache Configuration for Local LLM Inference
  *
@@ -88,36 +89,7 @@ export const DEFAULT_KV_CACHE_CONFIG: KVCacheConfig = {
 // Common Model Architectures
 // ============================================================================
 
-export const MODEL_ARCHITECTURES: Record<string, ModelArchitecture> = {
-  // Qwen 2.5
-  'qwen2.5-0.5b': { nLayers: 24, nEmbed: 896, nHead: 14, nKVHead: 2 },
-  'qwen2.5-1.5b': { nLayers: 28, nEmbed: 1536, nHead: 12, nKVHead: 2 },
-  'qwen2.5-3b': { nLayers: 36, nEmbed: 2048, nHead: 16, nKVHead: 2 },
-  'qwen2.5-7b': { nLayers: 28, nEmbed: 3584, nHead: 28, nKVHead: 4 },
-  'qwen2.5-14b': { nLayers: 48, nEmbed: 5120, nHead: 40, nKVHead: 8 },
-  'qwen2.5-32b': { nLayers: 64, nEmbed: 5120, nHead: 40, nKVHead: 8 },
-  'qwen2.5-72b': { nLayers: 80, nEmbed: 8192, nHead: 64, nKVHead: 8 },
-
-  // Llama 3.x
-  'llama-3.2-1b': { nLayers: 16, nEmbed: 2048, nHead: 32, nKVHead: 8 },
-  'llama-3.2-3b': { nLayers: 28, nEmbed: 3072, nHead: 24, nKVHead: 8 },
-  'llama-3.1-8b': { nLayers: 32, nEmbed: 4096, nHead: 32, nKVHead: 8 },
-  'llama-3.1-70b': { nLayers: 80, nEmbed: 8192, nHead: 64, nKVHead: 8 },
-
-  // Mistral / Devstral
-  'mistral-7b': { nLayers: 32, nEmbed: 4096, nHead: 32, nKVHead: 8 },
-  'devstral-7b': { nLayers: 32, nEmbed: 4096, nHead: 32, nKVHead: 8 },
-  'devstral-24b': { nLayers: 56, nEmbed: 5120, nHead: 32, nKVHead: 8 },
-
-  // DeepSeek
-  'deepseek-coder-6.7b': { nLayers: 32, nEmbed: 4096, nHead: 32, nKVHead: 32 },
-  'deepseek-coder-33b': { nLayers: 62, nEmbed: 7168, nHead: 56, nKVHead: 56 },
-
-  // StarCoder
-  'starcoder2-3b': { nLayers: 30, nEmbed: 2560, nHead: 32, nKVHead: 4 },
-  'starcoder2-7b': { nLayers: 32, nEmbed: 4608, nHead: 36, nKVHead: 4 },
-  'starcoder2-15b': { nLayers: 40, nEmbed: 6144, nHead: 48, nKVHead: 4 },
-};
+export const MODEL_ARCHITECTURES: Record<string, ModelArchitecture> = supportedModels.architectures;
 
 // Bytes per element for different quantization types
 const BYTES_PER_ELEMENT: Record<KVQuantization, number> = {
@@ -157,7 +129,7 @@ export class KVCacheManager extends EventEmitter {
       }
       logger.warn('Unknown model architecture, using defaults', { model: arch });
       // Use generic 7B architecture as fallback
-      const fallbackArch = MODEL_ARCHITECTURES['llama-3.1-8b'];
+      const fallbackArch = MODEL_ARCHITECTURES[supportedModels.defaultArchitecture];
       this.architecture = fallbackArch ?? null;
     } else {
       this.architecture = arch;

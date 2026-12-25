@@ -4,7 +4,7 @@
  * model file is not a valid ONNX graph. A heartbeat proves the event loop is alive.
  */
 import path from 'node:path';
-import { env } from '@xenova/transformers';
+import { env } from '@huggingface/transformers';
 import { EmbeddingProvider } from '../../src/embeddings/embedding-provider.js';
 
 const cache = process.argv[2];

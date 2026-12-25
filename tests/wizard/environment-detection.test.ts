@@ -103,6 +103,19 @@ describe('environment-detection', () => {
       expect(out).toContain('($0)');
       expect(out).toContain('○ OpenAI API key');
     });
+
+    // Banc de la première heure v2 : « ✓ Ollama (local, $0) — running · 12 models  ($0) ».
+    it('prints $0 once when the real label already carries it', () => {
+      const snapshot: EnvironmentSnapshot = {
+        capabilities: [
+          { id: 'ollama', label: 'Ollama (local, $0)', kind: 'local', free: true, available: true, detail: 'running · 12 models' },
+        ],
+        ready: true,
+      };
+      const line = renderDetectionSummary(snapshot).split('\n')[1] ?? '';
+      expect(line.match(/\$0/g)).toHaveLength(1);
+      expect(line).toBe('    ✓ Ollama (local, $0) — running · 12 models');
+    });
   });
 
   describe('orderGuidesByDetection', () => {

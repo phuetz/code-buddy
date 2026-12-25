@@ -11,6 +11,7 @@
 import type { CheckpointManager } from '../../checkpoints/checkpoint-manager.js';
 import type { Session, SessionStore, SessionUsageSnapshot } from '../../persistence/session-store.js';
 import type { ChatEntry } from '../types.js';
+import type { CodeBuddyMessage } from '../../codebuddy/client.js';
 
 /**
  * Result of a checkpoint rewind operation
@@ -111,9 +112,11 @@ export class SessionFacade {
    */
   async saveCurrentSession(
     chatHistory: ChatEntry[],
-    usage?: SessionUsageSnapshot
+    usage?: SessionUsageSnapshot,
+    anthropicTranscript?: CodeBuddyMessage[],
   ): Promise<void> {
-    await this.sessionStore.updateCurrentSession(chatHistory);
+    if (anthropicTranscript) await this.sessionStore.updateCurrentSession(chatHistory, anthropicTranscript);
+    else await this.sessionStore.updateCurrentSession(chatHistory);
     await this.attachUsageIfSupported(usage);
   }
 

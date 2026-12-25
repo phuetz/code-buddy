@@ -24,7 +24,6 @@ ajout d'un fichier existant au contexte de conversation.
 
 Attendu : Ajout du fichier specifie au contexte de conversation actif
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/add/terminal.txt)
 
 ## Invocation prévue
 

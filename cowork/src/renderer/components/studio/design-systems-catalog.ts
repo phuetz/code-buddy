@@ -7,6 +7,7 @@
  * core-side during scaffolding (see src/templates/design-system-apply.ts).
  */
 
+import type { TFunction } from 'i18next';
 import catalogData from './design-systems-catalog.json';
 
 export interface DesignSystemSummary {
@@ -46,4 +47,17 @@ export function designSystemsByCategory(): Array<{ category: string; systems: De
       systems: systems.slice().sort((a, b) => a.name.localeCompare(b.name)),
     }))
     .sort((a, b) => a.category.localeCompare(b.category));
+}
+
+/**
+ * Catégorie et accroche d'un style, dans la langue active. Les noms de marques (`name`) restent
+ * tels quels ; le texte d'origine (anglais) sert de repli pour un style ajouté sans traduction.
+ */
+export function categoryLabel(category: string, t: TFunction): string {
+  const slug = category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return t(`studio.designGallery.categories.${slug}`, category);
+}
+
+export function taglineOf(system: DesignSystemSummary, t: TFunction): string {
+  return t(`studio.designGallery.taglines.${system.id}`, system.tagline);
 }

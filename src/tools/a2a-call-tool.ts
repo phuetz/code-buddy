@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { a2aToken, readA2APeers, validateA2AUrl } from '../protocols/a2a/peer-config.js';
@@ -28,7 +29,7 @@ export class A2ACallTool implements ITool {
       if (!peer?.url || !token) return { success: false, error: 'A2A peer or outbound credential is not configured' };
       const safeOutput = (value: unknown) => JSON.stringify(value).replaceAll(token, '[REDACTED]');
       const url = validateA2AUrl(peer.url), id = randomUUID();
-      const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120000),
+      const response = await modelFetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120000),
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
         body: JSON.stringify({ jsonrpc: '2.0', id, method: 'SendMessage', params: { message: { messageId: randomUUID(), role: 'ROLE_USER', parts: [{ text: args.text }], ...(args.contextId ? { contextId: args.contextId } : {}) } } }) });
       if (!response.ok) { await response.body?.cancel(); return { success: false, error: `A2A HTTP ${response.status}; no retry performed` }; }

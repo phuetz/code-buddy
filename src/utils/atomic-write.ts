@@ -2,6 +2,7 @@ import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { isMissingConfigFile } from './config-file.js';
 import { logger } from './logger.js';
 
 type AtomicData = string | Uint8Array;
@@ -259,7 +260,32 @@ function isValidValue<T>(value: unknown, options: AtomicReadOptions<T>): value i
   return options.isValid ? options.isValid(value) : true;
 }
 
-async function recoveryCandidates(filePath: string, fileSystem: AtomicWriteFileSystem): Promise<string[]> {
+/**
+ * `<file>.tmp.<pid>.<suffix>` whose writer still runs: a write in progress, not
+ * a leftover. Its author will rename it, or drop it.
+ */
+function hasLiveWriter(entry: string, basename: string): boolean {
+  const pid = Number(/^\.tmp\.(\d+)\./.exec(entry.slice(basename.length))?.[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return errorCode(error) === 'EPERM';
+  }
+}
+
+/**
+ * Copies able to repair `filePath`. When the main file is missing, only the
+ * deliberate `.bak` counts: a leftover temporary would bring back a file that
+ * was deleted, or publish one that was never finished.
+ */
+async function recoveryCandidates(
+  filePath: string,
+  fileSystem: AtomicWriteFileSystem,
+  mainFileMissing: boolean,
+): Promise<string[]> {
+  if (mainFileMissing) return [`${filePath}.bak`];
   const directory = path.dirname(filePath);
   const basename = path.basename(filePath);
   let entries: string[];
@@ -272,6 +298,7 @@ async function recoveryCandidates(filePath: string, fileSystem: AtomicWriteFileS
   const temporaryPaths = await Promise.all(
     entries
       .filter(entry => entry === `${basename}.tmp` || entry.startsWith(`${basename}.tmp.`))
+      .filter(entry => !hasLiveWriter(entry, basename))
       .map(async entry => {
         const candidate = path.join(directory, entry);
         try {
@@ -302,7 +329,10 @@ async function readTextCandidate(filePath: string): Promise<string | undefined> 
 export async function readJsonAtomic<T>(
   filePath: string,
   fallback: T,
-  options: AtomicReadOptions<T> = {},
+  options: AtomicReadOptions<T> & {
+    /** Serialize recovery with writers or deleters while leaving healthy reads lock-free. */
+    withRecoveryLock?: (recover: () => Promise<T>) => Promise<T>;
+  } = {},
 ): Promise<T> {
   let contents: string;
   let mainFileMissing = false;
@@ -332,7 +362,7 @@ export async function readJsonAtomic<T>(
     warnUnreadable(filePath, 'empty or invalid JSON');
   }
   const fileSystem = options.fileSystem ?? defaultFileSystem;
-  for (const candidate of await recoveryCandidates(filePath, fileSystem)) {
+  for (const candidate of await recoveryCandidates(filePath, fileSystem, mainFileMissing)) {
     const candidateContents = await readTextCandidate(candidate);
     if (!candidateContents) {
       continue;
@@ -341,6 +371,11 @@ export async function readJsonAtomic<T>(
       const value: unknown = JSON.parse(candidateContents);
       if (!isValidValue(value, options)) {
         continue;
+      }
+      if (options.withRecoveryLock) {
+        // The primary or the candidate may have changed while acquiring the lock.
+        const { withRecoveryLock, ...lockedOptions } = options;
+        return await withRecoveryLock(() => readJsonAtomic(filePath, fallback, lockedOptions));
       }
       await writeJsonAtomic(filePath, value, options);
       return value as T;
@@ -352,6 +387,7 @@ export async function readJsonAtomic<T>(
 }
 
 function recoveryCandidatesSync(filePath: string): string[] {
+  if (!fs.existsSync(filePath)) return [`${filePath}.bak`];
   const directory = path.dirname(filePath);
   const basename = path.basename(filePath);
   let entries: string[];
@@ -362,6 +398,7 @@ function recoveryCandidatesSync(filePath: string): string[] {
   }
   const temporaryPaths = entries
     .filter(entry => entry === `${basename}.tmp` || entry.startsWith(`${basename}.tmp.`))
+    .filter(entry => !hasLiveWriter(entry, basename))
     .map(candidate => {
       const candidatePath = path.join(directory, candidate);
       try {
@@ -408,22 +445,43 @@ function parseJsonLines<T>(
 export function readJsonAtomicSync<T>(
   filePath: string,
   fallback: T,
-  options: Pick<AtomicReadOptions<T>, 'mode' | 'isValid'> = {},
+  options: Pick<AtomicReadOptions<T>, 'mode' | 'isValid'> & {
+    /** Treat only ENOENT as empty, bypassing recovery for an absent file. */
+    strictRead?: boolean;
+    /** Preserve invalid input before replacing it, under the caller's lock. */
+    onCorrupt?: (contents: Buffer) => void;
+    /** `false`: use a recovery copy without writing it over the damaged file. */
+    persistRecovery?: boolean;
+    /** Apply the caller's file policy before opening any recovery copy. */
+    allowRecovery?: (candidate: string) => boolean;
+  } = {},
 ): T {
-  const contents = readTextCandidateSync(filePath);
+  let contents: string | Buffer | undefined;
+  try {
+    contents = options.onCorrupt ? fs.readFileSync(filePath) : fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (options.strictRead) {
+      if (isMissingConfigFile(filePath, error)) return fallback;
+      throw error;
+    }
+    if (!isMissingConfigFile(filePath, error)) warnUnreadable(filePath, String(error));
+  }
   if (contents) {
     try {
-      const value: unknown = JSON.parse(contents);
+      const value: unknown = JSON.parse(contents.toString());
       if (!options.isValid || options.isValid(value)) {
         return value as T;
       }
     } catch {
       // Fall through to one warning, recovery, and the caller's fallback.
     }
-  } else if (fs.existsSync(filePath)) {
+  }
+  if (contents !== undefined) {
     warnUnreadable(filePath, 'empty or invalid JSON');
+    if (Buffer.isBuffer(contents)) options.onCorrupt?.(contents);
   }
   for (const candidate of recoveryCandidatesSync(filePath)) {
+    if (options.allowRecovery && !options.allowRecovery(candidate)) continue;
     const candidateContents = readTextCandidateSync(candidate);
     if (!candidateContents) {
       continue;
@@ -433,7 +491,7 @@ export function readJsonAtomicSync<T>(
       if (options.isValid && !options.isValid(value)) {
         continue;
       }
-      writeJsonAtomicSync(filePath, value, { mode: options.mode });
+      if (options.persistRecovery !== false) writeJsonAtomicSync(filePath, value, { mode: options.mode });
       return value as T;
     } catch {
       // Try the next recovery candidate.
@@ -480,19 +538,20 @@ export function readJsonLinesAtomicSync<T>(
   const parsed = parseJsonLines(contents, isValid);
   if (!parsed.invalid) return parsed.values;
   warnUnreadable(filePath, 'truncated or invalid JSONL entry');
-  return recoverJsonLinesSync(filePath, parsed.values.length ? parsed.values : fallback, isValid);
+  return recoverJsonLinesSync(filePath, parsed.values.length ? parsed.values : fallback, isValid, parsed.values.length);
 }
 
 function recoverJsonLinesSync<T>(
   filePath: string,
   fallback: T[],
   isValid: (value: unknown) => value is T,
+  validLines = 0,
 ): T[] {
   for (const candidate of recoveryCandidatesSync(filePath)) {
     const candidateContents = readTextCandidateSync(candidate);
     if (!candidateContents) continue;
     const parsed = parseJsonLines(candidateContents, isValid);
-    if (parsed.invalid || parsed.values.length === 0) continue;
+    if (parsed.invalid || parsed.values.length <= validLines) continue;
     try {
       writeFileAtomicSync(filePath, candidateContents);
       return parsed.values;
@@ -528,7 +587,7 @@ export async function readTextAtomic(
     warnUnreadable(filePath, 'empty or invalid text');
   }
   const fileSystem = options.fileSystem ?? defaultFileSystem;
-  for (const candidate of await recoveryCandidates(filePath, fileSystem)) {
+  for (const candidate of await recoveryCandidates(filePath, fileSystem, mainFileMissing)) {
     const candidateContents = await readTextCandidate(candidate);
     if (candidateContents) {
       await writeFileAtomic(filePath, candidateContents, options);
@@ -548,7 +607,7 @@ export async function readJsonLinesAtomic<T>(
   try {
     contents = await fsPromises.readFile(filePath, 'utf8');
   } catch (error) {
-    if (isMissing(error)) return recoverJsonLines(filePath, fallback, isValid);
+    if (isMissing(error)) return recoverJsonLines(filePath, fallback, isValid, 0, true);
     warnUnreadable(filePath, String(error));
     return fallback;
   }
@@ -560,20 +619,23 @@ export async function readJsonLinesAtomic<T>(
   const parsed = parseJsonLines(contents, isValid);
   if (!parsed.invalid) return parsed.values;
   warnUnreadable(filePath, 'truncated or invalid JSONL entry');
-  return recoverJsonLines(filePath, parsed.values.length ? parsed.values : fallback, isValid);
+  return recoverJsonLines(filePath, parsed.values.length ? parsed.values : fallback, isValid, parsed.values.length);
 }
 
+/** `validLines`: a copy must hold more than what the journal still has to replace it. */
 async function recoverJsonLines<T>(
   filePath: string,
   fallback: T[],
   isValid: (value: unknown) => value is T,
+  validLines = 0,
+  mainFileMissing = false,
 ): Promise<T[]> {
   const fileSystem = defaultFileSystem;
-  for (const candidate of await recoveryCandidates(filePath, fileSystem)) {
+  for (const candidate of await recoveryCandidates(filePath, fileSystem, mainFileMissing)) {
     const candidateContents = await readTextCandidate(candidate);
     if (!candidateContents) continue;
     const parsed = parseJsonLines(candidateContents, isValid);
-    if (parsed.invalid || parsed.values.length === 0) continue;
+    if (parsed.invalid || parsed.values.length <= validLines) continue;
     try {
       await writeFileAtomic(filePath, candidateContents);
       return parsed.values;

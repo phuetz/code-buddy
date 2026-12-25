@@ -27,6 +27,10 @@ import {
   resetConfigManager,
   serializeTOML,
 } from '../../src/config/toml-config.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// La fusion ne lit le fichier d'un projet que dans un dossier approuvé.
+trustProjectFixtures();
 
 const previousHome = process.env.HOME;
 const previousCodebuddyHome = process.env.CODEBUDDY_HOME;
@@ -214,7 +218,7 @@ describe('contrat réduit', () => {
   it('signale une section non fermée avec le fichier et la ligne', () => {
     expect(() => parseCatalogueConfig('[catalogue\nmode = "merge"\n', 'reglage.toml')).toThrow(CatalogueConfigError);
     expect(() => parseCatalogueConfig('[catalogue\nmode = "merge"\n', 'reglage.toml')).toThrow(
-      /section non fermée « \[catalogue » \(reglage.toml, ligne 1\)/,
+      /Unclosed section "\[catalogue" \(reglage.toml, line 1\)/,
     );
   });
 
@@ -222,7 +226,7 @@ describe('contrat réduit', () => {
     expect(() => selectConfiguredModel({
       configText: 'active_model = "monalias"\n[model_aliases]\nmonalias = "cible-inconnue"\n',
       readDefaultPath: false,
-    })).toThrow(/« cible-inconnue » \(alias « monalias »\) est inconnu/);
+    })).toThrow(/Unknown model "cible-inconnue" \(alias "monalias"\)/);
   });
 
   it('applique un prix TOML à getModelPricing', () => {

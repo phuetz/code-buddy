@@ -117,6 +117,34 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
     };
   }
 
+  it('removes a declared path absent at baseline but created by failed verification', async () => {
+    const contract = getContract(repoPath);
+    contract.verification = ["node -e \"require('fs').writeFileSync('docs/example.md', 'generated'); process.exit(1)\""];
+    const client = { chat: vi.fn().mockRejectedValue(new Error('no proposal')), getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+    const result = await runVerificationAndSelfCorrectionLoop(contract, { taskFile }, getDispatch(repoPath, taskFile), client, 1);
+    expect(result.status).toBe('blocked');
+    await expect(fs.stat(testFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps the accepted contract when a new path fails preview', async () => {
+    await fs.writeFile(testFile, 'Hello Wrong Correction Attempt content');
+    const other = path.join(repoPath, 'docs/other.md');
+    await fs.writeFile(other, 'user content');
+    await fs.writeFile(taskFile, JSON.stringify({ allowedPaths: ['docs/example.md', 'docs/other.md'] }));
+    const contract = getContract(repoPath);
+    contract.allowedPaths = ['docs/example.md', 'docs/other.md'];
+    const client = { chat: vi.fn().mockResolvedValue({ choices: [{ message: {
+      role: 'assistant', content: JSON.stringify({ summary: 'bad preview', edits: [{
+        type: 'replace_text', path: 'docs/other.md', find: 'absent', replace: 'bad', expectedOccurrences: 1,
+      }], risks: [], verificationNotes: [] }),
+    } }] }), getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+    const result = await runVerificationAndSelfCorrectionLoop(contract, { taskFile }, getDispatch(repoPath, taskFile), client, 1);
+    expect(result.status).toBe('blocked');
+    expect(result.contract.edits).toEqual(contract.edits);
+    expect(await fs.readFile(other, 'utf8')).toBe('user content');
+    expect(await fs.readFile(testFile, 'utf8')).toBe('Hello Wrong content');
+  });
+
   it('returns immediately if verification passes on first try', async () => {
     // Write correct greeting and commit it to make it clean
     await fs.writeFile(testFile, 'Hello Correct content', 'utf8');

@@ -14,6 +14,7 @@
 // MOCKS - Must be defined before imports (Jest hoists jest.mock() calls)
 // =============================================================================
 
+import { mockContextConfig } from '../helpers/context-manager-config.js';
 import { vi } from 'vitest';
 import path from 'path';
 
@@ -206,6 +207,7 @@ jest.mock("../../src/memory/knowledge-graph.js", () => ({
 import { CodeBuddyAgent } from "../../src/agent/codebuddy-agent";
 import type { ChatEntry, StreamingChunk } from "../../src/agent/types";
 import { ConfirmationService } from "../../src/utils/confirmation-service.js";
+import { getSessionStore } from '../../src/persistence/session-store.js';
 
 jest.mock("../../src/codebuddy/client.js", () => ({
   CodeBuddyClient: jest.fn().mockImplementation(function() { return {
@@ -351,6 +353,7 @@ jest.mock("../../src/checkpoints/checkpoint-manager.js", () => ({
 // Mock session store
 jest.mock("../../src/persistence/session-store.js", () => ({
   getSessionStore: jest.fn().mockReturnValue({
+    detachCurrentSession: jest.fn(),
     updateCurrentSession: jest.fn(),
     getCurrentSessionId: jest.fn().mockReturnValue("session-123"),
     loadSession: jest.fn().mockReturnValue(null),
@@ -519,22 +522,25 @@ jest.mock("../../src/utils/autonomy-manager.js", () => ({
 
 // Mock context manager
 jest.mock("../../src/context/context-manager-v2.js", () => ({
-  createContextManager: jest.fn().mockReturnValue({
-    getStats: jest.fn().mockReturnValue({
-      totalTokens: 1000,
-      maxTokens: 100000,
-      usagePercent: 1,
-      isNearLimit: false,
-      isCritical: false,
-      messageCount: 5,
-      summarizedSessions: 0,
-    }),
-    addMessage: jest.fn(),
-    getMessages: jest.fn().mockReturnValue([]),
-    dispose: jest.fn(),
-    updateConfig: jest.fn(),
-    prepareMessages: mockPrepareMessages,
-    shouldWarn: mockShouldWarn,
+  ContextCompactionError: class ContextCompactionError extends Error {},
+  createContextManager: jest.fn().mockImplementation((model: string, maxTokens?: number, _cwd?: string, baseURL?: string) => {
+    return {
+      getStats: jest.fn().mockReturnValue({
+        totalTokens: 1000,
+        maxTokens: 100000,
+        usagePercent: 1,
+        isNearLimit: false,
+        isCritical: false,
+        messageCount: 5,
+        summarizedSessions: 0,
+      }),
+      addMessage: jest.fn(),
+      getMessages: jest.fn().mockReturnValue([]),
+      dispose: jest.fn(),
+      ...mockContextConfig(model, maxTokens, baseURL),
+      prepareMessages: mockPrepareMessages,
+      shouldWarn: mockShouldWarn,
+    };
   }),
   ContextManagerV2: jest.fn(),
 }));
@@ -859,6 +865,8 @@ describe("Agent Core Module Tests", () => {
 
       // Clear chat
       agent.clearChat();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(getSessionStore().detachCurrentSession).toHaveBeenCalledOnce();
       expect(agent.getChatHistory().length).toBe(0);
 
       // Start new conversation

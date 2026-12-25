@@ -19,5 +19,7 @@ if (!existsSync(srcDir)) {
 writeMobilePwaIcons(srcDir);
 mkdirSync(outDir, { recursive: true });
 cpSync(srcDir, outDir, { recursive: true });
+// Already bundled locally, with checked-in license notices; no CDN at runtime.
+cpSync(join(root, 'src', 'server', 'mobile', 'lisa-3d'), join(root, 'dist', 'server', 'mobile', 'lisa-3d'), { recursive: true });
 writeMobilePwaIcons(outDir);
 console.log('copy-mobile-pwa-assets: src/server/mobile/assets → dist/server/mobile/assets');

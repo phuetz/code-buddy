@@ -9,6 +9,10 @@ import {
   explainDeclarativePermissionFromPermissions,
   type DeclarativePermissions,
 } from '../../src/security/declarative-rules.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 
 function decide(command: string, permissions: DeclarativePermissions) {
   return explainDeclarativePermissionFromPermissions(

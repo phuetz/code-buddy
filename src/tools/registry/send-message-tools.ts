@@ -1,3 +1,4 @@
+import { boundaryDiagnostic } from '../../security/secret-boundary.js';
 import type { ToolResult } from '../../types/index.js';
 import { SEND_MESSAGE_TOOL } from '../../codebuddy/tool-definitions/messaging-tools.js';
 import {
@@ -37,7 +38,7 @@ export class SendMessageTool implements ITool {
     } catch (error) {
       return {
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: boundaryDiagnostic(error),
       };
     }
   }

@@ -68,8 +68,8 @@ describe('latestDeckBlock', () => {
 
 describe('prompts', () => {
   it('generation prompt carries the subject and the contract', () => {
-    const p = buildDeckGenerationPrompt('vendre NexusFile');
-    expect(p).toContain('vendre NexusFile');
+    const p = buildDeckGenerationPrompt('vendre Projet Exemple');
+    expect(p).toContain('vendre Projet Exemple');
     expect(p).toContain('```deck');
     expect(p).toContain("N'utilise AUCUN outil");
   });

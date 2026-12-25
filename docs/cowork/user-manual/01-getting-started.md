@@ -19,7 +19,7 @@ Lancez-le comme n'importe quelle app. Sur macOS, si Gatekeeper bloque un build n
 clic-droit → **Ouvrir**, ou autorisez-le dans **Réglages Système → Confidentialité et sécurité**.
 
 ### Option B — Depuis les sources (développeurs)
-Nécessite **Node.js ≥ 22**.
+Nécessite **Node.js ≥ 22.23.4**.
 
 ```bash
 git clone https://github.com/phuetz/code-buddy

@@ -25,7 +25,6 @@ analyse statique du répertoire à la recherche de bugs potentiels.
 
 Attendu : Analyse statique du repertoire pour detecter les bugs potentiels
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/bug/terminal.txt)
 
 ## Invocation prévue
 

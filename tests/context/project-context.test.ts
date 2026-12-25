@@ -9,6 +9,11 @@ import {
   getAcceptedFileNames,
 } from '../../src/context/project-context.js';
 import { clearContextConfigCache, clearExcludesCache } from '../../src/context/instruction-excludes.js';
+import { getDirectoryChain } from '../../src/context/directory-chain.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 let root: string;
 let home: string;
@@ -39,6 +44,14 @@ afterEach(() => {
 });
 
 describe('project-context — discovery & the root===cwd regression', () => {
+  it('keeps only the project root when the context target is on another Windows drive', () => {
+    const project = 'D:\\fixture project';
+    expect(getDirectoryChain(project, 'C:\\temporary space\\session', path.win32)).toEqual([project]);
+    expect(getDirectoryChain(project, 'd:/fixture project/sub/dir', path.win32)).toEqual([
+      project, 'D:\\fixture project\\sub', 'D:\\fixture project\\sub\\dir',
+    ]);
+  });
+
   it('loads root AGENTS.md even when root === cwd (headline-defect regression)', () => {
     write('AGENTS.md', 'ROOT AGENTS');
     const r = resolveProjectContext({ cwd: root, projectRoot: root, homeDir: home });

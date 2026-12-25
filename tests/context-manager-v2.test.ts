@@ -121,68 +121,64 @@ describe('ContextManagerV2', () => {
         content: `Message number ${i} with some extra content to make it longer`,
       }));
 
-      const prepared = smallManager.prepareMessages(messages);
-
-      // If compression was applied, we should have fewer messages
-      // Note: The exact behavior depends on token counting
-      expect(prepared.length).toBeLessThanOrEqual(messages.length);
+      // At 38 tokens even a loss marker does not fit beside the last exchange.
+      expect(() => smallManager.prepareMessages(messages)).toThrow(/could not fit/);
+      const short = [...messages.slice(0, -2), { role: 'user' as const, content: 'now' }];
+      const prepared = smallManager.prepareMessages(short);
+      expect(prepared.length).toBeLessThan(short.length);
+      expect(prepared.at(-1)).toEqual(short.at(-1));
+      expect(prepared[0]?.content).toMatch(/Summary/);
 
       smallManager.dispose();
     });
   });
 
   describe('Tool Result Truncation', () => {
+    const call: CodeBuddyMessage = {
+      role: 'assistant', content: null,
+      tool_calls: [{ id: 'call_123', type: 'function', function: { name: 'run', arguments: '{}' } }],
+    };
+
     it('should truncate long tool results when over limit', () => {
-      const longToolResult = 'X'.repeat(2000);
+      const longToolResult = 'output '.repeat(2000);
       const messages: CodeBuddyMessage[] = [
         { role: 'user', content: 'Run a command' },
-        {
-          role: 'tool',
-          content: longToolResult,
-          tool_call_id: 'call_123',
-        } as CodeBuddyMessage,
+        call,
+        { role: 'tool', content: longToolResult, tool_call_id: 'call_123' },
+        { role: 'user', content: 'Continue' },
       ];
-
-      // Create manager with very small limit to force truncation
       const truncatingManager = new ContextManagerV2({
-        maxContextTokens: 100, // Very small to trigger truncation
+        maxContextTokens: 500,
         responseReserveTokens: 10,
         recentMessagesCount: 10,
         enableSummarization: false,
+        enableEnhancedCompression: false,
       });
-
-      const prepared = truncatingManager.prepareMessages(messages);
-
-      // Tool result should be truncated if limit was exceeded
-      const toolMsg = prepared.find((m) => m.role === 'tool');
-      expect(toolMsg).toBeDefined();
-      // The content may or may not be truncated depending on token count
-      // Just verify we have valid output
-      if (toolMsg && typeof toolMsg.content === 'string') {
-        expect(toolMsg.content.length).toBeGreaterThan(0);
+      try {
+        const prepared = truncatingManager.prepareMessages(messages);
+        expect(prepared[1]).toEqual(call);
+        expect(prepared[2]).toMatchObject({ role: 'tool', tool_call_id: 'call_123' });
+        expect(prepared[2]!.content!.length).toBeGreaterThan(0);
+        expect(prepared[2]!.content!.length).toBeLessThan(longToolResult.length);
+        expect(prepared.at(-1)).toEqual(messages.at(-1));
+      } finally {
+        truncatingManager.dispose();
       }
-
-      truncatingManager.dispose();
     });
 
     it('should not truncate short tool results', () => {
-      const shortToolResult = 'Success!';
       const messages: CodeBuddyMessage[] = [
         { role: 'user', content: 'Run a command' },
-        {
-          role: 'tool',
-          content: shortToolResult,
-          tool_call_id: 'call_123',
-        } as CodeBuddyMessage,
+        call,
+        { role: 'tool', content: 'Success!', tool_call_id: 'call_123' },
       ];
+      expect(manager.prepareMessages(messages)).toEqual(messages);
+    });
 
-      const prepared = manager.prepareMessages(messages);
-      const toolMsg = prepared.find((m) => m.role === 'tool');
-
-      expect(toolMsg).toBeDefined();
-      if (toolMsg) {
-        expect(toolMsg.content).toBe(shortToolResult);
-      }
+    it.each(['Success!', 'X'.repeat(2000)])('drops orphan results regardless of length (#%#)', content => {
+      const request: CodeBuddyMessage = { role: 'user', content: 'Run a command' };
+      expect(manager.prepareMessages([request, { role: 'tool', content, tool_call_id: 'call_123' }]))
+        .toEqual([request]);
     });
   });
 

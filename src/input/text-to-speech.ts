@@ -1,3 +1,5 @@
+import { guardedModelFetch, assertAddressAllowed } from '../providers/address-key.js';
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -6,6 +8,7 @@ import os from 'os';
 import { commandExists } from '../utils/command-exists.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { ttsEnginePlan, ttsPlanAvailable } from '../voice/speech-availability.js';
 
 export interface TTSConfig {
   enabled: boolean;
@@ -31,6 +34,7 @@ export interface TTSState {
 export class TextToSpeechManager extends EventEmitter {
   private config: TTSConfig;
   private state: TTSState;
+  private speechAbort?: AbortController;
   private speakingProcess: ChildProcess | null = null;
   private tempDir: string;
   private audioreaderBaseURL = 'http://localhost:8000';
@@ -87,6 +91,13 @@ export class TextToSpeechManager extends EventEmitter {
     logger.warn(`[tts] ${err.message}`);
   }
 
+  /** Contract request: only the Piper provider has a contract engine and an .onnx voice to forward. */
+  private contractRequest(): { engine?: 'piper'; voice?: string } {
+    if (this.config.provider !== 'piper') return {};
+    const voice = this.resolvePiperVoiceModel();
+    return voice?.endsWith('.onnx') ? { engine: 'piper', voice } : { engine: 'piper' };
+  }
+
   private resolvePiperVoiceModel(): string | undefined {
     const configured =
       process.env.COWORK_PIPER_VOICE ||
@@ -99,7 +110,6 @@ export class TextToSpeechManager extends EventEmitter {
     if (configured) return configured;
 
     const roots = [
-      path.join(os.homedir(), 'DEV', 'ai-stack', 'voice'),
       path.join(os.homedir(), 'ai-stack', 'voice'),
       path.join(os.homedir(), '.codebuddy', 'voice'),
     ];
@@ -136,10 +146,16 @@ export class TextToSpeechManager extends EventEmitter {
    * Check if TTS is available
    */
   async isAvailable(): Promise<{ available: boolean; reason?: string }> {
+    if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+      const { engine, voice } = this.contractRequest();
+      const requested = engine ?? process.env.CODEBUDDY_TTS_ENGINE ?? 'pocket';
+      if (ttsPlanAvailable(requested, process.env, voice)) return { available: true };
+      return { available: false, reason: `No installed local speech engine among: ${ttsEnginePlan(requested).join(', ') || requested}` };
+    }
     // AudioReader uses HTTP API, not a CLI binary
     if (this.config.provider === 'audioreader') {
       try {
-        const res = await fetch(`${this.audioreaderBaseURL}/api/v2/health`, {
+        const res = await guardedModelFetch()(`${this.audioreaderBaseURL}/api/v2/health`, {
           signal: AbortSignal.timeout(3000),
         });
         return { available: res.ok };
@@ -208,6 +224,9 @@ export class TextToSpeechManager extends EventEmitter {
       return;
     }
 
+    text = prepareSpeech(text) ?? '';
+    if (!text) return;
+
     // Add to queue if already speaking (cap to prevent unbounded growth)
     if (this.state.isSpeaking) {
       if (this.state.queue.length < 100) {
@@ -233,6 +252,23 @@ export class TextToSpeechManager extends EventEmitter {
       this.state.currentText = text;
       this.emit('speaking-started', text);
 
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        const { renderSpeechFile } = await import('../voice/speech-service.js');
+        const { runSpeechCommand } = await import('../voice/speech-adapters.js');
+        const abort = new AbortController(); this.speechAbort = abort;
+        let file: string | undefined;
+        try {
+          const result = await renderSpeechFile(text, { ...this.contractRequest(), language, signal: abort.signal });
+          file = result.outputPath;
+          this.emit('speech-selection', result);
+          // One player only. A partial playback failure must never replay the phrase.
+          await runSpeechCommand(process.platform === 'darwin' ? 'afplay' : 'aplay', [file], { signal: abort.signal, remainingMs: () => Infinity });
+        } finally {
+          if (file) await fs.promises.unlink(file).catch(() => {});
+          if (this.speechAbort === abort) this.speechAbort = undefined;
+        }
+        return;
+      }
       switch (this.config.provider) {
         case 'edge-tts':
           await this.speakWithEdgeTTS(text, language);
@@ -285,6 +321,7 @@ export class TextToSpeechManager extends EventEmitter {
       const audioFile = path.join(this.tempDir, `tts_${Date.now()}.mp3`);
 
       // Generate audio with edge-tts
+      assertAddressAllowed(undefined, undefined, 'Edge TTS');
       const edgeTTS = spawn('edge-tts', [
         '--voice', voice,
         '--rate', this.config.rate || '+0%',
@@ -407,7 +444,7 @@ export class TextToSpeechManager extends EventEmitter {
     const format = this.config.format === 'ogg' || this.config.format === 'mp3'
       ? this.config.format
       : 'wav';
-    const response = await fetch(`${this.audioreaderBaseURL}/v1/audio/speech`, {
+    const response = await guardedModelFetch()(`${this.audioreaderBaseURL}/v1/audio/speech`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -488,6 +525,7 @@ export class TextToSpeechManager extends EventEmitter {
    * Stop speaking
    */
   stop(): void {
+    this.speechAbort?.abort();
     if (this.speakingProcess) {
       this.speakingProcess.kill('SIGKILL');
       this.speakingProcess = null;
@@ -549,6 +587,7 @@ export class TextToSpeechManager extends EventEmitter {
    */
   async listVoices(): Promise<string[]> {
     return new Promise((resolve) => {
+      assertAddressAllowed(undefined, undefined, 'Edge TTS');
       const edgeTTS = spawn('edge-tts', ['--list-voices']);
       let output = '';
 

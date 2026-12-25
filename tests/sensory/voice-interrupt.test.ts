@@ -52,7 +52,7 @@ describe('voice interrupt — barge-in capability', () => {
       replyFn: async (heard, opts) => {
         replySignal = opts?.signal;
         calls.push(`reply:${heard}`);
-        return 'Salut Patrice, on progresse.';
+        return 'Salut Auteur, on progresse.';
       },
       synth: async (text) => {
         calls.push(`synth:${text}`);
@@ -72,10 +72,10 @@ describe('voice interrupt — barge-in capability', () => {
     // Same order/behavior as before the interrupt capability existed.
     expect(calls).toEqual([
       'reply:Bonjour, où en est le robot ?',
-      'synth:Salut Patrice, on progresse.',
+      'synth:Salut Auteur, on progresse.',
       'play:/tmp/reply.wav',
     ]);
-    expect(spoke).toBe('Salut Patrice, on progresse.');
+    expect(spoke).toBe('Salut Auteur, on progresse.');
     // The signal is threaded but never aborted when interrupt() is not called.
     expect(replySignal?.aborted).toBe(false);
     expect(playSignal?.aborted).toBe(false);

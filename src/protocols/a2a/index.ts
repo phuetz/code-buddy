@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * A2A Protocol — Agent-to-Agent Communication
  * Implements Google's A2A spec for inter-agent task delegation.
@@ -483,9 +484,11 @@ export class A2AAgentClient {
 
     try {
       // Forward the task to the remote spoke
-      const response = await fetch(`${baseUrl}/api/a2a/tasks/send`, {
+      const response = await modelFetch(`${baseUrl}/api/a2a/tasks/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // The registered address is the checked one: do not carry the prompt elsewhere.
+        redirect: 'error',
         body: JSON.stringify({
           id: taskId,
           message: { role: 'user', parts: [{ type: 'text', text: request }] },

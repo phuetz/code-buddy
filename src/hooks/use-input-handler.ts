@@ -1,21 +1,26 @@
+import { useTerminalInput } from './use-terminal-input.js';
+import { inkControlsEnabled } from '../ui/ink-audit.js';
+import { formatLocalPromptActivity } from '../cli/headless-prompt-progress.js';
 import { useState, useMemo, useEffect, useRef } from "react";
-import { useInput } from "ink";
+import { useApp, useStdin } from "ink";
 import { promises as fsPromises } from "fs";
 import path from "path";
 import * as yaml from 'js-yaml';
 import type { CodeBuddyAgent, ChatEntry } from "../agent/codebuddy-agent.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
+import { getPermissionModeManager } from "../security/permission-modes.js";
 import { useEnhancedInput, Key } from "./use-enhanced-input.js";
 import { getErrorMessage } from "../types/index.js";
 
 import { filterCommandSuggestions } from "../ui/components/CommandSuggestions.js";
-import { isModelCompatibleWithProvider } from "../providers/model-provider-compat.js";
+import { knownModelChoices, menuModels, refreshModelChoices } from "../config/model-choices.js";
 import { loadModelConfig } from "../utils/model-config.js";
 
 // Import enhanced features
 import { getSlashCommandManager } from "../commands/slash-commands.js";
 import { getTTSManager } from "../input/text-to-speech.js";
 import { ClientCommandDispatcher, ClientCommandContext } from "../commands/client-dispatcher.js";
+import { getEnhancedCommandHandler } from '../commands/enhanced-command-handler.js';
 
 // Import file autocomplete
 import { extractFileReference, getFileSuggestions, FileSuggestion } from "../ui/components/FileAutocomplete.js";
@@ -24,7 +29,10 @@ import { extractFileReference, getFileSuggestions, FileSuggestion } from "../ui/
 import { getInteractionLogger } from "../logging/interaction-logger.js";
 import { maybeContinueGoalAfterTurn } from "../goals/goal-loop.js";
 import { logger } from '../utils/logger.js';
+import { isFeatureEnabled } from '../config/feature-flags.js';
+import { sendBellNotification } from '../utils/terminal-notifications.js';
 import { takeFirstUseHint } from "../utils/first-use-hints.js";
+import type { StreamingChunk } from '../agent/types.js';
 
 // Import history manager for persistent command history
 import { getHistoryManager } from "../utils/history-manager.js";
@@ -45,6 +53,7 @@ interface UseInputHandlerProps {
   appendStreamingContent?: (content: string) => void;
   finalizeStreamingEntry?: (updates?: Partial<ChatEntry>) => void;
   updateToolCallEntry?: (toolCallId: string, updates: Partial<ChatEntry>) => void;
+  onAskUser?: (question: NonNullable<StreamingChunk['askUser']>) => Promise<void>;
 }
 
 interface CommandSuggestion {
@@ -72,6 +81,7 @@ export function useInputHandler({
   appendStreamingContent,
   finalizeStreamingEntry,
   updateToolCallEntry,
+  onAskUser,
 }: UseInputHandlerProps) {
   const [showCommandSuggestions, setShowCommandSuggestions] = useState(false);
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
@@ -84,9 +94,16 @@ export function useInputHandler({
   const [autoEditEnabled, setAutoEditEnabled] = useState(() => {
     const confirmationService = ConfirmationService.getInstance();
     const sessionFlags = confirmationService.getSessionFlags();
-    return sessionFlags.allOperations;
+    // `--permission-mode acceptEdits` (or a wider mode) already applies
+    // edits without asking: the footer must not say « ask first ».
+    const mode = getPermissionModeManager().getMode();
+    return sessionFlags.allOperations || mode === 'acceptEdits' || mode === 'dontAsk' || mode === 'bypassPermissions';
   });
 
+  const [busyMode, setBusyMode] = useState<'queue' | 'steer' | 'interrupt'>('queue');
+  const busyModeRef = useRef(busyMode);
+  const [inputNotice, setInputNotice] = useState('');
+  const clipboardPending = useRef(false);
   const runningTurn = useRef(false);
   const pendingMessages = useRef<string[]>([]);
   const [queuedMessageCount, setQueuedMessageCount] = useState(0);
@@ -405,20 +422,71 @@ export function useInputHandler({
     return false; // Let default handling proceed
   };
 
+  const pasteClipboardImage = async () => {
+    if (clipboardPending.current) return;
+    clipboardPending.current = true;
+    try {
+      const { getModelToolConfig } = await import('../config/model-tools.js');
+      if (!getModelToolConfig(agent.getCurrentModel()).supportsVision) {
+        setInputNotice('Ce modèle ne prend pas en charge les images. /model pour changer.');
+        return;
+      }
+      const { getMultimodalInputManager } = await import('../input/multimodal-input.js');
+      // A path without spaces keeps @image: usable by the mention parser.
+      const image = await getMultimodalInputManager().loadFromClipboard();
+      insertAtCursor(` @image:${encodeURIComponent(image.localPath)} `);
+      setInputNotice('Image jointe au brouillon. Entrée pour envoyer.');
+    } catch (error) {
+      setInputNotice(`Collage impossible : ${getErrorMessage(error)}`);
+    } finally {
+      clipboardPending.current = false;
+    }
+  };
+
   const handleInputSubmit = async (userInput: string) => {
-    if (userInput === "exit" || userInput === "quit") {
-      try {
-        logger.info('\n[user-model] Running post-session dialectic user preference analysis...');
-        const { runUserDialecticInference } = await import('../memory/user-model.js');
-        await runUserDialecticInference(chatHistory, process.cwd());
-      } catch (err) {
-        logger.debug('Failed to run user model dialectic inference', { error: String(err) });
+    const busyCommand = /^\/busy(?:\s+(\S+))?\s*$/.exec(userInput);
+    if (busyCommand) {
+      const mode = busyCommand[1];
+      if (mode === 'queue' || mode === 'steer' || mode === 'interrupt') {
+        const waiting = agent.getMessageQueue().drain();
+        pendingMessages.current.push(...waiting.map(message => message.content));
+        setQueuedMessageCount(pendingMessages.current.length);
+        busyModeRef.current = mode;
+        setBusyMode(mode);
+        agent.setMessageQueueMode(mode === 'steer' ? 'steer' : 'followup');
+        setInputNotice(`Mode occupé : ${mode}`);
+      } else {
+        setInputNotice(`Mode occupé : ${busyModeRef.current}. /busy queue|steer|interrupt`);
+      }
+      clearInput();
+      return;
+    }
+    if (userInput.trim() === '/paste-image') {
+      clearInput();
+      await pasteClipboardImage();
+      return;
+    }
+
+    if (userInput === 'exit' || userInput === 'quit') {
+      // When explicitly enabled, finish session learning before exiting.
+      if (isFeatureEnabled('USER_MODEL_DIALECTIC_ON_SESSION_END')) {
+        await import('../memory/user-model.js')
+          .then(({ runUserDialecticInference }) =>
+            runUserDialecticInference(chatHistory, process.cwd(), agent.getClient()))
+          .catch((err: unknown) => {
+            logger.debug('Failed to run user model dialectic inference', { error: String(err) });
+          });
       }
       process.exit(0);
       return;
     }
 
     if (userInput.trim()) {
+      const grillClient = agent.getClient?.();
+      if (grillClient && getEnhancedCommandHandler().hasActiveGrill?.(grillClient)) {
+        await handleDirectCommand(userInput);
+        return;
+      }
       // Add to persistent history (for Ctrl+R and /history command)
       const historyManager = getHistoryManager();
       historyManager.add(userInput);
@@ -459,9 +527,21 @@ export function useInputHandler({
       if (userInput.startsWith("/")) {
         await handleDirectCommand(userInput);
       } else {
-        if (runningTurn.current || pendingMessages.current.length > 0) {
-          pendingMessages.current.push(userInput);
-          setQueuedMessageCount(pendingMessages.current.length);
+        // A turn started outside processUserMessage (the CLI initial message in
+        // ChatInterface) only raises isProcessing/isStreaming, not runningTurn.
+        const turnBusy = runningTurn.current || isProcessing || isStreaming;
+        if (turnBusy || pendingMessages.current.length > 0) {
+          if (turnBusy && busyModeRef.current === 'steer') {
+            agent.getMessageQueue().enqueue({ content: userInput, source: 'cli', timestamp: new Date() });
+            setInputNotice('Orientation transmise au tour en cours.');
+          } else {
+            pendingMessages.current.push(userInput);
+            setQueuedMessageCount(pendingMessages.current.length);
+            if (turnBusy && busyModeRef.current === 'interrupt') {
+              goalInterruptedRef.current = true;
+              agent.abortCurrentOperation();
+            }
+          }
         } else {
           await processUserMessage(userInput);
         }
@@ -498,28 +578,57 @@ export function useInputHandler({
 
   const {
     input,
+    displayInput,
+    displayCursor,
+    reverseSearchPrompt,
     cursorPosition,
     setInput,
     setCursorPosition,
     clearInput,
     resetHistory,
+    insertAtCursor,
     handleInput,
   } = useEnhancedInput({
     onSubmit: handleInputSubmit,
     onSpecialKey: handleSpecialKey,
+    onPasteImage: () => { void pasteClipboardImage(); },
     disabled: isConfirmationActive,
     multiline: true,
   });
 
+  // Ink exits only on a chunk that is exactly "\x03", and hides Ctrl+C from
+  // useInput handlers. When the event loop is busy (a slash command just ran),
+  // two presses arrive as one chunk "\x03\x03": neither path saw it and the
+  // chat stayed open. Read the raw chunk Ink re-emits.
+  const { exit: exitApp } = useApp();
+  const { internal_eventEmitter: rawInput } = useStdin() as unknown as {
+    internal_eventEmitter?: NodeJS.EventEmitter;
+  };
+  useEffect(() => {
+    if (!rawInput) return;
+    const onRawInput = (chunk: unknown) => {
+      const text = String(chunk);
+      if (text.length > 1 && [...text].every((char) => char === '\x03')) exitApp();
+    };
+    rawInput.on('input', onRawInput);
+    return () => { rawInput.removeListener('input', onRawInput); };
+  }, [rawInput, exitApp]);
+
+  const [expandedTools, setExpandedTools] = useState(false);
+
   // Hook up the actual input handling
-  useInput((inputChar: string, key: Key) => {
+  useTerminalInput((inputChar: string, key: Key) => {
     // A picker owns the keyboard, including text-editing shortcuts such as Ctrl+J.
     if (showModelSelection) {
       handleModelSelectionNav(key);
       return;
     }
+    if (inkControlsEnabled() && key.ctrl && inputChar === 'o') {
+      setExpandedTools(open => !open);
+      return;
+    }
     handleInput(inputChar, key);
-  }, { isActive: !isConfirmationActive });
+  }, !isConfirmationActive);
 
   // Update command suggestions when input changes
   useEffect(() => {
@@ -538,12 +647,30 @@ export function useInputHandler({
   // Load models from configuration with fallback to defaults
   const current = agent.getCurrentModel?.();
   const provider = agent.getClient?.().getCurrentProvider?.();
-  const availableModels: ModelOption[] = useMemo(() => {
-    const models = [...(current ? [{ model: current }] : []), ...loadModelConfig()];
-    return models.filter((option, index) =>
-      models.findIndex(other => other.model === option.model) === index &&
-      isModelCompatibleWithProvider(option.model, provider));
-  }, [current, provider]);
+  const [modelList, setModelList] = useState<{ revision: number; notice?: string }>({ revision: 0 });
+  // Read again after a refresh.
+  const availableModels: ModelOption[] = useMemo(() => menuModels(current, knownModelChoices(), loadModelConfig(), provider),
+    [current, provider, modelList.revision]);
+
+  // The menu opens at once on the known list; the provider completes it.
+  useEffect(() => {
+    if (!showModelSelection) return;
+    let closed = false;
+    void refreshModelChoices().then(({ notice }) => {
+      if (closed) return;
+      setModelList((previous) => ({ revision: previous.revision + 1, ...(notice ? { notice } : {}) }));
+    }).catch(() => undefined);
+    return () => { closed = true; };
+  }, [showModelSelection]);
+  // A longer list must not move the choice the user is on.
+  const selectedName = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    selectedName.current = availableModels[selectedModelIndex]?.model;
+  }, [selectedModelIndex]);
+  useEffect(() => {
+    const index = availableModels.findIndex((option) => option.model === selectedName.current);
+    if (showModelSelection && index >= 0) setSelectedModelIndex(index);
+  }, [modelList.revision]);
 
   const handleDirectCommand = async (input: string): Promise<boolean> => {
     const context: ClientCommandContext = {
@@ -628,6 +755,9 @@ export function useInputHandler({
             }
             break;
 
+          case 'prompt_progress':
+            setCurrentActivity?.(formatLocalPromptActivity(chunk.promptProgress?.inputTokens));
+            break;
           case "token_count":
             if (chunk.tokenCount !== undefined) {
               setTokenCount(chunk.tokenCount);
@@ -731,7 +861,17 @@ export function useInputHandler({
             }
             break;
 
+          case 'ask_user':
+            if (chunk.askUser) {
+              if (onAskUser) await onAskUser(chunk.askUser);
+              else setChatHistory((prev) => [...prev, { type: 'assistant', content: chunk.askUser!.question, timestamp: new Date() }]);
+            }
+            break;
+
           case "done":
+            if (!goalInterruptedRef.current && process.env.CODEBUDDY_BELL_ON_COMPLETE === 'true') {
+              sendBellNotification({ message: 'Tour terminé' });
+            }
             setCurrentActivity?.('');
             if (streamingEntry) {
               if (finalizeStreamingEntry) {
@@ -793,6 +933,10 @@ export function useInputHandler({
     // Persist the finished turn before a queued message or exit can start (never throws).
     await agent.persistInteractiveSession();
 
+    // A steer arriving after the engine's last safe boundary must still run.
+    const unconsumed = agent.getMessageQueue?.().drain() ?? [];
+    pendingMessages.current.push(...unconsumed.map(message => message.content));
+    setQueuedMessageCount(pendingMessages.current.length);
     runningTurn.current = false;
     setIsStreaming(false);
     setIsProcessing(false);
@@ -824,6 +968,8 @@ export function useInputHandler({
       // the user's message preempts the loop and gets judged after its turn.
       if (outcome?.continuationPrompt && turnSeqRef.current === mySeq && pendingMessages.current.length === 0) {
         const continuation = outcome.continuationPrompt;
+        // /loop --memento : fin de génération ⇒ contexte neuf ; la relance porte le carnet.
+        if (outcome.mementoReset) agent.clearChat();
         setTimeout(() => {
           if (turnSeqRef.current === mySeq && !runningTurn.current && pendingMessages.current.length === 0) {
             void processUserMessage(continuation);
@@ -837,7 +983,11 @@ export function useInputHandler({
 
 
   return {
+    expandedTools,
     input,
+    displayInput,
+    displayCursor,
+    reverseSearchPrompt,
     cursorPosition,
     showCommandSuggestions,
     selectedCommandIndex,
@@ -848,9 +998,12 @@ export function useInputHandler({
     fileSuggestions,
     commandSuggestions,
     availableModels,
+    modelListNotice: modelList.notice,
     agent,
     autoEditEnabled,
     queuedMessageCount,
+    busyMode,
+    inputNotice,
     handleInputSubmit,
   };
 }

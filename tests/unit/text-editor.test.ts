@@ -35,7 +35,10 @@ jest.mock('fs-extra', () => {
   pathExists: (...args: unknown[]) => mockPathExists(...args),
   stat: (...args: unknown[]) => mockStat(...args),
   readdir: (...args: unknown[]) => mockReaddir(...args),
-  readFile: (...args: unknown[]) => mockReadFile(...args),
+  // Lecture sans encodage = lecture binaire (readFileBuffer) : on rend les octets du texte simulé.
+  readFile: (...args: unknown[]) => args.length === 1
+    ? Promise.resolve(mockReadFile(...args)).then((r: unknown) => (typeof r === 'string' ? Buffer.from(r, 'utf-8') : r))
+    : mockReadFile(...args),
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
   realpathSync: (...args: unknown[]) => mockRealpathSync(...args),
   ensureDir: (...args: unknown[]) => mockEnsureDir(...args),
@@ -101,6 +104,8 @@ jest.mock('../../src/workspace/workspace-isolation', () => ({
   getWorkspaceIsolation: jest.fn(function() { return {
     validatePath: (...args: unknown[]) => mockValidatePath(...args),
     getConfig: () => mockGetConfig(),
+    // Session grants only cover workspace writes (audit 2.3.0, F1).
+    isWorkspaceWrite: () => true,
   }; }),
 }));
 
@@ -383,15 +388,15 @@ describe('TextEditorTool', () => {
       expect(writtenContent).toBe('qux bar qux baz qux');
     });
 
-    it('should replace only first occurrence by default', async () => {
+    it('should refuse several occurrences by default', async () => {
       const contentWithMultiple = 'foo bar foo baz foo';
       mockReadFile.mockResolvedValue(contentWithMultiple);
 
       const result = await editor.strReplace(testFilePath, 'foo', 'qux', false);
 
-      expect(result.success).toBe(true);
-      const writtenContent = mockWriteFile.mock.calls[0][1] as string;
-      expect(writtenContent).toBe('qux bar foo baz foo');
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('3 occurrences');
+      expect(mockWriteFile).not.toHaveBeenCalled();
     });
 
     it('should return error when string not found', async () => {
@@ -702,12 +707,13 @@ describe('TextEditorTool', () => {
       expect(result.output).toContain('Successfully undid str_replace');
     });
 
-    it('should undo create operation by removing file', async () => {
+    it('annule la création après avoir vérifié le contenu écrit', async () => {
       const newFilePath = `${testDir}/new-file.txt`;
       mockPathExists.mockResolvedValue(false);
 
       await editor.create(newFilePath, 'content');
 
+      mockReadFile.mockResolvedValue('content');
       mockRemove.mockResolvedValue(undefined);
       const result = await editor.undoEdit();
 
@@ -862,6 +868,24 @@ describe('TextEditorTool', () => {
       await editor.strReplace(testFilePath, 'original', 'modified');
 
       expect(mockRequestConfirmation).toHaveBeenCalled();
+    });
+
+    it('says « Proposed change to » before approval and « Updated » only after the write (C1)', async () => {
+      mockGetSessionFlags.mockReturnValue({ fileOperations: false, bashCommands: false, allOperations: false });
+      mockRequestConfirmation.mockResolvedValueOnce({ confirmed: false, feedback: 'Operation cancelled by user' });
+
+      const refused = await editor.strReplace(testFilePath, 'original', 'modified');
+      const preview = (mockRequestConfirmation.mock.calls[0]?.[0] as { content: string }).content;
+      expect(preview.split('\n')[0]).toMatch(/^Proposed change to .*test\.txt with 1 addition and 1 removal$/);
+      expect(preview).not.toMatch(/^Updated /m);
+      expect(refused.success).toBe(false);
+      expect(mockWriteFile).not.toHaveBeenCalled();
+
+      mockRequestConfirmation.mockResolvedValueOnce({ confirmed: true });
+      const accepted = await editor.strReplace(testFilePath, 'original', 'modified');
+      expect(accepted.success).toBe(true);
+      expect(mockWriteFile).toHaveBeenCalled();
+      expect(accepted.output?.split('\n')[0]).toMatch(/^Updated .*test\.txt with 1 addition and 1 removal$/);
     });
 
     it('should cancel operation when user rejects', async () => {

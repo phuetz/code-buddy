@@ -263,7 +263,7 @@ class HumanVerdictRegistry:
         verdict: str,
         reason: str,
         content_type: str,
-        author: str = 'Patrice',
+        author: str = 'Auteur',
     ) -> dict[str, Any]:
         if verdict not in ('OK', 'REJET'):
             raise ValueError('Un verdict humain définitif doit être OK ou REJET')
@@ -1901,7 +1901,7 @@ def build_parser() -> argparse.ArgumentParser:
         help='enregistre le verdict pour une cible fichier unique',
     )
     parser.add_argument('--raison', default='')
-    parser.add_argument('--auteur', default='Patrice')
+    parser.add_argument('--auteur', default='Auteur')
     parser.add_argument(
         '--check-command',
         action='append',

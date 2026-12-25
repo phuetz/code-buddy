@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from './utils/path-containment.js';
 /**
  * media-library — index of every media file the agent generated, across all
  * session working directories (ChatGPT-library parity: one place to browse,
@@ -167,8 +168,7 @@ export async function resolveExportableMediaBundlePaths(
 }
 
 function isWithin(candidate: string, root: string): boolean {
-  const relative = path.relative(path.resolve(root), path.resolve(candidate));
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return isPathWithinRoot(root, candidate);
 }
 
 async function requireNoSymlinkDescendants(root: string, target: string): Promise<void> {

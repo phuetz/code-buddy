@@ -57,6 +57,7 @@ describe('resolveLlmExtraHeaders', () => {
 describe('OpenAICompatProvider extra headers (real loopback round-trip)', () => {
   let server: http.Server;
   let baseURL: string;
+  let probes: http.IncomingHttpHeaders[];
   let seenHeaders: http.IncomingHttpHeaders | null;
   let seenBody: Record<string, unknown> | null;
   const envBefore = process.env.CODEBUDDY_LLM_EXTRA_HEADERS;
@@ -64,9 +65,21 @@ describe('OpenAICompatProvider extra headers (real loopback round-trip)', () => 
   const lemonadeThinkingBefore = process.env.CODEBUDDY_LEMONADE_THINKING;
 
   beforeEach(async () => {
+    vi.stubEnv('CODEBUDDY_PROVIDER', undefined);
+    vi.stubEnv('OLLAMA_HOST', undefined);
+    vi.stubEnv('OLLAMA_BASE_URL', undefined);
+    probes = [];
     seenHeaders = null;
     seenBody = null;
     server = http.createServer((req, res) => {
+      // A loopback service without a provider hint is probed before chat.
+      // It speaks OpenAI only. The Ollama probe must carry no credentials.
+      if (req.method === 'GET' && req.url === '/api/tags') {
+        probes.push(req.headers);
+        res.writeHead(404);
+        res.end();
+        return;
+      }
       let body = '';
       req.on('data', (chunk) => (body += chunk));
       req.on('end', () => {
@@ -96,6 +109,7 @@ describe('OpenAICompatProvider extra headers (real loopback round-trip)', () => 
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     if (envBefore === undefined) delete process.env.CODEBUDDY_LLM_EXTRA_HEADERS;
     else process.env.CODEBUDDY_LLM_EXTRA_HEADERS = envBefore;
     if (lemonadeHostBefore === undefined) delete process.env.LEMONADE_HOST;
@@ -116,6 +130,10 @@ describe('OpenAICompatProvider extra headers (real loopback round-trip)', () => 
     });
     const response = await provider.chat([{ role: 'user', content: 'ping' }]);
     expect(response.choices[0]?.message?.content).toBe('pong');
+    expect(probes).toHaveLength(1);
+    expect(probes[0]?.authorization).toBeUndefined();
+    expect(probes[0]?.['helicone-auth']).toBeUndefined();
+    expect(probes[0]?.['x-proxy-tag']).toBeUndefined();
     expect(seenHeaders?.['x-proxy-tag']).toBe('codebuddy-parity');
     expect(seenHeaders?.['helicone-auth']).toBe('Bearer h-test');
     // The normal auth header is untouched by extra headers.

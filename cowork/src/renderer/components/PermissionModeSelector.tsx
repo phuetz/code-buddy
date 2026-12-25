@@ -4,6 +4,7 @@
  * Matches Native Engine's Default/AcceptEdits/Plan/DontAsk modes.
  */
 import React, { useState, useRef, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Shield, ShieldCheck, ShieldOff, Eye, Zap } from 'lucide-react';
 import type { PermissionMode } from '../types';
 
@@ -12,6 +13,9 @@ interface PermissionModeSelectorProps {
   onModeChange: (mode: PermissionMode) => void;
 }
 
+// Recette du 11/10 (DEF-10) : couleurs sur les jetons sémantiques du thème (text-blue-400 donnait
+// 2,54:1 sur fond clair) et libellés traduits par les clés du sélecteur de la barre du haut.
+// `label`/`description` restent les valeurs de repli anglaises.
 const modeConfig: Array<{
   mode: PermissionMode;
   label: string;
@@ -24,35 +28,35 @@ const modeConfig: Array<{
     label: 'Default',
     description: 'Ask for edits and commands',
     icon: <Shield size={14} />,
-    color: 'text-blue-400',
+    color: 'text-info',
   },
   {
     mode: 'acceptEdits',
     label: 'Accept Edits',
     description: 'Auto-approve file edits',
     icon: <ShieldCheck size={14} />,
-    color: 'text-green-400',
+    color: 'text-success',
   },
   {
     mode: 'plan',
     label: 'Plan Mode',
     description: 'Read-only research',
     icon: <Eye size={14} />,
-    color: 'text-yellow-400',
+    color: 'text-warning',
   },
   {
     mode: 'dontAsk',
     label: "Don't Ask",
     description: 'Auto-approve everything',
     icon: <Zap size={14} />,
-    color: 'text-orange-400',
+    color: 'text-accent',
   },
   {
     mode: 'bypassPermissions',
     label: 'Full Auto',
     description: 'No restrictions',
     icon: <ShieldOff size={14} />,
-    color: 'text-red-400',
+    color: 'text-error',
   },
 ];
 
@@ -60,9 +64,12 @@ export const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({
   currentMode,
   onModeChange,
 }) => {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const current = modeConfig.find((m) => m.mode === currentMode) || modeConfig[0];
+  const labelOf = (item: (typeof modeConfig)[number]) => t(`shell.topbar.modes.${item.mode}`, item.label);
+  const helpOf = (item: (typeof modeConfig)[number]) => t(`shell.topbar.modeHelp.${item.mode}`, item.description);
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -79,10 +86,12 @@ export const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({
       <button
         onClick={() => setOpen(!open)}
         className={`flex items-center gap-1.5 px-2 py-1 rounded text-xs ${current.color} bg-surface hover:bg-surface-hover transition-colors`}
-        title={`Permission: ${current.label}`}
+        title={t('shell.topbar.permissionTitle', { mode: labelOf(current), defaultValue: 'Permission: {{mode}}' })}
+        aria-haspopup="menu"
+        aria-expanded={open}
       >
         {current.icon}
-        <span className="hidden sm:inline">{current.label}</span>
+        <span className="hidden sm:inline">{labelOf(current)}</span>
       </button>
 
       {open && (
@@ -95,13 +104,13 @@ export const PermissionModeSelector: React.FC<PermissionModeSelectorProps> = ({
                 setOpen(false);
               }}
               className={`w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-surface-hover transition-colors ${
-                item.mode === currentMode ? 'bg-zinc-700/50' : ''
+                item.mode === currentMode ? 'bg-surface-active' : ''
               }`}
             >
               <span className={`mt-0.5 ${item.color}`}>{item.icon}</span>
               <div>
-                <div className={`text-xs font-medium ${item.color}`}>{item.label}</div>
-                <div className="text-xs text-muted-foreground">{item.description}</div>
+                <div className={`text-xs font-medium ${item.color}`}>{labelOf(item)}</div>
+                <div className="text-xs text-muted-foreground">{helpOf(item)}</div>
               </div>
             </button>
           ))}

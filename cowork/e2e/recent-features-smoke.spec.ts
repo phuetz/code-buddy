@@ -126,7 +126,7 @@ test('Phase 3 — runner badge renders in titlebar with runner status', async ({
   // Titlebar mounts <RunnerBadge> → renderer calls electronAPI.runner.status()
   // → main returns engine|pi shape → badge renders without crashing.
   // If any of those steps regresses, the badge silently disappears
-  // and Patrice can't tell which runner is active.
+  // and Auteur can't tell which runner is active.
   const badge = appPage.getByTestId('runner-badge');
   await expect(badge).toBeVisible({ timeout: 10000 });
   const titleAttr = await badge.getAttribute('title');

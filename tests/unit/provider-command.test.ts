@@ -5,6 +5,7 @@
 
 // Mock logger
 
+import { MODEL_DEFAULTS } from '../../src/config/model-defaults.js';
 import { createProviderCommand } from '../../src/commands/provider';
 import { Command } from 'commander';
 import { logger } from '../../src/utils/logger';
@@ -27,7 +28,13 @@ jest.mock('../../src/utils/settings-manager', () => ({
       provider: 'grok',
       model: 'grok-code-fast-1',
     }; }),
+    readUserSettingsIfPresent: jest.fn(() => ({ provider: 'grok', model: 'grok-code-fast-1' })),
     updateUserSetting: jest.fn(),
+    saveUserSettings: jest.fn(),
+    getProjectModel: jest.fn(),
+    replaceProjectModel: jest.fn(() => false),
+    getUserSetting: jest.fn(),
+    getSavedBaseURL: jest.fn(() => 'https://api.x.ai/v1'),
     getCurrentModel: jest.fn(() => 'grok-code-fast-1'),
   }; }),
 }));
@@ -273,7 +280,7 @@ describe('Provider Command', () => {
       const output = consoleLogSpy.mock.calls.map((c) => c.join(' ')).join('\n');
 
       expect(output).toContain('Models for Claude');
-      expect(output).toContain('claude-sonnet-4');
+      expect(output).toContain(MODEL_DEFAULTS.anthropic);
     });
 
     it('should list ChatGPT OAuth models', async () => {

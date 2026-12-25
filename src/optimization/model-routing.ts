@@ -48,6 +48,19 @@ export const GROK_MODELS: Record<string, ModelConfig> = Object.fromEntries(
   }]),
 );
 
+function modelForTier(tier: ModelTier): string {
+  const model = Object.values(GROK_MODELS).find(candidate => candidate.tier === tier);
+  if (!model) throw new Error(`Missing optimization model for tier ${tier}`);
+  return model.id;
+}
+
+export const ROUTING_MODELS = {
+  mini: modelForTier('mini'),
+  standard: modelForTier('standard'),
+  reasoning: modelForTier('reasoning'),
+  vision: modelForTier('vision'),
+};
+
 /**
  * Task classification for routing
  */
@@ -176,7 +189,7 @@ export function selectModel(
 
   // Vision requirement takes priority
   if (classification.requiresVision) {
-    const visionModel = "grok-2-vision";
+    const visionModel = ROUTING_MODELS.vision;
     if (availableModels.includes(visionModel)) {
       return {
         recommendedModel: visionModel,
@@ -195,42 +208,42 @@ export function selectModel(
 
   switch (classification.complexity) {
     case "simple":
-      recommendedModel = "grok-3-mini";
+      recommendedModel = ROUTING_MODELS.mini;
       reason = "Simple task - using cost-effective mini model";
-      alternativeModel = "grok-3";
+      alternativeModel = ROUTING_MODELS.standard;
       alternativeReason = "Use standard model for better quality";
       break;
 
     case "moderate":
-      recommendedModel = "grok-3";
+      recommendedModel = ROUTING_MODELS.standard;
       reason = "Moderate complexity - using balanced standard model";
-      alternativeModel = "grok-3-mini";
+      alternativeModel = ROUTING_MODELS.mini;
       alternativeReason = "Use mini model to reduce costs";
       break;
 
     case "complex":
-      recommendedModel = "grok-3";
+      recommendedModel = ROUTING_MODELS.standard;
       reason = "Complex task - using standard model with good reasoning";
-      alternativeModel = "grok-3-reasoning";
+      alternativeModel = ROUTING_MODELS.reasoning;
       alternativeReason = "Use reasoning model for deeper analysis";
       break;
 
     case "reasoning_heavy":
-      recommendedModel = "grok-3-reasoning";
+      recommendedModel = ROUTING_MODELS.reasoning;
       reason = "Reasoning-heavy task - using extended reasoning model";
-      alternativeModel = "grok-3";
+      alternativeModel = ROUTING_MODELS.standard;
       alternativeReason = "Use standard model to reduce costs";
       break;
 
     default:
-      recommendedModel = "grok-3";
+      recommendedModel = ROUTING_MODELS.standard;
       reason = "Default selection";
   }
 
   // Verify model is available
   if (!availableModels.includes(recommendedModel)) {
     // Fall back to first available model
-    recommendedModel = availableModels[0] || "grok-3";
+    recommendedModel = availableModels[0] || ROUTING_MODELS.standard;
     reason = "Fallback - preferred model not available";
   }
 
@@ -315,7 +328,7 @@ export interface RoutingConfig {
  */
 export const DEFAULT_ROUTING_CONFIG: RoutingConfig = {
   enabled: true,
-  defaultModel: "grok-3",
+  defaultModel: ROUTING_MODELS.standard,
   minConfidence: 0.7,
   costSensitivity: "medium",
   allowFallback: true,

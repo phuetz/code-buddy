@@ -41,7 +41,7 @@ function readPlanFile(planPath: string): { content: string; truncated: boolean }
   }
 }
 
-function renderApprovalPrompt(
+export function renderApprovalPrompt(
   planPath: string | null,
   input: ExitPlanModeInput,
 ): string {

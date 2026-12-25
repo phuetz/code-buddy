@@ -2,7 +2,7 @@
  * Frame sampling — the visual leg (Phase 2) of the video-understanding cascade.
  *
  * Extracts a bounded, duration-scaled set of representative frames from a LOCAL
- * video file using ffmpeg scene detection (`select='gt(scene,<t>)'` + `-vsync vfr`,
+ * video file using ffmpeg scene detection (`select='gt(scene,<t>)'` + `-fps_mode vfr`,
  * the claude-watch technique). Frame *timestamps* are recovered from ffmpeg's
  * `showinfo` filter (`pts_time:`), zipped against the written files in order.
  *
@@ -35,6 +35,8 @@ export interface SampledFrame {
 }
 
 export interface FrameSampleDeps {
+  /** Optional diagnostics for an empty extraction, including a zero exit with no frames. */
+  onExtraction?: (code: number | null, stderr: string) => void;
   /** Injectable spawn (tests). */
   spawn?: typeof realSpawn;
   ffmpegBin?: string;
@@ -84,7 +86,7 @@ export function buildSceneDetectArgs(
     videoPath,
     '-vf',
     `select='gt(scene,${sceneThreshold})',showinfo`,
-    '-vsync',
+    '-fps_mode',
     'vfr',
     '-q:v',
     '3',
@@ -100,7 +102,7 @@ export function buildIntervalArgs(videoPath: string, outTemplate: string, fps: s
     videoPath,
     '-vf',
     `fps=${fps},showinfo`,
-    '-vsync',
+    '-fps_mode',
     'vfr',
     '-q:v',
     '3',
@@ -229,8 +231,17 @@ async function extractWithArgs(
   dir: string,
   readdirFn: (dir: string) => Promise<string[]>,
   timeoutMs?: number,
+  onExtraction?: FrameSampleDeps['onExtraction'],
 ): Promise<SampledFrame[]> {
-  const { code, stderr } = await runFfmpeg(spawn, ffmpegBin, args, timeoutMs);
+  let { code, stderr } = await runFfmpeg(spawn, ffmpegBin, args, timeoutMs);
+  // FFmpeg before 5.1 only knows -vsync. Probe the actual binary, including
+  // vendor builds, and never retry media errors or a partially written pass.
+  if (code !== 0 && code !== null && /Unrecognized option ['"]-?fps_mode['"]/.test(stderr)) {
+    const legacy = [...args];
+    legacy[legacy.lastIndexOf('-fps_mode')] = '-vsync';
+    ({ code, stderr } = await runFfmpeg(spawn, ffmpegBin, legacy, timeoutMs));
+  }
+  onExtraction?.(code, stderr);
   if (code !== 0) {
     logger.warn(`[video] ffmpeg frame extraction failed (code=${code}): ${stderr.trim().slice(-300)}`);
     return [];
@@ -289,6 +300,7 @@ export async function sampleFrames(
       sceneDir,
       readdirFn,
       deps.timeoutMs,
+      deps.onExtraction,
     );
 
     // 2) Fallback: low-motion screencast → too few scene cuts → even interval pass, into a
@@ -306,6 +318,7 @@ export async function sampleFrames(
         intervalDir,
         readdirFn,
         deps.timeoutMs,
+        deps.onExtraction,
       );
       if (intervalFrames.length > frames.length) frames = intervalFrames;
     }

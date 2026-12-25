@@ -22,6 +22,8 @@ export interface ToolFilterConfig {
   enabledPatterns: string[];
   /** Patterns for disabled tools */
   disabledPatterns: string[];
+  /** Optional explicit selection, intersected with the existing policy. */
+  localEnabledPatterns?: string[];
 }
 
 export interface ToolFilterResult {
@@ -134,6 +136,11 @@ export function filterTools(
       }
     }
 
+    if (config.localEnabledPatterns?.length && !matchesAnyPattern(toolName, config.localEnabledPatterns)) {
+      filtered.push(toolName);
+      continue;
+    }
+
     // Check disabled patterns
     if (disabledPatterns.length > 0) {
       if (matchesAnyPattern(toolName, disabledPatterns)) {
@@ -160,9 +167,9 @@ export function filterTools(
  */
 export function filterToolNames(
   toolNames: readonly string[],
-  config: ToolFilterConfig = currentFilter
+  config: ToolFilterConfig = getToolFilter()
 ): string[] {
-  if (config.enabledPatterns.length === 0 && config.disabledPatterns.length === 0) {
+  if (config.enabledPatterns.length === 0 && config.disabledPatterns.length === 0 && !config.localEnabledPatterns?.length) {
     return [...toolNames];
   }
 
@@ -187,7 +194,7 @@ export function filterToolNames(
  */
 export function isToolNameAllowed(
   toolName: string,
-  config: ToolFilterConfig = currentFilter
+  config: ToolFilterConfig = getToolFilter()
 ): boolean {
   return filterToolNames([toolName], config).length === 1;
 }
@@ -235,14 +242,17 @@ let currentFilter: ToolFilterConfig = {
  * Get the current tool filter configuration
  */
 export function getToolFilter(): ToolFilterConfig {
-  return { ...currentFilter };
+  const localEnabledPatterns = parsePatterns(process.env.CODEBUDDY_LOCAL_TOOLS || '');
+  return localEnabledPatterns.length > 0
+    ? { ...currentFilter, localEnabledPatterns }
+    : { ...currentFilter };
 }
 
 /**
  * Set the tool filter configuration
  */
 export function setToolFilter(config: ToolFilterConfig): void {
-  currentFilter = { ...config };
+  currentFilter = { enabledPatterns: config.enabledPatterns, disabledPatterns: config.disabledPatterns };
 }
 
 /**
@@ -259,10 +269,11 @@ export function resetToolFilter(): void {
  * Apply the current filter to tools
  */
 export function applyToolFilter(tools: CodeBuddyTool[]): CodeBuddyTool[] {
-  if (currentFilter.enabledPatterns.length === 0 &&
-      currentFilter.disabledPatterns.length === 0) {
+  const config = getToolFilter();
+  if (config.enabledPatterns.length === 0 &&
+      config.disabledPatterns.length === 0 && !config.localEnabledPatterns?.length) {
     return tools;
   }
 
-  return filterTools(tools, currentFilter).tools;
+  return filterTools(tools, config).tools;
 }

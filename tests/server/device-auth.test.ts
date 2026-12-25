@@ -1,7 +1,8 @@
 import { createPrivateKey, sign as nodeSign, webcrypto } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,8 +23,6 @@ import { createAuthMiddleware } from '../../src/server/middleware/auth.js';
 import { updateDeviceStoreFile } from '../../src/utils/device-store-file.js';
 
 const SECRET = 'device-auth-test-only-signing-secret';
-const qa = resolve('_qa/device-auth/stores');
-mkdirSync(qa, { recursive: true });
 
 async function keyPair() {
   const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -46,7 +45,7 @@ describe('Android device authentication', () => {
   beforeEach(async () => {
     now = Date.now();
     audit.mockClear();
-    store = new DeviceAuthStore(join(mkdtempSync(join(qa, 'case-')), 'devices.json'), () => now, audit);
+    store = new DeviceAuthStore(join(makeTmpDir('device-auth-case-'), 'devices.json'), () => now, audit);
     keys = await keyPair();
     const app = express();
     app.set('trust proxy', true);
@@ -58,6 +57,7 @@ describe('Android device authentication', () => {
   });
   afterEach(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
+    removeTestDir(dirname(store.file));
   });
   async function post(route: string, body: unknown, headers: Record<string, string> = {}) {
     const response = await fetch(`${base}/${route}`, {
@@ -215,11 +215,15 @@ describe('Android device authentication', () => {
   });
 
   it.each(['register', 'challenge', 'verify'])('rate limits %s even with forged proxy headers', async route => {
-    for (let index = 0; index < 10; index++) {
-      expect((await post(route, {}, { 'X-Forwarded-For': `192.0.2.${index + 1}` })).status).not.toBe(429);
-    }
-    expect(await post(route, {}, { 'X-Forwarded-For': '198.51.100.1' }))
-      .toEqual({ status: 429, body: { error: 'Too many requests' } });
+    // Exercise the limiter on an explicitly permitted HTTP network deployment.
+    vi.stubEnv('CODEBUDDY_ALLOW_INSECURE_DEVICE_PAIRING', 'true');
+    try {
+      for (let index = 0; index < 10; index++) {
+        expect((await post(route, {}, { 'X-Forwarded-For': `192.0.2.${index + 1}` })).status).not.toBe(429);
+      }
+      expect(await post(route, {}, { 'X-Forwarded-For': '198.51.100.1' }))
+        .toEqual({ status: 429, body: { error: 'Too many requests' } });
+    } finally { vi.unstubAllEnvs(); }
   });
 });
 
@@ -243,7 +247,7 @@ describe('Device identity on real /ws and authenticated HTTP', () => {
     vi.stubEnv('JWT_SECRET', SECRET);
     vi.stubEnv('CODEBUDDY_MOBILE_PWA', 'false');
     vi.stubEnv('CODEBUDDY_MOBILE_HISTORY', 'false');
-    store = new DeviceAuthStore(join(mkdtempSync(join(qa, 'ws-')), 'devices.json'), Date.now, vi.fn());
+    store = new DeviceAuthStore(join(makeTmpDir('device-auth-ws-'), 'devices.json'), Date.now, vi.fn());
     vi.spyOn(deviceStores, 'getDeviceAuthStore').mockReturnValue(store);
     const keys = await keyPair();
     ({ deviceId } = await store.register(store.createPairing().pairingCode, 'Android', keys.jwk));
@@ -290,6 +294,7 @@ describe('Device identity on real /ws and authenticated HTTP', () => {
     for (const socket of wss.clients) socket.terminate();
     await new Promise<void>(resolve => wss.close(() => resolve()));
     await new Promise<void>(resolve => server.close(() => resolve()));
+    removeTestDir(dirname(store.file));
     getPermissionModeManager().setMode('default');
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -391,7 +396,16 @@ describe('Device identity on real /ws and authenticated HTTP', () => {
   });
 
   it('uses the configured issuer secret for Android even without an environment secret', async () => {
+    // The legacy secret is read once when /ws is set up (audit 2026-10-21, finding 2):
+    // rebuild the WebSocket server without an environment secret.
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise<void>(resolve => wss.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
     vi.stubEnv('JWT_SECRET', '');
+    server = createServer();
+    wss = await setupWebSocket(server, { ...DEFAULT_SERVER_CONFIG, jwtSecret: SECRET, authEnabled: true });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `127.0.0.1:${(server.address() as AddressInfo).port}`;
     const { events } = await connect();
     expect(events.find(event => event.type === 'authenticated')?.payload?.identity).toBe('owner');
     const legacy = await connect(createUserToken('legacy', ['chat'], SECRET));

@@ -151,10 +151,11 @@ function runOk(
   return new Promise((resolve) => {
     let child: ReturnType<typeof realSpawn>;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const done = (v: boolean): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(t);
+      if (timer) clearTimeout(timer);
       resolve(v);
     };
     try {
@@ -163,7 +164,7 @@ function runOk(
       done(false);
       return;
     }
-    const t = setTimeout(() => {
+    timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
       } catch {

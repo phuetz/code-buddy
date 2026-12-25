@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, rmdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { withFileLockSync } from './file-lock.js';
 import { writeJsonAtomicSync } from './atomic-write.js';
 
 /** Shared envelope: legacy SSH/ADB nodes and Android authentication coexist. */
@@ -22,19 +22,10 @@ export function updateDeviceStoreFile<T>(
   file: string,
   update: (data: Record<string, unknown>) => T,
 ): T {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const lock = `${file}.lock`;
-  try {
-    mkdirSync(lock, { mode: 0o700 });
-  } catch {
-    throw new Error('Device store unavailable');
-  }
-  try {
+  return withFileLockSync(file, () => {
     const data = readDeviceStoreFile(file);
     const result = update(data);
     writeJsonAtomicSync(file, data, { mode: 0o600 });
     return result;
-  } finally {
-    rmdirSync(lock);
-  }
+  }, 'Device store unavailable');
 }

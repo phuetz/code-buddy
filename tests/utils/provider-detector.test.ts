@@ -3,7 +3,7 @@
  *
  * Verifies the priority chain: chatgpt OAuth > ollama > grok > gemini >
  * openai > anthropic > null. The chatgpt-vs-ollama priority is the
- * critical one Patrice asked for: an explicit `buddy login chatgpt`
+ * critical one Auteur asked for: an explicit `buddy login chatgpt`
  * should NOT be hijacked by a stale OLLAMA_HOST in the user's shell rc.
  */
 
@@ -15,11 +15,6 @@ import { vi } from 'vitest';
 import { RUNTIME_PROVIDER_CATALOG } from '../../src/providers/provider-catalog.js';
 
 let tmpHome: string;
-
-vi.mock('os', async () => {
-  const actual = await vi.importActual<typeof os>('os');
-  return { ...actual, homedir: () => tmpHome };
-});
 
 // Snapshot env so tests can clobber and restore cleanly.
 const catalogEnvKeys = RUNTIME_PROVIDER_CATALOG.flatMap((entry) => [
@@ -38,6 +33,9 @@ const envBackup: Record<string, string | undefined> = {};
 beforeEach(() => {
   // Fresh isolated HOME so codex-auth.json is per-test.
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-detector-'));
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('CODEBUDDY_HOME', undefined);
   // Clear all relevant env keys.
   for (const k of envKeysToReset) {
     envBackup[k] = process.env[k];
@@ -54,6 +52,7 @@ afterEach(() => {
       delete process.env[k];
     }
   }
+  vi.unstubAllEnvs();
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
 });
 
@@ -127,7 +126,7 @@ describe('detectProviderFromEnv — priority chain', () => {
     const { detectProviderFromEnv } = await import('../../src/utils/provider-detector.js');
     const detected = detectProviderFromEnv();
     expect(detected?.provider).toBe('openai');
-    expect(detected?.defaultModel).toBe('gpt-4o');
+    expect(detected?.defaultModel).toBe('gpt-6.1-terra');
   });
 
   it('falls back to anthropic when only ANTHROPIC_API_KEY is set', async () => {

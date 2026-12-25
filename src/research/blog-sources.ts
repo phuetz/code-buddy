@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /** Configured RSS/Atom laboratory blogs for CKG ingestion. */
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -119,7 +120,7 @@ export async function fetchBlogPosts(topic: string, opts: BlogOptions): Promise<
   for (const feed of feeds) {
     if (out.length >= opts.limit) break;
     try {
-      const response = await (opts.fetcher ?? fetch)(feed, { signal: AbortSignal.timeout(30_000) });
+      const response = await guardedModelFetch(opts.fetcher)(feed, { signal: AbortSignal.timeout(30_000) });
       if (!response.ok) {
         logger.warn(`[research blogs] ${new URL(feed).host} returned HTTP ${response.status}`);
         continue;

@@ -34,6 +34,16 @@ describe('bareModelName', () => {
 });
 
 describe('gateway-prefixed models resolve to their open-weights family', () => {
+  it('hosted Qwen coder keeps its tool surface and context independently of local Qwen', () => {
+    const hosted = getModelToolConfig('qwen/qwen3-coder');
+    expect(hosted.contextWindow).toBe(262_144);
+    expect(hosted.promptProfile).toBe('rich');
+    expect(hosted.maxToolRounds).toBeGreaterThanOrEqual(20);
+    expect(hosted.disabledTools ?? []).not.toContain('apply_patch');
+    expect(getModelToolConfig('qwen3:4b-instruct').promptProfile).toBe('lite');
+    expect(getModelToolConfig('ollama/qwen3:4b-instruct').promptProfile).toBe('lite');
+  });
+
   it('Kimi K3 via NVIDIA Build gets its real window instead of the 32 768 fallback', () => {
     const cfg = getModelToolConfig('moonshotai/kimi-k3');
     expect(cfg.model).toBe('kimi-k3*');

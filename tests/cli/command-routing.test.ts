@@ -4,6 +4,7 @@ import { Command } from 'commander';
 import {
   addLazyCommandGroup,
   getNonInteractiveUnknownCommand,
+  suggestCommand,
 } from '../../src/cli/command-routing';
 
 interface CliResult {
@@ -52,6 +53,11 @@ function runCli(args: string[]): Promise<CliResult> {
 }
 
 describe('CLI command routing', () => {
+  it('suggests a close command without guessing unrelated or ambiguous names', () => {
+    expect(suggestCommand('docter', ['doctor', 'onboard', 'config'])).toBe('doctor');
+    expect(suggestCommand('randomword', ['doctor', 'onboard'])).toBeUndefined();
+    expect(suggestCommand('sat', ['cat', 'bat'])).toBeUndefined();
+  });
   const originalArgv = process.argv;
 
   afterEach(() => {
@@ -109,7 +115,7 @@ describe('CLI command routing', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain(
-      'Commande inconnue « commande-inexistante ». Voir buddy --help',
+      'Unknown command "commande-inexistante". See buddy --help.',
     );
   }, 30_000);
 });

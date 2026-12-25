@@ -24,7 +24,6 @@ contrôle du prérequis d'activation de la variable d'environnement CODEBUDDY\_C
 
 Attendu : Affichage des statistiques du graphe de connaissances persistant
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/knowledge-graph/terminal.txt)
 
 ## Invocation prévue
 

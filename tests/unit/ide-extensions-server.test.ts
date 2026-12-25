@@ -11,6 +11,8 @@ vi.mock('../../src/codebuddy/client.js', () => ({
 }));
 
 import { IDEExtensionsServer } from '../../src/integrations/ide/server.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
+import { setSessionLlmRoute } from '../../src/providers/session-llm-route.js';
 
 function createConnection(): IDEConnection {
   return {
@@ -39,27 +41,14 @@ async function invoke(
 }
 
 describe('IDEExtensionsServer', () => {
-  const originalApiKey = process.env.GROK_API_KEY;
-  const originalModel = process.env.GROK_MODEL;
-
   beforeEach(() => {
     vi.clearAllMocks();
-    process.env.GROK_API_KEY = 'test-key';
-    process.env.GROK_MODEL = 'grok-code-fast-1';
+    setSessionLlmRoute({ apiKey: 'test-key', model: 'grok-code-fast-1', baseURL: 'https://api.x.ai/v1' });
   });
 
   afterEach(() => {
-    if (originalApiKey === undefined) {
-      delete process.env.GROK_API_KEY;
-    } else {
-      process.env.GROK_API_KEY = originalApiKey;
-    }
-
-    if (originalModel === undefined) {
-      delete process.env.GROK_MODEL;
-    } else {
-      process.env.GROK_MODEL = originalModel;
-    }
+    vi.unstubAllEnvs();
+    setSessionLlmRoute(null);
   });
 
   it('returns AI-backed completions and caches repeated requests', async () => {
@@ -126,7 +115,8 @@ describe('IDEExtensionsServer', () => {
   });
 
   it('falls back to lexical completions when no API key is configured', async () => {
-    delete process.env.GROK_API_KEY;
+    setSessionLlmRoute(null);
+    stubAllProviderApiKeys();
 
     const server = new IDEExtensionsServer();
     const response = await invoke(server, 'completion', {

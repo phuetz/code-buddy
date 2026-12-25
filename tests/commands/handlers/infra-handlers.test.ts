@@ -2,6 +2,17 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { handleInfra } from '../../../src/commands/handlers/infra-handlers.js';
 
 describe('infra handlers', () => {
+  it.each(['http://localhost:11434', 'http://localhost:11434/v1', 'http://localhost:11434/v1/'])('probes a single v1 suffix for %s', async (base) => {
+    vi.stubEnv('GROK_BASE_URL', base);
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await handleInfra('status');
+      const urls = fetch.mock.calls.map(call => String(call[0]));
+      expect(urls).toContain('http://localhost:11434/v1/models');
+      expect(urls.some(url => url.includes('/v1/v1/'))).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
   beforeEach(() => {
     vi.restoreAllMocks();
   });

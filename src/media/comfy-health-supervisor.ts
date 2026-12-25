@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * ComfyUI health supervisor.
  *
@@ -489,10 +490,10 @@ async function probeEndpoint(
   });
 
   const request = (async (): Promise<InternalProbeResult> => {
-    const response = await options.fetchImpl(url, {
+    const response = await guardedModelFetch(options.fetchImpl)(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      redirect: 'error',
+      redirect: 'manual',
       cache: 'no-store',
       signal: controller.signal,
     });

@@ -1,9 +1,10 @@
+import { withGitSafety } from '../utils/git-safety.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CodeBuddyClient } from '../codebuddy/client.js';
-import { detectProviderFromEnv } from '../utils/provider-detector.js';
+import { createAuxiliaryClient } from '../providers/auxiliary-llm.js';
 import { AgenticCodingTaskContract } from './autonomous/agentic-coding-contract.js';
 
 const execFileAsync = promisify(execFile);
@@ -87,7 +88,7 @@ export async function loadRepoRules(repo: string): Promise<RepoRules> {
   }
 
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--short', '--branch'], { cwd: repo });
+    const { stdout } = await execFileAsync('git', withGitSafety(['status', '--short', '--branch'], repo), { cwd: repo });
     rules.preexistingChanges = parseGitStatus(stdout);
   } catch {
     rules.preexistingChanges = [];
@@ -203,11 +204,7 @@ async function evaluateScopeForContract(
 }
 
 function createEnvClient(): CodeBuddyClient | null {
-  const detected = detectProviderFromEnv();
-  if (!detected) {
-    return null;
-  }
-  return new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL);
+  return createAuxiliaryClient('scope');
 }
 
 async function evaluateRulesSemantically(

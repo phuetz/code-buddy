@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from './logger.js';
+import { projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
 
 export function loadCustomInstructions(workingDirectory: string = process.cwd()): string | null {
   try {
@@ -11,6 +12,10 @@ export function loadCustomInstructions(workingDirectory: string = process.cwd())
     const instructionsPath = fs.existsSync(codebuddyPath) ? codebuddyPath : legacyPath;
 
     if (!fs.existsSync(instructionsPath)) {
+      return null;
+    }
+    // Can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+    if (!projectInstructionFileAllowed(instructionsPath, workingDirectory)) {
       return null;
     }
 

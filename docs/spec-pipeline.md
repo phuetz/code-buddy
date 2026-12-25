@@ -72,7 +72,7 @@ Every legal and illegal transition is covered by `tests/spec/spec-store.test.ts`
 buddy spec init "Radar map app"                 # create + activate a project
 buddy spec story add "Render radars" -c "shows radars within 5km" -n "webview React layer"
 buddy spec status                               # derived sprint view
-buddy spec story approve <id> --by "Patrice"    # the gate
+buddy spec story approve <id> --by "Auteur"    # the gate
 buddy spec story start <id> --run <runId>
 buddy spec story complete <id> --evidence "npm test green"
 buddy spec story block <id> --reason "waiting on API key"
@@ -92,11 +92,11 @@ advances exactly one phase, writes its artifact, and exits.
 ```bash
 buddy spec plan start "Radar map app"          # draft prd.md  (phase → prd)
 #   ...review/edit .codebuddy/specs/<id>/prd.md...
-buddy spec plan continue --by "Patrice"         # approve prd → draft architecture.md
+buddy spec plan continue --by "Auteur"         # approve prd → draft architecture.md
 #   ...review/edit architecture.md...
-buddy spec plan continue --by "Patrice"         # approve architecture → shard into draft stories
+buddy spec plan continue --by "Auteur"         # approve architecture → shard into draft stories
 buddy spec story list                           # review the generated stories
-buddy spec plan continue --by "Patrice"         # finalize (phase → implementation)
+buddy spec plan continue --by "Auteur"         # finalize (phase → implementation)
 buddy spec plan status                          # phase, artifacts on disk, next command
 ```
 

@@ -121,41 +121,9 @@ def _fs_handled(abi: int) -> int:
     return bits
 
 
-def _access_ro(abi: int) -> int:
-    bits = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
-    if abi >= 3:
-        bits |= FS_TRUNCATE
-    if abi >= 4:
-        bits |= FS_IOCTL_DEV
-    return bits
-
-
-def _access_rw(abi: int) -> int:
-    bits = _access_ro(abi) | (
-        FS_WRITE_FILE
-        | FS_REMOVE_DIR
-        | FS_REMOVE_FILE
-        | FS_MAKE_CHAR
-        | FS_MAKE_DIR
-        | FS_MAKE_REG
-        | FS_MAKE_SOCK
-        | FS_MAKE_FIFO
-        | FS_MAKE_BLOCK
-        | FS_MAKE_SYM
-    )
-    if abi >= 2:
-        bits |= FS_REFER
-    return bits
-
-
-def _access_dev(abi: int) -> int:
-    # /dev/null must be writable; creating new device nodes must not.
-    bits = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR | FS_WRITE_FILE
-    if abi >= 3:
-        bits |= FS_TRUNCATE
-    if abi >= 4:
-        bits |= FS_IOCTL_DEV
-    return bits
+def _access_ro(_abi: int) -> int:
+    # TRUNCATE is a write even when no WRITE_FILE right is requested.
+    return FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
 
 
 def _add_path(libc: ctypes.CDLL, ruleset_fd: int, path: str, access: int) -> None:
@@ -195,12 +163,17 @@ def main(argv: list[str]) -> None:
 
     try:
         ro_access = _access_ro(abi)
-        rw_access = _access_rw(abi)
         for path in ros:
-            access = _access_dev(abi) if os.path.abspath(path) == "/dev" else ro_access
-            _add_path(libc, ruleset_fd, path, access)
+            _add_path(libc, ruleset_fd, path, ro_access)
+        # Grant the one output device, never WRITE_FILE below all of /dev:
+        # that would also reopen workspaces and metadata below /dev/shm.
+        _add_path(libc, ruleset_fd, "/dev/null", FS_READ_FILE | FS_WRITE_FILE)
+        # Path-beneath grants cannot exclude future .codebuddy basenames.
+        # Without a private mount namespace even scratch writes affect the
+        # host, so this fallback grants reads only. Never reopen a child with
+        # write access beneath a read-only project rule (Landlock is additive).
         for path in projects + tmps:
-            _add_path(libc, ruleset_fd, path, rw_access)
+            _add_path(libc, ruleset_fd, path, ro_access)
 
         nnp = libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
         if nnp < 0:

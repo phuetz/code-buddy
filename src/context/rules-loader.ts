@@ -21,6 +21,7 @@ import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { globToRegex, matchGlob } from '../utils/glob-utils.js';
 import { resolveImportDirectives } from './import-directive-parser.js';
+import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 // ============================================================================
 // Types
@@ -137,6 +138,8 @@ export function loadRules(projectRoot: string = process.cwd()): RuleDefinition[]
 
     for (const file of files) {
       const filePath = path.join(rulesDir, file);
+      // A rule can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+      if (!projectInstructionFileAllowed(filePath, projectRoot)) continue;
       try {
         const raw = fs.readFileSync(filePath, 'utf-8');
         const { meta, body } = parseFrontmatter(raw);

@@ -24,7 +24,6 @@ analyse et recommandations de refactoring sans application des modifications.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/refactor/terminal.txt)
 
 ## Invocation prévue
 

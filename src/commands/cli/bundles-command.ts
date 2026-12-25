@@ -22,6 +22,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { homedir } from 'os';
 import { logger } from '../../utils/logger.js';
+import { writeFileAtomic } from '../../utils/atomic-write.js';
 
 // ============================================================================
 // Bundle Store
@@ -62,8 +63,16 @@ async function loadStore(): Promise<BundleStore> {
 }
 
 async function saveStore(store: BundleStore): Promise<void> {
-  await fs.mkdir(bundlesDir(), { recursive: true });
-  await fs.writeFile(bundlesFile(), JSON.stringify(store, null, 2), { mode: 0o600 });
+  const storePath = bundlesFile();
+  let writePath = storePath;
+  let mode = 0o600;
+  try {
+    writePath = await fs.realpath(storePath);
+    mode = (await fs.stat(writePath)).mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  await writeFileAtomic(writePath, JSON.stringify(store, null, 2), { mode });
 }
 
 /** Names of currently installed skills, used to validate bundle members. */

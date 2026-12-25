@@ -1,6 +1,6 @@
 /**
  * Skill gate — validates an authored skill proposal. Ordered, blocking, fail-closed:
- *   G1+G2 `safetyGateSkill` (static scan + full-document prompt-injection /
+ *   G1+G2 `safetyGateAuthoredSkill` (package rules: cited script shipped, no grader marker; static scan + full-document prompt-injection /
  *      exfiltration firewall — a skill is INJECTED into the agent's context)
  *   G3 COVERAGE — the skill must surface the scenario's expected guidance.
  * Installation happens only on accept+keep (auto-apply); scoring never installs.
@@ -11,7 +11,7 @@
  */
 
 import type { SkillBehaviorResult } from './skill-behavior-gate.js';
-import { ensureFrontmatter, safetyGateSkill, type SkillMutatorPort } from './skill-mutator.js';
+import { ensureFrontmatter, safetyGateAuthoredSkill, type SkillMutatorPort } from './skill-mutator.js';
 import type { SkillBenchmarkScenario, SkillGateOutcome, SkillProposal } from './skill-types.js';
 
 export interface ValidateSkillOptions {
@@ -63,7 +63,7 @@ export function validateSkillProposal(
   }
 
   // SG2: static scan + skill firewall (prompt-injection / exfiltration / safety)
-  const safety = safetyGateSkill(content);
+  const safety = safetyGateAuthoredSkill(content);
   if (!safety.ok) {
     return {
       ...base,

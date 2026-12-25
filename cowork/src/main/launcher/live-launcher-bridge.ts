@@ -15,6 +15,7 @@
  * @module main/launcher/live-launcher-bridge
  */
 
+import { AUTONOMY_LOCAL_MODEL } from '../../shared/model-data';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
@@ -29,7 +30,7 @@ import type {
   LiveLauncherStartInput,
 } from '../../shared/live-launcher-types';
 
-const DEFAULT_MODEL = 'qwen2.5:7b-instruct';
+const DEFAULT_MODEL = AUTONOMY_LOCAL_MODEL;
 const DEFAULT_OLLAMA_URL = 'http://localhost:11434';
 const DEFAULT_DIRECT_RESEARCH_TIMEOUT_MS = 300_000;
 const DEFAULT_WIDE_RESEARCH_TIMEOUT_MS = 900_000;

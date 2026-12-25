@@ -1,0 +1,11 @@
+--- a/ab_export.py
++++ b/ab_export.py
+@@ -76,7 +76,7 @@
+                     vertices=branch.vertices, faces=branch.faces,
+                     attr_volume=mesh.attrs, coords=mesh.coords,
+                     attr_layout=mesh.layout,
+-                    grid_size=list(mesh.voxel_shape[-3:]),
++                    voxel_size=mesh.voxel_size,
+                     aabb=[[-0.5]*3, [0.5]*3],
+                     decimation_target=TARGET, texture_size=TEXTURE,
+                     remesh=True, remesh_band=1, remesh_project=0,

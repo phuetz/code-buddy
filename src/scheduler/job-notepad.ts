@@ -8,6 +8,9 @@
  * are never stolen. Invalid/corrupt records are preserved for inspection.
  */
 
+import { secretBoundary } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
+import { writePrivateOutput, ensurePrivateOutputDirectory } from '../security/private-output.js';
 import { promises as fs } from 'node:fs';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
@@ -242,6 +245,7 @@ export class JobNotepadStore {
    * Empty output leaves the previous non-empty successful output in place.
    */
   async saveLastSuccessfulOutput(jobId: string, output: string): Promise<void> {
+    output = secretBoundary(output);
     if (typeof output !== 'string' || output.length === 0) return;
     await this.withMutationLock(jobId, async () => {
       const current = await this.load(jobId);
@@ -323,12 +327,17 @@ export class JobNotepadStore {
 
   private async write(jobId: string, record: JobNotepadRecord): Promise<void> {
     assertNotepadRecord(record);
-    await writeJsonAtomic(this.fileFor(jobId), record, { mode: 0o600 });
+    if (isSecretBoundaryEnabled()) {
+      writePrivateOutput(this.fileFor(jobId), JSON.stringify(secretBoundary(record), null, 2) + '\n');
+    } else {
+      await writeJsonAtomic(this.fileFor(jobId), record, { mode: 0o600 });
+    }
   }
 
   private async withMutationLock<T>(jobId: string, action: () => Promise<T>): Promise<T> {
     const file = this.fileFor(jobId);
-    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    if (isSecretBoundaryEnabled()) ensurePrivateOutputDirectory(path.dirname(file));
+    else await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const lock = `${file}.lock`;
     let handle;
     try { handle = await fs.open(lock, 'wx', 0o600); }

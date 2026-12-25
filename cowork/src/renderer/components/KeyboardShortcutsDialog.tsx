@@ -23,6 +23,7 @@ export function KeyboardShortcutsDialog({ onClose }: { onClose: () => void }) {
   const lowered = query.trim().toLowerCase();
   const shortcutLabels: Record<ShortcutAction, string> = {
     commandPalette: t('shortcutsDialog.openCommandPalette', 'Open command palette'),
+    newSession: t('commandPalette.newSession', 'New session'),
     globalSearch: t('shortcutsDialog.globalSearch', 'Global search'),
     shortcuts: t('shortcutsDialog.configureShortcuts', 'Configure shortcuts'),
     settings: t('shortcutsDialog.openSettings', 'Open settings'),

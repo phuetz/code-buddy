@@ -1,0 +1,5 @@
+{
+  "head": { "thresholdDbfs": -50, "marginMs": 20 },
+  "tail": { "thresholdDbfs": -60, "marginMs": 20 },
+  "fadeMs": 5
+}

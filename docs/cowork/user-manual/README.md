@@ -47,7 +47,7 @@ Explorer, l'agent agit sur un projet qu'il comprend déjà.
 
 - **App précompilée** : Windows (.exe), macOS (.app), Linux (AppImage). Téléchargez-la depuis la
   page Releases du dépôt.
-- **Depuis les sources** : Node.js **≥ 22**, puis `buddy install-gui` puis `buddy gui` (ou, en dev,
+- **Depuis les sources** : Node.js **≥ 22.23.4**, puis `buddy install-gui` puis `buddy gui` (ou, en dev,
   `npm install` + `npm run dev`). Voir [Démarrage](01-getting-started.md).
 - Un **provider IA** — une clé API, une connexion ChatGPT, ou un modèle local (Ollama / LM Studio).
 

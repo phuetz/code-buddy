@@ -26,6 +26,8 @@ jest.mock('../../src/utils/logger.js', () => ({
 // Mock dm-pairing (dynamic import used in handleMessageActivity)
 jest.mock('../../src/channels/dm-pairing.js', () => ({
   getDMPairing: jest.fn(function() { return {
+    isApproved: () => true, // This fixture represents an already paired sender.
+    isBlocked: () => false,
     requiresPairing: jest.fn(() => false),
     checkSender: jest.fn(function() { return { approved: true, senderId: 'user-1', channelType: 'teams' }; }),
     getPairingMessage: jest.fn(() => null),
@@ -1015,6 +1017,8 @@ describe('TeamsChannel', () => {
     it('should block message when pairing is not approved and send pairing message', async () => {
       // Override checkDMPairing to return not approved
       const mockPairingManager = {
+        isApproved: () => false,
+        isBlocked: () => false,
         requiresPairing: jest.fn(() => true),
         checkSender: jest.fn(function() { return {
           approved: false,
@@ -1045,6 +1049,8 @@ describe('TeamsChannel', () => {
 
       // Restore
       (getDMPairing as jest.Mock).mockReturnValue({
+        isApproved: () => true, // This fixture represents an already paired sender.
+        isBlocked: () => false,
         requiresPairing: jest.fn(() => false),
         checkSender: jest.fn(function() { return { approved: true, senderId: 'user-1', channelType: 'teams' }; }),
         getPairingMessage: jest.fn(() => null),

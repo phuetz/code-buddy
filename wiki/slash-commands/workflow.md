@@ -24,7 +24,6 @@ Gérer les workflows CI/CD.
 
 Attendu : Liste des workflows CI/CD
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/workflow/terminal.txt)
 
 ## Invocation prévue
 

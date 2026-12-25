@@ -15,7 +15,7 @@ import { ToolHandler } from '../../src/agent/tool-handler.js';
 import type { ToolResult } from '../../src/types/index.js';
 
 type WithPrivate = {
-  changeSessionDirectory(command: string, baseCwd: string): ToolResult | null;
+  changeSessionDirectory(command: string, baseCwd: string): Promise<ToolResult | null>;
   getWorkingDirectory(): string;
 };
 
@@ -37,8 +37,8 @@ describe('ToolHandler — `cd` composé ne doit pas être traité comme un chang
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('laisse passer `cd <dir> && cmd` au shell (retourne null), sans stat la chaîne entière', () => {
-    const result = (handler as unknown as WithPrivate).changeSessionDirectory(
+  it('laisse passer `cd <dir> && cmd` au shell (retourne null), sans stat la chaîne entière', async () => {
+    const result = await (handler as unknown as WithPrivate).changeSessionDirectory(
       `cd ${dir} && node --test && git status --short`,
       dir,
     );
@@ -46,25 +46,25 @@ describe('ToolHandler — `cd` composé ne doit pas être traité comme un chang
     expect(result).toBeNull();
   });
 
-  it('ne se laisse pas berner par un `cd` suivi d’un `;` ou d’un `|`', () => {
+  it('ne se laisse pas berner par un `cd` suivi d’un `;` ou d’un `|`', async () => {
     expect(
-      (handler as unknown as WithPrivate).changeSessionDirectory(`cd ${dir}; ls`, dir),
+      await (handler as unknown as WithPrivate).changeSessionDirectory(`cd ${dir}; ls`, dir),
     ).toBeNull();
     expect(
-      (handler as unknown as WithPrivate).changeSessionDirectory(`cd ${dir} | cat`, dir),
+      await (handler as unknown as WithPrivate).changeSessionDirectory(`cd ${dir} | cat`, dir),
     ).toBeNull();
   });
 
-  it('change toujours le répertoire pour un `cd <dir>` SEUL (pas de régression)', () => {
-    const result = (handler as unknown as WithPrivate).changeSessionDirectory(`cd ${dir}`, dir);
+  it('change toujours le répertoire pour un `cd <dir>` SEUL (pas de régression)', async () => {
+    const result = await (handler as unknown as WithPrivate).changeSessionDirectory(`cd ${dir}`, dir);
     expect(result?.success).toBe(true);
     expect(fs.realpathSync((handler as unknown as WithPrivate).getWorkingDirectory())).toBe(
       fs.realpathSync(dir),
     );
   });
 
-  it('rejette proprement un `cd <dir>` SEUL vers un répertoire inexistant', () => {
-    const result = (handler as unknown as WithPrivate).changeSessionDirectory(
+  it('rejette proprement un `cd <dir>` SEUL vers un répertoire inexistant', async () => {
+    const result = await (handler as unknown as WithPrivate).changeSessionDirectory(
       `cd ${path.join(dir, 'nexistepas')}`,
       dir,
     );

@@ -35,6 +35,26 @@ const DEFAULT_FL_CONFIG: FaultLocalizationConfig = {
   useStaticAnalysis: true,
 };
 
+function isProjectLocation(file: string): boolean {
+  const normalized = file.trim().replace(/\\/g, '/');
+  return !/^(?:node:|internal\/|\[eval\]|<anonymous>)/.test(normalized) &&
+    !/(?:^|\/)node_modules\//.test(normalized);
+}
+
+const NODE_SOURCE_HEADER = /^\s*(?:#\s*)?((?:[A-Za-z]:)?[^:\r\n]+\.[\w]+):(\d+)(?::(\d+))?\s*$/;
+
+function hasNodeSyntaxDiagnostic(lines: string[], headerIndex: number): boolean {
+  // A file:line citation alone is not a diagnostic. Node prints the source,
+  // an optional caret/blank line, then SyntaxError (also under TAP's "# ").
+  for (const line of lines.slice(headerIndex + 1, headerIndex + 7)) {
+    if (NODE_SOURCE_HEADER.test(line)) return false;
+    const diagnostic = line.replace(/^\s*#\s?/, '').trim();
+    if (/^SyntaxError:\s*\S/.test(diagnostic)) return true;
+    if (/^(?:\w*Error:|at\s)/.test(diagnostic)) return false;
+  }
+  return false;
+}
+
 /**
  * Error patterns for static analysis
  */
@@ -42,8 +62,18 @@ const ERROR_PATTERNS: Array<{
   pattern: RegExp;
   type: FaultType;
   severity: FaultSeverity;
+  matchesContext?: (lines: string[], lineIndex: number) => boolean;
   extractLocation: (match: RegExpMatchArray, content: string) => Partial<SourceLocation> | null;
 }> = [
+  // Node syntax errors name the project source before entering runtime frames.
+  // Node --test prefixes each diagnostic line with "# ".
+  {
+    pattern: NODE_SOURCE_HEADER,
+    type: 'syntax_error',
+    severity: 'critical',
+    matchesContext: hasNodeSyntaxDiagnostic,
+    extractLocation: (match) => ({ file: match[1]?.trim(), startLine: Number(match[2]) }),
+  },
   // TypeScript errors
   {
     pattern: /(.+)\((\d+),(\d+)\):\s*error\s+TS(\d+):\s*(.+)/,
@@ -228,12 +258,13 @@ export class FaultLocalizer {
     const faults: Fault[] = [];
     const lines = errorOutput.split("\n");
 
-    for (const line of lines) {
+    for (const [lineIndex, line] of lines.entries()) {
       for (const errorPattern of ERROR_PATTERNS) {
         const match = line.match(errorPattern.pattern);
         if (match) {
+          if (errorPattern.matchesContext && !errorPattern.matchesContext(lines, lineIndex)) continue;
           const location = errorPattern.extractLocation(match, errorOutput);
-          if (location && location.file) {
+          if (location && location.file && isProjectLocation(location.file)) {
             faults.push({
               id: `fault-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               type: errorPattern.type,
@@ -264,7 +295,7 @@ export class FaultLocalizer {
    */
   private extractStackTrace(errorOutput: string): SourceLocation[] {
     const locations: SourceLocation[] = [];
-    const stackPattern = /at\s+(?:(.+)\s+)?\(?([^:]+):(\d+):(\d+)\)?/g;
+    const stackPattern = /at\s+(?:(.+)\s+)?\(?(.+):(\d+):(\d+)\)?/g;
 
     let match;
     while ((match = stackPattern.exec(errorOutput)) !== null) {
@@ -273,7 +304,7 @@ export class FaultLocalizer {
       const column = match[4];
       if (file === undefined || line === undefined || column === undefined) continue;
       // Filter out node_modules and internal paths
-      if (!file.includes("node_modules") && !file.startsWith("internal/")) {
+      if (isProjectLocation(file)) {
         locations.push({
           file,
           startLine: parseInt(line, 10),
@@ -599,8 +630,9 @@ export class FaultLocalizer {
     for (const errorPattern of ERROR_PATTERNS) {
       const match = errorMessage.match(errorPattern.pattern);
       if (match) {
+        if (errorPattern.matchesContext && !errorPattern.matchesContext(errorMessage.split('\n'), 0)) continue;
         const location = errorPattern.extractLocation(match, errorMessage);
-        if (location && location.file) {
+        if (location && location.file && isProjectLocation(location.file)) {
           return {
             id: `fault-${Date.now()}`,
             type: errorPattern.type,

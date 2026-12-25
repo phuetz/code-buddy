@@ -1,4 +1,5 @@
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyTool } from "../codebuddy/client.js";
+import { requireModelForEndpoint } from "../providers/auxiliary-llm.js";
 import { EventEmitter } from "events";
 import { getErrorMessage } from "../types/index.js";
 import { auditLogger } from "../security/audit-logger.js";
@@ -87,8 +88,8 @@ export class ArchitectMode extends EventEmitter {
   ) {
     super();
     this.config = {
-      architectModel: config.architectModel || process.env.GROK_MODEL || "grok-3-latest",
-      editorModel: config.editorModel || "grok-code-fast-1",
+      architectModel: config.architectModel || requireModelForEndpoint(baseURL, 'architect mode'),
+      editorModel: config.editorModel || requireModelForEndpoint(baseURL, 'architect mode'),
       autoApprove: config.autoApprove || false,
       maxSteps: config.maxSteps || 20,
       ...config,
@@ -97,12 +98,14 @@ export class ArchitectMode extends EventEmitter {
     this.architectClient = new CodeBuddyClient(
       apiKey,
       this.config.architectModel!,
-      baseURL
+      baseURL,
+      { enableFallbacks: false }
     );
     this.editorClient = new CodeBuddyClient(
       apiKey,
       this.config.editorModel!,
-      baseURL
+      baseURL,
+      { enableFallbacks: false }
     );
   }
 

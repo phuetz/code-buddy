@@ -9,17 +9,31 @@
  * Advanced enterprise architecture for cron scheduling system.
  */
 
+import { runDetachedFromTurn } from '../utils/turn-cancellation.js';
+import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
+import { writePrivateOutput, ensurePrivateOutputDirectory } from '../security/private-output.js';
 import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
-import { canonicalizeTimeZone } from '../life-rhythm/day-context.js';
+import { canonicalizeTimeZone, resolveZonedDateTime } from '../life-rhythm/day-context.js';
 import { findNextZonedMinute } from '../life-rhythm/zoned-minute.js';
 import type { CronPreCheck } from './pre-check-runner.js';
 import type { CronWatchdog } from './watchdog-handlers.js';
-import { readJsonAtomic, readTextAtomic, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
+
+/**
+ * `CODEBUDDY_CRON_RELIABLE=true|1` — opt-in "reliable cron" mode (see
+ * docs/cron-fiable.md). Overdue recurring jobs are rescheduled in both modes.
+ */
+export function isReliableCronEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.CODEBUDDY_CRON_RELIABLE?.trim().toLowerCase();
+  return value === 'true' || value === '1';
+}
+import { tryCronLock, withCronLock } from './cron-lock.js';
+import { readJsonAtomicSync, writeFileAtomicSync, readTextAtomic, writeFileAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 import {
   JobNotepadStore,
   isContinuityEnabled,
@@ -133,6 +147,8 @@ export interface CronJob {
     /** Webhook URL */
     webhookUrl?: string;
   };
+  /** Distinguishes an explicit scheduling decision, even a repeated resume. */
+  scheduleRevision?: string;
   /** Job status */
   status: JobStatus;
   /** Creation timestamp */
@@ -394,6 +410,33 @@ function getNextCronTime(
     ));
     candidates.sort((left, right) => left.getTime() - right.getTime());
     if (candidates[0]) return candidates[0];
+  } else if (canonicalTimeZone && dailyCandidates <= 64) {
+    // Day-restricted expressions follow the same DST policy as daily ones
+    // (spring gap -> first valid minute, autumn fold -> first occurrence only):
+    // walk each civil date's occurrence and keep the first one whose civil
+    // date matches the month / day-of-month / day-of-week fields.
+    let best: Date | undefined;
+    for (const hour of fields.hour) {
+      for (const minute of fields.minute) {
+        let cursor = after;
+        for (let day = 0; day < 366; day++) {
+          const candidate = findNextZonedMinute(cursor, canonicalTimeZone, hour, minute).instant;
+          if (best && candidate.getTime() >= best.getTime()) break;
+          const parts = zonedCronParts(candidate, canonicalTimeZone);
+          if (
+            fields.month.includes(parts.month) &&
+            fields.dayOfMonth.includes(parts.dayOfMonth) &&
+            fields.dayOfWeek.includes(parts.dayOfWeek) &&
+            localMinuteKey(parts) !== previousLocalMinute
+          ) {
+            best = candidate;
+            break;
+          }
+          cursor = candidate;
+        }
+      }
+    }
+    if (best) return best;
   }
   const next = new Date(after);
   next.setUTCSeconds(0, 0);
@@ -411,6 +454,17 @@ function getNextCronTime(
       fields.minute.includes(minute) &&
       localMinuteKey(parts) !== previousLocalMinute
     ) {
+      if (canonicalTimeZone) {
+        const before = resolveZonedDateTime(new Date(next.getTime() - 86_400_000), canonicalTimeZone);
+        const current = resolveZonedDateTime(next, canonicalTimeZone);
+        const foldMinutes = before.utcOffsetMinutes - current.utcOffsetMinutes;
+        if (foldMinutes > 0 && localMinuteKey(zonedCronParts(
+          new Date(next.getTime() - foldMinutes * 60_000), canonicalTimeZone
+        )) === localMinuteKey(parts)) {
+          next.setUTCMinutes(next.getUTCMinutes() + 1);
+          continue;
+        }
+      }
       return next;
     }
 
@@ -424,13 +478,38 @@ function getNextCronTime(
 // Cron Scheduler
 // ============================================================================
 
+type JobChanges = Partial<Pick<CronJob, 'name' | 'description' | 'type' | 'schedule' | 'task' | 'delivery' | 'maxRuns' | 'enabled' | 'preCheck' | 'then' | 'continuity'>>;
+type RunReport = { before: CronJob; after: CronJob; run: JobRun; scheduled: boolean };
+type JobWrite = { add: CronJob } | { remove: CronJob; removed?: boolean } | { job: CronJob; changes: Partial<CronJob> } | RunReport;
+
+function checkScheduleType({ type, schedule }: Pick<CronJob, 'type' | 'schedule'>): void {
+  const fields: ScheduleType[] = ['at', 'every', 'cron'];
+  if (!fields.includes(type) || fields.some(field => (schedule[field] !== undefined) !== (field === type))) {
+    throw new Error(`Schedule does not match job type ${type}`);
+  }
+}
+
 export class CronScheduler extends EventEmitter {
   private config: CronSchedulerConfig;
   private jobs: Map<string, CronJob> = new Map();
+  // Only live deadlines may survive a slow write. A date read from disk is
+  // never evidence that a timer was pending in this process.
+  private readonly pendingOnce = new WeakMap<CronJob, Date>();
+  private readonly editing = new WeakMap<CronJob, number>();
+  private readonly adding = new WeakSet<CronJob>();
+  private readonly executingEvery = new WeakSet<CronJob>();
+  private writes = Promise.resolve();
+  // The registry belongs to this instance, even when timers are stopped.
+  // Startup and pre-start CLI writes share the same initialization.
+  // Last accepted disk image, separate from live deadlines and pending edits.
+  private readonly saved = new Map<string, string>();
+  private initialRead?: Promise<void>;
   private timers: Map<string, NodeJS.Timeout> = new Map();
   private tickTimer: NodeJS.Timeout | null = null;
-  private tickInFlight = false;
+  private readonly ticking = new WeakSet<CronJob>();
   private running: boolean = false;
+  private startedAt = 0;
+  private readonly activeRuns = new Set<Promise<JobRun>>();
   private taskExecutor?: (job: CronJob, inputData?: string) => Promise<unknown>;
   private notepad: JobNotepadStore;
 
@@ -456,6 +535,11 @@ export class CronScheduler extends EventEmitter {
     this.taskExecutor = executor;
   }
 
+  /** True when a task executor (e.g. CronAgentBridge) is attached. */
+  hasTaskExecutor(): boolean {
+    return this.taskExecutor !== undefined;
+  }
+
   /**
    * Load persisted jobs into memory without starting the tick loop. Useful for
    * one-shot CLI commands (`buddy cron list/add/remove`) that must see the
@@ -463,20 +547,35 @@ export class CronScheduler extends EventEmitter {
    * overwrite the file with only the in-memory jobs.
    */
   async loadFromDisk(): Promise<void> {
-    if (this.jobs.size > 0) return;
-    await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
+    if (isSecretBoundaryEnabled()) ensurePrivateOutputDirectory(path.dirname(this.config.persistPath));
+
+    if (!isSecretBoundaryEnabled()) await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
     await this.loadJobs();
   }
 
-  async start(taskExecutor?: (job: CronJob, inputData?: string) => Promise<unknown>): Promise<void> {
-    if (this.running) return;
+  private starting?: Promise<void>;
+  private stopping?: Promise<void>;
+
+  start(taskExecutor?: (job: CronJob, inputData?: string) => Promise<unknown>): Promise<void> {
+    if (this.stopping) return this.stopping.then(() => this.start(taskExecutor));
+    if (this.running) return Promise.resolve();
+    return this.starting ??= this.startScheduler(taskExecutor).finally(() => { this.starting = undefined; });
+  }
+
+  private async startScheduler(taskExecutor?: (job: CronJob, inputData?: string) => Promise<unknown>): Promise<void> {
 
     if (taskExecutor) this.taskExecutor = taskExecutor;
 
     // Ensure directories exist
-    await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
-    await fs.mkdir(this.config.historyPath, { recursive: true });
+    if (isSecretBoundaryEnabled()) {
+      ensurePrivateOutputDirectory(path.dirname(this.config.persistPath));
+      ensurePrivateOutputDirectory(this.config.historyPath);
+    } else {
+      await fs.mkdir(path.dirname(this.config.persistPath), { recursive: true });
+      await fs.mkdir(this.config.historyPath, { recursive: true });
+    }
 
+    this.startedAt = Date.now();
     // Load persisted jobs
     await this.loadJobs();
 
@@ -488,15 +587,22 @@ export class CronScheduler extends EventEmitter {
     }
 
     // Start tick timer for cron jobs
-    this.tickTimer = setInterval(() => {
-      void this.tick().catch((error) => this.emit('error', error));
-    }, this.config.tickIntervalMs);
+    this.tickTimer = runDetachedFromTurn(() => setInterval(() => {
+      void this.tick().catch((error) => this.reportError(error));
+    }, this.config.tickIntervalMs));
     this.running = true;
   }
 
-  async stop(): Promise<void> {
-    if (!this.running) return;
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    if (this.starting && !this.running) return this.starting.then(() => this.stop(), () => undefined);
+    if (!this.running) return Promise.resolve();
+    // Close admission synchronously, before any pending save can resume.
+    this.running = false;
+    return this.stopping = this.stopScheduler().finally(() => { this.stopping = undefined; });
+  }
 
+  private async stopScheduler(): Promise<void> {
     // Stop tick timer
     if (this.tickTimer) {
       clearInterval(this.tickTimer);
@@ -508,11 +614,13 @@ export class CronScheduler extends EventEmitter {
       clearTimeout(timer);
     }
     this.timers.clear();
+    for (const job of this.jobs.values()) this.pendingOnce.delete(job);
 
-    // Persist jobs
+    if (isReliableCronEnv()) {
+      await Promise.allSettled([...this.activeRuns]);
+    }
+    // Queue behind accepted writes and re-read under lock, never flush a stale snapshot.
     await this.persistJobs();
-
-    this.running = false;
   }
 
   // ==========================================================================
@@ -537,6 +645,7 @@ export class CronScheduler extends EventEmitter {
     then?: string;
     continuity?: CronJob['continuity'];
   }): Promise<CronJob> {
+    checkScheduleType(params);
     const id = crypto.randomUUID();
     const now = new Date();
     const continuity = params.continuity === undefined ? undefined : validateContinuity(params.continuity);
@@ -569,19 +678,32 @@ export class CronScheduler extends EventEmitter {
     }
 
     // Calculate next run
-    job.nextRunAt = this.calculateNextRun(job);
+    this.setDeadline(job);
 
     if (seededNotes && isContinuityEnabled(job.continuity)) {
       await this.notepad.replaceNotes(id, seededNotes);
     }
     this.jobs.set(id, job);
-    await this.persistJobs();
-
-    if (job.enabled && this.running) {
-      this.scheduleJob(job);
+    this.adding.add(job);
+    if (job.type === 'at' && job.enabled && job.nextRunAt) this.pendingOnce.set(job, job.nextRunAt);
+    try {
+      await this.persistJobs({ add: job });
+    } catch (error) {
+      if (this.jobs.get(id) === job) {
+        this.cancelJobTimer(id);
+        this.jobs.delete(id);
+        if (seededNotes) await this.clearNotepad(id);
+      }
+      throw error;
+    } finally {
+      this.adding.delete(job);
     }
 
-    this.emit('job:created', job);
+    // Startup and creation are independent. Whichever finishes last arms
+    // the live job. A failed start must not reject an already saved addition.
+    if (job.enabled && this.running && this.jobs.get(id) === job) this.scheduleJob(job);
+
+    runDetachedFromTurn(() => this.emit('job:created', job));
     return job;
   }
 
@@ -590,36 +712,61 @@ export class CronScheduler extends EventEmitter {
    */
   async updateJob(
     jobId: string,
-    updates: Partial<Pick<CronJob, 'name' | 'description' | 'type' | 'schedule' | 'task' | 'delivery' | 'maxRuns' | 'enabled' | 'preCheck' | 'then' | 'continuity'>>
+    updates: JobChanges
   ): Promise<CronJob | null> {
+    return this.changeJob(jobId, updates);
+  }
+
+  private async changeJob(
+    jobId: string,
+    updates: JobChanges & Pick<Partial<CronJob>, 'status'>
+  ): Promise<CronJob | null> {
+    if (this.saved.has(jobId)) this.refresh();
+    else if (!this.jobs.has(jobId)) await this.loadJobs();
     const job = this.jobs.get(jobId);
     if (!job) return null;
 
     const { continuity: inputContinuity, ...rest } = updates;
     const continuity = inputContinuity === undefined ? undefined : validateContinuity(inputContinuity);
     const next = { ...job, ...rest };
+    if (rest.type || rest.schedule) checkScheduleType(next);
     if (continuity !== undefined) next.continuity = persistableContinuity(continuity);
     // Validate scheduling before writing notes; retain the live job/timer on failure.
-    this.calculateNextRun(next);
-    if (continuity !== undefined) {
-      const seededNotes = typeof continuity === 'object' ? continuity.notes : undefined;
+    if (rest.type || rest.schedule) next.nextRetryAt = undefined;
+    const validatedDeadline = this.setDeadline(next);
+    const seededNotes = typeof continuity === 'object' ? continuity.notes : undefined;
+    const release = this.suspendJob(job);
+    try {
       if (seededNotes && isContinuityEnabled(next.continuity)) {
         await this.notepad.replaceNotes(jobId, seededNotes);
       }
+      if (this.jobs.get(jobId) !== job) return null;
+      const changes = { ...rest, ...(continuity !== undefined ? { continuity: next.continuity } : {}) };
+      // Commit the same patch to disk and memory. A rejected edit must
+      // preserve the previous deadline, including an already consumed one.
+      const replacing = rest.type !== undefined || rest.schedule !== undefined || (!job.enabled && rest.enabled);
+      const patch: Partial<CronJob> = { ...changes };
+      if (rest.enabled !== undefined || rest.schedule || rest.type || 'maxRuns' in rest) {
+        // The report of a run in flight must tell a resume from an edit that repeats the same values.
+        patch.scheduleRevision = `${rest.enabled ? 'resume' : 'edit'}:${crypto.randomUUID()}`;
+      }
+      await this.persistJobs({ job, changes: patch });
+      if (this.jobs.get(jobId) !== job) return null;
+      // A pending addition can be edited before its first commit.
+      if (this.adding.has(job)) Object.assign(job, patch);
+      if (!job.enabled || job.type !== 'at' || replacing) {
+        this.pendingOnce.delete(job);
+        if (job.enabled && job.type === 'at' && validatedDeadline && job.schedule.at === next.schedule.at) {
+          this.pendingOnce.set(job, validatedDeadline);
+        }
+      }
+    } finally {
+      release();
+      // A concurrent deletion may have cleared the old notes while this
+      // replacement was still in progress. Never recreate a deleted notebook.
+      if (seededNotes && !this.jobs.has(jobId)) await this.clearNotepad(jobId);
     }
-
-    this.cancelJobTimer(jobId);
-    Object.assign(job, rest);
-    if (continuity !== undefined) job.continuity = next.continuity;
-    job.nextRunAt = this.calculateNextRun(job);
-
-    // Reschedule if enabled
-    if (job.enabled && this.running) {
-      this.scheduleJob(job);
-    }
-
-    await this.persistJobs();
-    this.emit('job:updated', job);
+    runDetachedFromTurn(() => this.emit('job:updated', job));
     return job;
   }
 
@@ -627,19 +774,32 @@ export class CronScheduler extends EventEmitter {
    * Remove a job
    */
   async removeJob(jobId: string): Promise<boolean> {
-    if (!this.jobs.has(jobId)) return false;
-
-    this.cancelJobTimer(jobId);
-    this.jobs.delete(jobId);
+    if (this.saved.has(jobId)) this.refresh();
+    else if (!this.jobs.has(jobId)) await this.loadJobs();
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+    const release = this.suspendJob(job);
     try {
-      await this.notepad.clear(jobId);
-    } catch (error) {
-      logger.warn('Cron job removed but its notepad could not be cleared', { jobId, error: String(error) });
+      const deletion: JobWrite = { remove: job };
+      await this.persistJobs(deletion);
+      if (!deletion.removed) return false;
+      this.cancelJobTimer(jobId);
+      this.jobs.delete(jobId);
+    } finally {
+      release();
     }
-    await this.persistJobs();
+    await this.clearNotepad(jobId);
 
     this.emit('job:deleted', jobId);
     return true;
+  }
+
+  private async clearNotepad(jobId: string): Promise<void> {
+    try {
+      await this.notepad.clear(jobId);
+    } catch (error) {
+      logger.warn('Cron notepad could not be cleared', { jobId, error: String(error) });
+    }
   }
 
   /**
@@ -676,65 +836,111 @@ export class CronScheduler extends EventEmitter {
    * Pause a job
    */
   async pauseJob(jobId: string): Promise<boolean> {
-    const job = this.jobs.get(jobId);
-    if (!job) return false;
-
-    this.cancelJobTimer(jobId);
-    job.status = 'paused';
-    job.enabled = false;
-    await this.persistJobs();
-
-    this.emit('job:updated', job);
-    return true;
+    return Boolean(await this.changeJob(jobId, { status: 'paused', enabled: false }));
   }
 
   /**
    * Resume a job
    */
   async resumeJob(jobId: string): Promise<boolean> {
-    const job = this.jobs.get(jobId);
-    if (!job) return false;
-
-    job.status = 'active';
-    job.enabled = true;
-    job.nextRunAt = this.calculateNextRun(job);
-
-    if (this.running) {
-      this.scheduleJob(job);
-    }
-
-    await this.persistJobs();
-    this.emit('job:updated', job);
-    return true;
+    return Boolean(await this.changeJob(jobId, { status: 'active', enabled: true }));
   }
 
   /**
-   * Run a job immediately
+   * Run immediately without consuming the scheduled quota or changing its deadline.
+   * Set countAsScheduled to true to use the usual scheduled accounting.
    */
-  async runJobNow(jobId: string, inputData?: string): Promise<JobRun | null> {
+  async runJobNow(jobId: string, inputData?: string, options?: { countAsScheduled?: boolean }): Promise<JobRun | null> {
+    if (this.saved.has(jobId)) this.refresh();
+    else if (!this.jobs.has(jobId)) await this.loadJobs();
     const job = this.jobs.get(jobId);
     if (!job) return null;
 
-    return await this.executeJob(job, 0, inputData);
+    return await this.executeJob(job, 0, inputData, options?.countAsScheduled ?? false);
   }
 
   // ==========================================================================
   // Scheduling
   // ==========================================================================
 
+  private suspendJob(job: CronJob): () => void {
+    this.editing.set(job, (this.editing.get(job) ?? 0) + 1);
+    this.cancelJobTimer(job.id);
+    return () => {
+      const remaining = this.editing.get(job)! - 1;
+      if (remaining) {
+        this.editing.set(job, remaining);
+        return;
+      }
+      this.editing.delete(job);
+      if (job.enabled && job.status === 'active' && this.running && this.jobs.get(job.id) === job) this.scheduleJob(job);
+    };
+  }
+
   private scheduleJob(job: CronJob): void {
+    // Often called from a tool: the job must not die with that turn.
+    try { runDetachedFromTurn(() => this.armJob(job)); }
+    catch (error) { this.reportError(error, job.id); }
+  }
+
+  private armJob(job: CronJob): void {
+    if (this.adding.has(job) || this.executingEvery.has(job)) return;
+    if (this.editing.has(job)) {
+      // Startup can discover a future deadline while an edit is still pending.
+      if (job.type === 'at' && !this.pendingOnce.has(job)) {
+        const deadline = this.setDeadline(job);
+        if (deadline) this.pendingOnce.set(job, deadline);
+      }
+      return;
+    }
     // Cancel any existing timer
     this.cancelJobTimer(job.id);
 
-    const nextRun = this.calculateNextRun(job);
+    const nextRun = this.setDeadline(job, this.pendingOnce.get(job) ??
+      (this.running && job.type === 'cron' ? job.nextRunAt : undefined));
     if (!nextRun) return;
 
-    job.nextRunAt = nextRun;
     const delay = nextRun.getTime() - Date.now();
 
+    if (job.type === 'at') {
+      this.pendingOnce.set(job, nextRun);
+      const dispatch = () => {
+        if (this.pendingOnce.get(job) !== nextRun || this.jobs.get(job.id) !== job) return;
+        this.timers.delete(job.id);
+        void this.dispatchDue(job, () => {
+          // Consume only after admission, before the executor can fail or re-enter.
+          this.pendingOnce.delete(job);
+          this.setDeadline(job, undefined, 'admitted');
+        }).catch(error => {
+          if (this.jobs.get(job.id) === job && !job.nextRunAt && job.enabled && job.status === 'active') {
+            job.lastError = 'Could not save one-shot result: ' + boundaryDiagnostic(error);
+          }
+          this.reportError(error, job.id);
+        }).finally(() => {
+          // A busy peer or a failed read leaves the same deadline pending.
+          if (this.running && this.pendingOnce.get(job) === nextRun && this.jobs.get(job.id) === job &&
+              !this.editing.has(job) && !this.timers.has(job.id)) {
+            this.timers.set(job.id, setTimeout(dispatch, 1000));
+          }
+        });
+      };
+      if (delay <= 0) dispatch();
+      else {
+        const target = nextRun.getTime() + (job.staggerMs ? Math.floor(Math.random() * job.staggerMs) : 0);
+        const wait = () => {
+          const left = target - Date.now();
+          if (left <= 0) dispatch();
+          else this.timers.set(job.id, setTimeout(wait, Math.min(left, 2147483647)));
+        };
+        wait();
+      }
+      return;
+    }
+
+    // Cron is dispatched only by tick, including dates seen between ticks.
+    if (job.type === 'cron') return;
     if (delay <= 0) {
-      // Run immediately
-      this.executeJob(job).catch(err => this.emit('error', err));
+      void this.runScheduledEvery(job);
       return;
     }
 
@@ -742,19 +948,72 @@ export class CronScheduler extends EventEmitter {
     const stagger = job.staggerMs ? Math.floor(Math.random() * job.staggerMs) : 0;
     const jitteredDelay = delay + stagger;
 
-    // For 'at' and 'every' types, use setTimeout directly
-    if (job.type === 'at' || job.type === 'every') {
-      const timer = setTimeout(async () => {
-        await this.executeJob(job);
-        // For 'every' type, reschedule
-        if (job.type === 'every' && job.enabled && job.status === 'active') {
-          this.scheduleJob(job);
-        }
-      }, Math.min(jitteredDelay, 2147483647)); // setTimeout max
-
+    if (job.type === 'every') {
+      const timer = setTimeout(() => { void this.runScheduledEvery(job); }, Math.min(jitteredDelay, 2147483647));
       this.timers.set(job.id, timer);
     }
     // For 'cron' type, we use the tick mechanism
+  }
+
+  // Hold only the occurrence lock during execution. Edits and other jobs
+  // remain independent. Check the latest disk image after winning the lock.
+  private async dispatchDue(job: CronJob, admit?: () => void): Promise<boolean> {
+    const key = crypto.createHash('sha256').update(job.id).digest('hex');
+    const release = tryCronLock(this.config.persistPath + '.run-' + key);
+    if (!release) return false;
+    try {
+      const lastRun = job.lastRunAt?.getTime();
+      const retry = job.nextRetryAt?.getTime();
+      const schedule = JSON.stringify(job.schedule);
+      const type = job.type;
+      if (this.saved.has(job.id)) this.refresh();
+      if (this.jobs.get(job.id) !== job || !job.enabled || job.status !== 'active' || this.editing.has(job) ||
+          job.nextRetryAt?.getTime() !== retry || job.lastRunAt?.getTime() !== lastRun || job.type !== type || JSON.stringify(job.schedule) !== schedule) return true;
+      admit?.();
+      await this.executeJob(job);
+      return true;
+    } finally { release(); }
+  }
+
+  private async runScheduledEvery(job: CronJob): Promise<void> {
+    this.timers.delete(job.id);
+    this.executingEvery.add(job);
+    let retry = false;
+    let admitted = false;
+    try {
+      retry = !(await this.dispatchDue(job, () => { admitted = true; }));
+    } catch (error) {
+      // Neither a refused read nor a refused write is a completed interval.
+      retry = true;
+      this.reportError(error, job.id);
+    } finally {
+      this.executingEvery.delete(job);
+      // A pending edit owns rearming until its last write settles. It may
+      // also have replaced the interval with a different schedule.
+      if (!this.editing.has(job) && this.running && job.enabled && job.status === 'active' && this.jobs.get(job.id) === job) {
+        if (retry && job.type === 'every') {
+          // Retry admission promptly. Once the executor was called, wait a period.
+          const delay = admitted ? Math.min(Math.max(1000, job.schedule.every ?? 1000), 2147483647) : 1000;
+          this.timers.set(job.id, setTimeout(() => { void this.runScheduledEvery(job); }, delay));
+        } else this.scheduleJob(job);
+      }
+    }
+  }
+
+  private readonly reportedErrors = new Map<string, number>();
+
+  private reportError(error: unknown, jobId?: string): void {
+    const diagnostic = boundaryDiagnostic(error);
+    const key = (jobId ?? '') + ':' + diagnostic;
+    const now = Date.now();
+    if ((this.reportedErrors.get(key) ?? -Infinity) > now) return;
+    for (const [id, until] of this.reportedErrors) if (until <= now) this.reportedErrors.delete(id);
+    this.reportedErrors.set(key, now + 60_000);
+    if (this.listenerCount('error')) {
+      try { this.emit('error', error instanceof Error ? error : new Error(String(error))); return; }
+      catch { /* a faulty observer must not terminate the daemon */ }
+    }
+    logger.error('Cron job failed', { jobId, error: diagnostic });
   }
 
   private cancelJobTimer(jobId: string): void {
@@ -765,56 +1024,68 @@ export class CronScheduler extends EventEmitter {
     }
   }
 
-  private calculateNextRun(job: CronJob): Date | undefined {
-    const now = new Date();
-
-    switch (job.type) {
-      case 'at':
-        if (!job.schedule.at) return undefined;
-        const atTime = new Date(job.schedule.at);
-        return atTime > now ? atTime : undefined;
-
-      case 'every':
-        if (!job.schedule.every) return undefined;
-        const lastRun = job.lastRunAt || job.createdAt;
-        return new Date(lastRun.getTime() + job.schedule.every);
-
-      case 'cron':
-        if (!job.schedule.cron) return undefined;
-        try {
-          const fields = parseCronExpression(job.schedule.cron);
+  // The only deadline decision. A live occurrence may cross a slow save or
+  // a tick boundary. A stale serialized date is never a live occurrence.
+  private setDeadline(job: CronJob, live?: Date, event: 'schedule' | 'admitted' | 'result' = 'schedule'): Date | undefined {
+    let next: Date | undefined;
+    try {
+      if (event !== 'admitted' && job.status !== 'completed') {
+        checkScheduleType(job);
+        const now = new Date();
+        if (job.nextRetryAt) {
+          next = job.nextRetryAt;
+        } else if (job.type === 'every') {
+          const period = job.schedule.every!;
+          if (!Number.isFinite(period) || period <= 0) throw new Error('Invalid interval');
+          next = new Date((job.lastRunAt ?? job.createdAt).getTime() + period);
+        } else if (job.type === 'at') {
+          const at = new Date(job.schedule.at!);
+          if (!Number.isFinite(+at)) throw new Error('Invalid one-shot date');
+          if (job.lastRunAt && at <= job.lastRunAt) {
+            if (event === 'result') {
+              job.status = 'completed';
+              job.enabled = false;
+            } else job.lastError = 'One-shot deadline already consumed';
+          } else if (live && +live === +at) next = live;
+          else if (at > now) next = at;
+          else if (job.enabled && job.status === 'active') job.lastError = 'One-shot deadline expired';
+        } else {
+          const fields = parseCronExpression(job.schedule.cron!);
           const zone = job.schedule.timezone || this.config.defaultTimezone;
-          const previousLocalMinute = job.lastRunAt
-            ? localMinuteKey(zonedCronParts(job.lastRunAt, canonicalizeTimeZone(zone)))
-            : undefined;
-          return getNextCronTime(
-            fields,
-            now,
-            zone,
-            previousLocalMinute
-          );
-        } catch (error) {
-          job.status = 'error';
-          job.lastError = `Invalid or unschedulable cron: ${error instanceof Error ? error.message : String(error)}`;
-          logger.warn('Cron job could not be scheduled', {
-            jobId: job.id,
-            cron: job.schedule.cron,
-            timezone: job.schedule.timezone || this.config.defaultTimezone,
-            error: job.lastError,
-          });
-          return undefined;
+          const previous = job.lastRunAt
+            ? localMinuteKey(zonedCronParts(job.lastRunAt, canonicalizeTimeZone(zone))) : undefined;
+          next = live && (!job.lastRunAt || live > job.lastRunAt)
+            ? live : getNextCronTime(fields, now, zone, previous);
         }
-
-      default:
-        return undefined;
+        if (next && !Number.isFinite(+next)) throw new Error('Invalid deadline');
+      }
+    } catch (error) {
+      next = undefined;
+      job.status = 'error';
+      job.lastError = `Invalid or unschedulable ${job.type}: ${error instanceof Error ? error.message : String(error)}`;
+      logger.warn('Cron job could not be scheduled', { jobId: job.id, error: job.lastError });
     }
+    job.nextRunAt = next;
+    return next;
   }
 
   // ==========================================================================
   // Execution
   // ==========================================================================
 
-  private async executeJob(job: CronJob, chainDepth = 0, inputData?: string): Promise<JobRun> {
+  private async executeJob(job: CronJob, chainDepth = 0, inputData?: string, countAsScheduled = true): Promise<JobRun> {
+    const pending = this.executeJobInternal(job, chainDepth, inputData, countAsScheduled);
+    if (!isReliableCronEnv()) return pending;
+    this.activeRuns.add(pending);
+    try { return await pending; }
+    finally { this.activeRuns.delete(pending); }
+  }
+
+  private async executeJobInternal(job: CronJob, chainDepth: number, inputData: string | undefined, countAsScheduled: boolean): Promise<JobRun> {
+    if (isSecretBoundaryEnabled()) {
+      ensurePrivateOutputDirectory(path.dirname(this.config.persistPath));
+      ensurePrivateOutputDirectory(this.config.historyPath);
+    }
     const run: JobRun = {
       id: crypto.randomUUID(),
       jobId: job.id,
@@ -823,6 +1094,10 @@ export class CronScheduler extends EventEmitter {
       ...(inputData !== undefined ? { inputData } : {}),
     };
 
+    const before = structuredClone(job);
+    // The executor may update its pre-check fingerprint. Keep that, counters
+    // and derived deadlines private until the registry write succeeds.
+    job = structuredClone(job);
     this.emit('job:run:start', run);
 
     try {
@@ -831,6 +1106,11 @@ export class CronScheduler extends EventEmitter {
 
       if (this.taskExecutor) {
         result = await this.taskExecutor(job, inputData);
+      } else if (isReliableCronEnv()) {
+        // CODEBUDDY_CRON_RELIABLE: never report a run that did nothing as a success.
+        throw new Error(
+          `No task executor attached: cron job "${job.name}" (${job.id}) was not executed`
+        );
       } else {
         // Default execution (just log)
         result = { executed: true, task: job.task };
@@ -838,6 +1118,7 @@ export class CronScheduler extends EventEmitter {
 
       run.completedAt = new Date();
       run.status = 'success';
+      result = secretBoundary(result);
       run.result = result;
       run.duration = run.completedAt.getTime() - run.startedAt.getTime();
 
@@ -846,57 +1127,63 @@ export class CronScheduler extends EventEmitter {
       // field; we cap at 64KB to keep run history manageable.
       run.outputData = CronScheduler.extractOutputData(result);
 
-      job.lastRunAt = run.startedAt;
-      job.runCount++;
+      if (countAsScheduled) {
+        job.lastRunAt = run.startedAt;
+        job.runCount++;
 
-      // Reset backoff on success
-      if (job.backoffLevel && job.backoffLevel > 0) {
-        job.backoffLevel = 0;
-        job.nextRetryAt = undefined;
-      }
+        // Reset backoff on success
+        if (job.backoffLevel && job.backoffLevel > 0) {
+          job.backoffLevel = 0;
+          job.nextRetryAt = undefined;
+        }
 
-      // Check max runs
-      if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) {
-        job.status = 'completed';
-        job.enabled = false;
-      } else {
-        // Calculate next run
-        job.nextRunAt = this.calculateNextRun(job);
+        // Check max runs
+        if (job.maxRuns !== undefined && job.runCount >= job.maxRuns) {
+          job.status = 'completed';
+          job.enabled = false;
+        }
       }
 
       this.emit('job:run:complete', run);
     } catch (error) {
       run.completedAt = new Date();
       run.status = 'error';
-      run.error = error instanceof Error ? error.message : String(error);
+      run.error = boundaryDiagnostic(error);
+      if (isSecretBoundaryEnabled()) {
+        run.result = undefined;
+        run.outputData = undefined;
+      }
       run.duration = run.completedAt.getTime() - run.startedAt.getTime();
 
-      job.lastRunAt = run.startedAt;
+      if (countAsScheduled) job.lastRunAt = run.startedAt;
       job.errorCount++;
       job.lastError = run.error;
 
-      // Exponential backoff: increment level, cap at max
-      job.backoffLevel = Math.min((job.backoffLevel ?? 0) + 1, BACKOFF_DELAYS_MS.length - 1);
-      // backoffLevel is clamped to [0, length-1] above, so the indexed delay is
-      // always defined; fall back to the maximum delay (the cap) just in case.
-      const backoffMs =
-        BACKOFF_DELAYS_MS[job.backoffLevel] ?? BACKOFF_DELAYS_MS[BACKOFF_DELAYS_MS.length - 1] ?? 3_600_000;
-      job.nextRetryAt = new Date(Date.now() + backoffMs);
-      job.nextRunAt = job.nextRetryAt;
+      // Manual failures do not change the scheduled retry or deadline.
+      if (countAsScheduled) {
+        // Exponential backoff: increment level, cap at max
+        job.backoffLevel = Math.min((job.backoffLevel ?? 0) + 1, BACKOFF_DELAYS_MS.length - 1);
+        // backoffLevel is clamped to [0, length-1] above, so the indexed delay is
+        // always defined; fall back to the maximum delay (the cap) just in case.
+        const backoffMs =
+          BACKOFF_DELAYS_MS[job.backoffLevel] ?? BACKOFF_DELAYS_MS[BACKOFF_DELAYS_MS.length - 1] ?? 3_600_000;
+        job.nextRetryAt = new Date(Date.now() + backoffMs);
+      }
 
-      this.emit('job:run:error', run, error instanceof Error ? error : new Error(String(error)));
+      this.emit('job:run:error', run, isSecretBoundaryEnabled() ? new Error(run.error) : error instanceof Error ? error : new Error(String(error)));
     }
 
     // Save run history
     await this.saveRunHistory(run);
-    await this.persistJobs();
+    await this.persistJobs({ before, after: job, run, scheduled: countAsScheduled });
 
     // Chained jobs: on success only, after this run is fully persisted, run the
     // `then` target. A chained failure must never bubble out of the parent's
     // successful run, so the chain runs inside a guarded helper that swallows
     // (and logs) any error from the chained job.
-    if (run.status === 'success' && job.then) {
-      await this.runChainedJob(job, chainDepth, run.outputData);
+    const current = this.jobs.get(job.id);
+    if (run.status === 'success' && current?.then) {
+      await this.runChainedJob(current, chainDepth, run.outputData, countAsScheduled);
     }
 
     return run;
@@ -947,7 +1234,7 @@ export class CronScheduler extends EventEmitter {
    * authored out of order. A missing/disabled target, a self-reference, or a
    * depth-cap breach is logged and stops the chain — it never throws.
    */
-  private async runChainedJob(parent: CronJob, chainDepth: number, outputData?: string): Promise<void> {
+  private async runChainedJob(parent: CronJob, chainDepth: number, outputData: string | undefined, countAsScheduled: boolean): Promise<void> {
     const target = parent.then;
     if (!target) return;
 
@@ -988,7 +1275,7 @@ export class CronScheduler extends EventEmitter {
 
     try {
       // Pass the parent job's outputData as the chained job's inputData.
-      await this.executeJob(next, chainDepth + 1, outputData);
+      await this.executeJob(next, chainDepth + 1, outputData, countAsScheduled);
     } catch (err) {
       // A chained failure is captured in the chained job's own run record; it
       // must not fail the parent's already-successful run.
@@ -1018,26 +1305,17 @@ export class CronScheduler extends EventEmitter {
   // ==========================================================================
 
   private async tick(): Promise<void> {
-    if (this.tickInFlight) return;
-    this.tickInFlight = true;
+    const timer = this.tickTimer;
     const now = new Date();
-    try {
-      for (const job of this.jobs.values()) {
-        if (
-          job.type === 'cron' &&
-          job.enabled &&
-          job.status === 'active' &&
-          job.nextRunAt &&
-          job.nextRunAt <= now
-        ) {
-          await this.executeJob(job);
-          if (job.enabled && job.status === 'active') {
-            job.nextRunAt = this.calculateNextRun(job);
-          }
-        }
-      }
-    } finally {
-      this.tickInFlight = false;
+    this.refresh();
+    for (const job of this.jobs.values()) {
+      if (this.tickTimer !== timer) break;
+      if (job.type !== 'cron' || this.adding.has(job) || this.editing.has(job) || this.ticking.has(job) ||
+          !job.enabled || job.status !== 'active' || !job.nextRunAt || job.nextRunAt > now) continue;
+      this.ticking.add(job);
+      try { await this.dispatchDue(job); }
+      catch (error) { this.reportError(error, job.id); }
+      finally { this.ticking.delete(job); }
     }
   }
 
@@ -1046,36 +1324,195 @@ export class CronScheduler extends EventEmitter {
   // ==========================================================================
 
   private async loadJobs(): Promise<void> {
-    try {
-      const persisted = await readJsonAtomic<CronJob[]>(this.config.persistPath, [], {
-        mode: 0o600,
-        isValid: (value): value is CronJob[] => Array.isArray(value),
-      });
+    if (!this.initialRead) return this.ensureRegistry();
+    await this.initialRead;
+    this.refresh();
+  }
 
-      for (const job of persisted) {
+  private ensureRegistry(): Promise<void> {
+    return this.initialRead ??= this.readSavedJobs().catch(error => {
+      this.initialRead = undefined;
+      throw error;
+    });
+  }
+
+  private async readSavedJobs(): Promise<void> {
+    this.refresh();
+  }
+
+  private readRegistry(preserve = false): CronJob[] {
+    const file = this.config.persistPath;
+    try {
+      const jobs = readJsonAtomicSync<CronJob[]>(file, [], {
+        strictRead: true, persistRecovery: false,
+        isValid: (value): value is CronJob[] => Array.isArray(value) &&
+          value.every(job => job && typeof job.id === 'string' && job.schedule && job.createdAt),
+        onCorrupt: preserve ? contents => {
+          const copy = file + '.corrupt-' + crypto.randomUUID();
+          if (isSecretBoundaryEnabled()) writePrivateOutput(copy, contents);
+          else writeFileAtomicSync(copy, contents, { mode: 0o600 });
+        } : undefined,
+      });
+      for (const job of jobs) {
         job.createdAt = new Date(job.createdAt);
         if (job.lastRunAt) job.lastRunAt = new Date(job.lastRunAt);
         if (job.nextRunAt) job.nextRunAt = new Date(job.nextRunAt);
-        this.jobs.set(job.id, job);
+        if (job.nextRetryAt) job.nextRetryAt = new Date(job.nextRetryAt);
       }
-    } catch (error) {
-      this.emit('error', error instanceof Error ? error : new Error(String(error)));
+      return jobs;
+    } catch (cause) {
+      throw new Error(`Cannot read cron registry ${file}, refusing to overwrite it: ${boundaryDiagnostic(cause)}`, { cause });
     }
   }
 
-  private async persistJobs(): Promise<void> {
+  private refresh(): void {
+    this.reconcile(this.readRegistry());
+  }
+
+  private reconcile(rows: CronJob[]): void {
+    const missing = new Set(this.saved.keys());
+    const arm: CronJob[] = [];
+    for (const row of rows) {
+      const id = row.id;
+      missing.delete(id);
+      const image = JSON.stringify(row);
+      if (this.saved.get(id) === image) continue;
+      this.saved.set(id, image);
+      const job = this.jobs.get(id) ?? row;
+      if (this.adding.has(job)) continue;
+      const changed = job === row || job.type !== row.type || job.enabled !== row.enabled ||
+        job.status !== row.status || JSON.stringify(job.schedule) !== JSON.stringify(row.schedule) ||
+        job.lastRunAt?.getTime() !== row.lastRunAt?.getTime() ||
+        job.nextRetryAt?.getTime() !== row.nextRetryAt?.getTime();
+      const live = job.nextRunAt;
+      if (job !== row) {
+        for (const key of Object.keys(job) as (keyof CronJob)[]) {
+          if (!(key in row)) delete job[key];
+        }
+        Object.assign(job, row);
+      }
+      this.jobs.set(id, job);
+      if (changed) {
+        this.cancelJobTimer(id);
+        this.pendingOnce.delete(job);
+      }
+      if (job.enabled && job.status === 'active') {
+        // Metadata and manual reports cannot replace an accepted live deadline.
+        const candidate = !changed ? live : this.running && job.nextRunAt && +job.nextRunAt >= this.startedAt
+          ? job.nextRunAt : undefined;
+        const next = this.setDeadline(job, candidate);
+        if (changed && this.running && next) {
+          if (job.type === 'at') this.pendingOnce.set(job, next);
+          arm.push(job);
+        }
+      }
+    }
+    for (const id of missing) {
+      this.cancelJobTimer(id);
+      this.saved.delete(id);
+      this.jobs.delete(id);
+    }
+    for (const job of arm) this.scheduleJob(job);
+  }
+
+  private persistJobs(change?: JobWrite): Promise<void> {
+    const write = this.writes.then(() => this.writeJobs(change));
+    this.writes = write.catch(() => {});
+    return write;
+  }
+
+  private mergeReport(row: CronJob, report: RunReport): void {
+    const { before, after, run, scheduled } = report;
+    if (JSON.stringify(row.preCheck) === JSON.stringify(before.preCheck)) row.preCheck = after.preCheck;
+    if (run.status === 'error') {
+      row.errorCount++;
+      if (row.lastError === before.lastError) row.lastError = after.lastError;
+    } else if (scheduled) row.runCount++;
+    if (!scheduled || (row.lastRunAt && row.lastRunAt > run.startedAt)) return;
+    row.lastRunAt = run.startedAt;
+    if (row.scheduleRevision !== before.scheduleRevision) {
+      const rescheduled = row.type !== before.type || JSON.stringify(row.schedule) !== JSON.stringify(before.schedule);
+      const edited = row.maxRuns !== before.maxRuns || !row.scheduleRevision?.startsWith('resume:');
+      // The outcome owns the retry state. A new schedule starts without one.
+      const retry = run.status === 'error' && !rescheduled;
+      row.backoffLevel = retry ? after.backoffLevel : 0;
+      row.nextRetryAt = retry ? after.nextRetryAt : undefined;
+      // A new limit or schedule applies to this success. Preserve explicit pause/resume decisions.
+      if (!row.enabled || row.status !== 'active') return;
+      if (run.status === 'success' && row.maxRuns !== undefined && row.runCount >= row.maxRuns &&
+          (rescheduled || edited)) {
+        row.status = 'completed';
+        row.enabled = false;
+        row.nextRunAt = undefined;
+      } else {
+        // An explicit resume keeps a consumed one-shot active, any other edit does not.
+        const event = !rescheduled && edited ? 'result' : 'schedule';
+        this.setDeadline(row, row.type === 'at' ? row.nextRunAt : undefined, event);
+      }
+      return;
+    }
+    row.backoffLevel = after.backoffLevel;
+    row.nextRetryAt = after.nextRetryAt;
+    if (after.status === 'completed') {
+      row.status = 'completed';
+      row.enabled = false;
+    }
+    this.setDeadline(row, undefined, 'result');
+  }
+
+  private async writeJobs(change?: JobWrite): Promise<void> {
     try {
-      // Ensure the persist directory exists — addJob can be called before
-      // start() (e.g. from the `buddy cron` CLI), which would otherwise fail.
-      const jobs = Array.from(this.jobs.values());
-      await writeJsonAtomic(this.config.persistPath, jobs, { mode: 0o600 });
+      await this.ensureRegistry();
+      const file = this.config.persistPath;
+      if (isSecretBoundaryEnabled()) ensurePrivateOutputDirectory(path.dirname(file));
+      else await fs.mkdir(path.dirname(file), { recursive: true });
+      await withCronLock(file, async () => {
+        const jobs = this.readRegistry(true);
+        if (change && 'add' in change) jobs.push(change.add);
+        if (change && 'remove' in change) {
+          const index = jobs.findIndex(row => row.id === change.remove.id);
+          change.removed = index >= 0;
+          if (!change.removed) return this.reconcile(jobs);
+          jobs.splice(index, 1);
+        }
+        if (change && 'job' in change) {
+          const row = jobs.find(item => item.id === change.job.id);
+          if (!row) return this.reconcile(jobs);
+          const patch = change.changes;
+          const replacing = patch.type || patch.schedule;
+          Object.assign(row, patch);
+          if (replacing) {
+            checkScheduleType(row);
+            row.nextRetryAt = undefined;
+            row.backoffLevel = 0;
+          }
+          if (replacing || patch.enabled) this.setDeadline(row);
+        }
+        if (change && 'run' in change) {
+          const row = jobs.find(item => item.id === change.before.id);
+          if (row) this.mergeReport(row, change);
+        }
+        if (isSecretBoundaryEnabled()) {
+          const safeJobs = jobs.map(job => ({ ...job, lastError: secretBoundary(job.lastError) }));
+          writePrivateOutput(file, JSON.stringify(safeJobs, null, 2));
+        } else {
+          await writeJsonAtomic(file, jobs, { mode: 0o600 });
+        }
+        this.reconcile(jobs);
+      });
     } catch (error) {
-      this.emit('error', error instanceof Error ? error : new Error(String(error)));
+      if (isSecretBoundaryEnabled() || change) throw error;
+      this.reportError(error);
     }
   }
 
   private async saveRunHistory(run: JobRun): Promise<void> {
     try {
+      if (isSecretBoundaryEnabled()) {
+        writePrivateOutput(path.join(this.config.historyPath, `${run.jobId}.jsonl`), JSON.stringify(secretBoundary(run)) + '\n', true);
+        await this.pruneRunHistory(run.jobId);
+        return;
+      }
       await fs.mkdir(this.config.historyPath, { recursive: true });
       const historyFile = path.join(this.config.historyPath, `${run.jobId}.jsonl`);
 
@@ -1085,7 +1522,8 @@ export class CronScheduler extends EventEmitter {
       // Prune old entries
       await this.pruneRunHistory(run.jobId);
     } catch (error) {
-      this.emit('error', error instanceof Error ? error : new Error(String(error)));
+      if (isSecretBoundaryEnabled()) throw error;
+      this.reportError(error);
     }
   }
 
@@ -1098,7 +1536,8 @@ export class CronScheduler extends EventEmitter {
 
       if (lines.length > this.config.maxHistoryPerJob) {
         const pruned = lines.slice(-this.config.maxHistoryPerJob);
-        await writeFileAtomic(historyFile, pruned.join('\n') + '\n', { mode: 0o600 });
+        if (isSecretBoundaryEnabled()) writePrivateOutput(historyFile, secretBoundary(pruned.join('\n') + '\n'));
+        else await writeFileAtomic(historyFile, pruned.join('\n') + '\n', { mode: 0o600 });
       }
     } catch {
       // Ignore errors during pruning

@@ -37,6 +37,8 @@ import {
   STARTUP_PROJECT_CONTEXT_FILES,
   type ResolvedContextConfig,
 } from './instruction-excludes.js';
+import { getDirectoryChain } from './directory-chain.js';
+import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 export { STARTUP_PROJECT_CONTEXT_FILES };
 
@@ -228,21 +230,6 @@ interface LoadedSource {
   body: string;
 }
 
-/** Directory chain from `root` to `target` (inclusive). */
-function getDirectoryChain(root: string, target: string): string[] {
-  const resolved = path.resolve(target);
-  const resolvedRoot = path.resolve(root);
-  const chain: string[] = [resolvedRoot];
-  const rel = path.relative(resolvedRoot, resolved);
-  if (!rel || rel.startsWith('..')) return chain;
-  let current = resolvedRoot;
-  for (const seg of rel.split(path.sep).filter(Boolean)) {
-    current = path.join(current, seg);
-    chain.push(current);
-  }
-  return chain;
-}
-
 /** Variant filenames for a base name, most-specific first. */
 function variantNames(base: string): Array<{ name: string; variant: ContextVariant }> {
   const ext = path.extname(base); // '.md'
@@ -288,6 +275,8 @@ function collectDir(
 
     // Project files honor codebuddyMdExcludes; global files are never excluded.
     if (!isGlobal && shouldExcludeInstructionFile(chosen.filePath, root)) continue;
+    // A project file can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+    if (!isGlobal && !projectInstructionFileAllowed(chosen.filePath, root)) continue;
 
     let realpath: string;
     try {

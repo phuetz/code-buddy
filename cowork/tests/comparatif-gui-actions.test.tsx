@@ -7,7 +7,7 @@
  * - rail: "Ressources déclarées" is read-only (stale state, no URL, no fingerprint);
  * - rail: "Continuer dans le terminal" writes a 0600 CLI session and shows the command.
  */
-import React from 'react';
+import React, { act } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -99,6 +99,7 @@ describe('Cowork GUI actions (renderer + main + core)', () => {
     fireEvent.click(yolo);
     expect(onSelect).not.toHaveBeenCalled();
     // Enter picks the first ENABLED match (/status mentions YOLO), never the disabled /yolo.
+    await act(async () => {}); // Commit the keyboard effect after asynchronous autocomplete.
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onSelect.mock.calls.map(([item]) => item.name)).toEqual(['status']);
     onSelect.mockClear();

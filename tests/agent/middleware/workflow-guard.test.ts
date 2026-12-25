@@ -1,7 +1,7 @@
 /**
  * Tests for WorkflowGuardMiddleware
  *
- * Verifies that the guard fires only on the first turn (toolRound === 0),
+ * Verifies that the planning warning fires once per session on tool round 0,
  * counts distinct action verbs correctly (including conjugated forms), and
  * checks for PLAN.md / .codebuddy/PLAN.md before emitting a steer warning.
  */
@@ -77,6 +77,31 @@ describe('WorkflowGuardMiddleware', () => {
     expect(result.action).toBe('continue');
   });
 
+  it('only warns about a missing plan once in a live conversation', () => {
+    const ctx = makeUserContext('hello');
+    expect(mw.beforeTurn(ctx).action).toBe('continue');
+
+    ctx.messages.push({ role: 'user', content: 'create a module, fix a bug, and update the docs' });
+    expect(mw.beforeTurn(ctx).action).toBe('warn');
+
+    ctx.messages.push({ role: 'user', content: 'create a helper, remove old code, and verify outputs' });
+    expect(mw.beforeTurn(ctx).action).toBe('continue');
+    expect(mw.beforeTurn(makeUserContext('create a module, fix a bug, and update the docs')).action).toBe('warn');
+  });
+
+  it('recognizes the previous planning warning in a restored conversation', () => {
+    const initial = makeUserContext('create a module, fix a bug, and update the docs');
+    const warning = mw.beforeTurn(initial);
+    expect(warning.action).toBe('warn');
+
+    const restored = makeUserContext('create a helper, remove old code, and verify outputs');
+    restored.messages.unshift({
+      role: 'system',
+      content: `<context type="middleware-hint">\n${warning.message}\n</context>`,
+    });
+    expect(new WorkflowGuardMiddleware().beforeTurn(restored).action).toBe('continue');
+  });
+
   // --------------------------------------------------------------------------
   // Verb counting
   // --------------------------------------------------------------------------
@@ -108,6 +133,18 @@ describe('WorkflowGuardMiddleware', () => {
     const ctx = makeUserContext('code that creates files, removes modules, and tested the config');
     const result = mw.beforeTurn(ctx);
     expect(result.action).toBe('warn');
+  });
+
+  it.each([
+    'creating a module, removing a helper, and writing notes',
+    'created a module, removed a helper, and configured tools',
+  ])('restores the final e of conjugated action verbs in "%s"', text => {
+    expect(mw.beforeTurn(makeUserContext(text)).action).toBe('warn');
+  });
+
+  it('counts multiple forms of the same action verb once', () => {
+    const ctx = makeUserContext('create a module, creating another, and created a helper before removing notes');
+    expect(mw.beforeTurn(ctx).action).toBe('continue');
   });
 
   // --------------------------------------------------------------------------

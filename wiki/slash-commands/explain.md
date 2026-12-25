@@ -24,7 +24,6 @@ validation et demande de confirmation du fichier cible à expliquer.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/explain/terminal.txt)
 
 ## Invocation prévue
 

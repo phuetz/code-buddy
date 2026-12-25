@@ -18,6 +18,21 @@ describe('runCompanionChannelTurn with tools', () => {
     reason: 'test',
   };
 
+  it('uses the shared three-minute default for a tool-enabled turn', async () => {
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      await runCompanionChannelTurn({
+        apiKey: 'k', baseUrl: 'http://localhost', model: 'm',
+        messages: [{ role: 'user', content: 'bonjour' }], identity: ownerIdentity,
+        env: { CODEBUDDY_COMPANION_TOOLS_ENABLED: 'true' },
+        chat: async () => ({ model: 'm', choices: [{ message: { role: 'assistant', content: 'Bonjour' }, finish_reason: 'stop' }] }),
+      });
+      expect(timer).toHaveBeenCalledWith(expect.any(Function), 180_000);
+    } finally {
+      timer.mockRestore();
+    }
+  });
+
   it('keeps single chat call with tools=[] when circuit-breaker is OFF', async () => {
     const chatCalls: Array<{ tools: CodeBuddyTool[]; opts: any }> = [];
     const result = await runCompanionChannelTurn({

@@ -1,3 +1,4 @@
+import { inkControlsEnabled } from '../ink-audit.js';
 import React, { useMemo } from 'react';
 import { Box, Text } from 'ink';
 import { useTheme } from '../context/theme-context.js';
@@ -8,11 +9,12 @@ interface ChatInputProps {
   isProcessing: boolean;
   isStreaming: boolean;
   mode?: string;
+  reverseSearchPrompt?: string;
 }
 
 /** A bounded draft viewport. Editing remains available while the agent works. */
 export const ChatInput = React.memo(function ChatInput({
-  input, cursorPosition, isProcessing, isStreaming, mode = 'code',
+  input, cursorPosition, isProcessing, isStreaming, mode = 'code', reverseSearchPrompt,
 }: ChatInputProps) {
   const { colors } = useTheme();
   const busy = isProcessing || isStreaming;
@@ -37,18 +39,22 @@ export const ChatInput = React.memo(function ChatInput({
         <Text bold color={colors.primary}>{mode === 'plan' ? 'Plan' : mode === 'ask' ? 'Question' : 'Message'}</Text>
         <Text color={colors.textMuted}>{busy ? 'Draft · working' : 'Ready'}{viewport.lines.length > 1 ? ` · ${viewport.lines.length} lines` : ''}</Text>
       </Box>
+      {inkControlsEnabled() && reverseSearchPrompt && <Text color={colors.info} wrap="truncate-end">{reverseSearchPrompt.replace(/\r\n?|\n/g, ' ↵ ')}</Text>}
       {viewport.start > 0 && <Text dimColor>… {viewport.start} lines above</Text>}
       {viewport.visible.map((line, index) => {
         const active = viewport.start + index === viewport.row;
         const char = Array.from(line.slice(viewport.column))[0] || ' ';
+        const content = !input ? (
+          <Text><Text inverse> </Text><Text dimColor>{placeholder}</Text></Text>
+        ) : active ? (
+          <Text>{line.slice(0, viewport.column)}<Text inverse>{char}</Text>{line.slice(viewport.column + char.length)}</Text>
+        ) : <Text>{line || ' '}</Text>;
         return (
           <Box key={viewport.start + index}>
             <Text color={colors.primary}>{active ? '❯ ' : '  '}</Text>
-            {!input ? (
-              <Text><Text inverse> </Text><Text dimColor>{placeholder}</Text></Text>
-            ) : active ? (
-              <Text>{line.slice(0, viewport.column)}<Text inverse>{char}</Text>{line.slice(viewport.column + char.length)}</Text>
-            ) : <Text>{line || ' '}</Text>}
+            {inkControlsEnabled() ? (
+              <Box flexGrow={1} flexBasis={0} flexDirection="column">{content}</Box>
+            ) : content}
           </Box>
         );
       })}

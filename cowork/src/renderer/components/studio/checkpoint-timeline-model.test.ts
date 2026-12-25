@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
+import i18n from '../../i18n/config';
 import { groupByDay, summarize, type CheckpointEntry } from './checkpoint-timeline-model';
+
+// Les libellés viennent des locales (E7) : on fixe le français, langue de ces assertions historiques.
+const t = i18n.getFixedT('fr');
 
 const now = new Date(2026, 6, 6, 15, 30).getTime();
 
@@ -19,10 +23,11 @@ describe('checkpoint timeline model', () => {
         checkpoint('today', new Date(2026, 6, 6, 8, 0).getTime()),
       ],
       now,
+      t,
     );
 
     expect(sections.map((section) => section.label)).toEqual([
-      "Aujourd'hui",
+      'Aujourd’hui',
       'Hier',
       new Date(twoDaysAgo).toLocaleDateString(),
     ]);
@@ -32,14 +37,14 @@ describe('checkpoint timeline model', () => {
     const morning = new Date(2026, 6, 6, 8, 0).getTime();
     const afternoon = new Date(2026, 6, 6, 14, 0).getTime();
 
-    const [today] = groupByDay([checkpoint('morning', morning), checkpoint('afternoon', afternoon)], now);
+    const [today] = groupByDay([checkpoint('morning', morning), checkpoint('afternoon', afternoon)], now, t);
 
     expect(today?.entries.map((entry) => entry.id)).toEqual(['afternoon', 'morning']);
   });
 
   it('summarizes the number of files', () => {
-    expect(summarize(checkpoint('none', now))).toBe('0 fichier');
-    expect(summarize(checkpoint('one', now, ['src/index.ts']))).toBe('1 fichier');
-    expect(summarize(checkpoint('many', now, ['a.ts', 'b.ts']))).toBe('2 fichiers');
+    expect(summarize(checkpoint('none', now), t)).toBe('0 fichier');
+    expect(summarize(checkpoint('one', now, ['src/index.ts']), t)).toBe('1 fichier');
+    expect(summarize(checkpoint('many', now, ['a.ts', 'b.ts']), t)).toBe('2 fichiers');
   });
 });

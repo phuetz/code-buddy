@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
-import { checkSecretFileAccess, classifySecretPath, getHomeCredentialRoots } from '../../src/security/secret-files.js';
+import { checkSecretFileAccess, classifySecretPath, getHomeCredentialRoots, scanTrackedNames } from '../../src/security/secret-files.js';
 
 const shellHome = 'D:\\AgentHome';
 const userProfile = 'C:\\Users\\Operator';
@@ -46,4 +48,24 @@ describe('classification commune des lecteurs sous Windows', () => {
     expect(checkSecretFileAccess(path.win32.join(shellHome, '.codebuddy', 'auth.ts'), 'write', win32).secret).toBe(true);
     expect(checkSecretFileAccess(path.win32.join('E:\\workspace', '.env'), 'write', win32).secret).toBe(false);
   });
+});
+
+it.runIf(process.platform === 'win32')('preserves private directory aliases and ordinary names in one Windows inventory', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tracked-names-'));
+  const home = path.join(root, 'profile');
+  const target = path.join(root, 'aliased-directory');
+  try {
+    fs.mkdirSync(home);
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, path.join(home, '.ssh'), 'junction');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    const ordinary = ['src/readme.md', 'aliased-directory-other/readme.md'];
+    expect(scanTrackedNames(root, isSecret => ordinary.some(isSecret))).toBe(false);
+    for (const name of ['aliased-directory/readme.md', 'profile/.ssh/readme.md', 'src/.env']) {
+      expect(scanTrackedNames(root, isSecret => [...ordinary, name].some(isSecret))).toBe(true);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

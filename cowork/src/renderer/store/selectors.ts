@@ -336,7 +336,7 @@ export function usePendingDialogs() {
 
 import type {
   DiffPreview,
-  CheckpointTimeline,
+  SessionCheckpointTimeline,
   PermissionMode,
   UpdateInfo,
   Project,
@@ -353,9 +353,9 @@ export function useDiffPreviews(sessionId: string | null): DiffPreview[] {
   );
 }
 
-/** Returns the checkpoint timeline (or null). */
-export function useCheckpointTimeline(): CheckpointTimeline | null {
-  return useAppStore((s) => s.checkpointTimeline);
+/** « Undo this turn » timeline of one thread (E8), or null until read from the main process. */
+export function useSessionCheckpointTimeline(sessionId: string | null): SessionCheckpointTimeline | null {
+  return useAppStore((s) => (sessionId ? s.checkpointTimelines[sessionId] ?? null : null));
 }
 
 /** Returns the current permission mode. */

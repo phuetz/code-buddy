@@ -120,17 +120,29 @@ function renderMove(move: DiscourseMove): string {
 
 export function planConversationResponse(
   heard: string,
-  history: ConversationTurn[] = []
+  history: ConversationTurn[] = [],
+  options: { maxTokens?: number } = {},
 ): ConversationPlan {
   const analysis = analyzeConversationTurn(heard, history);
   const deliberation = buildDeliberationThread(history, { role: 'user', content: heard });
   const baseLimits = DEPTH_LIMITS[analysis.depth];
-  const limits = analysis.continuesDeliberation
+  const plannedLimits = analysis.continuesDeliberation
     ? deliberation.phase === 'integrating'
       ? { minSentences: 4, maxSentences: 7, targetTokens: 320 }
       : { minSentences: 3, maxSentences: 6, targetTokens: 300 }
     : baseLimits;
-  const moves = movesFor(analysis.act, analysis.depth, deliberation);
+  const maxTokens = options.maxTokens;
+  const constrained = maxTokens !== undefined && Number.isFinite(maxTokens)
+    && Math.floor(maxTokens) > 0 && maxTokens < plannedLimits.targetTokens;
+  const limits = constrained
+    ? {
+      minSentences: 1,
+      maxSentences: Math.max(1, Math.floor(plannedLimits.maxSentences * maxTokens / plannedLimits.targetTokens)),
+      targetTokens: Math.floor(maxTokens),
+    }
+    : plannedLimits;
+  const plannedMoves = movesFor(analysis.act, analysis.depth, deliberation);
+  const moves = constrained ? plannedMoves.slice(0, limits.maxSentences) : plannedMoves;
   const askFollowUp =
     moves.includes('invitation') &&
     analysis.act !== 'fresh_information' &&
@@ -138,10 +150,13 @@ export function planConversationResponse(
 
   const guidance = [
     `<conversation_response_plan act="${analysis.act}" depth="${analysis.depth}" phase="${deliberation.phase}">`,
-    `Construis une réponse parlée cohérente de ${limits.minSentences} à ${limits.maxSentences} phrases, sauf si l'utilisateur demande explicitement une autre longueur.`,
+    `Construis une réponse parlée cohérente de ${limits.minSentences} à ${limits.maxSentences} phrases${constrained ? ' courtes et complètes.' : ", sauf si l'utilisateur demande explicitement une autre longueur."}`,
+    ...(constrained
+      ? [`Le plafond effectif est de ${limits.targetTokens} tokens : termine ta pensée et sa ponctuation avant cette limite. Privilégie une seule idée utile ; renonce aux exemples et relances qui ne tiennent pas dans ce budget.`]
+      : []),
     'Chaque phrase doit faire progresser la pensée grâce à une relation claire de cause, contraste, concession, exemple ou conséquence.',
     `Mouvements recommandés : ${moves.map(renderMove).join(' ; ')}.`,
-    deliberation.active ? phaseGuidance(deliberation.phase) : '',
+    deliberation.active && !constrained ? phaseGuidance(deliberation.phase) : '',
     askFollowUp
       ? "Une question de suivi est possible, mais seulement si elle découle précisément de ce que l'utilisateur vient de dire."
       : "Ne termine pas automatiquement par une question et n'invente pas un besoin de clarification.",

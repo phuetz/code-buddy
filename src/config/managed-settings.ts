@@ -100,13 +100,11 @@ export function loadManagedSettings(): ManagedSettings | null {
   _managedCacheLoaded = true;
   const settingsPath = getManagedSettingsPath();
 
-  if (!fs.existsSync(settingsPath)) {
-    logger.debug('No managed settings found', { path: settingsPath });
-    _managedCache = null;
-    return null;
-  }
-
   try {
+    if (!fs.lstatSync(settingsPath, { throwIfNoEntry: false })) {
+      logger.debug('No managed settings found', { path: settingsPath });
+      return null;
+    }
     const raw = fs.readFileSync(settingsPath, 'utf-8');
     const settings = JSON.parse(raw) as ManagedSettings;
 

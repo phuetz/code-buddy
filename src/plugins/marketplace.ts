@@ -1,3 +1,9 @@
+import { checkRequestAddress, isLoopbackHostOrAddress } from '../providers/model-egress.js';
+
+function registryTransport(url: string) {
+  checkRequestAddress(url);
+  return isLoopbackHostOrAddress(new URL(url).hostname) ? { proxy: false as const } : {};
+}
 /**
  * Plugin Marketplace System
  *
@@ -15,10 +21,11 @@
 import { EventEmitter } from 'events';
 import fs from 'fs-extra';
 import * as path from 'path';
-import * as os from 'os';
 import * as crypto from 'crypto';
 import axios from 'axios';
 import * as semver from 'semver';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
+import { logger } from '../utils/logger.js';
 import { PluginSandbox, createPluginSandbox, SandboxPermission } from './sandbox-worker.js';
 
 export interface Plugin {
@@ -145,7 +152,8 @@ export type HookHandler = (data: unknown) => Promise<unknown>;
 export interface ToolDefinition {
   description: string;
   parameters: Record<string, unknown>;
-  execute: (params: Record<string, unknown>) => Promise<unknown>;
+  /** `context.signal` is aborted when the user cancels; honouring it is optional. */
+  execute: (params: Record<string, unknown>, context?: { signal?: AbortSignal }) => Promise<unknown>;
 }
 
 export interface ProviderDefinition {
@@ -155,6 +163,11 @@ export interface ProviderDefinition {
 }
 
 export interface MarketplaceConfig {
+  /**
+   * Remote plugin registry base URL. Empty means no remote registry: the
+   * marketplace never contacts the network for search, details, installs or
+   * update checks. Defaults to `CODEBUDDY_PLUGIN_REGISTRY_URL` when set.
+   */
   registryUrl: string;
   autoUpdate: boolean;
   checkUpdatesInterval: number;
@@ -163,14 +176,24 @@ export interface MarketplaceConfig {
   maxPlugins: number;
 }
 
-const DEFAULT_CONFIG: MarketplaceConfig = {
-  registryUrl: 'https://plugins.code-buddy.dev',
-  autoUpdate: true,
-  checkUpdatesInterval: 86400000, // 24 hours
-  allowUntrusted: false,
-  sandboxPlugins: true,
-  maxPlugins: 50,
-};
+/** Environment variable naming the remote plugin registry (no built-in default). */
+export const PLUGIN_REGISTRY_URL_ENV = 'CODEBUDDY_PLUGIN_REGISTRY_URL';
+
+export function noRegistryConfiguredMessage(): string {
+  return `No remote plugin registry is configured. Set ${PLUGIN_REGISTRY_URL_ENV} ` +
+    '(or pass registryUrl to the plugin marketplace).';
+}
+
+function defaultConfig(): MarketplaceConfig {
+  return {
+    registryUrl: (process.env[PLUGIN_REGISTRY_URL_ENV] ?? '').trim(),
+    autoUpdate: true,
+    checkUpdatesInterval: 86400000, // 24 hours
+    allowUntrusted: false,
+    sandboxPlugins: true,
+    maxPlugins: 50,
+  };
+}
 
 const GROK_VERSION = '1.0.0'; // Should be imported from package.json
 
@@ -191,9 +214,15 @@ export class PluginMarketplace extends EventEmitter {
 
   constructor(config: Partial<MarketplaceConfig> = {}) {
     super();
-    this.config = { ...DEFAULT_CONFIG, ...config };
-    this.pluginsDir = path.join(os.homedir(), '.codebuddy', 'plugins');
-    this.initialize();
+    this.config = { ...defaultConfig(), ...config };
+    this.pluginsDir = getCodeBuddyProfilePath('plugins');
+    // Runs in the background: a rejection nobody handles would stop the whole session.
+    void this.initialize().catch((error: unknown) => {
+      logger.warn('Plugin folder unavailable, continuing without marketplace plugins', {
+        path: this.pluginsDir,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   /**
@@ -248,6 +277,13 @@ export class PluginMarketplace extends EventEmitter {
   }
 
   /**
+   * Whether a remote registry address is configured
+   */
+  isRegistryConfigured(): boolean {
+    return this.config.registryUrl !== '';
+  }
+
+  /**
    * Search plugins in marketplace
    */
   async search(query: string, options: {
@@ -256,8 +292,13 @@ export class PluginMarketplace extends EventEmitter {
     offset?: number;
     sort?: 'downloads' | 'rating' | 'updated' | 'name';
   } = {}): Promise<PluginSearchResult[]> {
+    if (!this.config.registryUrl) {
+      return [];
+    }
+
     try {
       const response = await axios.get(`${this.config.registryUrl}/api/plugins/search`, {
+        ...registryTransport(this.config.registryUrl),
         params: {
           q: query,
           category: options.category,
@@ -279,10 +320,14 @@ export class PluginMarketplace extends EventEmitter {
    * Get plugin details
    */
   async getPluginDetails(pluginId: string): Promise<Plugin | null> {
+    if (!this.config.registryUrl) {
+      return null;
+    }
+
     try {
       const response = await axios.get(
         `${this.config.registryUrl}/api/plugins/${pluginId}`,
-        { timeout: 10000 }
+        { ...registryTransport(this.config.registryUrl), timeout: 10000 }
       );
 
       return response.data;
@@ -302,6 +347,10 @@ export class PluginMarketplace extends EventEmitter {
     this.emit('install:start', { pluginId });
 
     try {
+      if (!this.config.registryUrl) {
+        throw new Error(noRegistryConfiguredMessage());
+      }
+
       // Get plugin info
       const plugin = await this.getPluginDetails(pluginId);
       if (!plugin) {
@@ -318,6 +367,7 @@ export class PluginMarketplace extends EventEmitter {
       // Download plugin
       const downloadUrl = `${this.config.registryUrl}/api/plugins/${pluginId}/download`;
       const response = await axios.get(downloadUrl, {
+        ...registryTransport(downloadUrl),
         params: { version: version || plugin.version },
         responseType: 'arraybuffer',
         timeout: 60000,
@@ -423,6 +473,10 @@ export class PluginMarketplace extends EventEmitter {
     const installed = this.installedPlugins.get(pluginId);
     if (!installed) {
       throw new Error('Plugin is not installed. Use "plugins list" to see installed plugins.');
+    }
+
+    if (!this.config.registryUrl) {
+      throw new Error(noRegistryConfiguredMessage());
     }
 
     const latest = await this.getPluginDetails(pluginId);
@@ -735,13 +789,17 @@ export class PluginMarketplace extends EventEmitter {
   /**
    * Execute a plugin tool
    */
-  async executeTool(name: string, params: Record<string, unknown>): Promise<unknown> {
+  async executeTool(
+    name: string,
+    params: Record<string, unknown>,
+    context?: { signal?: AbortSignal },
+  ): Promise<unknown> {
     const tool = this.tools.get(name);
     if (!tool) {
       throw new Error(`Tool not found: ${name}`);
     }
 
-    return tool.tool.execute(params);
+    return context ? tool.tool.execute(params, context) : tool.tool.execute(params);
   }
 
   /**

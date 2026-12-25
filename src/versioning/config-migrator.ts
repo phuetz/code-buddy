@@ -278,21 +278,21 @@ export class ConfigMigrator extends EventEmitter {
       return result;
     }
 
-    // Create backup
-    if (this.config.createBackup) {
-      result.backup = await this.createBackup() || undefined;
-    }
-
     // Get applicable transforms
     const transforms = this.getTransformsBetween(result.fromVersion, targetVersion);
 
     if (transforms.length === 0) {
-      // No transforms, just update version
-      config = this.setConfigVersion(config, targetVersion);
-      await this.saveConfig(config);
+      // Nothing to transform: leave the file (and its version) untouched.
+      // Stamping the target version here would make every transform
+      // registered later between the two versions skip this file forever.
       result.success = true;
-      result.toVersion = targetVersion;
+      result.toVersion = result.fromVersion;
       return result;
+    }
+
+    // Create backup
+    if (this.config.createBackup) {
+      result.backup = await this.createBackup() || undefined;
     }
 
     this.emit('migrate:start', { from: result.fromVersion, to: targetVersion });

@@ -171,7 +171,7 @@ describe('R23 AgentExecutor — faux succès', () => {
 
   describe('D1 — réponse fournisseur vide', () => {
     it('n’invente pas un message assistant et échoue honnêtement (API séquentielle)', async () => {
-      setupLLMFlow(deps, [{ content: '' }]);
+      setupLLMFlow(deps, [{ content: '' }, { content: '' }]);
 
       const history: ChatEntry[] = [];
       const messages: CodeBuddyMessage[] = [];
@@ -179,13 +179,24 @@ describe('R23 AgentExecutor — faux succès', () => {
 
       const joined = entries.map((entry) => entry.content).join('\n');
       expect(joined).toMatch(/Empty provider response/i);
+      expect(deps.client.chatStream).toHaveBeenCalledTimes(2);
+      expect(joined).toMatch(/retry|try again/i);
+      expect(joined).toMatch(/codebuddy\.log/);
       expect(joined).not.toContain('Using tools to help you');
       expect(entries.some((entry) => entry.type === 'assistant' && entry.content === '')).toBe(false);
       expect(messages.some((msg) => msg.role === 'assistant' && !msg.content && !msg.tool_calls)).toBe(false);
     });
 
+    it('allows explicitly disabling empty-response recovery', async () => {
+      process.env.CODEBUDDY_MAX_EMPTY_RETRIES = '0';
+      setupLLMFlow(deps, [{ content: '' }, { content: '' }]);
+      const entries = await executor.processUserMessage('Hello', [], []);
+      expect(deps.client.chatStream).toHaveBeenCalledTimes(1);
+      expect(entries[0]?.turnError).toMatch(/Empty provider response/);
+    });
+
     it('n’annonce pas un tour réussi en flux : erreur explicite, pas de faux texte', async () => {
-      setupLLMFlow(deps, [{ content: '' }]);
+      setupLLMFlow(deps, [{ content: '' }, { content: '' }]);
 
       const history: ChatEntry[] = [];
       const messages: CodeBuddyMessage[] = [];
@@ -201,8 +212,7 @@ describe('R23 AgentExecutor — faux succès', () => {
       expect(history.some((entry) => entry.type === 'assistant' && entry.content === '')).toBe(false);
     });
 
-    it('retente une fois un vide si CODEBUDDY_MAX_EMPTY_RETRIES=1, puis garde la vraie réponse', async () => {
-      process.env.CODEBUDDY_MAX_EMPTY_RETRIES = '1';
+    it('retente une fois par défaut, puis garde la vraie réponse', async () => {
       setupLLMFlow(deps, [{ content: '' }, { content: 'Réponse après retry' }]);
 
       const history: ChatEntry[] = [];
@@ -337,6 +347,63 @@ describe('R23 AgentExecutor — faux succès', () => {
       } finally {
         await rm(projectRoot, { recursive: true, force: true });
       }
+    });
+  });
+
+  // Relecture « première heure » (16/10/2026) : Ollama n'envoie rien pendant
+  // qu'un modèle local écrit un appel d'outil (sonde : 226,8 s de silence).
+  // Avec 120 s entre fragments, le garde levait après un fragment visible et D2
+  // refusait le réessai : la tâche de code mourait en pleine écriture.
+  describe('D2 bis — silence d’un appel d’outil sur un runtime local', () => {
+    const stallKeys = ['CODEBUDDY_LLM_STALL_TIMEOUT_MS', 'CODEBUDDY_LOCAL_STALL_TIMEOUT_MS'] as const;
+    const stallSnapshot: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      for (const key of stallKeys) stallSnapshot[key] = process.env[key];
+      process.env.CODEBUDDY_LLM_STALL_TIMEOUT_MS = '80';
+      process.env.CODEBUDDY_LOCAL_STALL_TIMEOUT_MS = '5000';
+      (deps.streamingHandler.accumulateChunk as jest.Mock).mockImplementation((chunk: {
+        choices?: Array<{ delta?: { content?: string } }>;
+      }) => {
+        const displayContent = chunk?.choices?.[0]?.delta?.content ?? '';
+        return { displayContent, rawContent: displayContent, hasNewToolCalls: false, shouldEmitTokenCount: false };
+      });
+      (deps.client.chatStream as jest.Mock).mockImplementation(async function* () {
+        yield { choices: [{ delta: { content: 'PREMIER' } }] };
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        yield { choices: [{ delta: { content: ' SUITE' } }] };
+      });
+      (deps.streamingHandler.getAccumulatedMessage as jest.Mock).mockReturnValue({
+        content: 'PREMIER SUITE',
+        tool_calls: undefined,
+      });
+    });
+
+    afterEach(() => {
+      for (const key of stallKeys) {
+        const value = stallSnapshot[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    it('waits through a long silent gap after a visible fragment on a local target', async () => {
+      (deps.client as unknown as { isEffectiveTargetLocal: () => boolean }).isEffectiveTargetLocal = jest.fn().mockReturnValue(true);
+      const history: ChatEntry[] = [];
+      const chunks = await collectChunks(executor.processUserMessageStream('Hello', history, [], null));
+      const text = visibleText(chunks);
+
+      expect(text).toContain('PREMIER SUITE');
+      expect(text).not.toMatch(/fragment déjà rendu|stalled/i);
+      expect(deps.client.chatStream).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the short window for a cloud target (D2 unchanged)', async () => {
+      (deps.client as unknown as { isEffectiveTargetLocal: () => boolean }).isEffectiveTargetLocal = jest.fn().mockReturnValue(false);
+      const history: ChatEntry[] = [];
+      const chunks = await collectChunks(executor.processUserMessageStream('Hello', history, [], null));
+
+      expect(visibleText(chunks)).toMatch(/fragment déjà rendu/i);
     });
   });
 });

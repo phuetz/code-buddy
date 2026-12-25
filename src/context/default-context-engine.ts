@@ -8,6 +8,8 @@
 import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import type { ContextEngine, ContextMeta, AssembleResult } from './context-engine.js';
 import type { ContextManagerV2 } from './context-manager-v2.js';
+import { repairToolCallPairs } from './transcript-repair.js';
+import { partitionHistory, recentStart } from './turn-boundary.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -59,15 +61,11 @@ export class DefaultContextEngine implements ContextEngine {
   }
 
   prepareSubagentSpawn(messages: CodeBuddyMessage[], role: string): CodeBuddyMessage[] {
-    // Default: provide recent context subset based on role
-    const systemMsgs = messages.filter(m => m.role === 'system');
-    const conversationMsgs = messages.filter(m => m.role !== 'system');
-
-    // Explorer gets less context, worker gets more
-    const contextSize = role === 'explorer' ? 10 : 20;
-    const recentMsgs = conversationMsgs.slice(-contextSize);
-
-    return [...systemMsgs, ...recentMsgs];
+    const { conversation, restoreCompacted } = partitionHistory(repairToolCallPairs(messages));
+    const size = role === 'explorer' ? 10 : 20;
+    // Reserve a slot for a summary only when history will actually be evicted.
+    const start = conversation.length > size ? recentStart(conversation, size - 1) : 0;
+    return restoreCompacted(conversation.slice(start));
   }
 
   onSubagentEnded(_agentId: string, _messages: CodeBuddyMessage[], _result?: string): void {

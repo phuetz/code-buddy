@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Proactive Suggestions Engine
  *
@@ -165,10 +166,10 @@ function getGitStatus(projectPath: string): GitStatus {
   const execOptions = { cwd: projectPath, encoding: 'utf-8' as const };
 
   // Get current branch
-  const branch = execSync('git branch --show-current', execOptions).trim();
+  const branch = execSync(safeGitCommand('git branch --show-current'), execOptions).trim();
 
   // Get status
-  const statusOutput = execSync('git status --porcelain', execOptions);
+  const statusOutput = execSync(safeGitCommand('git status --porcelain'), execOptions);
   const lines = statusOutput.trim().split('\n').filter(Boolean);
 
   let uncommitted = 0;
@@ -187,7 +188,7 @@ function getGitStatus(projectPath: string): GitStatus {
   let behind = 0;
   try {
     const aheadBehind = execSync(
-      'git rev-list --left-right --count HEAD...@{upstream}',
+      safeGitCommand('git rev-list --left-right --count HEAD...@{upstream}'),
       execOptions
     ).trim();
     const [a, b] = aheadBehind.split('\t').map(Number);
@@ -200,7 +201,7 @@ function getGitStatus(projectPath: string): GitStatus {
   // Check stash
   let hasStash = false;
   try {
-    const stashList = execSync('git stash list', execOptions).trim();
+    const stashList = execSync(safeGitCommand('git stash list'), execOptions).trim();
     hasStash = stashList.length > 0;
   } catch {
     // No stash
@@ -209,7 +210,7 @@ function getGitStatus(projectPath: string): GitStatus {
   // Days since last commit
   let daysSinceCommit = 0;
   try {
-    const lastCommit = execSync('git log -1 --format=%ct', execOptions).trim();
+    const lastCommit = execSync(safeGitCommand('git log -1 --format=%ct'), execOptions).trim();
     const timestamp = parseInt(lastCommit, 10);
     const now = Math.floor(Date.now() / 1000);
     daysSinceCommit = Math.floor((now - timestamp) / (60 * 60 * 24));

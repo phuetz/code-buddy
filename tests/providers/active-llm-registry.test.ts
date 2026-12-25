@@ -22,6 +22,7 @@ function llm(partial: Partial<ActiveLlm>): ActiveLlm {
     isLocal: partial.isLocal ?? false,
     reachable: true,
     priority: partial.priority ?? 100,
+    costOutputUsdPerMtok: partial.costOutputUsdPerMtok ?? 1,
     costInputUsdPerMtok: partial.costInputUsdPerMtok ?? 1,
     ...partial,
   } as ActiveLlm;

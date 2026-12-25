@@ -117,7 +117,7 @@ describe('repairToolCallPairs — hardening (canonical rebuild)', () => {
     expect(repaired[assistantIdx + 1]!.content).toBe('early'); // real result kept, not a synthetic
   });
 
-  it('multi-call assistant where only some results survived: real results kept, synthetics for the rest', () => {
+  it('multi-call assistant where only some results survived: real results kept, missing results reported as text', () => {
     const input = [
       user('q'),
       assistantWithCalls(['tc-1', 'tc-2', 'tc-3']),
@@ -126,11 +126,10 @@ describe('repairToolCallPairs — hardening (canonical rebuild)', () => {
     const repaired = repairToolCallPairs(input);
 
     const results = repaired.filter((m) => m.role === 'tool');
-    expect(results).toHaveLength(3);
-    expect(results.map((r) => r.content)).toEqual([
-      '[result lost during compaction]',
-      'survivor',
-      '[result lost during compaction]',
+    expect(results).toEqual([input[2]]);
+    expect(repaired.slice(3)).toEqual([
+      { role: 'assistant', content: '[Missing tool result: view_file (tc-1)]' },
+      { role: 'assistant', content: '[Missing tool result: view_file (tc-3)]' },
     ]);
     expect(isCanonical(repaired)).toBe(true);
   });

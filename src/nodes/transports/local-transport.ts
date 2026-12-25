@@ -5,7 +5,7 @@
  * No file transfer needed — the local filesystem is directly accessible.
  */
 
-import { spawn } from 'child_process';
+import { TransportProcessRunner } from './process-runner.js';
 import * as os from 'os';
 import type {
   DeviceTransport,
@@ -18,6 +18,7 @@ import { logger } from '../../utils/logger.js';
 export class LocalTransport implements DeviceTransport {
   readonly type = 'local' as const;
   private connected = false;
+  private readonly processes = new TransportProcessRunner();
 
   async connect(): Promise<void> {
     this.connected = true;
@@ -26,6 +27,7 @@ export class LocalTransport implements DeviceTransport {
 
   async disconnect(): Promise<void> {
     this.connected = false;
+    await this.processes.stopAll();
     logger.info('Local transport disconnected');
   }
 
@@ -34,25 +36,9 @@ export class LocalTransport implements DeviceTransport {
     const shell = process.platform === 'win32' ? 'cmd' : '/bin/sh';
     const shellArgs = process.platform === 'win32' ? ['/c', command] : ['-c', command];
 
-    return new Promise<ExecuteResult>((resolve) => {
-      const proc = spawn(shell, shellArgs, {
-        timeout,
-        cwd: options?.cwd,
-        env: options?.env ? { ...process.env, ...options.env } : undefined,
-      });
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
-
-      proc.on('close', (code) => {
-        resolve({ exitCode: code ?? 1, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
-      });
-
-      proc.on('error', (err) => {
-        resolve({ exitCode: 1, stdout: '', stderr: err.message });
-      });
+    return this.processes.run(shell, shellArgs, timeout, {
+      cwd: options?.cwd,
+      env: options?.env ? { ...process.env, ...options.env } : undefined,
     });
   }
 
@@ -78,7 +64,7 @@ export class LocalTransport implements DeviceTransport {
       caps.push('screenshot', 'camera', 'screen_record');
     } else if (platform === 'linux') {
       // Check for screenshot tools
-      const scrot = await this.execute('which scrot 2>/dev/null || which gnome-screenshot 2>/dev/null');
+      const scrot = await this.execute('command -v scrot || command -v gnome-screenshot || command -v import');
       if (scrot.exitCode === 0) caps.push('screenshot');
       const ffmpeg = await this.execute('which ffmpeg 2>/dev/null');
       if (ffmpeg.exitCode === 0) caps.push('camera', 'screen_record');

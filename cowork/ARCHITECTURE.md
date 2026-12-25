@@ -146,7 +146,7 @@ State sync from Cowork → engine runs through optional methods on the
 | `reloadSkills()` | `SessionManager.invalidateSkillsSetup` | Reload the SKILL.md registry after install/uninstall. |
 
 The runner badge in the titlebar (`cowork/src/renderer/components/RunnerBadge.tsx`)
-calls `electronAPI.runner.status()` every 5 s so Patrice sees instantly
+calls `electronAPI.runner.status()` every 5 s so the user sees instantly
 which runner is live, with click-to-open `RunnerDetailsDialog` for
 boot errors / cached session count.
 
@@ -167,7 +167,7 @@ level if anyone ever reintroduces the same shape.
   WSL/Lima agents, prepares Python embedded runtime, then `vite`.
   Often fragile on Linux because `prepare:python:all` HTTP-504s
   GitHub's `python-build-standalone` releases API.
-- **Vite-only** (`npx vite build`): the production bundle for
+- **Vite-only** (`npm run build:vite`, `vite build` with an 8 GiB Node heap limit): the production bundle for
   `dist/` (renderer) + `dist-electron/main` + `dist-electron/preload`,
   ~30 s, no Python download. **Use this for iterative dev on Linux**
   — see `DEV-LINUX.md`.

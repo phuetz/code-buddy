@@ -189,7 +189,7 @@ async function defaultWebPushSend(
   vapid: VapidKeys,
 ): Promise<boolean> {
   try {
-    // Optional runtime dependency (MIT). Absent in this tree on purpose.
+    // Optional runtime dependency (MPL-2.0). Absent in some installs on purpose.
     const webpush = await import('web-push' as string) as {
       setVapidDetails: (mailto: string, pub: string, priv: string) => void;
       sendNotification: (sub: PushSubscriptionJSON, payload: string) => Promise<unknown>;

@@ -15,6 +15,7 @@
  */
 
 import { spawn, ChildProcess } from 'child_process';
+import { EventEmitter } from 'node:events';
 import { logger } from '../utils/logger.js';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -179,6 +180,8 @@ const SEVERITY_MAP: Record<number, LSPDiagnostic['severity']> = {
 
 /** Request timeout (ms) */
 const REQUEST_TIMEOUT = 30000;
+// Some push servers publish syntax and semantic diagnostics in separate batches.
+const DIAGNOSTICS_QUIET_MS = 1_000;
 
 // ============================================================================
 // Server Connection
@@ -189,9 +192,11 @@ interface ServerConnection {
   initialized: boolean;
   nextId: number;
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>;
-  buffer: string;
+  buffer: Buffer;
   openDocuments: Set<string>;
   diagnostics: Map<string, LSPDiagnostic[]>;
+  diagnosticEvents: EventEmitter;
+  diagnosticRequests: Map<string, Promise<LSPDiagnostic[]>>;
 }
 
 // ============================================================================
@@ -201,6 +206,8 @@ interface ServerConnection {
 export class LSPClient {
   private servers: Map<LSPLanguage, LSPServerConfig>;
   private connections: Map<LSPLanguage, ServerConnection>;
+  private readonly starting = new Map<LSPLanguage, Promise<boolean>>();
+  private readonly startupErrors = new Map<LSPLanguage, string>();
   private configPath: string;
   private rootUri: string;
   private stats: { queriesExecuted: number; totalResponseMs: number; cacheHits: number };
@@ -298,9 +305,9 @@ export class LSPClient {
   }
 
   async startServer(language: LSPLanguage): Promise<boolean> {
-    if (this.connections.has(language) && this.connections.get(language)!.initialized) {
-      return true;
-    }
+    if (this.connections.get(language)?.initialized) return true;
+    const pending = this.starting.get(language);
+    if (pending) return pending;
 
     const config = this.servers.get(language);
     if (!config) {
@@ -308,10 +315,21 @@ export class LSPClient {
       return false;
     }
 
+    const startup = this.launchServer(language, config).finally(() => this.starting.delete(language));
+    this.starting.set(language, startup);
+    return startup;
+  }
+
+  getServerStartupError(language: LSPLanguage): string | undefined {
+    return this.startupErrors.get(language);
+  }
+
+  private async launchServer(language: LSPLanguage, config: LSPServerConfig): Promise<boolean> {
     logger.info('Starting LSP server', { language, command: config.command });
 
+    let child: ChildProcess | undefined;
     try {
-      const child = spawn(config.command, config.args, {
+      child = spawn(config.command, config.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         cwd: process.cwd(),
       });
@@ -321,14 +339,16 @@ export class LSPClient {
         initialized: false,
         nextId: 1,
         pending: new Map(),
-        buffer: '',
+        buffer: Buffer.alloc(0),
         openDocuments: new Set(),
         diagnostics: new Map(),
+        diagnosticEvents: new EventEmitter(),
+        diagnosticRequests: new Map(),
       };
 
       // Handle incoming data (JSON-RPC responses + notifications)
       child.stdout!.on('data', (data: Buffer) => {
-        conn.buffer += data.toString();
+        conn.buffer = Buffer.concat([conn.buffer, data]);
         this.processBuffer(conn);
       });
 
@@ -336,20 +356,21 @@ export class LSPClient {
         logger.debug(`LSP ${language} stderr: ${data.toString().trim()}`);
       });
 
-      child.on('error', (err) => {
-        logger.warn(`LSP ${language} process error: ${err.message}`);
-        this.connections.delete(language);
-      });
-
-      child.on('close', (code) => {
-        logger.debug(`LSP ${language} exited with code ${code}`);
-        // Reject all pending requests
+      const disconnect = (error: Error): void => {
+        conn.initialized = false;
         for (const [, pending] of conn.pending) {
           clearTimeout(pending.timer);
-          pending.reject(new Error(`LSP server exited with code ${code}`));
+          pending.reject(error);
         }
         conn.pending.clear();
-        this.connections.delete(language);
+        conn.diagnosticEvents.emit('disconnect', error);
+        if (this.connections.get(language) === conn) this.connections.delete(language);
+      };
+      child.on('error', disconnect);
+      child.stdin!.on('error', disconnect);
+      child.on('close', (code, signal) => {
+        logger.debug(`LSP ${language} exited`, { code, signal });
+        disconnect(new Error(`LSP server exited (${signal ?? `code ${code}`})`));
       });
 
       this.connections.set(language, conn);
@@ -379,20 +400,21 @@ export class LSPClient {
         workspaceFolders: [{ uri: this.rootUri, name: path.basename(process.cwd()) }],
       });
 
-      if (!initResult) {
-        logger.warn('LSP initialize returned null', { language });
-        return false;
-      }
+      if (!initResult) throw new Error('LSP initialize returned no capabilities');
 
       // Send initialized notification
       this.sendNotification(conn, 'initialized', {});
       conn.initialized = true;
+      this.startupErrors.delete(language);
 
       logger.info('LSP server initialized', { language });
       return true;
     } catch (err) {
-      logger.warn(`Failed to start LSP server: ${err}`, { language });
-      this.connections.delete(language);
+      const message = err instanceof Error ? err.message : String(err);
+      this.startupErrors.set(language, message);
+      logger.warn(`Failed to start LSP server: ${message}`, { language });
+      if (this.connections.get(language)?.process === child) this.connections.delete(language);
+      child?.kill('SIGTERM');
       return false;
     }
   }
@@ -462,12 +484,12 @@ export class LSPClient {
       const headerEnd = conn.buffer.indexOf('\r\n\r\n');
       if (headerEnd === -1) break;
 
-      const header = conn.buffer.slice(0, headerEnd);
+      const header = conn.buffer.subarray(0, headerEnd).toString('ascii');
       const match = header.match(/Content-Length:\s*(\d+)/i);
       const lengthStr = match?.[1];
       if (lengthStr === undefined) {
         // Skip malformed header
-        conn.buffer = conn.buffer.slice(headerEnd + 4);
+        conn.buffer = conn.buffer.subarray(headerEnd + 4);
         continue;
       }
 
@@ -478,8 +500,8 @@ export class LSPClient {
         break; // Not enough data yet
       }
 
-      const content = conn.buffer.slice(contentStart, contentStart + contentLength);
-      conn.buffer = conn.buffer.slice(contentStart + contentLength);
+      const content = conn.buffer.subarray(contentStart, contentStart + contentLength).toString('utf8');
+      conn.buffer = conn.buffer.subarray(contentStart + contentLength);
 
       try {
         const msg: JsonRpcMessage = JSON.parse(content);
@@ -517,6 +539,7 @@ export class LSPClient {
         message: d.message,
         source: d.source,
       })));
+      conn.diagnosticEvents.emit(filePath);
     }
   }
 
@@ -703,25 +726,55 @@ export class LSPClient {
     }
   }
 
-  async getDiagnostics(file: string): Promise<LSPDiagnostic[]> {
+  async getDiagnostics(file: string, options: { requireServer?: boolean } = {}): Promise<LSPDiagnostic[]> {
     const lang = this.detectLanguage(file);
     if (!lang) return [];
 
     const start = Date.now();
     const conn = await this.ensureServer(lang);
-    if (!conn) return [];
+    if (!conn) {
+      if (options.requireServer) throw new Error(this.getServerStartupError(lang) ?? `No LSP server available for ${lang}`);
+      return [];
+    }
 
     await this.openDocument(conn, file, lang);
     this.stats.queriesExecuted++;
 
-    // Wait briefly for diagnostics to arrive via notification
-    await new Promise(resolve => setTimeout(resolve, 2000));
+    try {
+      return await this.waitForPublishedDiagnostics(conn, path.resolve(file));
+    } finally {
+      this.stats.totalResponseMs += Date.now() - start;
+    }
+  }
 
-    this.stats.totalResponseMs += Date.now() - start;
+  private waitForPublishedDiagnostics(conn: ServerConnection, file: string): Promise<LSPDiagnostic[]> {
+    const pending = conn.diagnosticRequests.get(file);
+    if (pending) return pending;
+    if (!conn.initialized) return Promise.reject(new Error('LSP server closed before publishing diagnostics'));
 
-    // Check cached diagnostics from publishDiagnostics notification
-    const normalized = path.resolve(file);
-    return conn.diagnostics.get(normalized) || [];
+    const request = new Promise<LSPDiagnostic[]>((resolve, reject) => {
+      let quietTimer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (error?: Error): void => {
+        clearTimeout(deadline);
+        clearTimeout(quietTimer);
+        conn.diagnosticEvents.off(file, onPublication);
+        conn.diagnosticEvents.off('disconnect', finish);
+        const diagnostics = conn.diagnostics.get(file);
+        if (error) reject(error);
+        else if (diagnostics) resolve(diagnostics);
+        else reject(new Error(`LSP server did not publish diagnostics for ${file} within ${REQUEST_TIMEOUT}ms`));
+      };
+      const onPublication = (): void => {
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(finish, DIAGNOSTICS_QUIET_MS);
+      };
+      const deadline = setTimeout(finish, REQUEST_TIMEOUT);
+      conn.diagnosticEvents.on(file, onPublication);
+      conn.diagnosticEvents.once('disconnect', finish);
+      if (conn.diagnostics.has(file)) onPublication();
+    }).finally(() => conn.diagnosticRequests.delete(file));
+    conn.diagnosticRequests.set(file, request);
+    return request;
   }
 
   // ==========================================================================

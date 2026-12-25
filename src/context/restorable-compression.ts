@@ -17,6 +17,7 @@
  * https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus
  */
 
+import { isHeadlessProjectStateSuspended } from '../utils/headless-project-state.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
@@ -262,12 +263,15 @@ export class RestorableCompressor {
    * @param workDir - Working directory (defaults to process.cwd())
    * @param sessionId - Untrusted conversation/session identifier. It is hashed
    *                    before being used on disk and never appears in a path.
+   * @param persistToDisk - False keeps same-session recovery exclusively in RAM.
    */
   writeToolResult(
     callId: string,
     content: string,
     workDir = process.cwd(),
     sessionId?: string,
+    toolName?: string,
+    persistToDisk = true,
   ): void {
     if (!callId) return;
     // HTTP requests without an explicit session ID intentionally have no
@@ -276,6 +280,14 @@ export class RestorableCompressor {
     if (sessionId?.startsWith('api:request:')) return;
     try {
       const workspaceRoot = this.resolveWorkspaceRoot(workDir);
+      // Native memory can contain user-scoped facts that must not be copied
+      // into the current project. Keep same-session recovery in RAM; the
+      // native memory store and conversation already persist in the user HOME.
+      if (!persistToDisk || isHeadlessProjectStateSuspended() || (toolName && ['remember', 'recall', 'replace_memory', 'forget', 'memory_propose'].includes(toolName))) {
+        this.store.set(this.scopedStoreKey(callId, workspaceRoot, sessionId), content);
+        this.ensureCapacity();
+        return;
+      }
       const dir = this.resolveRecoveryDirectory(workspaceRoot, true, sessionId);
       if (!dir) return;
       // Existing directories may have inherited a permissive umask.

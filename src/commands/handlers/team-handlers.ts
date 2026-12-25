@@ -6,6 +6,7 @@
  * shared task list, and mailbox communication.
  */
 
+import { CONVERSATION_WINDOW } from '../../config/model-limits.js';
 import {
   getTeamManager,
   type TeamMember,
@@ -154,11 +155,12 @@ async function* streamWithTeamPermissionMode(
 async function createTeamRuntime(options: TeamHandlerOptions): Promise<TeamRuntime | string> {
   const credentials = _resolveAgentsCredentials();
   if ('error' in credentials && !options.agentFactory) return credentials.error;
-  const model = options.model ?? process.env.GROK_MODEL?.trim();
+  const model = options.model
+    ?? ('error' in credentials ? undefined : credentials.model);
   const configuredRounds = Math.floor(
     positiveNumber(process.env.CODEBUDDY_TEAM_MAX_ROUNDS, 6),
   );
-  const modelContext = model ? getModelToolConfig(model).contextWindow ?? 128_000 : 128_000;
+  const modelContext = model ? getModelToolConfig(model).contextWindow ?? CONVERSATION_WINDOW : CONVERSATION_WINDOW;
   const parentBudget = options.parentBudget ?? {
     maxTurns: configuredRounds * 2,
     maxCostUsd: positiveNumber(process.env.MAX_COST, 10),

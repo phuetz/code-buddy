@@ -31,7 +31,7 @@
  */
 
 import { CodeBuddyClient } from '../../codebuddy/client.js';
-import { detectProviderFromEnv } from '../../utils/provider-detector.js';
+import { requireAuxiliaryEndpoint } from '../../providers/auxiliary-llm.js';
 import type {
   CodeBuddyMessage,
   CodeBuddyResponse,
@@ -53,22 +53,12 @@ const MAX_TOKENS = 100_000;
 export function resolveA2AProviderCredentials():
   | { ok: true; apiKey: string; baseURL?: string; model: string }
   | { ok: false; error: string } {
-  const detected = detectProviderFromEnv();
-  const apiKey = process.env.GROK_API_KEY || detected?.apiKey || '';
-  if (!apiKey) {
-    if (!detected) {
-      return { ok: false, error: 'No LLM provider configured' };
-    }
-    return { ok: false, error: `Provider API key not configured (${detected.provider})` };
+  try {
+    const { apiKey, baseURL, model } = requireAuxiliaryEndpoint('a2a', { purpose: 'the A2A task', ownRoleOnly: true });
+    return { ok: true, apiKey, baseURL, model };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
-  return {
-    ok: true,
-    apiKey,
-    ...(process.env.GROK_BASE_URL || detected?.baseURL
-      ? { baseURL: process.env.GROK_BASE_URL || detected?.baseURL }
-      : {}),
-    model: process.env.GROK_MODEL || detected?.defaultModel || 'grok-3-latest',
-  };
 }
 
 const SYSTEM_PROMPT = `You are Code Buddy, exposed via the Agent-to-Agent (A2A) protocol.
@@ -134,7 +124,8 @@ export function createCodeBuddyTaskExecutor(options: { allowedTools?: string[]; 
     const client = new CodeBuddyClient(
       credentials.apiKey,
       credentials.model,
-      credentials.baseURL
+      credentials.baseURL,
+      { enableFallbacks: false },
     );
 
     const messages: CodeBuddyMessage[] = [

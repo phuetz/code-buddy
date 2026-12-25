@@ -158,6 +158,9 @@ export const SlashCommandPalette: React.FC<SlashCommandPaletteProps> = ({
         setHighlightedIdx((idx) => nextEnabledIndex(items, idx, -1));
       } else if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
+        // The palette consumes the key: the composer must not ALSO submit the same « /command »
+        // (E8 recette: one Enter on « /undo » undid two turns — palette + form submit).
+        e.stopPropagation();
         const current = items[highlightedIdx];
         if (current && !paletteItemState(current).disabled) onSelect(current);
       } else if (e.key === 'Escape') {

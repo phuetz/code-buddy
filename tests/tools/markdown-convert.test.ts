@@ -4,12 +4,16 @@
  * traceback, and a conversion that produced nothing must never be announced as a
  * success.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { MarkdownConvertTool, buildMarkitdownArgs } from '../../src/tools/markdown-convert.js';
+import { useTmpdirWorkspace } from '../helpers/workspace-tmp.js';
+let restoreWorkspace: () => void;
+beforeAll(() => { restoreWorkspace = useTmpdirWorkspace(); });
+afterAll(() => restoreWorkspace());
 
 /** Minimal fake child process: emits what the test asks, when the test asks. */
 function fakeSpawn(behaviour: {

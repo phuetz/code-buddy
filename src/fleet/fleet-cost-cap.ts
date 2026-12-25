@@ -121,9 +121,19 @@ export async function executeCostCappedFleetCall<T extends FleetCallResponse>(
       throw new Error(`FLEET_BUDGET_EXCEEDED: ${reason}`);
     }
 
-    const response = await input.invoke(maxTokens);
-    const tokensIn = validTokenCount(response.usage?.prompt_tokens) ?? estimatedTokensIn;
-    const tokensOut = validTokenCount(response.usage?.completion_tokens) ?? maxTokens;
+    let response: T | undefined;
+    let invocationFailed = false;
+    let invocationError: unknown;
+    try {
+      response = await input.invoke(maxTokens);
+    } catch (error) {
+      // The provider may already have processed input or emitted a partial
+      // stream. Charge the conservative estimate when usage is unavailable.
+      invocationFailed = true;
+      invocationError = error;
+    }
+    const tokensIn = validTokenCount(response?.usage?.prompt_tokens) ?? estimatedTokensIn;
+    const tokensOut = validTokenCount(response?.usage?.completion_tokens) ?? maxTokens;
     const usd = calculateFleetCost(tokensIn, tokensOut, model, provider);
 
     try {
@@ -165,7 +175,8 @@ export async function executeCostCappedFleetCall<T extends FleetCallResponse>(
       tokensOut,
       remainingUsd,
     });
-    return response;
+    if (invocationFailed) throw invocationError;
+    return response!;
   } finally {
     releaseGate?.();
   }

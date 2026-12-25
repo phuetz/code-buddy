@@ -41,7 +41,7 @@ describe('latestImagePath / latestVideoPath', () => {
     expect(latestImagePath(messages)).toBeNull();
     expect(isGeneratedMediaPath('/etc/private.png', 'image')).toBe(false);
     expect(isGeneratedMediaPath('/safe/.codebuddy/media-generation/images/ok.webp', 'image')).toBe(true);
-    expect(isGeneratedMediaPath('C:\\Users\\Pat\\book\\.codebuddy\\media-generation\\images\\ok.png', 'image')).toBe(true);
+    expect(isGeneratedMediaPath('C:\\Users\\Demo\\book\\.codebuddy\\media-generation\\images\\ok.png', 'image')).toBe(true);
   });
 });
 

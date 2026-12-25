@@ -1,5 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { PolicyEngine, type Capability } from '../../src/security/policy-engine.js';
+import { PolicyEngine, SECRET_OR_DEPLOYMENT_APPROVAL_REASON, type Capability } from '../../src/security/policy-engine.js';
+import { ViewFileTool } from '../../src/tools/registry/text-editor-tools.js';
+import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
+import { makeTmpDir, removeTmpDirAsync, repoScratchRoot } from '../helpers/tmp.js';
+import { safeGitCommand } from '../../src/utils/git-safety.js';
 
 describe('PolicyEngine', () => {
   let policyEngine: PolicyEngine;
@@ -30,6 +36,22 @@ describe('PolicyEngine', () => {
         detail: { command: 'pwd', path: '/home/u/private-keys' },
       }).decision,
     ).toBe('needs_approval');
+  });
+
+  it.each(['src/security/secret-files.ts', 'src/daemon/private-home-bootstrap.ts', 'src/keys.ts'])(
+    'allows a checked peer code path %s only after every gate', (path) => {
+      const detail = { path, fleetSafe: true, readOnly: true, scopeAuthorized: true, workspaceRestricted: true, secretFileChecked: true };
+      expect(policyEngine.evaluate({ capability: 'peer:invoke', risk: 'low', detail }).decision).toBe('allow');
+      for (const flag of ['fleetSafe', 'readOnly', 'scopeAuthorized', 'workspaceRestricted', 'secretFileChecked']) {
+        expect(policyEngine.evaluate({ capability: 'peer:invoke', risk: 'low', detail: { ...detail, [flag]: false } }).decision).toBe('needs_approval');
+      }
+    },
+  );
+
+  it.each(['.env', 'secrets.json', 'id_ed25519'])('does not exempt the credential %s even with peer flags', (path) => {
+    expect(policyEngine.evaluate({ capability: 'peer:invoke', risk: 'low', detail: {
+      path, fleetSafe: true, readOnly: true, scopeAuthorized: true, workspaceRestricted: true, secretFileChecked: true,
+    } }).decision).toBe('needs_approval');
   });
 
   it('should default to singleton instance', () => {
@@ -169,5 +191,126 @@ describe('PolicyEngine', () => {
       },
     });
     expect(resultProd.decision).toBe('allow');
+  });
+
+  it('does not treat a workspace directory passed as cwd as a secret path', () => {
+    const result = policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: 'node -v', cwd: '/tmp/my-token-app' },
+    });
+    expect(result.decision).toBe('allow');
+  });
+
+  it('does not flag ordinary words that merely contain a secret or deploy keyword', () => {
+    const commands = [
+      'node -e "console.log(Object.keys({a:1}).length)"',
+      'python3 -c "print(\'reproduce\')"',
+      'cargo build --release',
+      './node_modules/.bin/vitest run tests/security/token-counter.test.ts',
+    ];
+    for (const command of commands) {
+      const result = policyEngine.evaluate({
+        capability: 'shell:safe',
+        risk: 'low',
+        detail: { command, cwd: '/tmp/my-token-app' },
+      });
+      expect(result.decision, command).toBe('allow');
+    }
+  });
+
+  it('does not mistake the guarded Git prefix (empty credential helper) for a secret access', () => {
+    // safeGitCommand prefixes every internal Git call with `-c credential.helper=`.
+    const guarded = safeGitCommand('git status --porcelain');
+    const result = policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: guarded, cwd: '/tmp/ws' },
+    });
+    expect(result.decision, guarded).toBe('allow');
+
+    // A helper that is actually set, or read, still asks.
+    for (const command of ['git -c credential.helper=store fetch', 'git config credential.helper']) {
+      const flagged = policyEngine.evaluate({
+        capability: 'shell:safe',
+        risk: 'low',
+        detail: { command, cwd: '/tmp/ws' },
+      });
+      expect(flagged.decision, command).toBe('needs_approval');
+    }
+  });
+
+  it('still flags a real secret word, a credential file and a deploy command', () => {
+    expect(policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: 'echo secret' },
+    }).reason).toBe(SECRET_OR_DEPLOYMENT_APPROVAL_REASON);
+    expect(policyEngine.evaluate({
+      capability: 'shell:safe',
+      risk: 'low',
+      detail: { command: 'npm run deploy' },
+    }).reason).toBe(SECRET_OR_DEPLOYMENT_APPROVAL_REASON);
+    expect(policyEngine.evaluate({
+      capability: 'fs:read',
+      risk: 'low',
+      detail: { path: '/workspace/secrets.json' },
+    }).decision).toBe('needs_approval');
+  });
+
+  describe('a file that view_file would show', () => {
+    let root: string;
+    let outside: string;
+    beforeEach(() => {
+      resetWorkspaceIsolation();
+      const base = fs.realpathSync(makeTmpDir('mots-', repoScratchRoot(process.cwd())));
+      root = path.join(base, 'projet');
+      outside = path.join(base, 'autre');
+      for (const [dir, names] of [[root, ['config/production.json', 'config/developpement.json', 'docker/release.txt', 'src/token.ts',
+        'package.json', '.env', 'secrets.json', 'id_rsa']], [outside, ['production.json']]] as const) {
+        for (const name of names) {
+          fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+          fs.writeFileSync(path.join(dir, name), 'x');
+        }
+      }
+      fs.symlinkSync(path.join(root, '.env'), path.join(root, 'config', 'key.json'));
+      getWorkspaceIsolation({ workspaceRoot: root });
+    });
+    afterEach(async () => { resetWorkspaceIsolation(); await removeTmpDirAsync(path.dirname(root)); });
+    const decide = (command: string, cwd: string | undefined = root) =>
+      policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail: { command, ...(cwd ? { cwd } : {}) } }).decision;
+
+    it('is read by a plain command whatever its name', () => {
+      for (const command of ['cat config/production.json', 'ls -la && cat package.json config/production.json config/developpement.json',
+        'cat config/developpement.json; echo ---; cat config/production.json', 'head -n 5 docker/release.txt', 'cat src/token.ts 2>&1 | wc -l',
+        // Forward slashes: in a shell, a backslash is an escape and not a plain word.
+        `cat ${path.join(root, 'config/production.json').replaceAll('\\', '/')}`]) {
+        expect(decide(command), command).toBe('allow');
+      }
+    });
+
+    it('does not open what the rule protects', async () => {
+      for (const command of [
+        // Credentials, by name or through a link, and files of another project.
+        'cat .env', 'cat secrets.json', 'cat config/key.json', 'cat package.json .env', `cat ${path.join(outside, 'production.json')}`, 'cat ../autre/production.json',
+        // The name of a file excuses nothing else in the command.
+        'cat config/production.json && npm run deploy', 'cat config/production.json; echo $TOKEN', 'cat config/production.json | docker load',
+        'docker compose -f config/production.json up', 'node config/production.json', 'cp config/production.json /tmp/x', 'cat config/production.json > release.txt',
+        // What cannot be checked: absent, another directory, expansion, substitution.
+        'cat config/token.json', 'cd config && cat production.json', 'cat config/prod*.json; cat production.json', 'cat $(echo config/production.json)',
+        'bash -c "cat config/production.json"', 'npm run deploy',
+        // Anything else than plain reads side by side: the words of the command count.
+        'cat() { node "$1"; }; cat config/production.json', 'alias cat=node; cat config/production.json', 'alias cat=node\ncat config/production.json',
+        'bash -c "; cat config/production.json;"', 'bash -c "\ncat config/production.json\n"', 'c""d config && cat production.json', 'c\\d config && cat production.json',
+        'ln -sf package.json config/production.json && cat config/production.json', 'rm a; cat config/production.json', 'node a.mjs | cat config/production.json',
+        'node a.mjs & cat config/production.json', 'cat config/production.json &', '(cat config/production.json)', 'FOO=1 cat config/production.json',
+        '! cat config/production.json', 'cat config/production.json # suite', 'docker push x', 'echo secret',
+      ]) expect(decide(command), command).toBe('needs_approval');
+      expect(decide('cat config/production.json', '')).toBe('needs_approval');
+      // The comparison is the rule of view_file itself.
+      for (const [name, shown] of [['config/production.json', true], ['src/token.ts', true], ['.env', false], ['secrets.json', false], ['config/key.json', false]] as const) {
+        expect((await new ViewFileTool().execute({ path: path.join(root, name) }, { cwd: root })).success, name).toBe(shown);
+      }
+    });
   });
 });

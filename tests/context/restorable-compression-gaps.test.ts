@@ -48,6 +48,24 @@ describe('RestorableCompressor (gap coverage)', () => {
     return path.join(onlySessionRecoveryDir(workspace), `${callId}.txt`);
   }
 
+  it.each(['remember', 'recall', 'replace_memory', 'forget', 'memory_propose'])(
+    'keeps native memory results out of project recovery files (%s)', (toolName) => {
+      const compressor = new RestorableCompressor();
+      compressor.writeToolResult('private-fact', 'PRIVATE_USER_FACT', tmpDir, 'session-memory', toolName);
+      expect(fs.existsSync(path.join(tmpDir, '.codebuddy', 'tool-results'))).toBe(false);
+      expect(compressor.restore('private-fact', tmpDir, 'session-memory')).toMatchObject({ found: true, content: 'PRIVATE_USER_FACT' });
+      expect(compressor.restore('private-fact', tmpDir, 'another-session').found).toBe(false);
+    },
+  );
+
+  it('keeps a scoped file result recoverable in RAM without creating a project copy', () => {
+    const compressor = new RestorableCompressor();
+    compressor.writeToolResult('private-file', 'CONVERSATION_ONLY', tmpDir, 'private-session', 'create_file', false);
+    expect(fs.existsSync(path.join(tmpDir, '.codebuddy', 'tool-results'))).toBe(false);
+    expect(compressor.restore('private-file', tmpDir, 'private-session')).toMatchObject({ found: true, content: 'CONVERSATION_ONLY' });
+    expect(new RestorableCompressor().restore('private-file', tmpDir, 'private-session').found).toBe(false);
+  });
+
   describe('formatToolResultForRecovery()', () => {
     it('preserves output and error when a tool returns both channels', () => {
       expect(formatToolResultForRecovery({

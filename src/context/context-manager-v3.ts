@@ -5,14 +5,15 @@
  * Ensures the conversation fits within the LLM's context window while
  * preserving critical information (system prompt, recent messages).
  *
- * @note V3 is used by the server API routes. The main agents use ContextManagerV2
+ * @note The main agents use ContextManagerV2
  * from context-manager-v2.ts for backwards compatibility. V3 differs from V2:
  * - Uses external ContextCompressor module instead of inline summarization
  * - Has higher default token limits (128k vs 4k)
  * - Simplified API focused on compression/stats
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../config/model-fallbacks.js';
 import { getModelToolConfig } from '../config/model-tools.js';
 import { createTokenCounter, estimateImageUrlTokens, TokenCounter } from './token-counter.js';
 import { ContextCompressor } from './compression.js';
@@ -41,7 +42,7 @@ export class ContextManagerV3 {
     recentMessagesCount: 10,
     enableSummarization: true,
     compressionRatio: 2,
-    model: 'gpt-4',
+    model: DEFAULT_TOKENIZER_MODEL,
     autoCompactThreshold: 100000,
     warningThresholds: [80, 95],
     enableWarnings: true,
@@ -156,12 +157,13 @@ export class ContextManagerV3 {
    * @returns A potentially reduced set of messages that fits within the limits.
    */
   prepareMessages(messages: CodeBuddyMessage[]): CodeBuddyMessage[] {
+    messages = repairToolCallPairs(messages);
     const stats = this.getStats(messages);
     const effectiveLimit = this.config.maxContextTokens - this.config.responseReserveTokens;
     this.rejectIfCurrentRequestExceedsBudget(messages, effectiveLimit);
 
     if (stats.totalTokens <= effectiveLimit) {
-      return repairToolCallPairs(messages);
+      return messages;
     }
 
     logger.info(`Context limit exceeded (${stats.totalTokens} > ${effectiveLimit}). Compressing...`);

@@ -73,15 +73,20 @@ describe('generation prompt with a seeded starter', () => {
   const req = { template: 'react-ts' as const, prompt: 'Une todo list', targetDir: '/x', vars: {}, stack: 'react-vite' };
 
   it('tells the model the skeleton exists and to replace the placeholder App', () => {
-    const prompt = buildAiGenerationPrompt(req, { starterSeeded: true });
+    // Reprise 7 : l'invite suit la langue de l'interface ; le français est vérifié explicitement.
+    const prompt = buildAiGenerationPrompt(req, { starterSeeded: true, lang: 'fr' });
     expect(prompt).toContain('SQUELETTE DÉJÀ EN PLACE');
     expect(prompt).toContain('src/App.tsx PROVISOIRE');
     expect(prompt).toContain('Remplacer le src/App provisoire');
     expect(prompt).not.toContain('Créer la structure (index.html, style.css, app.js)');
+    const en = buildAiGenerationPrompt(req, { starterSeeded: true, lang: 'en' });
+    expect(en).toContain('SKELETON ALREADY IN PLACE');
+    expect(en).toContain('Replace the placeholder src/App');
+    expect(en.endsWith('[App Studio · request]\nUne todo list')).toBe(true);
   });
 
   it('adds the code contract (full files, resolvable imports) for npm stacks', () => {
-    const prompt = buildAiGenerationPrompt(req);
+    const prompt = buildAiGenerationPrompt(req, { lang: 'fr' });
     expect(prompt).toContain('RÈGLES DE CODE');
     expect(prompt).toMatch(/Chaque import doit pointer vers un fichier/);
     expect(prompt).not.toContain('SQUELETTE DÉJÀ EN PLACE');
@@ -89,7 +94,7 @@ describe('generation prompt with a seeded starter', () => {
   });
 
   it('keeps the static stack prompt on its historical scaffold step', () => {
-    const prompt = buildAiGenerationPrompt({ ...req, stack: 'static' }, { starterSeeded: true });
+    const prompt = buildAiGenerationPrompt({ ...req, stack: 'static' }, { starterSeeded: true, lang: 'fr' });
     expect(prompt).toContain('Créer la structure (index.html, style.css, app.js)');
     expect(prompt).not.toContain('RÈGLES DE CODE');
     expect(prompt).toContain('(ouvrir index.html)');

@@ -5,6 +5,7 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs/promises';
+import { withoutParentGit } from './helpers/git-fixture.js';
 import {
   SmartContextPreloader,
   createSmartPreloader,
@@ -213,7 +214,7 @@ async def async_function():
 
   describe('Git Context', () => {
     it('should handle non-git directories', async () => {
-      const context = await preloader.preload();
+      const context = await withoutParentGit(testDir, () => preloader.preload());
 
       expect(context.gitContext).toBeDefined();
       expect(context.gitContext.branch).toBe('unknown');

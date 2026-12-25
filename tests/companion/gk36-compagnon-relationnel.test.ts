@@ -4,10 +4,11 @@
  * HOME / artefacts uniquement sous `_qa/gk36/` dans le clone. Faits fictifs.
  * Lecteur audio et Telegram injectés — jamais le pont 8129 ni les enceintes.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeTmpDir } from '../helpers/tmp.js';
 
 import {
   evaluateHomeInteractionPolicy,
@@ -41,7 +42,6 @@ import {
 } from '../../src/sensory/episodic-journal.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const QA_WORK = path.join(REPO, '_qa', 'gk36', 'work');
 const DAY_MS = 86_400_000;
 const EVENING = Date.parse('2026-09-03T20:15:00+02:00');
 const NOON = Date.parse('2026-09-03T14:00:00+02:00');
@@ -71,8 +71,7 @@ export const GK36_DAY: readonly string[] = [
 ];
 
 function makeWork(): string {
-  mkdirSync(QA_WORK, { recursive: true, mode: 0o700 });
-  return mkdtempSync(path.join(QA_WORK, 't-'));
+  return makeTmpDir('gk36-t-');
 }
 
 describe('GK36 — journal épisodique d’une journée', () => {
@@ -222,7 +221,10 @@ describe('GK36 — self_evolution seulement si on le demande', () => {
 
 describe('GK36 — documentation alignée', () => {
   it('CLAUDE.md décrit l’épisode saillant, MIN_GAP Telegram, rest, et self-evolution seulement à la demande', () => {
-    const claude = readFileSync(path.join(REPO, 'CLAUDE.md'), 'utf8');
+    // CLAUDE.md delegates long sections to docs/environment-variables.md and docs/reference-sous-systemes.md (CTX1, 2026-10-24).
+    const claude = ['CLAUDE.md', 'docs/environment-variables.md', 'docs/reference-sous-systemes.md']
+      .map((file) => readFileSync(path.join(REPO, ...file.split('/')), 'utf8'))
+      .join('\n');
     expect(claude).toMatch(/`CODEBUDDY_COMPANION_PROACTIVE` \/ `CODEBUDDY_COMPANION_MIN_GAP_MS`/);
     expect(claude).not.toMatch(/`CODEBUDDY_COMPANION_PROACTIVE` \/ `_MIN_GAP_MS`/);
     expect(claude).toMatch(/jargon-free episode hint/);

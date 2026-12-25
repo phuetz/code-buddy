@@ -8,6 +8,9 @@
  * - Event emission for monitoring
  */
 
+import { getWorkspaceIsolation, scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
+import { resolveSessionPathArguments } from './session-path-arguments.js';
+import { trackedSecretToolRefusal } from '../../security/tracked-secret-shell.js';
 import { EventEmitter } from 'events';
 import type { ToolResult } from '../../types/index.js';
 import { logger } from '../../utils/logger.js';
@@ -271,6 +274,19 @@ export class FormalToolRegistry extends EventEmitter implements IToolRegistry {
     input: Record<string, unknown>,
     context?: IToolExecutionContext
   ): Promise<IToolExecutionResult> {
+    // Also for callers that do not go through ToolHandler. One that names no
+    // directory stays in the active session, and the tool is told which one.
+    const active = scopedSessionDirectory();
+    if (!context?.cwd && active) context = { ...context, cwd: active };
+    const enter = context?.cwd ? getWorkspaceIsolation().sessionScope(undefined, context.cwd) : <T>(run: () => T) => run();
+    return enter(() => this.executeInSession(name, input, context));
+  }
+
+  private async executeInSession(
+    name: string,
+    input: Record<string, unknown>,
+    context?: IToolExecutionContext
+  ): Promise<IToolExecutionResult> {
     const entry = this.tools.get(name);
 
     if (!entry) {
@@ -285,6 +301,9 @@ export class FormalToolRegistry extends EventEmitter implements IToolRegistry {
       this.emit('tool:error', { name, error: new Error(result.error!), input });
       return result;
     }
+
+    const refusal = await trackedSecretToolRefusal(name, context?.cwd);
+    if (refusal) return { ...refusal, toolName: name, duration: 0, timestamp: new Date(), context };
 
     if (!entry.isEnabled()) {
       const result: IToolExecutionResult = {
@@ -321,7 +340,7 @@ export class FormalToolRegistry extends EventEmitter implements IToolRegistry {
     let toolResult: ToolResult;
 
     try {
-      toolResult = await entry.tool.execute(input, context);
+      toolResult = await entry.tool.execute(resolveSessionPathArguments(name, input, Object.keys(entry.tool.getSchema().parameters.properties ?? {})), context);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       const result: IToolExecutionResult = {

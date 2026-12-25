@@ -23,6 +23,27 @@ export const DEFAULT_MAISON_MODES: readonly MaisonMode[] = [
 ];
 
 export type MaisonTone = 'accent' | 'success' | 'warning' | 'muted';
+
+/**
+ * Traducteur injecté (recette du 11/10, DEF-05 : la carte restait en français dans l'interface
+ * anglaise). `fallback` est le texte français historique, rendu tel quel sans traducteur : les
+ * clés `maison.*` existent en en/fr/zh et la carte passe le `t` d'i18next.
+ */
+export type MaisonTranslate = (key: string, fallback: string, params?: Record<string, string | number>) => string;
+
+function interpolate(text: string, params?: Record<string, string | number>): string {
+  return text.replace(/\{\{(\w+)\}\}/g, (match, name: string) => (params && name in params ? String(params[name]) : match));
+}
+
+export const frenchMaisonText: MaisonTranslate = (_key, fallback, params) => interpolate(fallback, params);
+
+/**
+ * Adapte le `t` d'i18next au traducteur du modèle. Sans instance initialisée, react-i18next rend
+ * le texte de repli sans l'interpoler : on complète donc les paramètres restants.
+ */
+export function maisonTranslateFrom(t: (key: string, options: Record<string, unknown>) => string): MaisonTranslate {
+  return (key, fallback, params) => interpolate(t(key, { defaultValue: fallback, ...(params ?? {}) }), params);
+}
 export type MaisonFreshness = 'fresh' | 'recent' | 'stale' | 'unknown';
 
 export interface MaisonContextPresentation {
@@ -102,6 +123,7 @@ const PRESENCE_PRESENTATION: Record<MaisonPresenceState, MaisonContextPresentati
   },
 };
 
+/** Textes français de référence ; `maisonModePresentation` les traduit. */
 export const MAISON_MODE_PRESENTATION: Record<MaisonMode, MaisonModePresentation> = {
   normal: {
     mode: 'normal',
@@ -178,6 +200,28 @@ const MEAL_ORIGIN_LABELS: Record<NonNullable<MaisonMealPlan['origin']>, string> 
   unknown: 'Origine à confirmer',
 };
 
+/** Détails de présence envoyés par le processus principal sous forme de code (traduisibles). */
+const PRESENCE_DETAILS: Record<NonNullable<MaisonPresence['detailCode']>, string> = {
+  'confirmed-masked': 'Présence locale confirmée · identité masquée',
+  camera: 'Caméra locale',
+  'camera-confidence': 'Caméra locale · confiance {{confidence}} %',
+  unidentified: 'Une présence non identifiée est détectée · mode discret',
+  'none-recent': 'Aucune présence récente confirmée',
+};
+
+function translatePresentation<T extends MaisonContextPresentation>(
+  base: T,
+  prefix: string,
+  tr: MaisonTranslate,
+): T {
+  return { ...base, label: tr(`${prefix}.label`, base.label), detail: tr(`${prefix}.detail`, base.detail) };
+}
+
+/** Présentation d'un mode dans la langue du traducteur (menu « Changer »). */
+export function maisonModePresentation(mode: MaisonMode, tr: MaisonTranslate = frenchMaisonText): MaisonModePresentation {
+  return translatePresentation(MAISON_MODE_PRESENTATION[mode], `maison.mode.${mode}`, tr);
+}
+
 function normalizedStatus(
   snapshot: MaisonSnapshot | null | undefined,
   status: MaisonDataStatus | undefined,
@@ -197,62 +241,85 @@ function parseObservedAt(value: MaisonProvenance['observedAt']): number | null {
 export function describeFreshness(
   observedAt: MaisonProvenance['observedAt'],
   now: number,
+  tr: MaisonTranslate = frenchMaisonText,
 ): { ageLabel: string; freshness: MaisonFreshness } {
   const observed = parseObservedAt(observedAt);
   if (observed === null || !Number.isFinite(now)) {
-    return { ageLabel: 'heure inconnue', freshness: 'unknown' };
+    return { ageLabel: tr('maison.freshness.unknown', 'heure inconnue'), freshness: 'unknown' };
   }
 
   const deltaMs = Math.max(0, now - observed);
   const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 1) return { ageLabel: "à l’instant", freshness: 'fresh' };
+  if (minutes < 1) return { ageLabel: tr('maison.freshness.now', 'à l’instant'), freshness: 'fresh' };
   if (minutes < 60) {
     return {
-      ageLabel: `il y a ${minutes} min`,
+      ageLabel: tr('maison.freshness.minutes', 'il y a {{count}} min', { count: minutes }),
       freshness: minutes <= 15 ? 'fresh' : 'recent',
     };
   }
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
     return {
-      ageLabel: `il y a ${hours} h`,
+      ageLabel: tr('maison.freshness.hours', 'il y a {{count}} h', { count: hours }),
       freshness: hours <= 2 ? 'recent' : 'stale',
     };
   }
   const days = Math.floor(hours / 24);
-  return { ageLabel: `il y a ${days} j`, freshness: 'stale' };
+  return { ageLabel: tr('maison.freshness.days', 'il y a {{count}} j', { count: days }), freshness: 'stale' };
 }
 
-function presentDay(day: MaisonDayContext | undefined): MaisonContextPresentation {
+function presentDay(day: MaisonDayContext | undefined, tr: MaisonTranslate): MaisonContextPresentation {
   const kind = day?.kind ?? 'unknown';
-  const base = DAY_PRESENTATION[kind];
+  const base = translatePresentation(DAY_PRESENTATION[kind], `maison.day.${kind}`, tr);
   if (day?.label?.trim()) return { ...base, label: day.label.trim() };
   if (kind === 'holiday' && day?.holidayName?.trim()) {
-    return { ...base, label: `Férié · ${day.holidayName.trim()}` };
+    return { ...base, label: tr('maison.day.holidayNamed', 'Férié · {{name}}', { name: day.holidayName.trim() }) };
   }
   return base;
 }
 
-function presentPresence(presence: MaisonPresence | undefined): MaisonContextPresentation {
+function presentPresence(presence: MaisonPresence | undefined, tr: MaisonTranslate): MaisonContextPresentation {
   const state = presence?.state ?? 'unknown';
-  const base = PRESENCE_PRESENTATION[state];
+  const base = translatePresentation(PRESENCE_PRESENTATION[state], `maison.presence.${state}`, tr);
   const label = state === 'present' && presence?.displayName?.trim()
-    ? `${presence.displayName.trim()} est là`
+    ? tr('maison.presence.isHere', '{{name}} est là', { name: presence.displayName.trim() })
     : base.label;
+  const coded = presence?.detailCode
+    ? tr(`maison.presence.details.${presence.detailCode}`, PRESENCE_DETAILS[presence.detailCode], {
+      confidence: Math.round((presence.confidence ?? 0) * 100),
+    })
+    : null;
+  const detail = coded ?? presence?.detail?.trim();
   return {
     ...base,
     label,
-    ...(presence?.detail?.trim() ? { detail: presence.detail.trim() } : {}),
+    ...(detail ? { detail } : {}),
   };
+}
+
+function provenanceSource(provenance: MaisonProvenance | undefined, tr: MaisonTranslate): string {
+  const source = provenance?.source?.trim() ?? '';
+  switch (provenance?.basis) {
+    case 'clock':
+      return tr('maison.provenance.clock', 'Horloge locale · calendrier à confirmer');
+    case 'calendar':
+      return tr('maison.provenance.calendar', 'Calendrier officiel · {{source}}', { source });
+    case 'calendar-presence':
+      return tr('maison.provenance.calendarPresence', 'Calendrier officiel + présence locale · {{source}}', { source });
+    default: {
+      const kind = provenance?.kind ?? 'unknown';
+      return provenance?.label?.trim() || tr(`maison.source.${kind}`, SOURCE_LABELS[kind]);
+    }
+  }
 }
 
 function presentProvenance(
   provenance: MaisonProvenance | undefined,
   now: number,
+  tr: MaisonTranslate,
 ): MaisonCardModel['provenance'] {
-  const sourceLabel = provenance?.label?.trim()
-    || SOURCE_LABELS[provenance?.kind ?? 'unknown'];
-  const { ageLabel, freshness } = describeFreshness(provenance?.observedAt, now);
+  const sourceLabel = provenanceSource(provenance, tr);
+  const { ageLabel, freshness } = describeFreshness(provenance?.observedAt, now, tr);
   return {
     sourceLabel,
     ageLabel,
@@ -261,89 +328,110 @@ function presentProvenance(
   };
 }
 
-function presentMeal(meal: MaisonMealPlan | null | undefined): MaisonMealPresentation | null {
-  if (!meal?.title.trim()) return null;
+/** Present structured main-process meal data in the current UI language. Legacy free text remains data. */
+export function presentMaisonMeal(meal: MaisonMealPlan | null | undefined, tr: MaisonTranslate = frenchMaisonText): MaisonMealPresentation | null {
+  if (!meal || (!meal.private && !meal.title.trim())) return null;
+  const origin = meal.origin ?? 'unknown';
+  const whenLabel = meal.slot && meal.localDate && meal.localTime
+    ? `${tr(`maison.meal.slot.${meal.slot}`, { breakfast: 'Petit-déjeuner', lunch: 'Déjeuner', dinner: 'Dîner', snack: 'En-cas' }[meal.slot])} · ${meal.localDate} ${meal.localTime}`
+    : meal.whenLabel?.trim();
+  const detail = meal.detailCode === 'private'
+    ? tr('maison.meal.privateDetail', 'Titre et horaire masqués pour protéger la vie privée.')
+    : meal.detailCode === 'gap-forward'
+      ? tr('maison.meal.gapForward', 'Heure ajustée au premier instant valide après le changement d’heure.')
+      : meal.detailCode === 'local-plan'
+        ? tr('maison.meal.localPlan', 'Plan local · {{zone}}', { zone: meal.timeZone ?? '' })
+        : meal.detail?.trim();
   return {
-    title: meal.title.trim(),
-    whenLabel: meal.whenLabel?.trim() || 'Prochain repas',
-    detail: meal.detail?.trim() || 'Une proposition pratique, à confirmer au moment de cuisiner.',
-    originLabel: MEAL_ORIGIN_LABELS[meal.origin ?? 'unknown'],
+    title: meal.private ? tr('maison.meal.privateTitle', 'Repas planifié') : meal.title.trim(),
+    whenLabel: whenLabel || tr('maison.meal.defaultWhen', 'Prochain repas'),
+    detail: detail || tr('maison.meal.defaultDetail', 'Une proposition pratique, à confirmer au moment de cuisiner.'),
+    originLabel: tr(`maison.mealOrigin.${origin}`, MEAL_ORIGIN_LABELS[origin]),
     planned: meal.state === 'planned',
   };
+}
+
+const presentMeal = presentMaisonMeal;
+
+const HEADLINES = {
+  silent: {
+    headline: 'La maison reste silencieuse',
+    summary: 'Aucune initiative sonore. Les informations utiles peuvent attendre ici sans interrompre.',
+  },
+  cooking: {
+    headline: 'La cuisine est prête à t’accompagner',
+    summary: 'Étapes courtes, minuteurs nommés et réponses mains libres restent au premier plan.',
+  },
+  guests: {
+    headline: 'La maison accueille sans dévoiler le privé',
+    summary: 'Souvenirs, messages et projets personnels restent masqués tant que le mode invités est actif.',
+  },
+  rest: {
+    headline: 'Un moment calme, sans sollicitation',
+    summary: 'Code Buddy reste disponible si tu l’appelles et retient toutes les suggestions spontanées.',
+  },
+  focus: {
+    headline: 'La maison protège ton attention',
+    summary: 'Seules les demandes directes et les événements réellement importants passent au premier plan.',
+  },
+  away: {
+    headline: 'La maison veille discrètement',
+    summary: 'Aucune prise de parole personnelle tant que ta présence n’est pas confirmée.',
+  },
+  free: {
+    headline: 'Le temps peut rester vraiment libre',
+    summary: 'Une aide douce est disponible, sans transformer cette journée en liste de tâches.',
+  },
+  pending: {
+    headline: 'Le contexte Maison se précise',
+    summary: 'Code Buddy ne suppose ni ton rythme ni ta présence tant que les signaux ne sont pas confirmés.',
+  },
+  calm: {
+    headline: 'Tout est calme à la maison',
+    summary: 'Code Buddy reste disponible avec une proactivité mesurée et des actions toujours explicites.',
+  },
+} as const;
+
+function headlineId(
+  mode: MaisonMode | undefined,
+  day: MaisonDayKind,
+  presence: MaisonPresenceState,
+): keyof typeof HEADLINES {
+  if (mode === 'silent' || mode === 'cooking' || mode === 'guests' || mode === 'rest' || mode === 'focus') return mode;
+  if (presence === 'away' || mode === 'away') return 'away';
+  if (mode === 'free-day' || day === 'weekend' || day === 'holiday') return 'free';
+  if (!mode) return 'pending';
+  return 'calm';
 }
 
 function headlineFor(
   mode: MaisonMode | undefined,
   day: MaisonDayKind,
   presence: MaisonPresenceState,
+  tr: MaisonTranslate,
 ): { headline: string; summary: string } {
-  if (mode === 'silent') {
-    return {
-      headline: 'La maison reste silencieuse',
-      summary: 'Aucune initiative sonore. Les informations utiles peuvent attendre ici sans interrompre.',
-    };
-  }
-  if (mode === 'cooking') {
-    return {
-      headline: 'La cuisine est prête à t’accompagner',
-      summary: 'Étapes courtes, minuteurs nommés et réponses mains libres restent au premier plan.',
-    };
-  }
-  if (mode === 'guests') {
-    return {
-      headline: 'La maison accueille sans dévoiler le privé',
-      summary: 'Souvenirs, messages et projets personnels restent masqués tant que le mode invités est actif.',
-    };
-  }
-  if (mode === 'rest') {
-    return {
-      headline: 'Un moment calme, sans sollicitation',
-      summary: 'Code Buddy reste disponible si tu l’appelles et retient toutes les suggestions spontanées.',
-    };
-  }
-  if (mode === 'focus') {
-    return {
-      headline: 'La maison protège ton attention',
-      summary: 'Seules les demandes directes et les événements réellement importants passent au premier plan.',
-    };
-  }
-  if (presence === 'away' || mode === 'away') {
-    return {
-      headline: 'La maison veille discrètement',
-      summary: 'Aucune prise de parole personnelle tant que ta présence n’est pas confirmée.',
-    };
-  }
-  if (mode === 'free-day' || day === 'weekend' || day === 'holiday') {
-    return {
-      headline: 'Le temps peut rester vraiment libre',
-      summary: 'Une aide douce est disponible, sans transformer cette journée en liste de tâches.',
-    };
-  }
-  if (!mode) {
-    return {
-      headline: 'Le contexte Maison se précise',
-      summary: 'Code Buddy ne suppose ni ton rythme ni ta présence tant que les signaux ne sont pas confirmés.',
-    };
-  }
+  const id = headlineId(mode, day, presence);
   return {
-    headline: 'Tout est calme à la maison',
-    summary: 'Code Buddy reste disponible avec une proactivité mesurée et des actions toujours explicites.',
+    headline: tr(`maison.headline.${id}.title`, HEADLINES[id].headline),
+    summary: tr(`maison.headline.${id}.summary`, HEADLINES[id].summary),
   };
 }
 
-function stateMessage(status: MaisonDataStatus, hasSnapshot: boolean): string | null {
+function stateMessage(status: MaisonDataStatus, hasSnapshot: boolean, tr: MaisonTranslate): string | null {
   if (status === 'loading') {
-    return hasSnapshot ? 'Actualisation du contexte Maison…' : 'Préparation du contexte Maison…';
+    return hasSnapshot
+      ? tr('maison.state.refreshing', 'Actualisation du contexte Maison…')
+      : tr('maison.state.preparing', 'Préparation du contexte Maison…');
   }
   if (status === 'offline') {
     return hasSnapshot
-      ? 'Maison est hors ligne : le dernier état connu reste visible, sans action possible.'
-      : 'Maison est hors ligne et aucun état local n’est encore disponible.';
+      ? tr('maison.state.offlineKept', 'Maison est hors ligne : le dernier état connu reste visible, sans action possible.')
+      : tr('maison.state.offlineEmpty', 'Maison est hors ligne et aucun état local n’est encore disponible.');
   }
   if (status === 'unknown') {
     return hasSnapshot
-      ? 'Certains signaux restent à confirmer avant toute initiative.'
-      : 'Aucun contexte Maison n’est encore disponible. Code Buddy reste silencieux par défaut.';
+      ? tr('maison.state.unknownPartial', 'Certains signaux restent à confirmer avant toute initiative.')
+      : tr('maison.state.unknownEmpty', 'Aucun contexte Maison n’est encore disponible. Code Buddy reste silencieux par défaut.');
   }
   return null;
 }
@@ -352,15 +440,19 @@ export function buildMaisonCardModel(
   snapshot: MaisonSnapshot | null | undefined,
   status: MaisonDataStatus | undefined,
   now = Date.now(),
+  tr: MaisonTranslate = frenchMaisonText,
 ): MaisonCardModel {
   const effectiveStatus = normalizedStatus(snapshot, status);
-  const day = presentDay(snapshot?.day);
-  const presence = presentPresence(snapshot?.presence);
-  const mode = snapshot?.mode ? MAISON_MODE_PRESENTATION[snapshot.mode] : UNKNOWN_MODE;
+  const day = presentDay(snapshot?.day, tr);
+  const presence = presentPresence(snapshot?.presence, tr);
+  const mode = snapshot?.mode
+    ? maisonModePresentation(snapshot.mode, tr)
+    : translatePresentation(UNKNOWN_MODE, 'maison.mode.unknown', tr);
   const narrative = headlineFor(
     snapshot?.mode,
     snapshot?.day?.kind ?? 'unknown',
     snapshot?.presence?.state ?? 'unknown',
+    tr,
   );
 
   return {
@@ -369,9 +461,9 @@ export function buildMaisonCardModel(
     day,
     presence,
     mode,
-    provenance: presentProvenance(snapshot?.provenance, now),
-    meal: presentMeal(snapshot?.nextMeal),
+    provenance: presentProvenance(snapshot?.provenance, now, tr),
+    meal: presentMeal(snapshot?.nextMeal, tr),
     actionsDisabled: effectiveStatus !== 'ready',
-    stateMessage: stateMessage(effectiveStatus, Boolean(snapshot)),
+    stateMessage: stateMessage(effectiveStatus, Boolean(snapshot), tr),
   };
 }

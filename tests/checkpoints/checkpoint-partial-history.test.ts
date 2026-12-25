@@ -1,0 +1,31 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CheckpointManager } from '../../src/checkpoints/checkpoint-manager.js';
+let dir: string;
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checkpoint-partial-')); });
+afterEach(() => { vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }); });
+it.each([false, true])('retains recovery of another file after a partial rewind (created: %s)', created => {
+  const a = path.join(dir, 'a.txt'), b = path.join(dir, 'b.txt');
+  fs.writeFileSync(a, 'a0'); if (!created) fs.writeFileSync(b, 'b0');
+  const manager = new CheckpointManager();
+  const first = manager.checkpointBeforeEdit(a); fs.writeFileSync(a, 'a1');
+  const second = manager.checkpointBeforeEdit(b); fs.writeFileSync(b, 'b1');
+  manager.checkpointBeforeEdit(b); fs.writeFileSync(b, 'b2');
+  expect(manager.rewindTo(first.id).success).toBe(true);
+  expect(fs.readFileSync(a, 'utf8')).toBe('a0');
+  expect(fs.readFileSync(b, 'utf8')).toBe('b2');
+  expect(manager.rewindTo(second.id).success).toBe(true);
+  if (created) expect(fs.existsSync(b)).toBe(false);
+  else expect(fs.readFileSync(b, 'utf8')).toBe('b0');
+});
+it('retains history after a failed restore', () => {
+  const file = path.join(dir, 'a'); fs.writeFileSync(file, 'original');
+  const manager = new CheckpointManager(); const first = manager.checkpointBeforeEdit(file);
+  fs.writeFileSync(file, 'next'); const second = manager.checkpointBeforeEdit(file);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw new Error('synthetic disk failure'); });
+  expect(manager.rewindTo(first.id).success).toBe(false); write.mockRestore();
+  expect(manager.rewindTo(second.id).success).toBe(true);
+  expect(fs.readFileSync(file, 'utf8')).toBe('next');
+});

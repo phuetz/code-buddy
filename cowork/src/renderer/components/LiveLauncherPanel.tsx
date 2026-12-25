@@ -9,6 +9,7 @@
  * offers cancel, and renders the final report/output as markdown.
  * Mirrors the AutonomyPanel shell.
  */
+import { AUTONOMY_LOCAL_MODEL } from '../../shared/model-data';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, Play, Square, Telescope, X } from 'lucide-react';
@@ -26,7 +27,7 @@ interface LiveLauncherPanelProps {
   onClose: () => void;
 }
 
-const DEFAULT_MODEL = 'qwen2.5:7b-instruct';
+const DEFAULT_MODEL = AUTONOMY_LOCAL_MODEL;
 
 export function LiveLauncherPanel({ isOpen, onClose }: LiveLauncherPanelProps) {
   const { t } = useTranslation();

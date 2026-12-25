@@ -303,11 +303,7 @@ export class ApprovalFlowManager extends EventEmitter {
       `  Allow patterns: ${allowPatterns.length}`,
       `  Deny patterns: ${denyPatterns.length}`,
       '',
-      '🔧 Commands',
-      '  /allowlist list - List all patterns',
-      '  /allowlist add <pattern> - Add allow pattern',
-      '  /allowlist deny <pattern> - Add deny pattern',
-      '  /allowlist remove <id> - Remove pattern',
+      'Patterns are stored in exec-approvals.json in the Code Buddy data directory.',
     ].join('\n');
   }
 

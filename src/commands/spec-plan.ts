@@ -25,7 +25,6 @@ import {
   type AdvanceSpecPlanResult,
 } from '../spec/spec-plan-runner.js';
 import type { SpecLlmCall } from '../spec/spec-planner.js';
-import { getSettingsManager } from '../utils/settings-manager.js';
 import { resolveCommandProvider } from './llm-provider-resolution.js';
 
 /** Builds the one-shot model call when a phase actually needs the LLM. */
@@ -171,13 +170,11 @@ function printAdvanceResult(
 // ============================================================================
 
 async function defaultLlmProvider(): Promise<SpecLlmCall> {
-  const settingsManager = getSettingsManager();
   const resolved = resolveCommandProvider();
   if (!resolved) throw new Error('No API key configured. Run: buddy onboard');
 
   const { CodeBuddyClient } = await import('../codebuddy/client.js');
-  const model = settingsManager.getCurrentModel() || resolved.model;
-  const client = new CodeBuddyClient(resolved.apiKey, model, resolved.baseURL);
+  const client = new CodeBuddyClient(resolved.apiKey, resolved.model, resolved.baseURL);
 
   return async (system: string, user: string): Promise<string> => {
     const response = await client.chat([

@@ -1,3 +1,4 @@
+import { guardedModelFetch, requireKeyForAddress } from '../providers/address-key.js';
 /**
  * Multimodal Embedding Provider
  *
@@ -80,7 +81,10 @@ export class MultimodalEmbeddingProvider {
     }
 
     const modelPath = `models/${this.config.model}`;
-    const url = `${this.config.baseUrl}/${modelPath}:batchEmbedContents?key=${this.config.apiKey}`;
+    const apiKey = requireKeyForAddress(this.config.baseUrl, 'multimodal embeddings', 'GEMINI_API_KEY', {
+      found: { apiKey: this.config.apiKey, baseURL: 'https://generativelanguage.googleapis.com/v1beta' }, env: {},
+    });
+    const url = `${this.config.baseUrl}/${modelPath}:batchEmbedContents`;
 
     const requests: GeminiEmbedContentRequest[] = inputs.map((input) => {
       const parts: GeminiPart[] = [];
@@ -107,9 +111,9 @@ export class MultimodalEmbeddingProvider {
 
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await guardedModelFetch()(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify(body),
       });
     } catch (err) {

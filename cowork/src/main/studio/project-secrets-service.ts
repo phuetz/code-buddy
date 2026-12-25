@@ -23,9 +23,24 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { assertTrustedRoot } from './studio-versions-service.js';
+import { assertTrustedRoot, isForbiddenProjectRoot } from './studio-versions-service.js';
+import { isPathWithinRoot } from '../utils/path-containment.js';
 
-export type SecretsResult<T> = { ok: true; data: T } | { ok: false; error: string };
+/**
+ * Causes connues d'un refus. `error` est le message technique (libre, non traduit) ; `code` est stable :
+ * c'est lui que l'écran traduit, jamais le texte de `error`.
+ */
+export type SecretsFailureCode =
+  | 'invalid-name'
+  | 'empty-value'
+  | 'value-refused'
+  | 'value-too-short'
+  | 'too-many'
+  | 'failed';
+
+export type SecretsResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; code?: SecretsFailureCode; /** Longueur minimale, pour `value-too-short`. */ min?: number };
 
 export interface SecretEntry {
   key: string;
@@ -46,7 +61,7 @@ const ENV_SCAN_MAX_DEPTH = 6;
 const VALUES_TTL_MS = 2000;
 const ENV_SCAN_MAX_FILES = 50;
 
-/** `.env` et `.env.*` d'un projet, à tout niveau raisonnable (liens symboliques non suivis). */
+/** `.env` d'un projet ; liens de fichiers confinés acceptés, jamais de dossier lié. */
 async function findEnvFiles(root: string): Promise<string[]> {
   const found: string[] = [];
   const walk = async (dir: string, depth: number): Promise<void> => {
@@ -56,8 +71,15 @@ async function findEnvFiles(root: string): Promise<string[]> {
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!ENV_SCAN_SKIP.has(entry.name)) await walk(abs, depth + 1);
-      } else if (entry.isFile() && (entry.name === '.env' || entry.name.startsWith('.env.'))) {
-        found.push(abs);
+      } else if (entry.name === '.env' || entry.name.startsWith('.env.')) {
+        let file = entry.isFile() ? abs : null;
+        if (entry.isSymbolicLink()) {
+          const target = await fs.realpath(abs).catch(() => null);
+          if (target && isPathWithinRoot(root, target)
+            && await fs.stat(target).then((st) => st.isFile(), () => false)) file = target;
+        }
+        if (!file) continue;
+        found.push(file);
         if (found.length >= ENV_SCAN_MAX_FILES) return;
       }
     }
@@ -166,40 +188,40 @@ export class ProjectSecretsService {
           .map((key) => ({ key, length: (vars[key] ?? '').length })),
       };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, error: error instanceof Error ? error.message : String(error), code: 'failed' };
     }
   }
 
   async set(root: unknown, key: unknown, value: unknown): Promise<SecretsResult<SecretEntry[]>> {
     try {
       const real = await this.root(root);
-      if (!isValidSecretKey(key)) return { ok: false, error: 'nom de variable invalide (lettres, chiffres, _)' };
-      if (typeof value !== 'string' || value.length === 0) return { ok: false, error: `valeur vide pour ${key}` };
-      if (value.length > MAX_VALUE || /[\r\n\0]/.test(value)) return { ok: false, error: `valeur refusée pour ${key}` };
+      if (!isValidSecretKey(key)) return { ok: false, error: 'nom de variable invalide (lettres, chiffres, _)', code: 'invalid-name' };
+      if (typeof value !== 'string' || value.length === 0) return { ok: false, error: `valeur vide pour ${key}`, code: 'empty-value' };
+      if (value.length > MAX_VALUE || /[\r\n\0]/.test(value)) return { ok: false, error: `valeur refusée pour ${key}`, code: 'value-refused' };
       // Plus courte, elle ne pourrait pas être masquée sans abîmer le texte : refusée.
-      if (value.length < MIN_REDACT_LENGTH) return { ok: false, error: `valeur trop courte pour ${key} (${MIN_REDACT_LENGTH} caractères au moins)` };
+      if (value.length < MIN_REDACT_LENGTH) return { ok: false, error: `valeur trop courte pour ${key} (${MIN_REDACT_LENGTH} caractères au moins)`, code: 'value-too-short', min: MIN_REDACT_LENGTH };
       const vars = await this.readVars(real);
-      if (!(key in vars) && Object.keys(vars).length >= MAX_KEYS) return { ok: false, error: 'trop de secrets' };
+      if (!(key in vars) && Object.keys(vars).length >= MAX_KEYS) return { ok: false, error: 'trop de secrets', code: 'too-many' };
       vars[key] = value;
       await this.writeVars(real, vars);
       this.valuesCache.clear();
       return this.list(real);
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, error: error instanceof Error ? error.message : String(error), code: 'failed' };
     }
   }
 
   async remove(root: unknown, key: unknown): Promise<SecretsResult<SecretEntry[]>> {
     try {
       const real = await this.root(root);
-      if (!isValidSecretKey(key)) return { ok: false, error: 'nom de variable invalide' };
+      if (!isValidSecretKey(key)) return { ok: false, error: 'nom de variable invalide', code: 'invalid-name' };
       const vars = await this.readVars(real);
       delete vars[key];
       await this.writeVars(real, vars);
       this.valuesCache.clear();
       return this.list(real);
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, error: error instanceof Error ? error.message : String(error), code: 'failed' };
     }
   }
 
@@ -236,6 +258,9 @@ export class ProjectSecretsService {
       return [];
     }
     const values = Object.values(await this.readVars(real));
+    // No approval policy means vault-only redaction, never discovery in an
+    // arbitrary cwd. Even an overly broad policy cannot authorize system roots.
+    if (!this.trustedRoots || isForbiddenProjectRoot(real)) return values;
     // Les .env* ne sont lus que dans un espace de confiance (la racine vient du renderer).
     const trusted = await assertTrustedRoot(real, this.trustedRoots).then(() => true, () => false);
     if (!trusted) return values;
@@ -260,7 +285,7 @@ export class ProjectSecretsService {
       const real = await this.root(root);
       return { ok: true, data: redactText(text, await this.valuesFor(real)) };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, error: error instanceof Error ? error.message : String(error), code: 'failed' };
     }
   }
 
@@ -322,7 +347,7 @@ export async function guardSiteExport<T extends { ok: boolean }>(
   service: Pick<ProjectSecretsService, 'findLeaks'>,
   root: unknown,
   outcome: T,
-): Promise<T | { ok: false; error: string }> {
+): Promise<T | { ok: false; error: string; code: 'secretLeak'; files: string[] }> {
   const savedTo = (outcome as { data?: { savedTo?: unknown } }).data?.savedTo;
   if (!outcome.ok || typeof root !== 'string' || typeof savedTo !== 'string') return outcome;
   const leaks = await service.findLeaks(root, savedTo).catch(() => [] as string[]);
@@ -333,6 +358,9 @@ export async function guardSiteExport<T extends { ok: boolean }>(
     error:
       `Export annulé : un secret du projet se retrouve dans le site construit (${leaks.slice(0, 3).join(', ')}). ` +
       "Une variable VITE_ est publique une fois construite : ne l'y mettez pas.",
+    // Cas stable pour l'interface : la phrase est écrite au rendu, dans la langue active.
+    code: 'secretLeak',
+    files: leaks.slice(0, 3),
   };
 }
 

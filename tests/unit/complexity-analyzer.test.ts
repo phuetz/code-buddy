@@ -19,7 +19,7 @@ jest.mock('fs-extra', () => {
   return { ...impl, default: impl };
 });
 
-jest.mock('fast-glob', () => ({
+jest.mock('../../src/utils/safe-fast-glob.js', () => ({
   default: mockGlob,
   glob: mockGlob,
 }));

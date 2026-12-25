@@ -52,9 +52,9 @@ describe('getFilteredEnv — secret-value scan (even allowlisted names)', () => 
   });
 
   it('keeps an allowlisted var with a normal value', () => {
-    process.env.GIT_AUTHOR_NAME = 'Patrice';
+    process.env.GIT_AUTHOR_NAME = 'Auteur';
     const env = getFilteredEnv();
-    expect(env.GIT_AUTHOR_NAME).toBe('Patrice');
+    expect(env.GIT_AUTHOR_NAME).toBe('Auteur');
   });
 });
 

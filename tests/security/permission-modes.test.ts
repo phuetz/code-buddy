@@ -17,7 +17,7 @@
  * - Singleton getter / reset.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 
 import {
   PermissionModeManager,
@@ -25,6 +25,7 @@ import {
   resetPermissionModeManager,
 } from '../../src/security/permission-modes.js';
 import { LISA_OPERATIONAL_INSPECTION_TOOLS } from '../../src/identity/lisa-introspection.js';
+import { TOOL_METADATA } from '../../src/tools/metadata.js';
 
 describe('PermissionModeManager — Phase T1', () => {
   beforeEach(() => {
@@ -95,7 +96,7 @@ describe('PermissionModeManager — Phase T1', () => {
     });
 
     it('classifies known edit tools', () => {
-      for (const t of ['str_replace_editor', 'create_file', 'write_file', 'edit_file', 'apply_patch', 'multi_edit']) {
+      for (const t of ['str_replace_editor', 'create_file', 'write_file', 'edit_file', 'apply_patch', 'multi_edit', 'flag_inconsistent_test']) {
         expect(m.isEditTool(t)).toBe(true);
         expect(m.isReadOnlyTool(t)).toBe(false);
         expect(m.isDestructiveTool(t)).toBe(false);
@@ -191,6 +192,15 @@ describe('PermissionModeManager — Phase T1', () => {
 
   describe('checkPermission — plan mode (read-only ONLY)', () => {
     const m = new PermissionModeManager({ mode: 'plan' });
+
+    it('lets the plan approval tool reach its own interactive approval dialog', () => {
+      expect(m.checkPermission('exit_plan_mode', 'exit_plan_mode')).toMatchObject({
+        allowed: true,
+        prompted: false,
+      });
+      expect(m.getMode()).toBe('plan');
+      expect(m.checkPermission('write_file', 'write_file').allowed).toBe(false);
+    });
 
     it('allows read-only tools', () => {
       const d = m.checkPermission('any', 'grep');
@@ -461,15 +471,72 @@ describe('PermissionModeManager — Phase T1', () => {
   });
 
   describe('plan mode honors the registry fleetSafe read-only surface', () => {
-    // The voice companion runs under plan posture; the legacy 9-entry
-    // READ_ONLY_TOOLS list denied every OTHER read-only tool, so Lisa kept
-    // answering "je ne peux pas faire de recherche en plan mode". Plan mode
-    // now unions the registry's fleetSafe flag (the maintained read-only
-    // source of truth, ~41 tools).
-    it('allows registry read-only tools (including local tool_search) in plan mode', () => {
+    it('allows registry fleetSafe tools only when effect === read', () => {
+      const plan = new PermissionModeManager({ mode: 'plan' });
+      const def = new PermissionModeManager({ mode: 'default' });
+
+      for (const tool of ['list_directory', 'tool_search', 'self_describe', 'csv_preview', 'project_map']) {
+        expect(plan.isReadOnlyTool(tool), `${tool} isReadOnlyTool`).toBe(true);
+        expect(plan.checkPermission(tool, tool), `${tool} in plan`).toMatchObject({
+          allowed: true,
+          prompted: false,
+        });
+        expect(def.checkPermission(tool, tool), `${tool} in default`).toMatchObject({
+          allowed: true,
+          prompted: false,
+        });
+      }
+
+      for (const tool of [
+        'env_doctor',
+        'port_check',
+        'http_probe',
+        'design_system',
+      ]) {
+        expect(plan.isReadOnlyTool(tool), `${tool} must not be read-only`).toBe(false);
+        expect(plan.checkPermission(tool, tool).allowed, `${tool} denied in plan`).toBe(false);
+        expect(def.checkPermission(tool, tool), `${tool} prompted in default`).toMatchObject({
+          allowed: true,
+          prompted: true,
+        });
+      }
+
+      for (const tool of ['web_search', 'web_fetch', 'weather', 'stock_quote']) {
+        expect(plan.isReadOnlyTool(tool), `${tool} must not be read-only`).toBe(false);
+        expect(plan.checkPermission(tool, tool), `${tool} allowed by the plan posture list`).toMatchObject({
+          allowed: true,
+          prompted: false,
+        });
+        expect(def.checkPermission(tool, tool), `${tool} prompted in default`).toMatchObject({
+          allowed: true,
+          prompted: true,
+        });
+      }
+    });
+
+    it('never classifies any non-read TOOL_METADATA entry as read-only and never widens permissions', () => {
       const m = new PermissionModeManager({ mode: 'plan' });
-      for (const tool of ['web_search', 'web_fetch', 'list_directory', 'weather', 'tool_search']) {
-        expect(m.checkPermission(tool, tool).allowed, tool).toBe(true);
+      const legacyReadOnly = new Set([
+        'view_file',
+        'read_file',
+        'search',
+        'list_files',
+        'grep',
+        'glob',
+        'git_log',
+        'git_status',
+        'git_diff',
+        'restore_context',
+        'context_expand',
+      ]);
+
+      for (const entry of TOOL_METADATA) {
+        if (entry.effect !== 'read') {
+          expect(m.isReadOnlyTool(entry.name), `${entry.name} (${entry.effect})`).toBe(false);
+        }
+        if (entry.fleetSafe !== true && !legacyReadOnly.has(entry.name)) {
+          expect(m.isReadOnlyTool(entry.name), `${entry.name} must not become read-only`).toBe(false);
+        }
       }
     });
 

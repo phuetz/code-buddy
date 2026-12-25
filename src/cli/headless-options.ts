@@ -1,4 +1,25 @@
 import { sanitizeModelOutput } from '../utils/output-sanitizer.js';
+import { LOOP_GUARD_STOP_PREFIX } from '../agent/execution/loop-guard-stop.js';
+import { ARTIFACT_NOT_PRODUCED_PREFIX } from '../agent/execution/artifact-completion.js';
+import { getDiagnosticLogPath } from '../utils/log-path.js';
+import { getModelToolConfig } from '../config/model-tools.js';
+
+/**
+ * Stderr notice for a headless run on a model Code Buddy treats as chat-only
+ * (`supportsToolCalls: false`): its tool schemas are dropped, so it can neither
+ * read nor edit files and may answer from imagination. Stdout stays unchanged.
+ */
+export function formatChatOnlyHeadlessWarning(
+  model: string | undefined,
+  env: Record<string, string | undefined>,
+): string | null {
+  if (!model || env.GROK_FORCE_TOOLS === 'true') return null;
+  if (getModelToolConfig(model).supportsToolCalls !== false) return null;
+  return [
+    `⚠️  ${model} is chat-only in Code Buddy: tools are disabled for this run, so it cannot read, edit or run anything.`,
+    '   Pick a tool-capable model with --model (see `buddy doctor`), or set GROK_FORCE_TOOLS=true to try tools anyway.',
+  ].join('\n');
+}
 
 export interface HeadlessOutputOptions {
   output?: string;
@@ -27,12 +48,15 @@ export function visibleHeadlessResultText(resultText: string): string {
 export function isHeadlessFinalResponseEmpty(resultText: string): boolean {
   const visible = visibleHeadlessResultText(resultText);
   if (visible === '') return true;
-  return /réponse vide du fournisseur|empty provider response/i.test(visible);
+  // Only the agent's own report STARTS with the phrase; an answer that
+  // quotes it (explaining a log line) is a real answer.
+  return /^(?:sorry, i encountered an error:\s*)?(?:réponse vide du fournisseur|empty provider response)/i.test(visible);
 }
 
 export function formatEmptyHeadlessResponseError(info: EmptyHeadlessResponseInfo): string {
   const seconds = Math.max(0, Math.round(info.durationMs / 1000));
-  return `The model returned no response; provider=${info.provider} model=${info.model} duration=${seconds}s. Check the model and provider logs, then retry.`;
+  const logPath = getDiagnosticLogPath();
+  return `The model returned no response; provider=${info.provider} model=${info.model} duration=${seconds}s. Try again, or choose another model with buddy --model <model>. ${logPath ? `Diagnostic log: ${logPath}` : 'Logging is disabled; set LOG_FILE to a file path for diagnostics.'}`;
 }
 
 export function resolveHeadlessResultExitCode(resultText: string): number {
@@ -41,6 +65,15 @@ export function resolveHeadlessResultExitCode(resultText: string): number {
   }
   const normalized = resultText.trim().toLowerCase();
   if (normalized.startsWith('sorry, i encountered an error:')) {
+    return 1;
+  }
+  // The guard stopped the turn: the task did not finish.
+  if (resultText.trim().startsWith(LOOP_GUARD_STOP_PREFIX)) {
+    return 1;
+  }
+  // The requested file is still missing: the task did not finish.
+  const lastLine = resultText.trim().split('\n').pop() ?? '';
+  if (lastLine.startsWith(ARTIFACT_NOT_PRODUCED_PREFIX)) {
     return 1;
   }
   return 0;
@@ -55,6 +88,17 @@ const XML_TOOL_PATTERNS = [
 const JSON_TOOL_PATTERN = /\{\s*"(?:name|tool)"\s*:\s*"([A-Za-z_][A-Za-z0-9_.-]*)"/g;
 const YAML_TOOL_PATTERN = /(?:^|\n)\s*(?:name|tool|tool_name)\s*:\s*["']?([A-Za-z_][A-Za-z0-9_.-]*)["']?/g;
 const TOML_TOOL_PATTERN = /(?:^|\n)\s*(?:name|tool|tool_name)\s*=\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']/g;
+
+const TOOL_CALL_CONTEXT = /\b(?:tool_calls?|tool_use|function_calls?|invoke)\b|(?:^|[\s{,"'])(?:arguments|args|parameters|params|input)["']?\s*[:=]/i;
+
+/**
+ * `name:` / `"name":` / `name =` are generic configuration keys (a workflow,
+ * a package.json, a Cargo.toml). They only describe a tool call next to a
+ * tool-call block or an arguments key.
+ */
+function hasToolCallContext(text: string, index: number, length: number): boolean {
+  return TOOL_CALL_CONTEXT.test(text.slice(Math.max(0, index - 120), index + length + 200));
+}
 
 function firstKnownUnexecuted(
   candidates: Iterable<{ toolName: string; line: string }>,
@@ -112,7 +156,7 @@ export function findUnexecutedProseToolCall(
   let jsonMatch: RegExpExecArray | null;
   while ((jsonMatch = JSON_TOOL_PATTERN.exec(resultText)) !== null) {
     const toolName = jsonMatch[1];
-    if (!toolName) continue;
+    if (!toolName || !hasToolCallContext(resultText, jsonMatch.index, jsonMatch[0].length)) continue;
     jsonCandidates.push({ toolName, line: jsonMatch[0] });
   }
   const fromJson = firstKnownUnexecuted(jsonCandidates, known, executed);
@@ -123,7 +167,7 @@ export function findUnexecutedProseToolCall(
   let yamlMatch: RegExpExecArray | null;
   while ((yamlMatch = YAML_TOOL_PATTERN.exec(resultText)) !== null) {
     const toolName = yamlMatch[1];
-    if (!toolName) continue;
+    if (!toolName || !hasToolCallContext(resultText, yamlMatch.index, yamlMatch[0].length)) continue;
     yamlCandidates.push({ toolName, line: yamlMatch[0] });
   }
   const fromYaml = firstKnownUnexecuted(yamlCandidates, known, executed);
@@ -134,7 +178,7 @@ export function findUnexecutedProseToolCall(
   let tomlMatch: RegExpExecArray | null;
   while ((tomlMatch = TOML_TOOL_PATTERN.exec(resultText)) !== null) {
     const toolName = tomlMatch[1];
-    if (!toolName) continue;
+    if (!toolName || !hasToolCallContext(resultText, tomlMatch.index, tomlMatch[0].length)) continue;
     tomlCandidates.push({ toolName, line: tomlMatch[0] });
   }
   return firstKnownUnexecuted(tomlCandidates, known, executed);

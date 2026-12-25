@@ -24,7 +24,6 @@ Choisir des packs de skills pour un projet.
 
 Attendu : Liste des starter packs disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/starter/terminal.txt)
 
 ## Invocation prévue
 

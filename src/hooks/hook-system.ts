@@ -4,7 +4,8 @@ import os from 'os';
 import { spawn, SpawnOptions } from 'child_process';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { loadHookConfig, canExecuteLoadedHook, inheritHookSource, buildHookEnv } from './project-hook-config.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 export type HookType =
   | 'pre-commit'
@@ -86,7 +87,7 @@ export class HookSystem extends EventEmitter {
       if (!fs.existsSync(configPath)) continue;
 
       try {
-        const config = readJsonAtomicSync<HooksConfig | null>(configPath, null, { mode: 0o600 });
+        const config = loadHookConfig<HooksConfig>(path.dirname(path.dirname(configPath)), configPath);
         if (!config) continue;
 
         if (config.globalTimeout) {
@@ -97,16 +98,16 @@ export class HookSystem extends EventEmitter {
           this.enabled = config.enabled;
         }
 
-        for (const hook of config.hooks || []) {
+        for (const hook of Array.isArray(config.hooks) ? config.hooks : []) {
           if (!hook.type || !hook.command) continue;
 
           const existing = this.hooks.get(hook.type) || [];
-          existing.push({
+          existing.push(inheritHookSource({
             ...hook,
             enabled: hook.enabled !== false,
             timeout: hook.timeout || this.globalTimeout,
             continueOnError: hook.continueOnError ?? true
-          });
+          }, hook));
           this.hooks.set(hook.type, existing);
         }
       } catch (error) {
@@ -127,6 +128,7 @@ export class HookSystem extends EventEmitter {
     const results: HookResult[] = [];
 
     for (const hook of hooks) {
+      if (!canExecuteLoadedHook(hook)) continue;
       if (!hook.enabled) {
         results.push({ success: true, skipped: true });
         continue;
@@ -162,7 +164,7 @@ export class HookSystem extends EventEmitter {
         cwd: this.workingDirectory,
         shell: true,
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           GROK_HOOK_TYPE: hook.type,
           GROK_FILE: context.file || '',
           GROK_FILES: (context.files || []).join(':'),
@@ -284,12 +286,12 @@ export class HookSystem extends EventEmitter {
    */
   addHook(hook: Hook): void {
     const existing = this.hooks.get(hook.type) || [];
-    existing.push({
+    existing.push(inheritHookSource({
       ...hook,
       enabled: hook.enabled !== false,
       timeout: hook.timeout || this.globalTimeout,
       continueOnError: hook.continueOnError ?? true
-    });
+    }, hook));
     this.hooks.set(hook.type, existing);
   }
 

@@ -33,12 +33,12 @@ async function readJobs(): Promise<PersistedJob[]> {
   return JSON.parse(raw) as PersistedJob[];
 }
 
-async function buildProgram(): Promise<Command> {
+async function buildProgram(onRunComplete?: (code: number) => Promise<void>): Promise<Command> {
   const { registerCronCommands } = await import('../../src/commands/cron-cli/index.js');
   const program = new Command();
   program.exitOverride();
   program.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-  registerCronCommands(program);
+  registerCronCommands(program, { onRunComplete });
   return program;
 }
 
@@ -62,6 +62,61 @@ describe('buddy cron add — CLI persistence', () => {
     }
     vi.resetModules();
     await fs.rm(tempCronHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  it.each(['remove', 'pause', 'resume'])('fails %s when a peer removes the selected job', async action => {
+    const program = await buildProgram();
+    await program.parseAsync(['cron', 'add', 'race', '--every', '60000', '--message', 'sample'], { from: 'user' });
+    const job = (await readJobs())[0]!;
+    const { CronScheduler, getCronScheduler } = await import('../../src/scheduler/cron-scheduler.js');
+    const peer = new CronScheduler({ persistPath: path.join(tempCronHome, 'jobs.json') });
+    const storage = getCronScheduler() as unknown as { persistJobs(change: unknown): Promise<void> };
+    const persist = storage.persistJobs.bind(storage);
+    const save = vi.spyOn(storage, 'persistJobs').mockImplementationOnce(async change => {
+      expect(await peer.removeJob(job.id)).toBe(true);
+      return persist(change);
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+    logSpy.mockClear();
+    try {
+      const flags = action === 'remove' ? [] : ['--json'];
+      await expect(program.parseAsync(['cron', action, job.id, ...flags], { from: 'user' })).rejects.toThrow('exit');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(error).toHaveBeenCalledWith('Cron job not found: ' + job.id);
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(await readJobs()).toEqual([]);
+    } finally { exit.mockRestore(); error.mockRestore(); save.mockRestore(); }
+  });
+
+  it('executes a manual script through the real bridge without consuming its quota', async () => {
+    const marker = path.join(tempCronHome, 'executed.txt');
+    const command = { executable: process.execPath, args: ['-e',
+      `require('fs').writeFileSync(${JSON.stringify(marker)}, 'SCRIPT_EXECUTED'); process.stdout.write('SCRIPT_EXECUTED')`] };
+    await (await buildProgram()).parseAsync(['cron', 'add', 'Real manual script', '--every', '3600000', '--script', JSON.stringify(command)], { from: 'user' });
+    const job = (await readJobs())[0]!;
+    const { getCronScheduler } = await import('../../src/scheduler/cron-scheduler.js');
+    await getCronScheduler().updateJob(job.id, { maxRuns: 1 });
+    const deadline = getCronScheduler().getJob(job.id)!.nextRunAt!.getTime();
+    const finished = vi.fn(async (_code: number) => {});
+    await (await buildProgram(finished)).parseAsync(['cron', 'run', job.id, '--json'], { from: 'user' });
+    expect(finished).toHaveBeenCalledWith(0);
+    expect(await fs.readFile(marker, 'utf8')).toBe('SCRIPT_EXECUTED');
+    expect(getCronScheduler().getJob(job.id)).toMatchObject({ runCount: 0, enabled: true });
+    expect(getCronScheduler().getJob(job.id)!.nextRunAt!.getTime()).toBe(deadline);
+    expect(logSpy.mock.calls.some(call => String(call[0]).includes('SCRIPT_EXECUTED'))).toBe(true);
+  });
+
+  it('returns a failing exit status for an actual script failure with JSON output', async () => {
+    const previousExitCode = process.exitCode;
+    try {
+      await (await buildProgram()).parseAsync(['cron', 'add', 'Failing script', '--every', '3600000', '--script',
+        JSON.stringify({ executable: process.execPath, args: ['-e', 'process.exit(5)'] })], { from: 'user' });
+      const job = (await readJobs())[0]!;
+      await (await buildProgram()).parseAsync(['cron', 'run', job.id, '--json'], { from: 'user' });
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(String(logSpy.mock.calls.at(-1)![0])).run.status).toBe('error');
+    } finally { process.exitCode = previousExitCode; }
   });
 
   it('persists a script job created via `cron add --script`', async () => {

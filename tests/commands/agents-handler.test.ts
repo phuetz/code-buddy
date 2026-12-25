@@ -181,7 +181,7 @@ describe('handleAgents (/agents)', () => {
   it('enable instantiates the singleton', async () => {
     const r = await handleAgents(['enable']);
     expect(r.entry?.content).toContain('Multi-agent system started');
-    expect(mocks.getMultiAgentSystemMock).toHaveBeenCalledWith('test-key', undefined);
+    expect(mocks.getMultiAgentSystemMock).toHaveBeenCalledWith('test-key', 'https://api.x.ai/v1', undefined, expect.stringContaining('grok'));
 
     const status = await handleAgents(['status']);
     expect(status.entry?.content).toMatch(/Enabled:\s+yes/);
@@ -193,12 +193,12 @@ describe('handleAgents (/agents)', () => {
     expect(r.entry?.content).toContain('already enabled');
   });
 
-  it('enable without GROK_API_KEY returns clear error', async () => {
+  it('enable without any provider says what to set', async () => {
     delete process.env.GROK_API_KEY;
     delete process.env.CODEBUDDY_PROVIDER;
     delete process.env.OLLAMA_HOST;
     const r = await handleAgents(['enable']);
-    expect(r.entry?.content).toContain('GROK_API_KEY is not set');
+    expect(r.entry?.content).toMatch(/No AI provider is configured.*GROK_API_KEY/);
   });
 
   it('enable with CODEBUDDY_PROVIDER=ollama does not require GROK_API_KEY', async () => {
@@ -207,7 +207,7 @@ describe('handleAgents (/agents)', () => {
     process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
     const r = await handleAgents(['enable']);
     expect(r.entry?.content).toContain('Multi-agent system started');
-    expect(mocks.getMultiAgentSystemMock).toHaveBeenCalledWith('ollama', 'http://127.0.0.1:11434/v1');
+    expect(mocks.getMultiAgentSystemMock).toHaveBeenCalledWith('ollama', 'http://127.0.0.1:11434/v1', undefined, expect.any(String));
   });
 
   it('disable resets the system when enabled', async () => {

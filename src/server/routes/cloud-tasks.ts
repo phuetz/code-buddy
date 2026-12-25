@@ -16,6 +16,11 @@
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../middleware/index.js';
 import { logger } from '../../utils/logger.js';
+import {
+  CLOUD_TASK_ENVIRONMENT_REFUSAL,
+  hasCloudTaskEnvironment,
+  refusedCloudContextFiles,
+} from '../../cloud/cloud-task-inputs.js';
 
 // Helper to extract string param (Express params can be string | string[])
 function getStringParam(param: string | string[] | undefined): string {
@@ -67,8 +72,24 @@ export function createCloudTaskRoutes(): Router {
         return;
       }
 
+      if (contextFiles !== undefined) {
+        const refused = refusedCloudContextFiles(contextFiles);
+        if (refused.length > 0) {
+          res.status(400).json({
+            error: 'contextFiles must be files inside the workspace, and not credential files',
+            refused,
+          });
+          return;
+        }
+      }
+
       if (environment !== undefined && (typeof environment !== 'object' || Array.isArray(environment))) {
         res.status(400).json({ error: 'environment must be an object' });
+        return;
+      }
+
+      if (hasCloudTaskEnvironment(environment)) {
+        res.status(400).json({ error: CLOUD_TASK_ENVIRONMENT_REFUSAL });
         return;
       }
 

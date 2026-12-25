@@ -24,7 +24,6 @@ création d'un embranchement de la conversation vers une nouvelle branche.
 
 Attendu : Creation d'un embranchement de la conversation vers une nouvelle branche
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/fork/terminal.txt)
 
 ## Invocation prévue
 

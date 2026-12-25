@@ -22,7 +22,6 @@ blocage en attente de confirmation utilisateur pour commande hors sandbox.
 
 Attendu : Generation du message conventionnel et creation du commit git
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/commit/terminal.txt)
 
 ## Invocation prévue
 

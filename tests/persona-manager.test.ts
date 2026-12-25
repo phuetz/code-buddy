@@ -22,8 +22,6 @@ import {
   resetPersonaManager,
 } from '../src/personas/persona-manager';
 
-const qaRoot = path.join(process.cwd(), '_qa', 'persona1');
-
 // Mock fs-extra
 jest.mock('fs-extra', () => {
   const impl = {
@@ -43,7 +41,7 @@ describe('PersonaManager', () => {
 
   beforeEach(async () => {
     resetPersonaManager();
-    customPersonasDir = makeTmpDir('personas-', qaRoot);
+    customPersonasDir = makeTmpDir('personas-');
     manager = new PersonaManager({
       autoSwitch: true,
       customPersonasDir,
@@ -54,11 +52,15 @@ describe('PersonaManager', () => {
 
   afterEach(() => {
     manager.dispose();
+    vi.unstubAllEnvs();
     removeTmpDir(customPersonasDir);
   });
 
   describe('Constructor', () => {
-    it('should keep the production default personas directory', () => {
+    it('should use the selected profile and retain the production default personas directory', () => {
+      vi.stubEnv('CODEBUDDY_HOME', customPersonasDir);
+      expect(getDefaultPersonasDir()).toBe(path.join(customPersonasDir, 'personas'));
+      vi.stubEnv('CODEBUDDY_HOME', undefined);
       expect(getDefaultPersonasDir()).toBe(path.join(os.homedir(), '.codebuddy', 'personas'));
     });
 

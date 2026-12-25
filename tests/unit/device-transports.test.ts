@@ -236,6 +236,19 @@ describe('SSHTransport', () => {
     expect(caps).toContain('system_run');
     expect(caps).toContain('file_transfer');
   });
+
+  it('rejects pairing capabilities when SSH drops after the first probe', async () => {
+    mockSpawn.mockImplementation((...args: unknown[]) =>
+      (args[1] as string[]).at(-1) === 'echo connected'
+        ? createMockProcess(0, 'connected', '')
+        : createMockProcess(255, '', 'connection closed'));
+    const { SSHTransport } = await import('../../src/nodes/transports/ssh-transport.js');
+    const transport = new SSHTransport({ deviceId: 'fixture' });
+
+    await transport.connect();
+    await expect(transport.getCapabilities()).rejects.toThrow('connection closed');
+    expect(transport.isConnected()).toBe(false);
+  });
 });
 
 describe('ADBTransport', () => {

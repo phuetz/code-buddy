@@ -12,6 +12,7 @@
 
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
+import { loadLocalModelCatalogue } from '../config/local-model-policy.js';
 
 // ============================================================================
 // Types
@@ -81,9 +82,11 @@ export type TargetModelCallback = (
   draftTokens: number[]
 ) => Promise<VerificationResult>;
 
+const speculativeCatalogue = loadLocalModelCatalogue().speculativeDecoding;
+
 export const DEFAULT_SPECULATIVE_CONFIG: SpeculativeConfig = {
-  draftModel: 'qwen2.5-0.5b',
-  targetModel: 'qwen2.5-7b',
+  draftModel: speculativeCatalogue.defaultDraftModel,
+  targetModel: speculativeCatalogue.defaultTargetModel,
   speculationLength: 4,
   minAcceptanceRate: 0.5,
   adaptiveLength: true,
@@ -102,38 +105,7 @@ export interface ModelPair {
   expectedSpeedup: number;
 }
 
-export const RECOMMENDED_PAIRS: ModelPair[] = [
-  {
-    draft: 'qwen2.5-0.5b',
-    target: 'qwen2.5-7b',
-    description: 'Qwen 2.5 family (same tokenizer)',
-    expectedSpeedup: 2.0,
-  },
-  {
-    draft: 'qwen2.5-1.5b',
-    target: 'qwen2.5-32b',
-    description: 'Qwen 2.5 for large target',
-    expectedSpeedup: 2.5,
-  },
-  {
-    draft: 'llama-3.2-1b',
-    target: 'llama-3.1-8b',
-    description: 'Llama 3.x family',
-    expectedSpeedup: 1.8,
-  },
-  {
-    draft: 'llama-3.2-3b',
-    target: 'llama-3.1-70b',
-    description: 'Llama 3.x for large target',
-    expectedSpeedup: 2.2,
-  },
-  {
-    draft: 'starcoder2-3b',
-    target: 'starcoder2-15b',
-    description: 'StarCoder2 for code generation',
-    expectedSpeedup: 1.7,
-  },
-];
+export const RECOMMENDED_PAIRS: ModelPair[] = speculativeCatalogue.recommendedPairs.map(pair => ({ ...pair }));
 
 // ============================================================================
 // Speculative Decoder

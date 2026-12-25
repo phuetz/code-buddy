@@ -10,12 +10,11 @@
  * value. Don't store secrets here, don't read it for auth decisions.
  */
 
-import * as path from 'path';
-import * as os from 'os';
 import * as crypto from 'crypto';
 import { readTextAtomicSync, writeFileAtomicSync } from './atomic-write.js';
+import { getCodeBuddyProfilePath } from './codebuddy-home.js';
 
-const INSTALL_ID_PATH = path.join(os.homedir(), '.codebuddy', 'installation-id');
+const INSTALL_ID_PATH = getCodeBuddyProfilePath('installation-id');
 
 let cached: string | null = null;
 

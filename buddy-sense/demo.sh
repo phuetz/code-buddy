@@ -24,7 +24,7 @@ echo "▸ building the daemon…"
 
 echo "▸ generating a speech WAV…"
 if command -v piper >/dev/null && [ -f "$LISA_VOICE" ]; then
-  echo "Bonjour Patrice, je suis le système nerveux de Code Buddy." \
+  echo "Bonjour, je suis le système nerveux de Code Buddy." \
     | piper --model "$LISA_VOICE" --output_file "$WAV" 2>/dev/null
 else
   # fallback: a 1s tone surrounded by silence (16-bit 16 kHz mono)

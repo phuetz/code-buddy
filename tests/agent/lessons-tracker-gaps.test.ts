@@ -14,10 +14,10 @@ import { getLessonProvenanceIndex, LessonProvenanceIndex, resetLessonProvenanceI
 import { RunStore } from '../../src/observability/run-store.js';
 
 // Mock os.homedir so global ~/.codebuddy/lessons.md never contaminates tests.
-let _fakeHome = '/tmp/lessons-gaps-placeholder';
+const fakeHome = vi.hoisted(() => ({ path: process.env.HOME! }));
 jest.mock('os', () => {
   const actual = await vi.importActual<typeof import('os')>('os');
-  return { ...actual, homedir: jest.fn(() => _fakeHome) };
+  return { ...actual, homedir: jest.fn(() => fakeHome.path) };
 });
 
 describe('LessonsTracker (gap coverage)', () => {
@@ -25,7 +25,7 @@ describe('LessonsTracker (gap coverage)', () => {
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lessons-gaps-'));
-    _fakeHome = path.join(tmpDir, 'fake-home');
+    fakeHome.path = path.join(tmpDir, 'fake-home');
   });
 
   afterEach(async () => {
@@ -247,7 +247,7 @@ describe('LessonsTracker (gap coverage)', () => {
   describe('merge behavior', () => {
     it('should prefer project item over global item with same id', () => {
       // Write global
-      const globalDir = path.join(_fakeHome, '.codebuddy');
+      const globalDir = path.join(fakeHome.path, '.codebuddy');
       fs.mkdirpSync(globalDir);
       fs.writeFileSync(
         path.join(globalDir, 'lessons.md'),
@@ -271,7 +271,7 @@ describe('LessonsTracker (gap coverage)', () => {
     it('should warn on duplicate id with different content', () => {
       const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
 
-      const globalDir = path.join(_fakeHome, '.codebuddy');
+      const globalDir = path.join(fakeHome.path, '.codebuddy');
       fs.mkdirpSync(globalDir);
       fs.writeFileSync(
         path.join(globalDir, 'lessons.md'),
@@ -294,7 +294,7 @@ describe('LessonsTracker (gap coverage)', () => {
     });
 
     it('should merge items from both global and project files', () => {
-      const globalDir = path.join(_fakeHome, '.codebuddy');
+      const globalDir = path.join(fakeHome.path, '.codebuddy');
       fs.mkdirpSync(globalDir);
       fs.writeFileSync(
         path.join(globalDir, 'lessons.md'),
@@ -315,7 +315,7 @@ describe('LessonsTracker (gap coverage)', () => {
     it('should not warn when duplicate id has identical content', () => {
       const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
 
-      const globalDir = path.join(_fakeHome, '.codebuddy');
+      const globalDir = path.join(fakeHome.path, '.codebuddy');
       fs.mkdirpSync(globalDir);
       fs.writeFileSync(
         path.join(globalDir, 'lessons.md'),

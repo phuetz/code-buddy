@@ -15,6 +15,8 @@ import { getLSPClient } from '../lsp/lsp-client.js';
 import type { LSPWorkspaceEdit, LSPTextEdit } from '../lsp/lsp-client.js';
 import type { ToolResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
+import { sessionDirectory, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 
 // ============================================================================
@@ -174,9 +176,11 @@ export async function executeLspRename(params: LspRenameParams): Promise<ToolRes
   }
 
   // Resolve the file path
-  const resolvedPath = path.resolve(filePath);
+  const resolvedPath = path.resolve(sessionDirectory(), filePath);
   const initialSecret = checkSecretFileAccess(resolvedPath, 'read');
   if (initialSecret.secret) return { success: false, error: formatSecretRefusal(resolvedPath, initialSecret) };
+  const checked = validateWorkspacePath(resolvedPath, 'lsp_rename', 'write');
+  if (!checked.valid) return { success: false, error: checked.error };
   if (!fs.existsSync(resolvedPath)) {
     return { success: false, error: `File not found: ${resolvedPath}` };
   }
@@ -225,7 +229,11 @@ export async function executeLspRename(params: LspRenameParams): Promise<ToolRes
     for (const editFilePath of editsByFile.keys()) {
       const verdict = checkSecretFileAccess(editFilePath, 'read');
       if (verdict.secret) return { success: false, error: formatSecretRefusal(editFilePath, verdict) };
+      const target = validateWorkspacePath(editFilePath, 'lsp_rename', 'write');
+      if (!target.valid) return { success: false, error: target.error };
     }
+    // The language server may answer after the turn. The rest is synchronous.
+    if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
 
     const summaries: FileEditSummary[] = [];
 

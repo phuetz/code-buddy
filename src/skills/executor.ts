@@ -101,10 +101,10 @@ export class SkillExecutor extends EventEmitter {
 
       // CC11: Resolve !`command` bash injections
       if (skill.content.rawMarkdown) {
-        skill.content.rawMarkdown = resolveBashInjections(skill.content.rawMarkdown, context.cwd);
+        skill.content.rawMarkdown = resolveBashInjections(skill.content.rawMarkdown, context.cwd, skill.sourcePath);
       }
       if (skill.content.description) {
-        skill.content.description = resolveBashInjections(skill.content.description, context.cwd);
+        skill.content.description = resolveBashInjections(skill.content.description, context.cwd, skill.sourcePath);
       }
 
       // Execute based on skill content

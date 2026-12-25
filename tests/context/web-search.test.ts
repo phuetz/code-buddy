@@ -2,17 +2,57 @@
  * Tests for Web Search Grounding
  */
 
+import { EventEmitter } from "node:events";
+
+const { httpsRequestMock } = vi.hoisted(() => ({
+  httpsRequestMock: vi.fn(),
+}));
+
+vi.mock("node:https", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:https")>();
+  return { ...actual, request: httpsRequestMock };
+});
+
 import {
   WebSearchManager,
   getWebSearchManager,
   resetWebSearchManager,
-  SearchResult,
 } from "../../src/context/web-search-grounding";
+
+function mockDuckDuckGoResults(count = 5): void {
+  const html = Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    return `<a class="result__a" href="https://example.com/${number}">Result ${number}</a>` +
+      `<a class="result__snippet">Snippet ${number}</a>`;
+  }).join("\n");
+
+  httpsRequestMock.mockImplementation((
+    _options: unknown,
+    callback: (response: import("node:http").IncomingMessage) => void,
+  ) => {
+    const response = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      headers: {},
+      resume: vi.fn(),
+    }) as unknown as import("node:http").IncomingMessage;
+    const request = Object.assign(new EventEmitter(), {
+      end: vi.fn(() => queueMicrotask(() => {
+        callback(response);
+        response.emit("data", html);
+        response.emit("end");
+      })),
+      destroy: vi.fn(),
+    });
+    return request;
+  });
+}
 
 describe("WebSearchManager", () => {
   let manager: WebSearchManager;
 
   beforeEach(() => {
+    httpsRequestMock.mockReset();
+    mockDuckDuckGoResults();
     resetWebSearchManager();
     manager = new WebSearchManager({
       engine: "duckduckgo",
@@ -52,32 +92,33 @@ describe("WebSearchManager", () => {
   });
 
   describe("Search Functionality", () => {
-    // Note: These tests may be skipped in CI due to network requirements
     it("should perform search and return results", async () => {
-      // Skip if no network or rate limited
-      try {
-        const response = await manager.search("typescript tutorial");
+      const response = await manager.search("typescript tutorial");
 
-        expect(response.query).toBe("typescript tutorial");
-        expect(response.engine).toBe("duckduckgo");
-        expect(Array.isArray(response.results)).toBe(true);
-        expect(response.searchTime).toBeGreaterThanOrEqual(0);
-        expect(response.timestamp).toBeDefined();
-      } catch {
-        // Network error - skip test
-        console.log("Skipping search test due to network error");
-      }
-    }, 30000);
+      expect(response.query).toBe("typescript tutorial");
+      expect(response.engine).toBe("duckduckgo");
+      expect(response.results).toHaveLength(5);
+      expect(response.results[0]).toMatchObject({
+        title: "Result 1",
+        url: "https://example.com/1",
+        snippet: "Snippet 1",
+        source: "duckduckgo",
+      });
+      expect(response.searchTime).toBeGreaterThanOrEqual(0);
+      expect(response.timestamp).toBeDefined();
+      expect(httpsRequestMock).toHaveBeenCalledTimes(1);
+    });
 
     it("should respect maxResults option", async () => {
-      try {
-        const response = await manager.search("javascript", { maxResults: 3 });
+      const response = await manager.search("javascript", { maxResults: 3 });
 
-        expect(response.results.length).toBeLessThanOrEqual(3);
-      } catch {
-        console.log("Skipping maxResults test due to network error");
-      }
-    }, 30000);
+      expect(response.results.map((result) => result.title)).toEqual([
+        "Result 1",
+        "Result 2",
+        "Result 3",
+      ]);
+      expect(httpsRequestMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("Caching", () => {
@@ -85,28 +126,15 @@ describe("WebSearchManager", () => {
       const spy = jest.fn();
       manager.on("cache:hit", spy);
 
-      // Mock search result (used to verify cache behavior)
-      const _mockResults: SearchResult[] = [
-        {
-          title: "Test Result",
-          url: "https://example.com",
-          snippet: "Test snippet",
-          source: "duckduckgo",
-        },
-      ];
-
       // First search populates cache
-      try {
-        await manager.search("test query");
-        // Second search should hit cache
-        await manager.search("test query");
+      const first = await manager.search("test query");
+      // Second search should hit cache without another transport request.
+      const second = await manager.search("test query");
 
-        expect(spy).toHaveBeenCalled();
-      } catch {
-        // If network fails, skip cache test
-        console.log("Skipping cache test due to network error");
-      }
-    }, 30000);
+      expect(second).toBe(first);
+      expect(spy).toHaveBeenCalledWith({ query: "test query", engine: "duckduckgo" });
+      expect(httpsRequestMock).toHaveBeenCalledTimes(1);
+    });
 
     it("should clear cache", () => {
       const spy = jest.fn();
@@ -120,33 +148,26 @@ describe("WebSearchManager", () => {
 
   describe("Grounding Context", () => {
     it("should generate grounding context", async () => {
-      try {
-        const context = await manager.getGroundingContext("test query");
+      const context = await manager.getGroundingContext("test query");
 
-        expect(context.query).toBe("test query");
-        expect(Array.isArray(context.results)).toBe(true);
-        expect(typeof context.summary).toBe("string");
-        expect(Array.isArray(context.citations)).toBe(true);
-        expect(typeof context.confidence).toBe("number");
-        expect(context.confidence).toBeGreaterThanOrEqual(0);
-        expect(context.confidence).toBeLessThanOrEqual(1);
-      } catch {
-        console.log("Skipping grounding test due to network error");
-      }
-    }, 30000);
+      expect(context.query).toBe("test query");
+      expect(context.results).toHaveLength(5);
+      expect(context.summary).toContain("Snippet 1");
+      expect(context.citations).toContain("[1] Result 1 - https://example.com/1");
+      expect(context.confidence).toBeGreaterThanOrEqual(0);
+      expect(context.confidence).toBeLessThanOrEqual(1);
+    });
   });
 
   describe("Context Formatting", () => {
     it("should format search results for context", async () => {
-      try {
-        const formattedContext = await manager.searchForContext("test");
+      const formattedContext = await manager.searchForContext("test");
 
-        expect(formattedContext).toContain("Web Search Results");
-        expect(formattedContext).toContain("test");
-      } catch {
-        console.log("Skipping format test due to network error");
-      }
-    }, 30000);
+      expect(formattedContext).toContain("Web Search Results");
+      expect(formattedContext).toContain("test");
+      expect(formattedContext).toContain("Result 1");
+      expect(formattedContext).toContain("https://example.com/1");
+    });
 
     it("should handle search errors gracefully", async () => {
       const errorManager = new WebSearchManager({
@@ -193,19 +214,14 @@ describe("WebSearchManager", () => {
       const handler = jest.fn();
       manager.on("search:start", handler);
 
-      // Use a short timeout to avoid long waits
       const shortTimeoutManager = new WebSearchManager({
         engine: "duckduckgo",
         maxResults: 1,
-        timeout: 500, // Very short timeout
+        timeout: 500,
       });
       shortTimeoutManager.on("search:start", handler);
 
-      try {
-        await shortTimeoutManager.search("test");
-      } catch {
-        // Ignore network/timeout errors - we just want to verify the event was emitted
-      }
+      await shortTimeoutManager.search("test");
 
       // The event should have been emitted before any error
       expect(handler).toHaveBeenCalledWith(
@@ -214,7 +230,7 @@ describe("WebSearchManager", () => {
           engine: "duckduckgo",
         })
       );
-    }, 5000); // 5 second timeout for this test
+    });
   });
 
   describe("Singleton Pattern", () => {

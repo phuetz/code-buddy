@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Undo/Checkpoint System
  *
@@ -14,12 +15,22 @@
 
 import fs from 'fs-extra';
 import * as path from 'path';
-import * as os from 'os';
 import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { diff_match_patch } from 'diff-match-patch';
 import { getErrorMessage } from '../types/index.js';
 import { TypedEventEmitter, CheckpointEvents } from '../events/index.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
+import {
+  assessFileRestore,
+  describeConflictReason,
+  getRecordedAgentFileState,
+  recordAgentFileModification,
+  type RecordedFileState,
+  type RestoreConflict,
+} from '../checkpoints/agent-write-ledger.js';
+
+export { describeConflictReason, type RestoreConflict };
 
 export interface Checkpoint {
   id: string;
@@ -51,6 +62,7 @@ export interface CheckpointMetadata {
   operation: string;
   tool?: string;
   automatic: boolean;
+  safety?: boolean;
 }
 
 export interface FileChange {
@@ -64,7 +76,10 @@ export interface FileChange {
 export interface UndoResult {
   success: boolean;
   checkpoint: Checkpoint;
+  safetyCheckpoint?: Checkpoint;
+  safetyCheckpointId?: string;
   restoredFiles: string[];
+  conflicts: RestoreConflict[];
   errors: Array<{ path: string; error: string }>;
 }
 
@@ -135,7 +150,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     super();
     this.config = { ...DEFAULT_CONFIG, ...config };
     this.workingDirectory = workingDirectory;
-    this.dataDir = path.join(os.homedir(), '.codebuddy', 'checkpoints');
+    this.dataDir = getCodeBuddyProfilePath('checkpoints');
     this.checkpointsDir = path.join(
       this.dataDir,
       this.hashPath(workingDirectory)
@@ -194,12 +209,39 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   private async saveIndex(): Promise<void> {
     const indexPath = path.join(this.checkpointsDir, 'index.json');
-    await fs.writeJSON(indexPath, {
+    await fs.writeJSON(indexPath, this.indexDocument(), { spaces: 2 });
+  }
+
+  /**
+   * Same bytes as saveIndex, finished before the caller continues.
+   * dispose() used to fire writeJSON and return: the next manager then saved
+   * over that in-flight write, or was overwritten by it, and names disappeared.
+   */
+  private saveIndexSync(): void {
+    const indexPath = path.join(this.checkpointsDir, 'index.json');
+    try {
+      fs.writeJSONSync(indexPath, this.indexDocument(), { spaces: 2 });
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+      // Init never created the directory: there is no index to race over.
+      if (code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+
+  private indexDocument(): {
+    workingDirectory: string;
+    checkpoints: Checkpoint[];
+    currentIndex: number;
+    updatedAt: string;
+  } {
+    return {
       workingDirectory: this.workingDirectory,
       checkpoints: this.checkpoints,
       currentIndex: this.currentIndex,
       updatedAt: new Date().toISOString(),
-    }, { spaces: 2 });
+    };
   }
 
   /**
@@ -213,6 +255,8 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     files?: string[];
     tags?: string[];
     automatic?: boolean;
+    preserveCheckpointId?: string;
+    isSafetyCheckpoint?: boolean;
   }): Promise<Checkpoint> {
     if (!this.config.enabled) {
       throw new Error('Checkpoint system is disabled. Enable it in settings with: codebuddy config set checkpoints.enabled true');
@@ -251,6 +295,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
         operation: options.operation,
         tool: options.tool,
         automatic: options.automatic || false,
+        ...(options.isSafetyCheckpoint ? { safety: true } : {}),
       },
       tags: options.tags || [],
       parentId: this.checkpoints.length > 0
@@ -258,20 +303,29 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
         : undefined,
     };
 
-    // Remove any checkpoints after current index (for redo clearing)
-    if (this.currentIndex < this.checkpoints.length - 1) {
-      const removed = this.checkpoints.splice(this.currentIndex + 1);
-      // Delete checkpoint files in parallel for better performance
-      await Promise.allSettled(
-        removed.map(cp => this.deleteCheckpointFiles(cp))
-      );
+    if (options.isSafetyCheckpoint) {
+      this.checkpoints.push(checkpoint);
+    } else {
+      // Clear abandoned non-safety redo checkpoints after currentIndex while preserving safety checkpoints.
+      if (!options.preserveCheckpointId && this.currentIndex < this.checkpoints.length - 1) {
+        const head = this.checkpoints.slice(0, this.currentIndex + 1);
+        const tail = this.checkpoints.slice(this.currentIndex + 1);
+        const removed = tail.filter(cp => !this.isSafetyCheckpoint(cp));
+        const preservedSafety = tail.filter(cp => this.isSafetyCheckpoint(cp));
+        if (removed.length > 0) {
+          await Promise.allSettled(
+            removed.map(cp => this.deleteCheckpointFiles(cp))
+          );
+        }
+        this.checkpoints = [...head, ...preservedSafety];
+      }
+
+      this.checkpoints.push(checkpoint);
+      this.currentIndex = this.checkpoints.length - 1;
     }
 
-    this.checkpoints.push(checkpoint);
-    this.currentIndex = this.checkpoints.length - 1;
-
     // Enforce max checkpoints
-    await this.enforceMaxCheckpoints();
+    await this.enforceMaxCheckpoints(options.preserveCheckpointId);
 
     await this.saveIndex();
     this.emit('checkpoint:created', {
@@ -413,7 +467,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   private execGitCommand(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
-      const proc = spawn('git', args, { cwd: this.workingDirectory });
+      const proc = spawn('git', withGitSafety(args, this.workingDirectory), { cwd: this.workingDirectory });
       let stdout = '';
       let stderr = '';
 
@@ -455,16 +509,41 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     return {};
   }
 
+  private isSafetyCheckpoint(checkpoint: Checkpoint): boolean {
+    return checkpoint.metadata.safety === true;
+  }
+
+  private findPreviousUndoIndex(): number {
+    for (let i = this.currentIndex - 1; i >= 0; i--) {
+      const candidate = this.checkpoints[i];
+      if (candidate && !this.isSafetyCheckpoint(candidate)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private findNextRedoIndex(): number {
+    for (let i = this.currentIndex + 1; i < this.checkpoints.length; i++) {
+      const candidate = this.checkpoints[i];
+      if (candidate && !this.isSafetyCheckpoint(candidate)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
   /**
    * Undo to previous checkpoint
    */
   async undo(): Promise<UndoResult | null> {
-    if (this.currentIndex <= 0) {
+    const targetIndex = this.findPreviousUndoIndex();
+    if (targetIndex < 0) {
       this.emit('undo:noop', { reason: 'No previous checkpoint' });
       return null;
     }
 
-    const targetCheckpoint = this.checkpoints[this.currentIndex - 1];
+    const targetCheckpoint = this.checkpoints[targetIndex];
     if (!targetCheckpoint) {
       this.emit('undo:noop', { reason: 'No previous checkpoint' });
       return null;
@@ -476,12 +555,13 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Redo to next checkpoint
    */
   async redo(): Promise<UndoResult | null> {
-    if (this.currentIndex >= this.checkpoints.length - 1) {
+    const targetIndex = this.findNextRedoIndex();
+    if (targetIndex < 0) {
       this.emit('redo:noop', { reason: 'No next checkpoint' });
       return null;
     }
 
-    const targetCheckpoint = this.checkpoints[this.currentIndex + 1];
+    const targetCheckpoint = this.checkpoints[targetIndex];
     if (!targetCheckpoint) {
       this.emit('redo:noop', { reason: 'No next checkpoint' });
       return null;
@@ -490,21 +570,88 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
   }
 
   /**
+   * Record the post-action file state produced by an agent modification.
+   */
+  recordAgentWrite(filePath: string): RecordedFileState | null {
+    const fullPath = path.isAbsolute(filePath)
+      ? filePath
+      : path.join(this.workingDirectory, filePath);
+    return recordAgentFileModification(fullPath);
+  }
+
+  private async captureActualFileState(fullPath: string): Promise<RecordedFileState> {
+    const updatedAt = new Date().toISOString();
+    const exists = await fs.pathExists(fullPath);
+    if (!exists) {
+      return { path: fullPath, exists: false, hash: '', size: 0, mode: 0, updatedAt };
+    }
+    const stats = await fs.stat(fullPath);
+    const raw = await fs.readFile(fullPath);
+    const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw));
+    const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+    return {
+      path: fullPath,
+      exists: true,
+      hash,
+      size: bytes.length,
+      mode: stats.mode & 0o7777,
+      updatedAt,
+    };
+  }
+
+  /**
    * Restore a specific checkpoint
    */
   async restoreCheckpoint(checkpoint: Checkpoint, operation: 'undo' | 'redo' | 'restore'): Promise<UndoResult> {
     const restoredFiles: string[] = [];
+    const conflicts: RestoreConflict[] = [];
     const errors: Array<{ path: string; error: string }> = [];
 
-    // Create a safety checkpoint before restore
-    await this.createCheckpoint({
+    const priorCheckpoint = this.getCurrentCheckpoint();
+    const priorCheckpointId = priorCheckpoint?.id;
+    const priorIndex = this.currentIndex;
+
+    // Create a safety checkpoint before restore so current state (including any external edit) is preserved
+    const safetyCheckpoint = await this.createCheckpoint({
       name: `Before ${operation}`,
+      preserveCheckpointId: checkpoint.id,
       operation: operation,
       automatic: true,
+      isSafetyCheckpoint: true,
     });
 
     for (const file of checkpoint.files) {
+      const targetPath = path.join(this.workingDirectory, file.relativePath);
       try {
+        let expected: RecordedFileState | undefined = getRecordedAgentFileState(targetPath);
+
+        if (!expected && priorCheckpoint && priorCheckpoint.id !== checkpoint.id) {
+          const priorFile = priorCheckpoint.files.find(f => f.relativePath === file.relativePath);
+          if (priorFile) {
+            expected = {
+              path: targetPath,
+              exists: priorFile.exists && !priorFile.isDeleted,
+              hash: priorFile.hash,
+              size: priorFile.size,
+              mode: priorFile.mode & 0o7777,
+              updatedAt: new Date(priorCheckpoint.timestamp).toISOString(),
+            };
+          }
+        }
+
+        const disposition = assessFileRestore({
+          fullPath: targetPath,
+          relativePath: file.relativePath,
+          expected,
+          actual: await this.captureActualFileState(targetPath),
+          target: { ...file, exists: file.exists && !file.isDeleted, mode: file.mode & 0o7777 },
+        });
+        if (disposition === 'unchanged') continue;
+        if (disposition !== 'restore') {
+          conflicts.push(disposition);
+          continue;
+        }
+
         const storagePath = path.join(
           this.checkpointsDir,
           'files',
@@ -512,24 +659,18 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
           file.relativePath
         );
 
-        const targetPath = path.join(this.workingDirectory, file.relativePath);
-
         if (file.isDeleted || !file.exists) {
-          // File was deleted at this checkpoint
-          if (await fs.pathExists(targetPath)) {
-            await fs.remove(targetPath);
-            restoredFiles.push(file.relativePath);
-          }
+          await fs.remove(targetPath);
         } else {
-          // Restore file content
-          await fs.ensureDir(path.dirname(targetPath));
-
-          if (await fs.pathExists(storagePath)) {
-            await fs.copy(storagePath, targetPath);
-            await fs.chmod(targetPath, file.mode);
-            restoredFiles.push(file.relativePath);
+          if (!(await fs.pathExists(storagePath))) {
+            throw new Error('Stored checkpoint content is missing');
           }
+          await fs.ensureDir(path.dirname(targetPath));
+          await fs.copy(storagePath, targetPath);
+          await fs.chmod(targetPath, file.mode & 0o7777);
         }
+        restoredFiles.push(file.relativePath);
+        recordAgentFileModification(targetPath);
       } catch (error) {
         errors.push({
           path: file.relativePath,
@@ -538,18 +679,34 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
       }
     }
 
-    // Update current index
-    const checkpointIndex = this.checkpoints.findIndex(c => c.id === checkpoint.id);
-    if (checkpointIndex !== -1) {
-      this.currentIndex = checkpointIndex;
+    if (conflicts.length > 0 || errors.length > 0) {
+      // Keep the prior active checkpoint index so retrying restore still detects unresolved conflicts.
+      if (priorCheckpointId) {
+        const keptPriorIndex = this.checkpoints.findIndex(c => c.id === priorCheckpointId);
+        if (keptPriorIndex !== -1) {
+          this.currentIndex = keptPriorIndex;
+        }
+      } else if (priorIndex >= 0 && priorIndex < this.checkpoints.length) {
+        this.currentIndex = priorIndex;
+      }
+    } else {
+      const checkpointIndex = this.checkpoints.findIndex(c => c.id === checkpoint.id);
+      if (checkpointIndex !== -1) {
+        this.currentIndex = checkpointIndex;
+      } else {
+        errors.push({ path: checkpoint.id, error: 'Checkpoint is no longer in history' });
+      }
     }
 
     await this.saveIndex();
 
     const result: UndoResult = {
-      success: errors.length === 0,
+      success: errors.length === 0 && conflicts.length === 0,
       checkpoint,
+      safetyCheckpoint,
+      safetyCheckpointId: safetyCheckpoint.id,
       restoredFiles,
+      conflicts,
       errors,
     };
 
@@ -557,7 +714,9 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     const eventPayload = {
       success: result.success,
       checkpoint: { id: checkpoint.id, name: checkpoint.name },
+      safetyCheckpointId: safetyCheckpoint.id,
       restoredFiles: result.restoredFiles,
+      conflicts: result.conflicts,
       errors: result.errors,
     };
 
@@ -674,11 +833,18 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
   /**
    * Enforce maximum checkpoints
    */
-  private async enforceMaxCheckpoints(): Promise<void> {
+  private async enforceMaxCheckpoints(preserveCheckpointId?: string): Promise<void> {
     while (this.checkpoints.length > this.config.maxCheckpoints) {
-      const oldest = this.checkpoints.shift()!;
-      await this.deleteCheckpointFiles(oldest);
-      if (this.currentIndex > 0) {
+      let index = this.checkpoints.findIndex(
+        cp => cp.id !== preserveCheckpointId && !this.isSafetyCheckpoint(cp),
+      );
+      if (index === -1) {
+        index = this.checkpoints.findIndex(cp => cp.id !== preserveCheckpointId);
+      }
+      if (index === -1) break;
+      const [oldest] = this.checkpoints.splice(index, 1);
+      if (oldest) await this.deleteCheckpointFiles(oldest);
+      if (this.currentIndex >= index && this.currentIndex > 0) {
         this.currentIndex--;
       }
     }
@@ -814,14 +980,14 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Can undo
    */
   canUndo(): boolean {
-    return this.currentIndex > 0;
+    return this.findPreviousUndoIndex() >= 0;
   }
 
   /**
    * Can redo
    */
   canRedo(): boolean {
-    return this.currentIndex < this.checkpoints.length - 1;
+    return this.findNextRedoIndex() >= 0;
   }
 
   /**
@@ -874,9 +1040,12 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   dispose(): void {
     this.stopAutoCheckpoint();
-    this.saveIndex();
-    // Use TypedEventEmitter's dispose method to clean up listeners and history
-    super.dispose();
+    try {
+      this.saveIndexSync();
+    } finally {
+      // Use TypedEventEmitter's dispose method to clean up listeners and history
+      super.dispose();
+    }
   }
 }
 

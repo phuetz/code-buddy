@@ -16,6 +16,7 @@ import { join } from 'path';
 import { logger } from '../utils/logger.js';
 import { getPermissionModeManager } from '../security/permission-modes.js';
 import type { ToolResult } from '../types/index.js';
+import { typeUnicodeOnLinux } from '../desktop-automation/linux-text-input.js';
 
 // ============================================================================
 // Types
@@ -233,6 +234,7 @@ async function performClick(x: number, y: number, button: 'left' | 'right' | 'mi
 }
 
 async function performType(text: string): Promise<void> {
+  if (typeUnicodeOnLinux(text)) return;
   const nut = await getNutjs();
   if (!nut) {
     if (process.platform === 'linux') {
@@ -357,6 +359,9 @@ async function performScroll(x: number, y: number, direction: 'up' | 'down' | 'l
  * Execute a GUI automation action.
  */
 export async function executeGuiAction(input: GuiToolInput): Promise<GuiToolResult> {
+  if (process.env.CODEBUDDY_COMPUTER_OBSERVED === 'true' && !['screenshot', 'find_element'].includes(input.action)) {
+    return { success: false, error: 'Use computer_control observe then act with observationId and expect. Every input requires a verified window and an observed effect.' };
+  }
   try {
     // S4 — mutating GUI actions must respect the active permission mode (a
     // read-only posture blocks them); screenshot/find_element are read-only.
@@ -458,7 +463,6 @@ export async function guiControl(input: Record<string, unknown>): Promise<ToolRe
 
   if (result.screenshot) {
     parts.push(`Screenshot captured (base64 PNG, ${result.screenshot.length} chars).`);
-    parts.push(`data:image/png;base64,${result.screenshot}`);
   }
 
   if (result.elementFound) {
@@ -468,5 +472,9 @@ export async function guiControl(input: Record<string, unknown>): Promise<ToolRe
     );
   }
 
-  return { success: true, output: parts.join('\n') };
+  return {
+    success: true,
+    output: parts.join('\n'),
+    ...(result.screenshot ? { data: { screenshot: result.screenshot, screenshotContentType: 'image/png' } } : {}),
+  };
 }

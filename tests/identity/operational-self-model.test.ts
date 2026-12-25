@@ -514,6 +514,7 @@ describe('operational self-model', () => {
   it('does not trust a spoofed cwd when the executing module cannot attest itself', () => {
     const spoofed = sourceFixture();
     const unattestedModule = tempRoot('unattested-module-location-');
+    write(unattestedModule, 'package.json', JSON.stringify({ type: 'module' }));
 
     const resolved = resolveCodeBuddyCoreRoot(
       spoofed,

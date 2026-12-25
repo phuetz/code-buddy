@@ -10,6 +10,7 @@
  * one-shot hooks, and a registry for CRUD operations.
  */
 
+import { buildHookEnv, canExecuteLoadedHook } from './project-hook-config.js';
 import { spawn } from 'child_process';
 import { logger } from '../utils/logger.js';
 
@@ -80,6 +81,7 @@ export class AdvancedHookRunner {
    * Run a hook and return a decision
    */
   async runHook(hook: AdvancedHook, context: HookContext): Promise<HookDecision> {
+    if (!canExecuteLoadedHook(hook)) return { action: 'allow' };
     switch (hook.type) {
       case 'command':
         return this.runCommandHook(hook, context);
@@ -136,7 +138,7 @@ export class AdvancedHookRunner {
         cwd: this.workingDirectory,
         shell: true,
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           HOOK_EVENT: context.event,
           HOOK_TOOL: context.toolName || '',
           HOOK_INPUT: JSON.stringify(context.input || {}),
@@ -203,15 +205,13 @@ export class AdvancedHookRunner {
     }
 
     try {
-      const { CodeBuddyClient } = await import('../codebuddy/client.js');
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
+      const { hasAuxiliaryLlm, createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+      if (!hasAuxiliaryLlm('hooks')) {
         logger.warn(`Prompt hook "${hook.name}": no API key, allowing`, { source: 'AdvancedHookRunner' });
         return { action: 'allow', additionalContext: hook.prompt };
       }
 
-      const client = new CodeBuddyClient(apiKey);
+      const client = createRequiredAuxiliaryClient('hooks');
       const prompt = `${hook.prompt}\n\nContext:\n${JSON.stringify(context, null, 2)}\n\nRespond with exactly one of: ALLOW, DENY, or ASK. Then explain your reasoning.`;
 
       const response = await client.chat([{ role: 'user', content: prompt }], []);
@@ -234,15 +234,13 @@ export class AdvancedHookRunner {
 
   private async runAgentHook(hook: AdvancedHook, context: HookContext): Promise<HookDecision> {
     try {
-      const { CodeBuddyClient } = await import('../codebuddy/client.js');
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
+      const { hasAuxiliaryLlm, createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+      if (!hasAuxiliaryLlm('hooks')) {
         logger.warn(`Agent hook "${hook.name}": no API key, allowing`, { source: 'AdvancedHookRunner' });
         return { action: 'allow' };
       }
 
-      const client = new CodeBuddyClient(apiKey);
+      const client = createRequiredAuxiliaryClient('hooks');
       const systemPrompt = hook.prompt || `You are a security evaluation agent for hook "${hook.name}".`;
       const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: systemPrompt },

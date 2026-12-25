@@ -84,6 +84,25 @@ describe('lessons HTTP routes (real tracker)', () => {
     expect((await fetch(`${baseUrl}/api/lessons?category=bogus`)).status).toBe(400);
   });
 
+  it('POST with format-corrupting content or context → 400, nothing written', async () => {
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/lessons`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const badContent = await post({ content: 'bad <!-- comment -->' });
+    expect(badContent.status).toBe(400);
+    expect(((await badContent.json()) as { message: string }).message).toContain('HTML comment markers');
+
+    const badContext = await post({ content: 'fine wording', context: 'two\nlines' });
+    expect(badContext.status).toBe(400);
+
+    expect(fs.existsSync(projectFile()) ? fs.readFileSync(projectFile(), 'utf-8') : '').not.toContain('bad');
+    expect(fs.existsSync(projectFile()) ? fs.readFileSync(projectFile(), 'utf-8') : '').not.toContain('fine wording');
+  });
+
   it('PUT edits content+category in the real file; corrupting patches → 400', async () => {
     const id = await create('old wording', 'INSIGHT');
 

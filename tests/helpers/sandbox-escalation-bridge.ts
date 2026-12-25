@@ -10,16 +10,21 @@
  * sandbox-unavailable escalation is approved; `ask`-policy commands (sudo, …)
  * and sandbox-boundary denials still go through the real fail-closed path.
  */
-import type { ConfirmationService } from '../../src/utils/confirmation-service.js';
-
-const SANDBOX_UNAVAILABLE = /\nBoundary: (No native or Docker workspace sandbox is available|Workspace sandbox unavailable)/;
+import type { ConfirmationOptions, ConfirmationService } from '../../src/utils/confirmation-service.js';
 
 /** What the service answers without a TTY — kept verbatim so `ask` commands still read "Approval requires…". */
 const NO_TERMINAL_FEEDBACK = 'Approval requires an interactive terminal or configured remote approval channel';
 
+export function isSandboxUnavailableEscalation(options: ConfirmationOptions): boolean {
+  return options.forcePrompt === true &&
+    (options.operation === 'Run command outside the workspace sandbox' ||
+      options.operation === 'Run command outside the workspace sandbox (streaming)') &&
+    options.detail?.sandboxEscalation === 'unavailable';
+}
+
 export function approveSandboxUnavailableEscalations(service: ConfirmationService): void {
   service.setInteractiveBridge(async (options) =>
-    SANDBOX_UNAVAILABLE.test(options.content ?? '')
+    isSandboxUnavailableEscalation(options)
       ? { confirmed: true }
       : { confirmed: false, feedback: NO_TERMINAL_FEEDBACK },
   );

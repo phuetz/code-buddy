@@ -950,7 +950,7 @@ describe('Thinking Module - ExtendedThinkingEngine', () => {
     });
 
     it('should create engine with custom base URL', () => {
-      engine = new ExtendedThinkingEngine('test-api-key', 'https://custom.api.com');
+      engine = new ExtendedThinkingEngine('test-api-key', 'https://custom.api.com', { model: 'm' });
       expect(engine).toBeInstanceOf(ExtendedThinkingEngine);
     });
 

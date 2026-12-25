@@ -29,6 +29,14 @@ import {
   safeCameraKeyframePath,
   telegramVisionPhotoPath,
 } from './camera-keyframe-policy.js';
+import {
+  VisionPresenceTracker,
+  isVisionNightHour,
+  resolveSensoryRegreetMinMs,
+} from './vision-presence.js';
+import { resolveHouseholdClock } from '../companion/household-time.js';
+
+export { DEFAULT_SENSORY_REGREET_MIN_MS, resolveSensoryRegreetMinMs } from './vision-presence.js';
 
 /**
  * Human-readable alert POOLS per semantic event kind (extend as detectors are
@@ -64,16 +72,6 @@ export const CAMERA_MESSAGES: Record<string, string[]> = {
 };
 
 const lastMsgIdx: Record<string, number> = {};
-export const DEFAULT_SENSORY_REGREET_MIN_MS = 300_000;
-
-export function resolveSensoryRegreetMinMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.CODEBUDDY_SENSORY_REGREET_MIN_MS?.trim();
-  if (!raw) return DEFAULT_SENSORY_REGREET_MIN_MS;
-  const value = Number(raw);
-  return Number.isFinite(value) && value >= 0
-    ? Math.min(86_400_000, Math.floor(value))
-    : DEFAULT_SENSORY_REGREET_MIN_MS;
-}
 
 /** Pick a varied alert caption for `kind`, avoiding the consecutive repeat. Returns `kind` if unknown. */
 export function pickCameraMessage(kind: string, rng: () => number = Math.random): string {
@@ -105,6 +103,11 @@ export interface SemanticVisionOptions {
   greetCooldownMs?: number;
   /** Arrival episode store override; production defaults to the user companion store. */
   arrivalStatePath?: string;
+  /** Presence fed by the person detector; defaults to a tracker on the same bus.
+   *  An injected tracker is NOT fed here: its owner must observe the events. */
+  presence?: VisionPresenceTracker;
+  /** Household time zone override for the night window (tests). */
+  timeZone?: string;
 }
 
 function identityKey(name: string): string {
@@ -125,6 +128,8 @@ export function wireSemanticVisionReaction(options: SemanticVisionOptions = {}):
   const regreetMinMs = resolveSensoryRegreetMinMs();
   const now = options.now ?? (() => Date.now());
   const conductor = options.conductor ?? getCompanionConductor();
+  const presence = options.presence ?? new VisionPresenceTracker({ now, graceMs: regreetMinMs });
+  const ownsPresence = !options.presence;
   let lastGreetAt = Number.NEGATIVE_INFINITY;
   let awaitingIdentityGreeting = false;
   let recognizedUserPresent = false;
@@ -135,6 +140,11 @@ export function wireSemanticVisionReaction(options: SemanticVisionOptions = {}):
 
   const id = bus.on('sensory:perception', (evt: BaseEvent) => {
     const p = perceptionOf(evt);
+    // Night + somebody already there (or gone less than the regreet window ago):
+    // a loss, a flicker re-entry or drowsiness is about the person at home, so
+    // nothing leaves for Telegram. Read BEFORE this event updates the state.
+    const presentBefore = p.modality === 'vision' && presence.snapshot().present;
+    if (p.modality === 'vision' && ownsPresence) presence.observe(p.kind, p.payload);
     // Own-property check (not `in`, and not bracket-access-!==-undefined — both walk the
     // prototype chain): a crafted frame with kind='toString'/'constructor' would otherwise pass
     // and interpolate an inherited Function into the alert/percept.
@@ -251,10 +261,15 @@ export function wireSemanticVisionReaction(options: SemanticVisionOptions = {}):
             options.cwd ? { cwd: options.cwd } : {},
           );
           logger.info(`[vision] semantic event → ${kind}`);
-          await sendTelegramAlert(
-            `${label}${payload.camera ? ' (caméra locale)' : ''}`,
-            telegramVisionPhotoPath(frame),
-          );
+          const hour = resolveHouseholdClock(new Date(now()), options.timeZone).hour;
+          if (presentBefore && isVisionNightHour(hour)) {
+            logger.info(`[vision] semantic alert not sent (nuit et présence devant la caméra): ${kind}`);
+          } else {
+            await sendTelegramAlert(
+              `${label}${payload.camera ? ' (caméra locale)' : ''}`,
+              telegramVisionPhotoPath(frame),
+            );
+          }
         } catch (err) {
           logger.warn(`[vision] semantic reaction failed: ${err instanceof Error ? err.message : String(err)}`);
         }

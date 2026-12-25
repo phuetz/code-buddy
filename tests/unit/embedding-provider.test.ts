@@ -8,10 +8,12 @@ import { EventEmitter } from 'events';
 // Mock external dependencies before imports
 const mockPipeline = jest.fn();
 const mockFetch = jest.fn();
+const mockTransformersEnv: { cacheDir?: string } = {};
 
-// Mock @xenova/transformers
-jest.mock('@xenova/transformers', () => ({
+// Mock @huggingface/transformers
+jest.mock('@huggingface/transformers', () => ({
   pipeline: mockPipeline,
+  env: mockTransformersEnv,
 }));
 
 // Mock fetch globally
@@ -156,10 +158,19 @@ describe('EmbeddingProvider', () => {
         expect(mockPipeline).toHaveBeenCalledWith(
           'feature-extraction',
           'Xenova/all-MiniLM-L6-v2',
-          { quantized: true }
+          { dtype: 'q8' }
         );
         expect(modelLoadedHandler).toHaveBeenCalled();
         expect(provider.isReady()).toBe(true);
+      });
+
+      it('points the transformers model cache at the configured cacheDir', async () => {
+        mockTransformersEnv.cacheDir = undefined;
+        mockPipeline.mockResolvedValue(jest.fn().mockResolvedValue({ data: new Float32Array(384) }));
+
+        await new EmbeddingProvider({ provider: 'local', cacheDir: '/tmp/configured-cache' }).initialize();
+
+        expect(mockTransformersEnv.cacheDir).toBe('/tmp/configured-cache');
       });
 
       it('should create cache directory if it does not exist', async () => {
@@ -193,7 +204,7 @@ describe('EmbeddingProvider', () => {
 
       it('should reject when the transformers module is unavailable', async () => {
         // This error triggers the special path that re-throws with a helpful message
-        mockPipeline.mockRejectedValue(new Error('Cannot find module @xenova/transformers'));
+        mockPipeline.mockRejectedValue(new Error('Cannot find module @huggingface/transformers'));
 
         const provider = new EmbeddingProvider({ provider: 'local' });
 
@@ -202,14 +213,14 @@ describe('EmbeddingProvider', () => {
         provider.on('error', errorHandler);
 
         await expect(provider.initialize()).rejects.toThrow(
-          'Local embeddings require @xenova/transformers',
+          'Local embeddings require @huggingface/transformers',
         );
 
         // Error should be emitted
         expect(errorHandler).toHaveBeenCalled();
         // The error message should contain the helpful message
         expect(errorHandler.mock.calls[0][0].message).toContain(
-          'Local embeddings require @xenova/transformers'
+          'Local embeddings require @huggingface/transformers'
         );
         expect(provider.getProviderType()).toBe('local');
         expect(provider.isReady()).toBe(false);

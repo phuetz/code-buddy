@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Deploy Tool
  *
@@ -5,9 +6,12 @@
  * Supports Fly.io, Railway, Render, Hetzner, Northflank, GCP.
  */
 
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
+import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { ToolResult } from '../types/index.js';
+import { sessionDirectory, sessionOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { logger } from '../utils/logger.js';
 
 const execFileAsync = promisify(execFile);
@@ -76,6 +80,13 @@ export class DeployTool {
   async execute(input: DeployToolInput): Promise<ToolResult> {
     const { action, platform } = input;
 
+    if (action !== 'generate_config') {
+      try { checkAutomaticNetwork('cloud deployment'); }
+      catch (error) { return { success: false, error: (error as Error).message }; }
+      const refusal = await refuseTrackedSecretExecution();
+      if (refusal) return refusal;
+    }
+
     switch (action) {
       case 'generate_config':
         return this.generateConfig(input);
@@ -105,7 +116,12 @@ export class DeployTool {
       };
 
       if (input.outputDir) {
-        const result = await writeDeployConfigs(input.outputDir, config);
+        const outputDir = sessionOutputPath(input.outputDir);
+        const checked = validateWorkspacePath(path.resolve(outputDir), 'deploy', 'write');
+        if (!checked.valid) {
+          return { success: false, error: `Deploy output refused: ${checked.error ?? 'invalid output directory'}` };
+        }
+        const result = await writeDeployConfigs(outputDir, config);
         return {
           success: result.success,
           output: result.success
@@ -135,8 +151,9 @@ export class DeployTool {
     }
 
     try {
+      checkAutomaticNetwork('cloud deployment');
       const { stdout, stderr } = await execFileAsync(cmd.binary, cmd.deploy, {
-        cwd: process.cwd(),
+        cwd: sessionDirectory(),
         timeout: 300_000, // 5 min timeout for deploys
       });
       logger.info(`Deploy to ${platform} completed`);
@@ -160,8 +177,9 @@ export class DeployTool {
     }
 
     try {
+      checkAutomaticNetwork('cloud deployment');
       const { stdout } = await execFileAsync(cmd.binary, cmd.status, {
-        cwd: process.cwd(),
+        cwd: sessionDirectory(),
         timeout: 30_000,
       });
       return { success: true, output: stdout };
@@ -181,8 +199,9 @@ export class DeployTool {
     }
 
     try {
+      checkAutomaticNetwork('cloud deployment');
       const { stdout } = await execFileAsync(cmd.binary, cmd.logs(lines), {
-        cwd: process.cwd(),
+        cwd: sessionDirectory(),
         timeout: 30_000,
       });
       return { success: true, output: stdout };

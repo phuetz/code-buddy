@@ -68,6 +68,6 @@ describe('buildFixPrompt', () => {
 describe('autoFixNote', () => {
   it('renders a capped attempt pill, null when idle', () => {
     expect(autoFixNote(null)).toBeNull();
-    expect(autoFixNote(2)).toBe(`Fixing… (attempt 2/${MAX_FIX_ATTEMPTS})`);
+    expect(autoFixNote(2)).toEqual({ kind: 'autoFix', attempt: 2, max: MAX_FIX_ATTEMPTS });
   });
 });

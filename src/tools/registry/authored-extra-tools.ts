@@ -39,6 +39,7 @@ import { AUTHORED_TOOLS } from '../authored-tools-manifest.js';
 
 // Manifest-2: exposes live `toolClass` / `definition` fields — iterate directly.
 import { AUTHORED_TOOLS_MANIFEST_2 } from '../authored-tools-manifest-2.js';
+import { resolveProjectToolPath } from '../project-tool-path.js';
 
 // ---------------------------------------------------------------------------
 // Local structural shapes for the authored classes + definitions.
@@ -95,6 +96,18 @@ const CATEGORY_BY_NAME: Record<string, ToolCategoryType> = {
   diff_files: 'file_search',
 };
 
+const PROJECT_PATH_ARGUMENT: Readonly<Partial<Record<string, 'file' | 'root'>>> = {
+  project_map: 'root',
+  dep_inspect: 'root',
+  code_stats: 'root',
+  git_summary: 'root',
+  todo_scan: 'root',
+  json_query: 'file',
+  csv_preview: 'file',
+  env_doctor: 'root',
+  sbom_generate: 'root',
+};
+
 /**
  * Build an `ITool` adapter over a bare authored tool class + its OpenAI-style
  * function definition. The instance is constructed lazily (once) on first call.
@@ -116,6 +129,17 @@ function makeAuthoredTool(
       input: Record<string, unknown>,
       context?: IToolExecutionContext,
     ): Promise<ToolResult> {
+      const pathArgument = PROJECT_PATH_ARGUMENT[fn.name];
+      if (pathArgument) {
+        const value = input[pathArgument];
+        if (typeof value === 'string' && value.trim()) {
+          try {
+            input = { ...input, [pathArgument]: resolveProjectToolPath(value, context?.cwd) };
+          } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
+      }
       return getInstance().execute(input, context);
     },
     getSchema(): ToolSchema {

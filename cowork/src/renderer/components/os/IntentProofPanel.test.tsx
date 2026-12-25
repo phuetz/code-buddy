@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { OsIntentProofPayload } from '../../../shared/intent-proof-types.js';
 import { IntentProofPanel } from './IntentProofPanel.js';
+import i18n from '../../i18n/config';
 
+// Le panneau est écrit et affirmé en français : on fixe la langue (le défaut de l'interface est l'anglais).
+beforeAll(async () => {
+  await i18n.changeLanguage('fr');
+});
+afterAll(async () => {
+  await i18n.changeLanguage('en');
+});
 afterEach(cleanup);
 
 const GOAL_ID = 'goal-voice-live';

@@ -117,8 +117,8 @@ describe('KyutaiBridge — transcript formatting', () => {
     expect(compactTranscript([
       { text: 'Bonjour' },
       { text: ',' },
-      { text: 'Patrice' },
+      { text: 'Auteur' },
       { text: '!' },
-    ])).toBe('Bonjour, Patrice!');
+    ])).toBe('Bonjour, Auteur!');
   });
 });

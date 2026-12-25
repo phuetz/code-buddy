@@ -240,7 +240,7 @@ async function installDeepFeatureMocks(electronApp: ElectronApplication) {
       title: 'Deep feature proof session',
       status: 'completed',
       model: 'gpt-5.5',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       createdAt: Date.now() - 12_000,
       updatedAt: Date.now() - 1_000,
       messageCount: 2,
@@ -692,10 +692,10 @@ test('uses workflow, lesson, user-model, and spec backlog review flows', async (
   await appPage.getByText('Leçons').click();
   await expect(appPage.getByTestId('lesson-candidate-panel')).toBeVisible();
   await expect(appPage.getByTestId('lesson-candidate')).toContainText('LESSON_PANEL_OK');
-  await appPage.getByTestId('lesson-reviewer-input').fill('Patrice QA');
+  await appPage.getByTestId('lesson-reviewer-input').fill('Auteur QA');
   await appPage.getByTestId('lesson-approve-lesson-e2e').click();
   await appPage.getByTestId('lesson-tab-all').click();
-  await expect(appPage.getByTestId('lesson-candidate')).toContainText('approved by Patrice QA');
+  await expect(appPage.getByTestId('lesson-candidate')).toContainText('approved by Auteur QA');
   await appPage.evaluate(() => {
     (
       window as unknown as {
@@ -708,10 +708,10 @@ test('uses workflow, lesson, user-model, and spec backlog review flows', async (
   await appPage.getByText('Modèle Utilisateur').click();
   await expect(appPage.getByTestId('user-model-panel')).toBeVisible();
   await expect(appPage.getByTestId('user-observation')).toContainText('USER_MODEL_PANEL_OK');
-  await appPage.getByTestId('user-model-reviewer-input').fill('Patrice QA');
+  await appPage.getByTestId('user-model-reviewer-input').fill('Auteur QA');
   await appPage.getByTestId('user-model-accept-observation-e2e').click();
   await appPage.getByTestId('user-model-tab-all').click();
-  await expect(appPage.getByTestId('user-observation')).toContainText('accepted by Patrice QA');
+  await expect(appPage.getByTestId('user-observation')).toContainText('accepted by Auteur QA');
   await appPage.evaluate(() => {
     (
       window as unknown as {
@@ -734,7 +734,7 @@ test('uses workflow, lesson, user-model, and spec backlog review flows', async (
     'SPEC_STORY_CREATED_OK'
   );
   await appPage.getByTestId('spec-story-story-created').getByRole('button', { name: 'Approve' }).click();
-  await appPage.getByTestId('spec-action-value-input').fill('Patrice QA');
+  await appPage.getByTestId('spec-action-value-input').fill('Auteur QA');
   await appPage.getByTestId('spec-action-confirm').click();
   await expect(appPage.getByTestId('spec-story-story-created')).toContainText('approved');
 

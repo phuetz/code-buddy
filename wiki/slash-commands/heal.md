@@ -24,7 +24,6 @@ Configurer la correction automatique.
 
 Attendu : Statut de l'auto-correction (on/off/stats)
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/heal/terminal.txt)
 
 ## Invocation prévue
 

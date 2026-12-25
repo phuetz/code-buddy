@@ -68,8 +68,12 @@ describe('HOME jetable posé avant les imports', () => {
   });
 
   it('un chemin figé au chargement d’un module (jeton Codex de /logout) tombe dans le HOME jetable', () => {
+    // Depuis le profil de travail, le jeton suit CODEBUDDY_HOME, posé dans la racine jetable.
     const authPath = getCodexAuthFilePath();
-    expect(authPath).toBe(path.join(os.homedir(), '.codebuddy', 'codex-auth.json'));
+    const profile = process.env.CODEBUDDY_HOME ?? '';
+    expect(profile).not.toBe('');
+    expect(authPath).toBe(path.join(profile, 'codex-auth.json'));
+    expect(isSameOrInside(authPath, path.dirname(os.homedir()))).toBe(true);
     expect(authPath).not.toBe(path.join(callerHome, '.codebuddy', 'codex-auth.json'));
   });
 
@@ -170,7 +174,7 @@ describe('garde : un test qui rend le HOME appelant échoue fort', () => {
       `  process.env.HOME = process.env.${CALLER_HOME_ENV};`,
       `  process.env.USERPROFILE = process.env.${CALLER_HOME_ENV};`,
       '});',
-      "it('corps du test', () => { console.log('CORPS_EXECUTE'); });",
+      "it('corps du test', () => { process.stdout.write('CORPS_EXECUTE\\n'); });",
     ]);
     expect(output).toContain('garde Vitest (HOME isolé)');
     expect(output).toContain('au début du test');
@@ -201,7 +205,7 @@ describe('dossier temporaire atteint par un lien (comme le TEMP 8.3 des runners 
           "  for (const k of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {",
           '    expect(isSameOrInside(process.env[k] ?? "", os.homedir()), k).toBe(true);',
           '  }',
-          "  console.log('XDG_SOUS_HOME');",
+          "  process.stdout.write('XDG_SOUS_HOME\\n');",
           '});',
         ],
         // os.tmpdir() lit TMPDIR sous POSIX, TEMP/TMP sous Windows.

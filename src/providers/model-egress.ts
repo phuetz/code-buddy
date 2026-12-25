@@ -1,3 +1,17 @@
+export type EnvLike = Record<string, string | undefined>;
+
+export function isTruthyEnv(value: string | undefined): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
+
+export function isLocalOnly(env: EnvLike = process.env): boolean {
+  return isTruthyEnv(env.CODEBUDDY_LOCAL_ONLY) || isTruthyEnv(env.CODEBUDDY_LLM_LOCAL_ONLY);
+}
+
+/** Placeholder accepted by local runtimes that require a nonempty key. */
+export const LOCAL_RUNTIME_KEY = 'local';
+
 export type ModelEgress = 'local' | 'lan' | 'cloud';
 
 /**
@@ -7,12 +21,30 @@ export type ModelEgress = 'local' | 'lan' | 'cloud';
  */
 const CLOUD_SUBPROCESS_PROVIDERS = new Set([
   'agy-cli',
+  'claude-cli',
   'gemini-cli',
   'chatgpt',
   'chatgpt-oauth',
   'grok-oauth',
   'omniroute',
 ]);
+
+/** Loopback only. A private network address still leaves the computer. */
+export function isLoopbackHostOrAddress(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '::1' || /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host);
+}
+
+/** The relay can listen on any loopback alias and serve multiple paths. */
+export function isRelayPort(port: number, env: EnvLike = process.env): boolean {
+  if (port === 20128) return true;
+  const configured = env.OMNIROUTE_BASE_URL?.trim();
+  if (!configured) return false;
+  try {
+    const url = new URL(configured.includes('://') ? configured : 'http://' + configured);
+    return isLoopbackHostOrAddress(url.hostname) && Number(url.port || (url.protocol === 'https:' ? 443 : 80)) === port;
+  } catch { return false; }
+}
 
 function isPrivateIpv4(hostname: string): boolean {
   const parts = hostname.split('.').map(Number);
@@ -39,17 +71,15 @@ export function classifyModelEgress(
   if (!baseURL) return 'local';
   try {
     const hostname = new URL(baseURL).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (hostname === 'localhost' || hostname === '::1' || hostname === '127.0.0.1') {
+    if (isLoopbackHostOrAddress(hostname)) {
       return 'local';
     }
     if (
       isPrivateIpv4(hostname) ||
-      hostname.startsWith('fc') ||
-      hostname.startsWith('fd') ||
-      hostname.startsWith('fe80') ||
+      /^(?:f[cd]|fe80)[\da-f]*:/.test(hostname) ||
       hostname.endsWith('.local') ||
       hostname === 'host.docker.internal' ||
-      !hostname.includes('.')
+      !/[.:]/.test(hostname)
     ) {
       return 'lan';
     }
@@ -69,3 +99,65 @@ export function classifyProviderModelEgress(
   if (normalized && CLOUD_SUBPROCESS_PROVIDERS.has(normalized)) return 'cloud';
   return classifyModelEgress(baseURL, providerIsLocal);
 }
+
+/** Nothing may be sent: the message says what to set. */
+export class EndpointRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EndpointRefusedError';
+  }
+}
+
+/** Refused before dispatch. A redirect refusal, in contrast, follows a request. */
+export class BeforeSendError extends EndpointRefusedError {}
+
+export function isOnDeviceAddress(address: string, provider?: string, env: EnvLike = process.env): boolean {
+  if (!/^(?:https?|wss?):\/\//i.test(address) || classifyProviderModelEgress(provider, address, true) !== 'local') return false;
+  const url = new URL(address);
+  const port = Number(url.port || (/^(https|wss):$/.test(url.protocol) ? 443 : 80));
+  return !isRelayPort(port) && (env === process.env || !isRelayPort(port, env));
+}
+
+// Only for product-selected operations, never for a user/agent shell command.
+export function checkAutomaticNetwork(operation: string, env?: EnvLike): void {
+  if (isLocalOnly() || (env && isLocalOnly(env))) throw new EndpointRefusedError(`Local-only mode refuses ${operation}`);
+}
+
+export function checkRequestAddress(address: string, provider?: string): void {
+  if (!isLocalOnly()) return;
+  if (!isOnDeviceAddress(address, provider)) {
+    throw new BeforeSendError('Local-only mode requires a service on this computer');
+  }
+}
+
+/** All model HTTP transports, including injected SDK transports, check the final URL. */
+/* eslint-disable no-redeclare -- preserve the signatures of injected transports */
+export function guardedModelFetch(transport?: typeof fetch): typeof fetch;
+export function guardedModelFetch<T extends { status?: number }, I>(transport: (url: string, init: I) => Promise<T>): (url: string, init: I) => Promise<T>;
+export function guardedModelFetch(transport: unknown = globalThis.fetch): unknown {
+  /* eslint-enable no-redeclare */
+  return async (input: RequestInfo | URL, init?: RequestInit) => {
+    checkRequestAddress(typeof input === 'string' ? input : 'url' in input ? input.url : input.href);
+    // Node's 'error' mode hides the status behind a generic network failure.
+    // Never let fetch follow Location, even on the same origin or for an SDK.
+    const response = await (transport as typeof fetch)(input, { ...init, redirect: 'manual' });
+    if (response.type === 'opaqueredirect') {
+      throw new EndpointRefusedError('Model endpoint redirect refused');
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      try { await response.body?.cancel(); } catch { /* The HTTP status is still known. */ }
+      // Only explicit manual probes get a non-OK response. Strip the body,
+      // Location and all other server-controlled metadata before returning it.
+      if (init?.redirect === 'manual') return new Response(null, { status: response.status });
+      throw new EndpointRefusedError(`Model endpoint redirect refused (HTTP ${response.status})`);
+    }
+    return response;
+  };
+}
+
+/** Keep integration redirect behaviour unchanged outside local-only mode. */
+export function integrationFetch(transport: typeof fetch): typeof fetch {
+  return isLocalOnly() ? guardedModelFetch(transport) : transport;
+}
+
+export const modelFetch: typeof fetch = (input, init) => guardedModelFetch()(input, init);

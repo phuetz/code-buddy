@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -186,7 +187,7 @@ export class ToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(parsed.toString(), {
+      response = await modelFetch(parsed.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(15000),
       });
@@ -195,7 +196,7 @@ export class ToolExecutor {
         error instanceof Error &&
         (error.name === 'AbortError' || error.name === 'TimeoutError')
       ) {
-        throw new Error('请求超时，请检查网络连接后重试');
+        throw new Error('[REQUEST_TIMEOUT] Request timed out. Check the network connection and try again.');
       }
       throw error;
     }
@@ -233,7 +234,7 @@ export class ToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(searchUrl.toString(), {
+      response = await modelFetch(searchUrl.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(10000),
       });
@@ -242,7 +243,7 @@ export class ToolExecutor {
         error instanceof Error &&
         (error.name === 'AbortError' || error.name === 'TimeoutError')
       ) {
-        throw new Error('请求超时，请检查网络连接后重试');
+        throw new Error('[REQUEST_TIMEOUT] Request timed out. Check the network connection and try again.');
       }
       throw error;
     }
@@ -506,6 +507,7 @@ export class ToolExecutor {
         return results.length > 0 ? results.slice(0, 50).join('\n') : 'No matches found';
       } else {
         // Search file names — reject patterns that could escape the workspace
+        // Glob policy: deliberately reject every leading '..'; this is not a path containment check.
         if (pattern.startsWith('/') || pattern.startsWith('..')) {
           throw new Error('Search pattern must be relative and cannot start with / or ..');
         }
@@ -556,6 +558,7 @@ export class ToolExecutor {
   async glob(sessionId: string, pattern: string, searchPath: string): Promise<string> {
     try {
       // Reject patterns that could escape the workspace
+      // Glob policy: deliberately reject every leading '..'; this is not a path containment check.
       if (pattern.startsWith('/') || pattern.startsWith('..')) {
         throw new Error('Glob pattern must be relative and cannot start with / or ..');
       }
@@ -808,6 +811,7 @@ export class ToolExecutor {
   private async globSearch(pattern: string, context: ExecutionContext): Promise<ToolResult> {
     try {
       // Reject patterns that could escape the workspace
+      // Glob policy: deliberately reject every leading '..'; this is not a path containment check.
       if (pattern.startsWith('/') || pattern.startsWith('..')) {
         return {
           success: false,

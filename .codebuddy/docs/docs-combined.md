@@ -1869,8 +1869,6 @@ This page documents **Configuration**: environment variables and settings.
 | `GET` | `/search` |
 | `GET` | `/stats` |
 | `POST` | `/clear` |
-| `GET` | `/context` |
-| `POST` | `/context/compress` |
 | `POST` | `/import` |
 
 

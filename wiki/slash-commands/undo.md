@@ -22,7 +22,6 @@ garde-fou en l'absence de point de contrôle pour annulation.
 
 Attendu : Annulation des dernieres modifications de fichiers via checkpoint
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/undo/terminal.txt)
 
 ## Invocation prévue
 

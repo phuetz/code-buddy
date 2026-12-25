@@ -1,3 +1,5 @@
+import { modelFetch } from '../providers/model-egress.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Heartbeat monitor — periodically pings the configured LLM provider's
  * base URL so `/api/health` can report a meaningful `apiHeartbeat`
@@ -10,6 +12,7 @@
  */
 import { logger } from '../utils/logger.js';
 import { updateApiHeartbeat } from './routes/health.js';
+import { resolveServerOnboardedProvider } from './agent-adapter.js';
 
 interface HeartbeatTimer {
   stop: () => void;
@@ -24,7 +27,9 @@ let activeTimer: HeartbeatTimer | null = null;
  * 3. `ANTHROPIC_BASE_URL`.
  * 4. `GROK_BASE_URL` / `XAI_BASE_URL`.
  * 5. `GEMINI_BASE_URL`.
- * 6. Skip — no probe.
+ * 6. The local provider persisted by onboard / `doctor --fix`, when the server
+ *    answers with it (same resolution as `/api/chat`).
+ * 7. Skip — no probe.
  */
 export function resolveHeartbeatProbeTarget(): { url: string; label: string } | null {
   return pickProbeUrl();
@@ -54,17 +59,42 @@ function pickProbeUrl(): { url: string; label: string } | null {
   if (env.GEMINI_BASE_URL) {
     return { url: `${env.GEMINI_BASE_URL.replace(/\/$/, '')}/v1beta/models`, label: 'gemini' };
   }
+  const onboarded = resolveServerOnboardedProvider();
+  if (onboarded?.baseURL) {
+    const base = onboarded.baseURL.replace(/\/$/, '');
+    if (onboarded.provider === 'ollama') {
+      return { url: `${base.replace(/\/v1$/i, '')}/api/tags`, label: 'ollama' };
+    }
+    return { url: `${base}/models`, label: onboarded.provider };
+  }
   return null;
 }
 
 async function probeOnce(): Promise<void> {
   const target = pickProbeUrl();
   if (!target) return; // No provider configured — skip silently.
+  assertAddressAllowed(target.label, target.url, 'heartbeat');
+  await probeTarget(target);
+}
+
+/**
+ * One probe, never rejecting: the monitor fires it with `void`, so a thrown
+ * resolution error would surface as an unhandled rejection.
+ */
+export async function probeApiHeartbeatOnce(): Promise<void> {
+  try {
+    await probeOnce();
+  } catch (err) {
+    logger.debug(`[heartbeat] probe skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function probeTarget(target: { url: string; label: string }): Promise<void> {
   const start = Date.now();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5000);
   try {
-    const res = await fetch(target.url, { signal: ctrl.signal });
+    const res = await modelFetch(target.url, { redirect: 'error', signal: ctrl.signal });
     clearTimeout(timer);
     const latencyMs = Date.now() - start;
     // 2xx/3xx/401/403 all prove the service is alive.
@@ -92,8 +122,8 @@ export function startApiHeartbeatMonitor(intervalMs: number = 30_000): Heartbeat
   if (activeTimer) return activeTimer;
   // Fire one immediately so /api/health has data within a few seconds
   // of server boot rather than 30 s.
-  void probeOnce();
-  const id = setInterval(() => void probeOnce(), intervalMs);
+  void probeApiHeartbeatOnce();
+  const id = setInterval(() => void probeApiHeartbeatOnce(), intervalMs);
   // Don't keep the event loop alive just for this.
   if (typeof id === 'object' && id !== null && 'unref' in id && typeof (id as { unref: () => void }).unref === 'function') {
     (id as { unref: () => void }).unref();

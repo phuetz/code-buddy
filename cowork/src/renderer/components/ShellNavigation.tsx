@@ -418,7 +418,9 @@ export function ShellNavigation() {
 
   const groups: ShellNavGroup[] = SHELL_NAV_TREE.map((group) => ({
     id: group.id,
-    label: t(groupLabels[group.id]?.key ?? group.id, groupLabels[group.id]?.fallback ?? group.id),
+    label: t(groupLabels[group.id]?.key ?? group.id, {
+      defaultValue: t(`helpDocs.groups.${group.id}`, groupLabels[group.id]?.fallback ?? group.id),
+    }),
     actions: group.actions.map((id) => {
       const def = actionById[id];
       if (!def) {
@@ -427,7 +429,9 @@ export function ShellNavigation() {
       const { label, labelKey, labelFallback, ...rest } = def;
       return {
         id,
-        label: label ?? t(labelKey ?? id, labelFallback ?? id),
+        label: label ?? t(labelKey ?? id, {
+          defaultValue: t(helpCopyKey(id, 'title'), labelFallback ?? id),
+        }),
         ...rest,
       };
     }),

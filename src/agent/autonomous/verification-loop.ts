@@ -1,5 +1,9 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import * as fs from 'node:fs/promises';
+import { resolveRepoPath } from './agentic-coding-paths.js';
+import { logger } from '../../utils/logger.js';
 import type {
   AgenticCodingTaskContract,
 } from './agentic-coding-contract.js';
@@ -23,18 +27,76 @@ import { saveCheckpoint, loadCheckpoint } from './checkpoint-manager.js';
 
 const execFileAsync = promisify(execFile);
 
-async function rollbackFiles(repo: string, relativePaths: string[]): Promise<void> {
-  for (const relPath of relativePaths) {
+type RollbackBaseline = Map<string, string | null>;
+
+/**
+ * Remembers, per edited path, the content the file had before the run's edits,
+ * so a rollback restores the user's work instead of HEAD. `alreadyApplied`
+ * reconstructs it by inverting replace_text edits, kept only when replaying
+ * them reproduces the current content exactly; otherwise the path stays unknown.
+ */
+async function rememberRollbackBaseline(
+  contract: AgenticCodingTaskContract,
+  baseline: RollbackBaseline,
+  alreadyApplied: boolean,
+): Promise<void> {
+  for (const relPath of new Set(contract.edits.map((e) => e.path))) {
+    if (baseline.has(relPath)) continue;
+    const resolved = resolveRepoPath(contract.repo, relPath);
+    if (!resolved.path) continue;
+    let current: string;
     try {
-      await execFileAsync('git', ['checkout', '--', relPath], { cwd: repo, windowsHide: true });
-      await execFileAsync('git', ['clean', '-f', '--', relPath], { cwd: repo, windowsHide: true });
-    } catch {
-      // Ignore rollback failures for untracked/uncommitted files or non-git environments
+      current = await fs.readFile(resolved.path, 'utf8');
+    } catch (error) {
+      // ENOENT is a known pre-edit absence, unlike an unreadable file.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') baseline.set(relPath, null);
+      continue;
     }
+    if (!alreadyApplied) {
+      baseline.set(relPath, current);
+      continue;
+    }
+    const edits = contract.edits.filter((e) => e.path === relPath);
+    if (edits.some((e) => e.replace.length === 0)) continue;
+    let original = current;
+    for (const edit of [...edits].reverse()) {
+      original = original.split(edit.replace).join(edit.find);
+    }
+    let replay = original;
+    let consistent = true;
+    for (const edit of edits) {
+      if (replay.split(edit.find).length - 1 !== edit.expectedOccurrences) {
+        consistent = false;
+        break;
+      }
+      replay = replay.split(edit.find).join(edit.replace);
+    }
+    if (consistent && replay === current) baseline.set(relPath, original);
   }
 }
 
-import { detectProviderFromEnv } from '../../utils/provider-detector.js';
+async function rollbackFiles(
+  repo: string,
+  baseline: RollbackBaseline,
+  relativePaths: string[],
+): Promise<void> {
+  for (const relPath of relativePaths) {
+    const original = baseline.get(relPath);
+    const resolved = resolveRepoPath(repo, relPath);
+    if (original !== undefined && resolved.path) {
+      try {
+        if (original === null) await fs.rm(resolved.path, { force: true });
+        else await fs.writeFile(resolved.path, original, 'utf8');
+        continue;
+      } catch (error) {
+        logger.warn(`Rollback could not restore ${relPath}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    logger.warn(`Rollback left ${relPath} unchanged: no restorable pre-edit snapshot`);
+  }
+}
+
+import { createAuxiliaryClient } from '../../providers/auxiliary-llm.js';
 import { getCostTracker } from '../../utils/cost-tracker.js';
 
 export async function runVerificationAndSelfCorrectionLoop(
@@ -51,6 +113,19 @@ export async function runVerificationAndSelfCorrectionLoop(
   reason?: string;
 }> {
   let currentContract = { ...contract };
+  if (options.applyEdits === false) {
+    const verification = await runVerificationCommands(contract, options.verificationTimeoutMs ?? 120000);
+    const blocked = verification.some(result => result.status === 'blocked');
+    return {
+      status: blocked ? 'blocked' : verification.some(result => result.status !== 'passed') ? 'verification_failed' : 'verified',
+      verification,
+      iterations: 0,
+      contract,
+      ...(blocked ? { reason: 'Verification command blocked by safety policy check.' } : {}),
+    };
+  }
+
+  const rollbackBaseline: RollbackBaseline = new Map();
   const requestedMaxIterations = options.maxIterations ?? maxIterations;
   const saveEarlyBlockedCheckpoint = async (reason: string): Promise<void> => {
     if (!options.runId) return;
@@ -112,11 +187,11 @@ export async function runVerificationAndSelfCorrectionLoop(
   if (customClient) {
     baseClient = customClient;
   } else {
-    const detected = detectProviderFromEnv();
-    if (!detected) {
+    const resolved = createAuxiliaryClient('verification');
+    if (!resolved) {
       throw new Error('No LLM provider configuration found in environment.');
     }
-    baseClient = new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL);
+    baseClient = resolved;
   }
 
   const tracker = getCostTracker();
@@ -170,6 +245,7 @@ export async function runVerificationAndSelfCorrectionLoop(
 
   if (checkpointToResume && checkpointToResume.step === 'applied') {
     currentContract = checkpointToResume.contract;
+    await rememberRollbackBaseline(currentContract, rollbackBaseline, true);
     currentVerification = await runVerificationCommands(
       currentContract,
       options.verificationTimeoutMs ?? 120000
@@ -177,6 +253,7 @@ export async function runVerificationAndSelfCorrectionLoop(
     hasFailed = currentVerification.some((result) => result.status !== 'passed');
   } else if (checkpointToResume && checkpointToResume.step === 'proposal_generated') {
     currentContract = checkpointToResume.contract;
+    await rememberRollbackBaseline(currentContract, rollbackBaseline, false);
     await applyDeclaredEdits(currentContract);
     if (options.runId) {
       await saveCheckpoint({
@@ -193,6 +270,7 @@ export async function runVerificationAndSelfCorrectionLoop(
     );
     hasFailed = currentVerification.some((result) => result.status !== 'passed');
   } else {
+    await rememberRollbackBaseline(currentContract, rollbackBaseline, true);
     currentVerification = await runVerificationCommands(
       currentContract,
       options.verificationTimeoutMs ?? 120000
@@ -204,7 +282,7 @@ export async function runVerificationAndSelfCorrectionLoop(
   const hasBlocked = currentVerification.some((result) => result.status === 'blocked');
   if (hasBlocked) {
     const filesToRestore = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-    await rollbackFiles(currentContract.repo, filesToRestore);
+    await rollbackFiles(currentContract.repo, rollbackBaseline, filesToRestore);
     const reason = 'Verification command blocked by safety policy check.';
     await saveBlockedCheckpoint(reason, currentVerification);
     return {
@@ -216,15 +294,7 @@ export async function runVerificationAndSelfCorrectionLoop(
     };
   }
 
-  // If applyEdits is false, do not attempt to produce edits or self-correct.
-  if (options.applyEdits === false) {
-    return {
-      status: hasFailed ? 'verification_failed' : 'verified',
-      verification: currentVerification,
-      iterations: 0,
-      contract: currentContract,
-    };
-  }
+
 
   if (!hasFailed) {
     if (options.runId) {
@@ -266,6 +336,8 @@ export async function runVerificationAndSelfCorrectionLoop(
         });
       }
 
+      await rememberRollbackBaseline(currentContract, rollbackBaseline, false);
+
       await applyDeclaredEdits(currentContract);
 
       if (options.runId) {
@@ -288,7 +360,7 @@ export async function runVerificationAndSelfCorrectionLoop(
       const hasBlockedAfterInitial = currentVerification.some((result) => result.status === 'blocked');
       if (hasBlockedAfterInitial) {
         const filesToRestore = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-        await rollbackFiles(currentContract.repo, filesToRestore);
+        await rollbackFiles(currentContract.repo, rollbackBaseline, filesToRestore);
         const reason = 'Verification command blocked by safety policy check after applying initial edits.';
         await saveBlockedCheckpoint(reason, currentVerification);
         return {
@@ -321,7 +393,7 @@ export async function runVerificationAndSelfCorrectionLoop(
       }
     } catch (err) {
       const filesToRestore = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-      await rollbackFiles(currentContract.repo, filesToRestore);
+      await rollbackFiles(currentContract.repo, rollbackBaseline, filesToRestore);
       if (cumulativeCostUsd >= costLimit) {
         const reason = `Cost budget of $${costLimit.toFixed(2)} exceeded during initial edit proposal generation.`;
         await saveBlockedCheckpoint(reason, currentVerification);
@@ -351,7 +423,7 @@ export async function runVerificationAndSelfCorrectionLoop(
       // 1. Get current git diff before rolling back
       let diff = '';
       try {
-        const diffResult = await execFileAsync('git', ['diff'], {
+        const diffResult = await execFileAsync('git', withGitSafety(['diff'], currentContract.repo), {
           cwd: currentContract.repo,
           windowsHide: true,
         });
@@ -400,7 +472,7 @@ Please analyze the failure and generate a new, corrected edit proposal to resolv
 
     // 4. Rollback files to restore baseline before applying corrected edits
     const filesToRestore = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-    await rollbackFiles(currentContract.repo, filesToRestore);
+    await rollbackFiles(currentContract.repo, rollbackBaseline, filesToRestore);
 
     // 5. Generate a new proposal using the producer
     const nextDispatch: AgenticCodingEditProposalProducerDispatch = {
@@ -413,7 +485,7 @@ Please analyze the failure and generate a new, corrected edit proposal to resolv
       newProposal = await generateEditProposal(nextDispatch, clientProxy);
     } catch (err) {
       const pathsToRevert = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-      await rollbackFiles(currentContract.repo, pathsToRevert);
+      await rollbackFiles(currentContract.repo, rollbackBaseline, pathsToRevert);
       if (cumulativeCostUsd >= costLimit) {
         const reason = `Cost budget of $${costLimit.toFixed(2)} exceeded during self-correction iteration ${iter + 1}.`;
         await saveBlockedCheckpoint(reason, currentVerification);
@@ -433,27 +505,28 @@ Please analyze the failure and generate a new, corrected edit proposal to resolv
     }
 
     // 6. Apply the new proposal
-    currentContract = {
+    const proposedContract = {
       ...currentContract,
       edits: newProposal.edits,
     };
 
     try {
-      const previews = await previewDeclaredEdits(currentContract);
+      const previews = await previewDeclaredEdits(proposedContract);
       const failedPreviews = previews.filter((p) => p.status !== 'previewed');
       if (failedPreviews.length > 0) {
-        const pathsToRevert = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-        await rollbackFiles(currentContract.repo, pathsToRevert);
-        
+        // Preview is read-only: an invalid proposal never becomes the active
+        // contract and must not roll back files it has not touched.
         lastProposalFailedValidation = true;
         lastValidationError = `Preview of self-corrected proposal failed: ${failedPreviews.map(p => `${p.path} (${p.reason ?? p.status})`).join(', ')}`;
         continue;
       }
 
+      await rememberRollbackBaseline(proposedContract, rollbackBaseline, false);
+      currentContract = proposedContract;
       await applyDeclaredEdits(currentContract);
     } catch (err) {
       const pathsToRevert = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-      await rollbackFiles(currentContract.repo, pathsToRevert);
+      await rollbackFiles(currentContract.repo, rollbackBaseline, pathsToRevert);
       
       lastProposalFailedValidation = true;
       lastValidationError = err instanceof Error ? err.message : String(err);
@@ -470,7 +543,7 @@ Please analyze the failure and generate a new, corrected edit proposal to resolv
     const hasBlockedInLoop = currentVerification.some((result) => result.status === 'blocked');
     if (hasBlockedInLoop) {
       const pathsToRevert = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-      await rollbackFiles(currentContract.repo, pathsToRevert);
+      await rollbackFiles(currentContract.repo, rollbackBaseline, pathsToRevert);
       const reason = 'Verification command blocked by safety policy check during self-correction loop.';
       await saveBlockedCheckpoint(reason, currentVerification);
       return {
@@ -505,7 +578,7 @@ Please analyze the failure and generate a new, corrected edit proposal to resolv
 
   // Rollback files when iteration limit is reached
   const pathsToRevert = Array.from(new Set(currentContract.edits.map((e) => e.path)));
-  await rollbackFiles(currentContract.repo, pathsToRevert);
+  await rollbackFiles(currentContract.repo, rollbackBaseline, pathsToRevert);
 
   let finalReason = `Maximum iterations (${effectiveMaxIterations}) reached without passing verification.`;
   if (lastProposalFailedValidation) {

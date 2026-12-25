@@ -599,6 +599,15 @@ export class ExecPolicy extends EventEmitter {
     return evaluation;
   }
 
+  /** True when this bundled rule is the only one that asks: no operator rule says so too. */
+  isOnlyAskingRule(id: string, { command, args, workDir }: PolicyEvaluation): boolean {
+    if (this.checkPrefix([command, ...args])) return false;
+    const asking = this.rules.filter(
+      (rule) => rule.enabled && rule.action === 'ask' && this.matchesRule(command, args, workDir, rule),
+    );
+    return asking.length > 0 && asking.every((rule) => rule.id === id);
+  }
+
   /**
    * Quick check if command is allowed
    */

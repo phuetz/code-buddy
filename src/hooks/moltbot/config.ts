@@ -7,6 +7,7 @@
 import * as path from "path";
 import * as os from "os";
 
+import { getCodeBuddyProfilePath } from "../../utils/codebuddy-home.js";
 import type { MoltbotHooksConfig } from "./types.js";
 
 // ============================================================================
@@ -48,7 +49,7 @@ export const DEFAULT_MOLTBOT_CONFIG: MoltbotHooksConfig = {
   persistence: {
     enabled: true,
     storageType: "json",
-    storagePath: path.join(os.homedir(), ".codebuddy", "sessions"),
+    storagePath: getCodeBuddyProfilePath('sessions'),
     maxSessions: 50,
     maxMessagesPerSession: 500,
     autoSaveInterval: 30000, // 30 seconds
@@ -56,7 +57,7 @@ export const DEFAULT_MOLTBOT_CONFIG: MoltbotHooksConfig = {
   },
   commandLog: {
     enabled: true,
-    logPath: path.join(os.homedir(), ".codebuddy", "logs"),
+    logPath: getCodeBuddyProfilePath('logs'),
     logLevel: "standard",
     rotateDaily: true,
     maxLogSize: 10 * 1024 * 1024, // 10MB

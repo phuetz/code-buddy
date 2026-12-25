@@ -83,7 +83,7 @@ describe('harness contract', () => {
       id: 'approval_1',
       target: 'codebuddy.browser_operator.execute',
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Validated in Cowork.',
       decidedAt: 1800000000001,
     });

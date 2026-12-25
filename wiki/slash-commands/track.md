@@ -24,7 +24,6 @@ Gérer des travaux guidés par une spécification.
 
 Attendu : Liste des tracks de developpement
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/track/terminal.txt)
 
 ## Invocation prévue
 

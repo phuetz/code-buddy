@@ -8,6 +8,7 @@
 import type { ChatMessage } from '../../types/index.js';
 import type { MessageChunk, ChunkSummary } from './types.js';
 import { countTokens } from '../token-counter.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../../config/model-fallbacks.js';
 import { logger } from '../../utils/logger.js';
 
 // ============================================================================
@@ -110,7 +111,7 @@ function formatMessagesForSummary(messages: ChatMessage[]): string {
 async function summarizeChunk(
   chunk: MessageChunk,
   summarizer: Summarizer,
-  model: string = 'gpt-4'
+  model: string = DEFAULT_TOKENIZER_MODEL
 ): Promise<ChunkSummary> {
   const text = formatMessagesForSummary(chunk.messages);
 
@@ -151,7 +152,7 @@ async function summarizeChunk(
 export async function summarizeChunksParallel(
   chunks: MessageChunk[],
   summarizer: Summarizer = defaultSummarizer,
-  model: string = 'gpt-4'
+  model: string = DEFAULT_TOKENIZER_MODEL
 ): Promise<ChunkSummary[]> {
   if (chunks.length === 0) {
     return [];
@@ -175,7 +176,7 @@ export async function summarizeChunksParallel(
  */
 export function mergeSummaries(
   summaries: ChunkSummary[],
-  model: string = 'gpt-4'
+  model: string = DEFAULT_TOKENIZER_MODEL
 ): { merged: string; tokenCount: number } {
   if (summaries.length === 0) {
     return { merged: '', tokenCount: 0 };

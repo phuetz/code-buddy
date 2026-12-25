@@ -7,6 +7,8 @@
 
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../middleware/index.js';
+import { requireDirectLoopback } from '../middleware/local-only.js';
+import { requireMonitoringMutationAuth } from '../middleware/monitoring-auth.js';
 import { getMetrics, initMetrics, type MetricsSnapshot } from '../../metrics/metrics-collector.js';
 import { getOpenTelemetry } from '../../integrations/opentelemetry-integration.js';
 
@@ -156,6 +158,8 @@ router.get(
  */
 router.post(
   '/reset',
+  requireDirectLoopback,
+  requireMonitoringMutationAuth,
   asyncHandler(async (_req: Request, res: Response) => {
     const metrics = ensureMetrics();
     metrics.reset();

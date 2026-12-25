@@ -1,3 +1,5 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Issue-to-PR Pipeline
  *
@@ -72,6 +74,7 @@ export async function runIssuePipeline(
   const { execSync, execFileSync } = await import('child_process');
 
   // ── Step 1: Fetch issue ──────────────────────────────────────
+  checkAutomaticNetwork('GitHub issues');
   const issue = await fetchIssue(issueRef, execSync);
   logger.info(`Issue #${issue.number}: ${issue.title}`);
   console.log(`\nIssue #${issue.number}: ${issue.title}`);
@@ -82,12 +85,12 @@ export async function runIssuePipeline(
   const branch = `feat/${issue.number}-${slug}`;
 
   try {
-    execFileSync('git', ['checkout', '-b', branch], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['checkout', '-b', branch]), { stdio: 'pipe' });
     console.log(`Created branch: ${branch}`);
   } catch {
     // Branch might already exist
     try {
-      execFileSync('git', ['checkout', branch], { stdio: 'pipe' });
+      execFileSync('git', withGitSafety(['checkout', branch]), { stdio: 'pipe' });
       console.log(`Switched to existing branch: ${branch}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -143,13 +146,13 @@ export async function runIssuePipeline(
 
   try {
     // Stage and commit changes
-    execFileSync('git', ['add', '-A'], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['add', '-A']), { stdio: 'pipe' });
 
     const commitMsg = `feat: resolve #${issue.number} — ${issue.title}`;
-    execFileSync('git', ['commit', '-m', commitMsg], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['commit', '-m', commitMsg]), { stdio: 'pipe' });
 
     // Push branch
-    execFileSync('git', ['push', '-u', 'origin', branch], { stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['push', '-u', 'origin', branch]), { stdio: 'pipe' });
 
     // Create PR
     const prBody = [
@@ -206,6 +209,7 @@ async function fetchIssue(
   const issueNumber = parseInt(numStr, 10);
 
   try {
+    checkAutomaticNetwork('GitHub issues');
     const output = execSync(
       `gh issue view ${issueNumber} --json number,title,body,labels`,
       { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },

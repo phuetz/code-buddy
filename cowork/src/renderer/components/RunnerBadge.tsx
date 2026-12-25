@@ -57,7 +57,7 @@ export const RunnerBadge: React.FC = () => {
       ? 'bg-success'
       : 'bg-warning';
   const tooltip = hasError
-    ? `Runner error: ${status.bootError}`
+    ? t('runner.error', { error: status.bootError })
     : isEngine
       ? t(
           'runner.engineActive',

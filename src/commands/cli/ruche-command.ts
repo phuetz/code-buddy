@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -79,7 +80,7 @@ export function registerRucheCommand(program: Command): void {
     .action((revision: string, command: string, rawExitCode: string, logFile: string, reportFile: string) => output(() => withLocalRuche((state) => {
       const log = fs.readFileSync(logFile);
       const report = fs.readFileSync(reportFile);
-      const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+      const head = execFileSync('git', withGitSafety(['rev-parse', 'HEAD']), { encoding: 'utf8' }).trim();
       const event = recordVerdict(state.agent, {
         revision, expectedRevision: head, command, exitCode: Number(rawExitCode), log,
         logHash: createHash('sha256').update(log).digest('hex'),

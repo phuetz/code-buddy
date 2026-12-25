@@ -6,8 +6,9 @@
  * cannot be applied, the command is refused — never executed unsandboxed.
  */
 
+import { importedSkillRoots } from './skill-executable-gate.js';
 import { spawnSync as realSpawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from 'child_process';
-import { existsSync as realExistsSync, mkdirSync as realMkdirSync, readFileSync as realReadFileSync } from 'fs';
+import { accessSync as realAccessSync, constants as fsConstants, existsSync as realExistsSync, statSync as realStatSync, mkdirSync as realMkdirSync, readFileSync as realReadFileSync, realpathSync as realRealpathSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -21,8 +22,27 @@ export type RequestedNativeSandboxBackend = 'auto' | 'bwrap' | 'landlock' | 'sea
 const OFF_TOKENS = new Set(['', '0', 'false', 'off', 'no', 'none', 'disabled']);
 
 const DEFAULT_RO_ROOTS = ['/usr', '/bin', '/lib', '/lib64', '/sbin', '/proc', '/dev', '/opt', '/nix', '/snap'];
-const FORBIDDEN_WRITABLE_ROOTS = new Set(['/', '/etc', '/tmp', '/var', '/var/tmp', '/usr', '/bin', '/sbin', '/root', '/home']);
-const HOME_SECRET_NAMES = ['.ssh', '.gnupg', '.codebuddy', '.aws', '.kube', '.docker', '.netrc', '.npmrc'];
+const FORBIDDEN_WRITABLE_ROOTS = new Set([
+  '/',
+  '/etc',
+  '/tmp',
+  '/var',
+  '/var/tmp',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/lib',
+  '/lib64',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/run',
+  '/var/run',
+  '/root',
+  '/home',
+  '/Users',
+]);
+export const HOME_SECRET_NAMES = ['.ssh', '.gnupg', '.codebuddy', '.codex', '.claude', '.aws', '.kube', '.docker', '.netrc', '.npmrc'];
 
 const LANDLOCK_ABI_PROBE = [
   'import ctypes,sys',
@@ -33,12 +53,22 @@ const LANDLOCK_ABI_PROBE = [
 
 export interface NativeSandboxPolicy {
   projectRoot: string;
+  /** When true (e.g. skill template bash injections), projectRoot and writableRoots stay read-only. */
+  readOnlyProject?: boolean;
+  /** Additional directories explicitly granted read-write access via --add-dir (after realpath validation). */
+  writableRoots?: string[];
+  /** Metadata/secret subpaths inside writable roots overlaid read-only after --bind. */
+  protectedReadOnlyPaths?: string[];
   tmpDir: string;
   homeDir: string;
   chdir: string;
   network: boolean;
   hidePaths: string[];
   readOnlyRoots: string[];
+  /** Container-runtime control sockets present on the host, masked with /dev/null (bwrap) or denied (seatbelt). */
+  maskSockets?: string[];
+  /** Subset of hidePaths that are regular files (bwrap cannot mount a tmpfs on a file: bind /dev/null). */
+  hideFiles?: string[];
 }
 
 export interface NativeSandboxCapabilities {
@@ -61,6 +91,7 @@ export interface ConfineSpawnInput {
   env: NodeJS.ProcessEnv;
   projectRoot?: string;
   network?: boolean;
+  readOnlyProject?: boolean;
 }
 
 export type ConfineSpawnResult =
@@ -84,6 +115,27 @@ export interface NativeSandboxIo {
   kernelRelease?: () => string;
   capabilities?: NativeSandboxCapabilities;
   helperPath?: string;
+  realpathSync?: (target: string) => string;
+  accessSync?: (target: string, mode?: number) => void;
+  isDirectory?: (target: string) => boolean;
+}
+
+let additionalNativePaths: string[] = [];
+
+/** CLI-owned grants (--add-dir); native backends retain their metadata and hidden-path restrictions. */
+export function setNativeSandboxAdditionalPaths(paths: readonly string[]): void {
+  additionalNativePaths = [...new Set(paths.map((root) => path.resolve(root)))];
+}
+
+export function addNativeSandboxAdditionalPath(dir: string): void {
+  const resolved = path.resolve(dir);
+  if (!additionalNativePaths.includes(resolved)) {
+    additionalNativePaths.push(resolved);
+  }
+}
+
+export function getNativeSandboxAdditionalPaths(): string[] {
+  return [...additionalNativePaths];
 }
 
 let cachedCapabilities: NativeSandboxCapabilities | null = null;
@@ -312,12 +364,37 @@ export function buildBwrapArgv(policy: NativeSandboxPolicy, command: string[]): 
   ];
   if (!policy.network) argv.push('--unshare-net');
   argv.push('--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc');
-  argv.push('--tmpfs', '/tmp', '--remount-ro', '/tmp');
-  argv.push('--bind', policy.projectRoot, policy.projectRoot);
-  argv.push('--bind', policy.tmpDir, policy.tmpDir);
-  for (const hide of policy.hidePaths) {
-    argv.push('--tmpfs', hide, '--remount-ro', hide);
+  // Create mountpoints (including projects/HOME below /tmp) before sealing
+  // the temporary root. Remounting /tmp is not recursive: project/add-dir binds
+  // keep their own mount permissions, while unrelated host /tmp contents remain invisible.
+  argv.push('--tmpfs', '/tmp');
+  const projectBindFlag = policy.readOnlyProject ? '--ro-bind' : '--bind';
+  argv.push(projectBindFlag, policy.projectRoot, policy.projectRoot);
+  for (const writable of policy.writableRoots ?? []) {
+    if (writable !== policy.projectRoot) {
+      argv.push(projectBindFlag, writable, writable);
+    }
   }
+  // System roots are already covered by /; preserve the private /dev mount.
+  for (const root of policy.readOnlyRoots.filter((root) => !DEFAULT_RO_ROOTS.includes(root))) {
+    argv.push('--ro-bind', root, root);
+  }
+  for (const protectedPath of policy.protectedReadOnlyPaths ?? []) {
+    argv.push('--ro-bind-try', protectedPath, protectedPath);
+  }
+  // Private scratch never writes back to the host, including metadata names.
+  argv.push('--tmpfs', policy.tmpDir);
+  const hideFiles = new Set(policy.hideFiles ?? []);
+  for (const hide of policy.hidePaths) {
+    if (hideFiles.has(hide)) argv.push('--ro-bind', '/dev/null', hide);
+    else argv.push('--tmpfs', hide, '--remount-ro', hide);
+  }
+  // `--ro-bind / /` leaves the host's container-runtime sockets connectable (root on
+  // the host). Mask exactly those files; /run itself stays visible (DNS needs it).
+  for (const sock of policy.maskSockets ?? []) {
+    argv.push('--ro-bind', '/dev/null', sock);
+  }
+  argv.push('--remount-ro', '/tmp');
   argv.push('--chdir', policy.chdir);
   argv.push('--setenv', 'TMPDIR', policy.tmpDir);
   argv.push('--', ...command);
@@ -330,6 +407,11 @@ export function buildLandlockArgv(
   helperPath: string,
 ): string[] {
   const argv: string[] = [helperPath, '--project', policy.projectRoot, '--tmp', policy.tmpDir];
+  for (const writable of policy.writableRoots ?? []) {
+    if (writable !== policy.projectRoot) {
+      argv.push('--project', writable);
+    }
+  }
   for (const root of policy.readOnlyRoots) {
     argv.push('--ro', root);
   }
@@ -353,14 +435,27 @@ export function buildSeatbeltProfile(policy: NativeSandboxPolicy): string {
     '(allow signal (target same-sandbox))',
     '(allow sysctl-read)',
     '(allow file-write* (literal "/dev/null"))',
-    `(allow file-write* (subpath ${seatbeltQuote(policy.projectRoot)}))`,
+    ...(policy.readOnlyProject ? [] : [`(allow file-write* (subpath ${seatbeltQuote(policy.projectRoot)}))`]),
     `(allow file-write* (subpath ${seatbeltQuote(policy.tmpDir)}))`,
   ];
+  if (!policy.readOnlyProject) {
+    for (const writable of policy.writableRoots ?? []) {
+      if (writable !== policy.projectRoot) {
+        lines.push(`(allow file-write* (subpath ${seatbeltQuote(writable)}))`);
+      }
+    }
+  }
   for (const hide of policy.hidePaths) {
     lines.push(`(deny file-read* file-write* (subpath ${seatbeltQuote(hide)}))`);
   }
+  lines.push('(deny file-write* (regex #"(^|/)\\.codebuddy(/|$)"))');
   if (policy.network) {
     lines.push('(allow network*)');
+  }
+  // Last rule wins: deny connecting to the container-runtime sockets even with the network open.
+  for (const sock of policy.maskSockets ?? []) {
+    lines.push(`(deny network-outbound (remote unix-socket (path-literal ${seatbeltQuote(sock)})))`);
+    lines.push(`(deny file-read* file-write* (literal ${seatbeltQuote(sock)}))`);
   }
   return lines.join('\n');
 }
@@ -369,9 +464,13 @@ export function buildSeatbeltArgv(profile: string, command: string[]): string[] 
   return ['-p', profile, ...command];
 }
 
-function defaultHidePaths(homeDir: string): string[] {
+export function defaultSandboxHidePaths(homeDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const extra = env.CODEBUDDY_HOME ? [path.resolve(env.CODEBUDDY_HOME)] : [];
   return [
     '/etc',
+    // Imported skills: their scripts are inert data, never reachable from a confined shell (reprise 15).
+    ...importedSkillRoots(env),
+    ...extra,
     ...HOME_SECRET_NAMES.map((name) => path.join(homeDir, name)),
     path.join(homeDir, '.docker', 'config.json'),
     path.join(homeDir, '.config', 'gh'),
@@ -380,11 +479,53 @@ function defaultHidePaths(homeDir: string): string[] {
 }
 
 function isForbiddenWritableRoot(resolved: string, homeDir: string): boolean {
+  if (resolved === path.parse(resolved).root) return true;
   if (FORBIDDEN_WRITABLE_ROOTS.has(resolved)) return true;
   if (resolved === homeDir) return true;
   for (const name of HOME_SECRET_NAMES) {
     const secret = path.join(homeDir, name);
     if (resolved === secret || resolved.startsWith(`${secret}${path.sep}`)) return true;
+  }
+  return false;
+}
+
+export function isUnsafeSandboxRoot(root: string, homeDir: string, io: NativeSandboxIo = {}): boolean {
+  const realpath = io.realpathSync ?? realRealpathSync;
+  const canonical = (target: string) => {
+    try {
+      return realpath(target);
+    } catch {
+      return target;
+    }
+  };
+  const lexHome = path.resolve(homeDir);
+  const realHome = canonical(lexHome);
+  const hideForms = [
+    ...new Set(
+      defaultSandboxHidePaths(homeDir, io.env ?? process.env).flatMap((h) => {
+        const rh = path.resolve(h);
+        return [rh, canonical(rh)];
+      }),
+    ),
+  ];
+  const resolved = path.resolve(root);
+  const target = canonical(resolved);
+  for (const candidate of [resolved, target]) {
+    if (isForbiddenWritableRoot(candidate, lexHome) || isForbiddenWritableRoot(candidate, realHome)) {
+      return true;
+    }
+    if (lexHome === candidate || lexHome.startsWith(`${candidate}${path.sep}`)) {
+      return true;
+    }
+    if (realHome === candidate || realHome.startsWith(`${candidate}${path.sep}`)) {
+      return true;
+    }
+    if (['/etc', '/run', '/var/run'].some((sys) => sys === candidate || sys.startsWith(`${candidate}${path.sep}`))) {
+      return true;
+    }
+    if (hideForms.some((h) => candidate === h || candidate.startsWith(`${h}${path.sep}`))) {
+      return true;
+    }
   }
   return false;
 }
@@ -401,6 +542,73 @@ export function resolveLandlockHelperPath(existsSync: (p: string) => boolean = r
   return null;
 }
 
+/** Fixed locations of container-runtime control sockets (docker, containerd, podman, cri-o). */
+export const KNOWN_RUNTIME_SOCKETS = [
+  '/var/run/docker.sock',
+  '/run/docker.sock',
+  '/run/containerd/containerd.sock',
+  '/var/run/containerd/containerd.sock',
+  '/run/podman/podman.sock',
+  '/var/run/podman/podman.sock',
+  '/run/crio/crio.sock',
+  '/var/run/crio/crio.sock',
+];
+
+/** Per-user (rootless) sockets under XDG_RUNTIME_DIR or /run/user/<uid>. */
+export function userRuntimeSockets(env: NodeJS.ProcessEnv = process.env, uid: number | null = typeof process.getuid === 'function' ? process.getuid() : null): string[] {
+  const dirs = new Set<string>();
+  if (env.XDG_RUNTIME_DIR) dirs.add(env.XDG_RUNTIME_DIR);
+  if (uid !== null) dirs.add(`/run/user/${uid}`);
+  const out: string[] = [];
+  for (const dir of dirs) {
+    for (const rel of ['docker.sock', 'containerd/containerd.sock', 'podman/podman.sock', 'crio/crio.sock', 'docker/docker.sock']) {
+      out.push(path.posix.join(dir, rel));
+    }
+  }
+  return out;
+}
+
+/**
+ * Sockets to mask: those that exist on the host, canonicalized (so /var/run/docker.sock
+ * and /run/docker.sock are one mount), de-duplicated. Never throws.
+ */
+/**
+ * Per-user session runtime directories (/run/user): they hold the session D-Bus
+ * (`bus`, then `systemd-run --user` starts an unconfined unit), the ssh/gpg agents
+ * (`keyring/ssh`, `gnupg/`), `systemd/private`. Nothing needed for name resolution
+ * lives there (that is /run/systemd/resolve), so the whole directory is hidden.
+ */
+export function sessionRuntimeDirs(env: NodeJS.ProcessEnv = process.env, uid: number | null = typeof process.getuid === 'function' ? process.getuid() : null): string[] {
+  const dirs = new Set<string>(['/run/user', '/var/run/user']);
+  if (env.XDG_RUNTIME_DIR) dirs.add(env.XDG_RUNTIME_DIR);
+  if (uid !== null) dirs.add(`/run/user/${uid}`);
+  return [...dirs];
+}
+
+/** Agent / bus sockets named by the environment or fixed system paths (outside /run/user). */
+export function agentSocketsToMask(env: NodeJS.ProcessEnv = process.env): string[] {
+  const out = ['/run/dbus/system_bus_socket', '/var/run/dbus/system_bus_socket'];
+  if (env.SSH_AUTH_SOCK) out.push(env.SSH_AUTH_SOCK);
+  const dbus = env.DBUS_SESSION_BUS_ADDRESS?.match(/unix:(?:[^,;]*,)*path=([^,;]+)/)?.[1];
+  if (dbus) out.push(dbus);
+  return out;
+}
+
+export function runtimeSocketsToMask(io: NativeSandboxIo = {}): string[] {
+  const existsSync = io.existsSync ?? realExistsSync;
+  const realpath = io.realpathSync ?? realRealpathSync;
+  const out = new Set<string>();
+  for (const sock of [...KNOWN_RUNTIME_SOCKETS, ...userRuntimeSockets(io.env ?? process.env), ...agentSocketsToMask(io.env ?? process.env)]) {
+    if (!existsSync(sock)) continue;
+    try {
+      out.add(realpath(sock));
+    } catch {
+      out.add(sock);
+    }
+  }
+  return [...out];
+}
+
 function existingPaths(paths: string[], existsSync: (p: string) => boolean): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -412,10 +620,12 @@ function existingPaths(paths: string[], existsSync: (p: string) => boolean): str
   return out;
 }
 
-export function buildDefaultPolicy(
+const PROTECTED_ROOT_SUBPATHS = ['.git', '.codebuddy', '.agents', '.ssh', '.gnupg', '.aws'];
+
+export function resolveLinkedGitReadOnlyRoots(
   cwd: string,
   io: NativeSandboxIo = {},
-): NativeSandboxPolicy | { error: string } {
+): string[] | { error: string } {
   const existsSync = io.existsSync ?? realExistsSync;
   const homedir = io.homedir ?? os.homedir;
   const homeDir = homedir();
@@ -427,16 +637,187 @@ export function buildDefaultPolicy(
         `(home, /tmp, /etc and similar paths cannot be the sandbox project). The command was not executed.`,
     };
   }
-  const tmpDir = path.join(projectRoot, '.codebuddy', 'native-sandbox-tmp');
+  const realStat = io.isDirectory ?? ((target: string) => { try { return realStatSync(target).isDirectory(); } catch { return true; } });
+  const isDirectory = (target: string) => realStat(target);
+  const realpath = io.realpathSync ?? realRealpathSync;
+  const canonical = (target: string) => { try { return realpath(target); } catch { return target; } };
+  if (isUnsafeSandboxRoot(projectRoot, homeDir, io)) {
+    return { error: 'Unsafe native sandbox project root; command was not executed.' };
+  }
+  const readFile = io.readFileSync ?? realReadFileSync;
+  const gitRoots: string[] = [];
+  // Read Git's linkage files, never run repository hooks or grant the main tree.
+  const gitPointer = path.join(projectRoot, '.git');
+  if (existsSync(gitPointer) && !isDirectory(gitPointer)) {
+    try {
+      if (canonical(gitPointer) !== gitPointer) return { error: 'Symlinked Git linkage refused; command was not executed.' };
+      const pointer = readFile(gitPointer, 'utf8').trim().match(/^gitdir: (.+)$/);
+      if (!pointer?.[1]) return { error: 'Invalid worktree .git linkage; command was not executed.' };
+      const gitDir = path.resolve(projectRoot, pointer[1]);
+      if (isUnsafeSandboxRoot(gitDir, homeDir, io)) return { error: 'Unsafe Git metadata root; command was not executed.' };
+      gitRoots.push(canonical(gitDir));
+      const commonFile = path.join(gitDir, 'commondir');
+      if (existsSync(commonFile)) {
+        if (canonical(commonFile) !== commonFile) return { error: 'Symlinked Git commondir refused; command was not executed.' };
+        const common = readFile(commonFile, 'utf8').trim();
+        if (!common) return { error: 'Empty Git commondir; command was not executed.' };
+        const commonDir = path.resolve(gitDir, common);
+        if (isUnsafeSandboxRoot(commonDir, homeDir, io)) return { error: 'Unsafe native sandbox root ' + commonDir + '; command was not executed.' };
+        gitRoots.push(canonical(commonDir));
+      }
+    } catch {
+      return { error: 'Cannot resolve worktree Git metadata; command was not executed.' };
+    }
+  }
+  return [...new Set(gitRoots)];
+}
+
+export function resolveAdditionalWritableRoots(
+  cwd: string,
+  io: NativeSandboxIo = {},
+  additionalPaths: readonly string[] = additionalNativePaths,
+): string[] | { error: string } {
+  const existsSync = io.existsSync ?? realExistsSync;
+  const homedir = io.homedir ?? os.homedir;
+  const homeDir = homedir();
+  const projectRoot = path.resolve(cwd);
+  if (isForbiddenWritableRoot(projectRoot, path.resolve(homeDir)) || isUnsafeSandboxRoot(projectRoot, homeDir, io)) {
+    return { error: 'Unsafe native sandbox project root; command was not executed.' };
+  }
+  const isDirectory = io.isDirectory ?? ((target: string) => { try { return realStatSync(target).isDirectory(); } catch { return false; } });
+  const realpath = io.realpathSync ?? realRealpathSync;
+  const canonical = (target: string) => { try { return realpath(target); } catch { return target; } };
+  const canonicalProject = canonical(projectRoot);
+  const writable: string[] = [];
+  for (const rawRoot of additionalPaths) {
+    const resolved = path.resolve(rawRoot);
+    if (isUnsafeSandboxRoot(resolved, homeDir, io)) {
+      return { error: `Unsafe native sandbox root ${resolved}; command was not executed.` };
+    }
+    if (!existsSync(resolved) || !isDirectory(resolved)) {
+      return { error: `Additional writable directory does not exist or is not a directory: ${resolved}` };
+    }
+    const target = canonical(resolved);
+    if (isUnsafeSandboxRoot(target, homeDir, io)) {
+      return { error: `Unsafe native sandbox root ${resolved}; command was not executed.` };
+    }
+    if (target !== canonicalProject) {
+      writable.push(target);
+    }
+  }
+  return [...new Set(writable)];
+}
+
+export function resolveWorkspaceReadOnlyRoots(
+  cwd: string,
+  io: NativeSandboxIo = {},
+  additionalPaths: readonly string[] = additionalNativePaths,
+): string[] | { error: string } {
+  const linkedGitRoots = resolveLinkedGitReadOnlyRoots(cwd, io);
+  if (!Array.isArray(linkedGitRoots)) return linkedGitRoots;
+  const additionalRoots = resolveAdditionalWritableRoots(cwd, io, additionalPaths);
+  if (!Array.isArray(additionalRoots)) return additionalRoots;
+  return [...new Set([...linkedGitRoots, ...additionalRoots])];
+}
+
+export function buildDefaultPolicy(
+  cwd: string,
+  io: NativeSandboxIo = {},
+  additionalPaths: readonly string[] = [],
+): NativeSandboxPolicy | { error: string } {
+  const linkedGitRoots = resolveLinkedGitReadOnlyRoots(cwd, io);
+  if (!Array.isArray(linkedGitRoots)) return linkedGitRoots;
+  const writableRoots = resolveAdditionalWritableRoots(cwd, io, additionalPaths);
+  if (!Array.isArray(writableRoots)) return writableRoots;
+  const existsSync = io.existsSync ?? realExistsSync;
+  const homeDir = (io.homedir ?? os.homedir)();
+  const isDirectory = io.isDirectory ?? ((target: string) => { try { return realStatSync(target).isDirectory(); } catch { return true; } });
+  const realpath = io.realpathSync ?? realRealpathSync;
+  const canonical = (target: string) => { try { return realpath(target); } catch { return target; } };
+  const projectRoot = canonical(path.resolve(cwd));
+  const tmpDir = path.join(projectRoot, '.codebuddy-native-sandbox-tmp');
+  const sessionDirs = existingPaths(sessionRuntimeDirs(io.env ?? process.env), existsSync).map(canonical);
+  // No nested mounts: bwrap cannot create a mount point inside an already read-only tmpfs.
+  const outermost = [...new Set(sessionDirs)].filter((dir) => !sessionDirs.some((other) => other !== dir && (dir === other || dir.startsWith(`${other}${path.sep}`))));
+  const rawHidePaths = existingPaths(defaultSandboxHidePaths(homeDir, io.env ?? process.env), existsSync).map(canonical);
+  const hidePaths = [...new Set([
+    ...rawHidePaths,
+    ...outermost,
+  ])];
+  const protectedReadOnlyCandidates: string[] = [];
+  if (!io.existsSync) {
+    for (const root of [projectRoot, ...writableRoots]) {
+      for (const suffix of PROTECTED_ROOT_SUBPATHS) {
+        const candidate = path.join(root, suffix);
+        if (realExistsSync(candidate)) {
+          protectedReadOnlyCandidates.push(candidate);
+        }
+      }
+    }
+  }
   return {
     projectRoot,
+    writableRoots,
+    protectedReadOnlyPaths: [...new Set(protectedReadOnlyCandidates)],
     tmpDir,
     homeDir,
     chdir: projectRoot,
     network: false,
-    hidePaths: existingPaths(defaultHidePaths(homeDir), existsSync),
-    readOnlyRoots: existingPaths(DEFAULT_RO_ROOTS, existsSync),
+    hidePaths,
+    hideFiles: hidePaths.filter((hide) => !isDirectory(hide)),
+    readOnlyRoots: existingPaths([...DEFAULT_RO_ROOTS, ...linkedGitRoots], existsSync),
+    // Sockets inside a hidden directory are already gone (and bwrap cannot mount inside a read-only tmpfs).
+    maskSockets: runtimeSocketsToMask(io).filter((sock) => !hidePaths.some((hide) => sock === hide || sock.startsWith(`${hide}${path.sep}`))),
   };
+}
+
+const probeOkCache = new Set<string>();
+
+/**
+ * Probe from INSIDE the bubblewrap sandbox: a host container-runtime socket that is
+ * still a socket there means the policy leaks it, so the command is refused. Only
+ * sockets present on the host are probed; a clean result is cached per policy.
+ */
+export function probeRuntimeSocketsFromSandbox(
+  bwrapPath: string,
+  policy: NativeSandboxPolicy,
+  io: NativeSandboxIo = {},
+): { visible: string[] } | { error: string } {
+  const existsSync = io.existsSync ?? realExistsSync;
+  const candidates = [...KNOWN_RUNTIME_SOCKETS, ...userRuntimeSockets(io.env ?? process.env)].filter((sock) => existsSync(sock));
+  if (candidates.length === 0) return { visible: [] };
+  // Guillemets simples du shell : pas de gabarit imbriqué ici, l'analyseur de code du catalogue
+  // (src/catalog/status.ts) ne sait pas le lire et perdrait toute la suite du fichier.
+  const shellQuote = (sock: string): string => "'" + sock.split("'").join("'\\''") + "'";
+  const script = `for s in ${candidates.map(shellQuote).join(' ')}; do if [ -S "$s" ]; then echo "$s"; fi; done`;
+  const argv = buildBwrapArgv({ ...policy, network: false }, ['/bin/sh', '-c', script]);
+  const key = `${bwrapPath}\0${argv.join('\0')}`;
+  if (probeOkCache.has(key)) return { visible: [] };
+  const run = io.spawnSync ?? realSpawnSync;
+  const result = run(bwrapPath, argv, { encoding: 'utf8', timeout: 5000 });
+  if (result.error || result.status !== 0) {
+    return { error: `the runtime-socket probe could not run (${result.error?.message ?? `exit ${result.status}: ${String(result.stderr ?? "").trim().slice(0, 160)}`}).` };
+  }
+  const visible = String(result.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (visible.length === 0) probeOkCache.add(key);
+  return { visible };
+}
+
+/**
+ * Landlock cannot restrict connect() on a pathname Unix socket (no filesystem right
+ * covers it on current ABIs), so a reachable container-runtime socket would stay open.
+ * Returns the known sockets that exist AND are writable (connectable) by this user.
+ */
+export function connectableRuntimeSockets(io: NativeSandboxIo = {}): string[] {
+  const access = io.accessSync ?? realAccessSync;
+  return runtimeSocketsToMask(io).filter((sock) => {
+    try {
+      access(sock, fsConstants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function refusal(reason: string): ConfineSpawnResult {
@@ -482,14 +863,23 @@ export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {})
   const selected = selectBackend(requestedNativeSandboxBackend(flagEnv), caps);
   if (typeof selected !== 'string') return refusal(selected.error);
 
-  const policyOrError = buildDefaultPolicy(input.projectRoot ?? input.cwd, io);
+  const policyOrError = buildDefaultPolicy(input.projectRoot ?? input.cwd, io, additionalNativePaths);
   if ('error' in policyOrError) {
     return { ok: false, error: policyOrError.error };
   }
+  const realpath = io.realpathSync ?? realRealpathSync;
+  const resolvedCwd = path.resolve(input.cwd);
+  let canonicalCwd = resolvedCwd;
+  try {
+    canonicalCwd = realpath(resolvedCwd);
+  } catch {
+    canonicalCwd = resolvedCwd;
+  }
   const policy: NativeSandboxPolicy = {
     ...policyOrError,
+    readOnlyProject: input.readOnlyProject ?? false,
     network: input.network ?? false,
-    chdir: path.resolve(input.cwd),
+    chdir: canonicalCwd,
   };
 
   const mkdirSync = io.mkdirSync ?? realMkdirSync;
@@ -511,6 +901,11 @@ export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {})
   if (selected === 'bwrap') {
     const bwrapPath = caps.bwrapPath;
     if (!bwrapPath) return refusal('bubblewrap path missing after a successful probe.');
+    const probe = probeRuntimeSocketsFromSandbox(bwrapPath, policy, io);
+    if ('error' in probe) return refusal(probe.error);
+    if (probe.visible.length > 0) {
+      return refusal(`a host container runtime socket is reachable from the sandbox (${probe.visible.join(', ')}), which is root on the host.`);
+    }
     logger.debug('native-sandbox: wrapping with bubblewrap');
     return { ok: true, file: bwrapPath, args: buildBwrapArgv(policy, command), env: nextEnv, backend: 'bwrap' };
   }
@@ -520,6 +915,13 @@ export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {})
     const helperPath = io.helperPath ?? resolveLandlockHelperPath(io.existsSync ?? realExistsSync);
     if (!pythonPath) return refusal('python3 is required to apply Landlock.');
     if (!helperPath) return refusal('Landlock helper landlock-confine.py is missing.');
+    const open = connectableRuntimeSockets(io);
+    if (open.length > 0) {
+      return refusal(
+        `the Landlock backend cannot block connections to the container runtime socket ${open.join(', ')}, which this user can write to (root on the host). ` +
+        `Use ${NATIVE_SANDBOX_ENV}=bwrap (it masks these sockets), or remove the user from the docker group / stop the runtime. No other backend was substituted.`,
+      );
+    }
     logger.debug('native-sandbox: wrapping with Landlock helper');
     return {
       ok: true,

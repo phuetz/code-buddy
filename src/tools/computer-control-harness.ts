@@ -42,6 +42,7 @@ export interface ComputerControlHarnessBundleOptions {
 }
 
 const READ_ACTIONS = new Set<ComputerAction>([
+  'observe',
   'snapshot',
   'snapshot_with_screenshot',
   'get_element',

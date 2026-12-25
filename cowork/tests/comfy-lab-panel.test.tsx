@@ -16,7 +16,7 @@ const snapshot: ComfyLabSnapshot = {
     reason: 'Installation locale.',
   },
   probe: {
-    state: 'reachable',
+    state: 'reachable', scope: 'local',
     url: 'http://127.0.0.1:8188',
     comfyuiVersion: '0.22.0',
     device: { name: 'cpu', type: 'cpu' },

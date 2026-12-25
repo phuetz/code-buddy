@@ -17,7 +17,8 @@ import os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readProjectFile } from '../security/project-file.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 // ============================================================================
 // Types
@@ -250,17 +251,8 @@ const DEFAULT_FEATURE_FLAGS: Record<string, FeatureFlag> = {
 
 export class FeatureFlagsManager extends EventEmitter {
   private flags: Map<string, FeatureFlag>;
-  private configPath: string;
-  private userConfigPath: string;
-
-  constructor(configDir?: string) {
+  constructor(private readonly root = process.cwd()) {
     super();
-    this.configPath = path.join(configDir || process.cwd(), '.codebuddy', 'feature-flags.json');
-    this.userConfigPath = path.join(
-      process.env.HOME || process.env.USERPROFILE || os.homedir(),
-      '.codebuddy',
-      'feature-flags.json'
-    );
     this.flags = new Map();
     this.loadFlags();
   }
@@ -272,20 +264,14 @@ export class FeatureFlagsManager extends EventEmitter {
     // Start with defaults
     const flags = { ...DEFAULT_FEATURE_FLAGS };
 
-    // Load user-level config
-    const userConfig = this.loadConfigFile(this.userConfigPath);
-    if (userConfig) {
-      Object.entries(userConfig.flags).forEach(([name, flag]) => {
-        flags[name] = { ...flags[name], ...flag };
-      });
-    }
-
-    // Load project-level config (overrides user config)
-    const projectConfig = this.loadConfigFile(this.configPath);
-    if (projectConfig) {
-      Object.entries(projectConfig.flags).forEach(([name, flag]) => {
-        flags[name] = { ...flags[name], ...flag };
-      });
+    for (const root of new Set([os.homedir(), this.root])) {
+      const config = readProjectFile(root, 'feature-flags.json', (value): value is FeatureFlagsConfig => Boolean(
+        value && typeof value === 'object' && !Array.isArray(value) &&
+        typeof (value as FeatureFlagsConfig).version === 'string' &&
+        (value as FeatureFlagsConfig).flags && typeof (value as FeatureFlagsConfig).flags === 'object',
+      ));
+      if (!config) continue;
+      for (const [name, flag] of Object.entries(config.flags)) flags[name] = { ...flags[name], ...flag };
     }
 
     // Apply environment variable overrides
@@ -311,24 +297,10 @@ export class FeatureFlagsManager extends EventEmitter {
   }
 
   /**
-   * Load configuration from file
-   */
-  private loadConfigFile(filePath: string): FeatureFlagsConfig | null {
-    return readJsonAtomicSync<FeatureFlagsConfig | null>(filePath, null, {
-      mode: 0o600,
-      isValid: (value): value is FeatureFlagsConfig => Boolean(
-        value && typeof value === 'object' && !Array.isArray(value) &&
-        typeof (value as FeatureFlagsConfig).version === 'string' &&
-        (value as FeatureFlagsConfig).flags && typeof (value as FeatureFlagsConfig).flags === 'object',
-      ),
-    });
-  }
-
-  /**
    * Save configuration to file
    */
   saveConfig(userLevel: boolean = false): void {
-    const configPath = userLevel ? this.userConfigPath : this.configPath;
+    const configPath = path.join(userLevel ? os.homedir() : this.root, '.codebuddy', 'feature-flags.json');
     const dir = path.dirname(configPath);
 
     try {

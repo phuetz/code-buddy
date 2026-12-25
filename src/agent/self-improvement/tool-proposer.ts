@@ -28,8 +28,35 @@ export function toProposerView(scenario: ToolBenchmarkScenario): ProposerScenari
   };
 }
 
+/**
+ * Feedback for a bounded repair of a refused draft (opt-in, see
+ * tool-evolution-options). It only ever carries the parse error, the G1 static-scan
+ * reasons or the G3 VISIBLE-case failures — never anything from the held-out cases.
+ */
+export interface ToolRepairRequest {
+  /** Raw model response of the refused draft. */
+  previousDraft: string;
+  /** Why the draft was refused. */
+  feedback: string[];
+  /** 1-based repair attempt number. */
+  attempt: number;
+}
+
+export interface ToolDraftResult {
+  proposal: ToolProposal | null;
+  /** Raw model response; absent when the proposer declined (no client, call failed). */
+  rawDraft?: string;
+  /** Why an answered draft could not become a proposal. */
+  parseError?: string;
+}
+
 export interface ToolProposer {
   propose(view: ProposerScenarioView): Promise<ToolProposal | null>;
+  /**
+   * Optional: draft (or repair, when `repair` is given) and return the raw answer
+   * with the proposal. Used by the engine only when bounded repair is enabled.
+   */
+  draft?(view: ProposerScenarioView, repair?: ToolRepairRequest): Promise<ToolDraftResult>;
 }
 
 /**

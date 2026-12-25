@@ -219,9 +219,30 @@ describe('LintRunner', () => {
       const result = await runner.run(config);
       expect(result.success).toBe(false);
       expect(result.issueCount).toBe(2);
+      expect(mockSpawnSync.mock.calls[0][1]).toEqual(expect.arrayContaining(['--output-format', 'concise']));
       expect(result.issues[0].file).toBe('src/main.py');
       expect(result.issues[0].line).toBe(10);
       expect(result.issues[1].file).toBe('src/utils.py');
+      expect(result.issues[1].rule).toBe('F401');
+    });
+
+    it('parses the ANSI output captured from Ruff 0.16.8 without changing raw output', async () => {
+      const config: LinterConfig = {
+        name: 'ruff', command: 'ruff', available: true,
+        filePatterns: ['*.py'], detectedVia: 'ruff.toml',
+      };
+      const colored = '\x1b[1mtoy.py\x1b[0m\x1b[36m:\x1b[0m1\x1b[36m:\x1b[0m8\x1b[36m:\x1b[0m \x1b[1m\x1b[31mF401\x1b[0m [\x1b[36m*\x1b[0m] `os` imported but unused\n';
+      mockSpawnSync.mockReturnValue({ status: 1, stdout: colored, stderr: '' });
+
+      const result = await runner.run(config, ['toy.py']);
+      expect(result.issues).toEqual([expect.objectContaining({
+        file: 'toy.py', line: 1, column: 8, rule: 'F401', severity: 'error',
+      })]);
+      expect(result.issueCount).toBe(1);
+      expect(result.rawOutput).toBe(colored.trim());
+      expect(mockSpawnSync.mock.calls[0][1]).toEqual([
+        'check', '--output-format', 'concise', '--color', 'never', 'toy.py',
+      ]);
     });
 
     it('should run with specific files', async () => {
@@ -267,6 +288,7 @@ describe('LintRunner', () => {
       // Verify --fix was in the args
       const call = mockSpawnSync.mock.calls[0];
       expect(call[1]).toContain('--fix');
+      expect(call[1]).toEqual(expect.arrayContaining(['--output-format', 'concise', '--color', 'never']));
     });
 
     it('should return error for unavailable linter in fix mode', async () => {

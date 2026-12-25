@@ -360,23 +360,22 @@ export class DevcontainerManager {
 
     for (const p of searchPaths) {
       try {
-        if (fs.existsSync(p)) {
-          const raw = fs.readFileSync(p, 'utf-8');
-          const parsed = JSON.parse(raw);
-          this.config = {
-            name: parsed.name ?? 'devcontainer',
-            image: parsed.image,
-            dockerFile: parsed.dockerFile ?? parsed.build?.dockerfile,
-            features: parsed.features ?? {},
-            forwardPorts: parsed.forwardPorts ?? [],
-            postCreateCommand: parsed.postCreateCommand,
-            remoteUser: parsed.remoteUser,
-          };
-          logger.info(`Devcontainer config loaded from: ${p}`);
-          return this.config;
-        }
+        if (!fs.lstatSync(p, { throwIfNoEntry: false })) continue;
+        const raw = fs.readFileSync(p, 'utf-8');
+        const parsed = JSON.parse(raw);
+        this.config = {
+          name: parsed.name ?? 'devcontainer',
+          image: parsed.image,
+          dockerFile: parsed.dockerFile ?? parsed.build?.dockerfile,
+          features: parsed.features ?? {},
+          forwardPorts: parsed.forwardPorts ?? [],
+          postCreateCommand: parsed.postCreateCommand,
+          remoteUser: parsed.remoteUser,
+        };
+        logger.info(`Devcontainer config loaded from: ${p}`);
+        return this.config;
       } catch (error: unknown) {
-        logger.error(`Failed to load devcontainer config from: ${p}`, { error: String(error) });
+        logger.warn(`Failed to load devcontainer config from: ${p}`, { error: String(error) });
       }
     }
     return null;

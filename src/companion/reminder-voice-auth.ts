@@ -5,6 +5,24 @@ import * as rem from './reminders.js';
 
 const CONFIRM_TTL_MS = 120_000;
 const CONFIRM_RE = /^confirme rappel ([a-f0-9]{12})$/i;
+/** Deliberately narrow: ambiguous recollections and management questions belong to the model. */
+function ownerCreationRequest(text: string): boolean {
+  const direct = text.trim().replace(/^(?:(?:hey|salut|bonjour|lisa|alexa)[\s,!:]+)+/iu, '');
+  if (/^(?:(?:peux[- ]tu|pourrais[- ]tu|tu peux)\s+(?:me\s+)?)?(?:mets?|crée[r]?|programme[r]?|ajoute[r]?)\s+(?:moi\s+)?un rappel\b/iu.test(direct)
+    || /^(?:je\s+)?(?:veux|voudrais)\s+un rappel\b/iu.test(direct)) return true;
+  const request = [...text.matchAll(/\b(?:rappelle[- ]?moi|pense à me rappeler)\s+/giu)].at(-1);
+  if (!request) return false;
+  const body = text.slice(request.index! + request[0].length);
+  if (/^(?:(?:à|a|de|dans)\s+)?(?:qui|quoi|quel(?:le)?s?|comment|pourquoi|quand|où)\b/iu.test(body)) return false;
+  // Action or time/cadence first. Ambiguous nominal requests use the normal model path.
+  // Other nominal phrases, e.g. "le nom du film", are left to the model even with an hour.
+  return /^(?:(?:de\s+|d['’])(?:[\p{L}]+(?:er|ir|re))\b|(?:à|a)\s|(?:dans|demain|apr[èe]s[- ]demain|aujourd['’]hui|ce soir|ce matin)\b|(?:tous les|chaque|les)\s+(?:jours?|soirs?|lundis?|mardis?|mercredis?|jeudis?|vendredis?|samedis?|dimanches?)\b)/iu.test(body);
+}
+
+function hasOwnerTimeCue(text: string): boolean {
+  // Do not ask for an hour already supplied but outside the deterministic parser's grammar.
+  return /\d|\b(?:midi|minuit|heures?|minutes?|secondes?)\b|(?:\bdans|(?:^|\s)[àa])\s+(?:un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt|trente|quarante|cinquante|soixante)\b/iu.test(text);
+}
 
 type Action =
   | { kind: 'create'; input: rem.AddReminderInput }
@@ -19,17 +37,36 @@ export interface ReminderVoiceDeps {
   notifyOwner: (text: string) => Promise<boolean>;
 }
 
-function addressedBody(text: string, robotName: string): string | null {
+function addressedBody(text: string, robotName: string, now: number): string | null {
   const name = robotName.trim();
   if (!name) return null;
   const escaped = name.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&');
   const prefix = new RegExp('^(?:(?:hey|salut|bonjour)\\s+)?' + escaped + '(?:[\\s,!:]+)(.+)$', 'iu');
-  const body = text.trim().match(prefix)?.[1]?.trim();
+  const spoken = text.trim();
+  const body = spoken.match(prefix)?.[1]?.trim();
   // A third-person mention at the start of a sentence is not a vocative address.
-  if (!body || !/^(?:rappelle|pense|note|c['’ ]est|j['’ ]ai|je |dans |plus tard|repousse|annule|annuler|efface|oublie|supprime|retire|desactive|désactive|coupe|suspends|arrete|arrête|non |erreur|pas ça|pas ca|done|taken|snooze|quels|qu['’ ]est|mon agenda|mon planning|mes rappels)\b/iu.test(body)) {
-    return null;
-  }
-  return body;
+  const command = /^(?:rappelle|pense|note|c['’ ]est|j['’ ]ai|j['’‘ʼ]les|je |dans |plus tard|repousse|annule|annuler|efface|oublie|supprime|retire|desactive|désactive|coupe|suspends|arrete|arrête|non |erreur|pas ça|pas ca|done|taken|snooze|quels|qu['’ ]est|mon agenda|mon planning|mes rappels)\b/iu;
+  // An acknowledgement can extend the address grammar only when it binds to a pending reminder.
+  if (body && (command.test(body) || rem.matchAck(body, now) !== null)) return body;
+  // "Oui Lisa, je les ai pris" and "Je les ai pris, merci Lisa" address the robot too, but only
+  // for an acknowledgement that binds once the name is dropped. "ah bon" stays out of the leads.
+  const lead = new RegExp(
+    '^((?:(?:oui|ouais|ok|okay|voil[aà]|merci|c[\'’ ]est bon|ah oui|ah ouais)[\\s,!:]+)+)'
+      + escaped + '[\\s,!:]+(.+)$',
+    'iu',
+  ).exec(spoken);
+  const ack = lead ? lead[1]! + lead[2]! : trailingVocative(spoken, name);
+  return ack && rem.matchAck(ack, now) !== null ? ack.trim() : null;
+}
+
+/** "<body>, Lisa." -> "<body>", scanned without backtracking. */
+function trailingVocative(spoken: string, name: string): string | undefined {
+  let end = spoken.length;
+  while (end > 0 && /[\s.,!…]/u.test(spoken[end - 1]!)) end -= 1;
+  const start = end - name.length;
+  if (start <= 0 || spoken.slice(start, end).toLowerCase() !== name.toLowerCase()) return undefined;
+  if (!/[\s,!:]/u.test(spoken[start - 1]!)) return undefined;
+  return spoken.slice(0, start).trim() || undefined;
 }
 
 function isAuthenticatedOwner(identity: CompanionIdentity): boolean {
@@ -72,7 +109,7 @@ async function classify(text: string, now: number): Promise<Action | 'private-re
 function summary(action: Action): string {
   if (action.kind === 'create') {
     return 'Créer le rappel « ' + action.input.label + ' » à ' + action.input.time
-      + (action.input.date ? ' le ' + action.input.date : ' tous les jours');
+      + ' ' + rem.reminderCadencePhrase(action.input);
   }
   const verbs = { ack: 'Acquitter', snooze: 'Reporter', undo: 'Annuler',
     remove: 'Supprimer', disable: 'Désactiver' };
@@ -125,8 +162,9 @@ export function createReminderVoiceCoordinator(options: {
 
   return {
     async handleVoice(text: string, deps: ReminderVoiceDeps): Promise<boolean> {
-      const body = addressedBody(text, deps.robotName);
-      const action = await classify(body ?? text, now());
+      const heardAt = now();
+      const body = addressedBody(text, deps.robotName, heardAt);
+      const action = await classify(body ?? text, heardAt);
       if (!action) return false;
       // An engagement window or a greeting is not an address for an action.
       if (!body) return true;
@@ -146,6 +184,27 @@ export function createReminderVoiceCoordinator(options: {
         ? 'Je t’ai demandé confirmation sur ton canal privé avant de toucher au rappel.'
         : prompt);
       return true;
+    },
+    async handleOwnerRequest(text: string, identity: CompanionIdentity): Promise<{
+      handled: boolean; success: boolean; text?: string;
+    }> {
+      if (!isAuthenticatedOwner(identity) || !ownerCreationRequest(text)) {
+        return { handled: false, success: false };
+      }
+      const input = rem.parseVoiceReminder(text, new Date(now()));
+      if (input?.label === 'rappel') {
+        return { handled: true, success: false, text: 'Qu’est-ce que tu veux que je te rappelle ?' };
+      }
+      if (!input) {
+        if (hasOwnerTimeCue(text)) return { handled: false, success: false };
+        return { handled: true, success: false, text: 'À quelle heure veux-tu que je te le rappelle ? Reformule avec l’heure et ce que tu veux que je te rappelle.' };
+      }
+      try {
+        const result = await execute({ kind: 'create', input }, now());
+        return { handled: true, success: Boolean(result), text: result ?? 'Je n’ai pas pu enregistrer ce rappel.' };
+      } catch {
+        return { handled: true, success: false, text: 'Je n’ai pas pu enregistrer ce rappel. Peux-tu réessayer ?' };
+      }
     },
     async confirm(text: string, identity: CompanionIdentity): Promise<{
       handled: boolean; success: boolean; text?: string;

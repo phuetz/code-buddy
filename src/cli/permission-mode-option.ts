@@ -23,6 +23,33 @@ export function parseCliPermissionMode(value: string): CliPermissionMode {
 }
 
 /**
+ * Legacy `--security-mode` / `/security mode` names, mapped onto the permission
+ * mode that the approval gates really consult. No alias removes a barrier:
+ * `full-auto` only accepts workspace edits like `acceptEdits`; sandboxed shell
+ * commands already run without a prompt, and commands outside the sandbox,
+ * network and destructive effects still ask.
+ */
+export const SECURITY_MODE_ALIASES = {
+  suggest: 'default',
+  'auto-edit': 'acceptEdits',
+  'full-auto': 'acceptEdits',
+} as const satisfies Record<string, CliPermissionMode>;
+
+export type SecurityModeAlias = keyof typeof SECURITY_MODE_ALIASES;
+
+export function isSecurityModeAlias(value: unknown): value is SecurityModeAlias {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(SECURITY_MODE_ALIASES, value);
+}
+
+export function parseCliSecurityMode(value: string): SecurityModeAlias {
+  if (isSecurityModeAlias(value)) return value;
+  throw new InvalidArgumentError(
+    `expected one of ${Object.keys(SECURITY_MODE_ALIASES).join(', ')} (received ${JSON.stringify(value)}); ` +
+      `use --permission-mode ${CLI_PERMISSION_MODES.join('|')} for the other modes`,
+  );
+}
+
+/**
  * Commander delegates tokens after a subcommand to that command, so a root
  * option written in the natural trailing position is otherwise rejected by
  * the child. Move only this global option ahead of the command while keeping
@@ -66,7 +93,12 @@ export function installPermissionModeActionHook(
 ): void {
   let appliedMode: CliPermissionMode | undefined;
   program.hook('preAction', async (_thisCommand, actionCommand) => {
-    const mode = actionCommand.optsWithGlobals().permissionMode;
+    const options = actionCommand.optsWithGlobals();
+    // A legacy security mode maps onto a permission mode. An explicit
+    // --permission-mode still wins, and shell/network/destructive effects keep
+    // their own guards.
+    const mode = options.permissionMode
+      ?? (isSecurityModeAlias(options.securityMode) ? SECURITY_MODE_ALIASES[options.securityMode] : undefined);
     if (!isCliPermissionMode(mode) || mode === appliedMode) return;
     await applyMode(mode);
     appliedMode = mode;

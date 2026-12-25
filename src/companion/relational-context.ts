@@ -294,7 +294,7 @@ export async function buildRelationalContext(
       const value = options.selfEvolutionBlock
         ? await options.selfEvolutionBlock()
         : formatEvolutionNotesForCompanion(
-            queryEvolutionNotes(await readEvolutionNotes({ workDir: options.cwd }), { limit: 3 }),
+            queryEvolutionNotes(await readEvolutionNotes(), { limit: 3 }),
           );
       const safeValue = value ? safeEvolutionLines(value) : '';
       // Keep the wrapper on the first/last content lines so the injected

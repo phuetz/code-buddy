@@ -3,7 +3,7 @@
  *
  * Resolves who is speaking to Lisa across Telegram, PWA mobile WebSocket,
  * and physical voice presence, and assigns a trust level:
- * - 'owner': Full trust. Identified via Telegram allowlist/chat or PWA JWT.
+ * - 'owner': Full trust. Identified via Telegram sender/private chat or PWA JWT.
  * - 'present': Physical presence detected and robot named. Lower trust.
  * - 'guest': Unknown / unauthenticated speaker. Fail-closed: ZERO tools.
  *
@@ -29,6 +29,7 @@ export interface ResolveIdentityOptions {
   chatId?: string;
   senderId?: string;
   senderUsername?: string;
+  isGroup?: boolean;
   allowedUsers?: readonly string[];
   isVoicePresence?: boolean;
   robotNamed?: boolean;
@@ -50,17 +51,16 @@ export function resolveCompanionIdentity(options: ResolveIdentityOptions): Compa
 
     const chatId = (options.chatId ?? '').trim();
     const senderId = (options.senderId ?? options.userId ?? '').trim();
-    const rawUsername = (options.senderUsername ?? '').trim().toLowerCase();
-    const senderUsername = rawUsername.replace(/^@/, '');
+    // Telegram group/supergroup ids are negative. Keep this inference for callers
+    // without channel metadata, and never let an explicit false override it.
+    const isGroup = options.isGroup === true || /^-\d+$/.test(chatId);
+    const isPrivateChat = !isGroup && /^\d+$/.test(chatId) && (!senderId || senderId === chatId);
+    const isChatAlertMatch = Boolean(isPrivateChat && alertChat && chatId === alertChat);
+    const isChatAllowedMatch = Boolean(isPrivateChat && allowed.has(chatId));
+    const isSenderIdMatch = Boolean(/^\d+$/.test(senderId) && allowed.has(senderId));
 
-    const isChatAlertMatch = Boolean(alertChat && chatId && chatId === alertChat);
-    const isChatAllowedMatch = Boolean(chatId && allowed.has(chatId.toLowerCase()));
-    const isSenderIdMatch = Boolean(senderId && allowed.has(senderId.toLowerCase()));
-    const isUsernameMatch = Boolean(
-      senderUsername && (allowed.has(senderUsername) || allowed.has(`@${senderUsername}`)),
-    );
-
-    if (isChatAlertMatch || isChatAllowedMatch || isSenderIdMatch || isUsernameMatch) {
+    // Usernames are mutable display information, never an ownership credential.
+    if (isChatAlertMatch || isChatAllowedMatch || isSenderIdMatch) {
       return {
         role: 'owner',
         channel: 'telegram',
@@ -71,9 +71,7 @@ export function resolveCompanionIdentity(options: ResolveIdentityOptions): Compa
           ? 'telegram_sensory_alert_chat_match'
           : isChatAllowedMatch
             ? 'telegram_chat_id_allowed'
-            : isSenderIdMatch
-              ? 'telegram_sender_id_allowed'
-              : 'telegram_username_allowed',
+            : 'telegram_sender_id_allowed',
       };
     }
 

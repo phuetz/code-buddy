@@ -9,7 +9,7 @@
  */
 // First import: the user config path is frozen when the loader module loads.
 import '../helpers/config-home-first.js';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +21,10 @@ const hoisted = vi.hoisted(() => {
     getRouteAgentConfig: vi.fn(),
     getDMPairing: vi.fn(),
     processUserMessage: vi.fn(),
+    processUserMessageStream: vi.fn(),
+    abortCurrentOperation: vi.fn(),
+    getClient: vi.fn(),
+    continueGoal: vi.fn(),
     setChatHistory: vi.fn(),
     setMessages: vi.fn(),
     sessions: new Map<string, any>(),
@@ -52,6 +56,8 @@ const hoisted = vi.hoisted(() => {
   };
 });
 
+vi.mock('../../src/goals/goal-loop.js', () => ({ maybeContinueGoalAfterTurn: hoisted.continueGoal }));
+
 vi.mock('../../src/companion/camera-share.js', () => ({
   maybeHandleCameraShareRequest: hoisted.maybeHandleCameraShareRequest,
 }));
@@ -61,7 +67,8 @@ vi.mock('../../src/channels/companion-channel-turn.js', () => ({
   COMPANION_CHANNEL_FAILOVER_SEAM: 'CodeBuddyClient.chat',
 }));
 
-vi.mock('../../src/channels/core.js', () => ({
+vi.mock('../../src/channels/core.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/channels/core.js')>(),
   checkDMPairing: hoisted.checkDMPairing,
   resolveRoute: hoisted.resolveRoute,
   getRouteAgentConfig: hoisted.getRouteAgentConfig,
@@ -80,6 +87,7 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => {
       hoisted.constructorCalls.push(args);
       this.model = String(args[2] ?? '');
     }
+    getSessionCost() { return 0; }
     getCurrentModel() {
       return this.model;
     }
@@ -96,6 +104,9 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => {
       };
     }
     processUserMessage = hoisted.processUserMessage;
+    processUserMessageStream = hoisted.processUserMessageStream;
+    abortCurrentOperation = hoisted.abortCurrentOperation;
+    getClient = hoisted.getClient;
     replaceLastAssistantResponse = hoisted.replaceLastAssistantResponse;
     recordTrustedExternalConversationTurn = hoisted.recordTrustedExternalConversationTurn;
     suspendTranscriptSnapshots = hoisted.suspendTranscriptSnapshots;
@@ -159,6 +170,8 @@ vi.mock('../../src/channels/channel-cognitive-port.js', () => ({
 
 import {
   registerAIMessageHandler,
+  stopInboundChannelTurns,
+  createAuthenticatedInboundRobotIntake,
   registerChannelBotPersona,
   __resetChannelAIHandlerForTests,
   __ageChannelAgentForTests,
@@ -172,6 +185,8 @@ import {
 import { savePrefetchCache } from '../../src/companion/prefetch-engine.js';
 import { savePrefetchItems } from '../../src/companion/prefetch-config.js';
 import { telegramHtmlChunkToPlain } from '../../src/rendering/telegram-html.js';
+import { splitDiscordContent } from '../../src/channels/discord/split-content.js';
+import { InboundRobotGuard, signInboundRobotEvent } from '../../src/channels/inbound-robot-guard.js';
 import * as lisaSelfieRuntime from '../../src/companion/lisa-selfie.js';
 import * as lisaSelfieRouter from '../../src/companion/lisa-selfie-router.js';
 
@@ -202,6 +217,253 @@ function makeSuccessfulSend() {
 }
 
 describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
+  it.each(['telegram', 'discord', 'slack'])('lot A: %s approval buttons resolve only in the owner conversation', async (type) => {
+    process.env.CODEBUDDY_CHANNEL_APPROVAL_BUTTONS = 'true';
+    // Telegram reconnaît le propriétaire par un identifiant numérique de conversation privée.
+    process.env.CODEBUDDY_SENSORY_ALERT_CHAT = '424242';
+    const { getRemoteApprovalService, resetRemoteApprovalService } = await import('../../src/security/remote-approval.js');
+    resetRemoteApprovalService();
+    const service = getRemoteApprovalService();
+    const manager = makeManager();
+    let signalButtons: () => void = () => {};
+    const buttonsSent = new Promise<void>(resolve => { signalButtons = resolve; });
+    const send = vi.fn(async (outbound: { buttons?: unknown[] }) => {
+      if (outbound.buttons?.length === 2) signalButtons();
+      return { success: true, timestamp: new Date() };
+    });
+    const channel = { type, send, config: { options: { approvalOwners: ['owner'] } } };
+    let approved: boolean | undefined;
+    hoisted.processUserMessage.mockImplementation(async () => {
+      // Expiry itself is tested separately; leave enough time to exercise all
+      // three concurrent messages under load.
+      approved = await service.requestApproval({ toolName: 'bash', summary: 'QA only', timeoutMs: 30_000 });
+      return [{ type: 'assistant', content: approved ? 'accepted' : 'denied' }];
+    });
+    await registerAIMessageHandler(manager as any);
+    const ownerId = type === 'telegram' ? '424242' : 'owner';
+    const message = { ...makeMessage('action', 'lot-a-buttons'), sender: { id: ownerId } };
+    if (type === 'telegram') message.channel.id = ownerId;
+    const running = manager.emit(message, channel);
+    try {
+      await Promise.race([buttonsSent, running.then(() => { throw new Error('turn ended before approval buttons'); })]);
+      expect(send.mock.calls.some(([outbound]) => outbound.buttons?.length === 2)).toBe(true);
+      const request = service.getPending()[0]!;
+      await manager.emit({ ...message, sender: { id: 'intruder' }, content: `/approve ${request.id}` }, channel);
+      expect(service.getPending()).toHaveLength(1);
+      // Even an owner in another conversation cannot approve this request.
+      await manager.emit({ ...message, sessionKey: 'elsewhere', content: `/approve ${request.id}` }, channel);
+      expect(service.getPending()).toHaveLength(1);
+      await manager.emit({ ...message, content: `/approve ${request.id}` }, channel);
+      await running;
+      expect(approved).toBe(true);
+    } finally {
+      for (const pending of service.getPending()) service.handleResponse(pending.id, false, `${type}:lot-a-buttons`);
+      await running.catch(() => undefined);
+      delete process.env.CODEBUDDY_CHANNEL_APPROVAL_BUTTONS;
+      resetRemoteApprovalService();
+    }
+  }, 45_000);
+
+  it('widgets: real Telegram channel receives run events and scoped remote approval', async () => {
+    process.env.CODEBUDDY_TELEGRAM_WIDGETS = 'true';
+    process.env.CODEBUDDY_SENSORY_ALERT_CHAT = '424242';
+    const { TelegramChannel } = await import('../../src/channels/telegram/client.js');
+    const { getRemoteApprovalService, resetRemoteApprovalService } = await import('../../src/security/remote-approval.js');
+    resetRemoteApprovalService();
+    const service = getRemoteApprovalService();
+    const channel = new TelegramChannel({ type: 'telegram', enabled: true, token: '123:fake', adminUsers: ['424242'] });
+    const send = vi.spyOn(channel, 'send').mockResolvedValue({ success: true, messageId: '100' });
+    vi.spyOn(channel, 'sendTyping').mockResolvedValue(undefined);
+    const { logger } = await import('../../src/utils/logger.js');
+    const errors = vi.spyOn(logger, 'error');
+    const widgets: Array<{ html: string; chat_data?: string }> = [];
+    vi.spyOn(channel, 'sendWidget').mockImplementation(async (_chat, options) => {
+      widgets.push(options); return { message_id: widgets.length, date: 1, chat: { id: 424242, type: 'private' } };
+    });
+    const edit = vi.spyOn(channel, 'editMessageWidgetData').mockResolvedValue(true);
+    const widgetAnswer = vi.spyOn(channel, 'answerWidgetQuery').mockResolvedValue(true);
+    let approved: boolean | undefined;
+    hoisted.processUserMessage.mockImplementation(async (_input, options) => {
+      options.onEvent({ type: 'tool_calls', toolCalls: [{ id: 'tool', type: 'function', function: { name: 'bash', arguments: '{"command":"private"}' } }] });
+      approved = await service.requestApproval({ toolName: 'bash', summary: 'private', timeoutMs: 5000 });
+      return [{ type: 'assistant', content: approved ? 'accepted' : 'denied' }];
+    });
+    const manager = makeManager();
+    try {
+      await registerAIMessageHandler(manager as unknown as Parameters<typeof registerAIMessageHandler>[0]);
+      const message = { ...makeMessage('action', 'widget-roundtrip'), channel: { id: '424242', isDM: true }, sender: { id: '424242' } };
+      const running = manager.emit(message, channel);
+      await vi.waitFor(() => expect({ widgets: widgets.length, errors: errors.mock.calls, sends: send.mock.calls }).toMatchObject({ widgets: 2 }), { timeout: 3000 });
+      const id = JSON.parse(widgets[1]!.chat_data!).id;
+      const query = (user: number, qid: string, action = 'approve') => channel.handleWebhook({ update_id: 1, widget_query: {
+        id: qid, from: { id: user, is_bot: false, first_name: 'QA' }, chat: { id: 424242, type: 'private' },
+        message_id: 2, chat_instance: 'test', type: { type: 'data' }, data: `${id}:${action}`,
+      } });
+      await query(99, 'stranger'); expect(service.getPending()).toHaveLength(1);
+      await query(424242, 'details', 'details');
+      expect(widgetAnswer).toHaveBeenLastCalledWith('details', 'bash: private');
+      expect(JSON.stringify(edit.mock.calls)).not.toContain('private');
+      await query(424242, 'owner'); await running;
+      expect(approved).toBe(true);
+      expect(edit.mock.calls.some(([, mid, data]) => mid === 1 && JSON.parse(data.chat_data!).status === 'completed')).toBe(true);
+      expect(JSON.stringify(widgets)).not.toContain('private');
+      expect(send.mock.calls.some(([m]) => m.content.includes('accepted'))).toBe(true);
+    } finally {
+      delete process.env.CODEBUDDY_TELEGRAM_WIDGETS;
+      resetRemoteApprovalService();
+    }
+  });
+
+  it('lot A: /new preserves the old history and selects a durable new session', async () => {
+    const { channelSessionKey } = await import('../../src/channels/channel-session-control.js');
+    const manager = makeManager();
+    const send = makeSuccessfulSend();
+    await registerAIMessageHandler(manager as any);
+    await manager.emit(makeMessage('first', 'lot-a-new'), { type: 'discord', send });
+    const old = hoisted.sessions.get('lot-a-new');
+    await manager.emit(makeMessage('/new', 'lot-a-new'), { type: 'discord', send });
+    const next = channelSessionKey('lot-a-new');
+    expect(next).toMatch(/^lot-a-new:new:/);
+    expect(hoisted.sessions.get('lot-a-new')).toEqual(old);
+    await manager.emit(makeMessage('second', 'lot-a-new'), { type: 'discord', send });
+    expect(hoisted.constructorCalls).toHaveLength(2);
+    expect(hoisted.sessions.has(next)).toBe(true);
+  });
+
+  it('lot A: DM policy deny blocks generation even for an approved sender', async () => {
+    process.env.CODEBUDDY_CHANNEL_INBOUND_POLICY = 'true';
+    const { getDMPolicyEngine, resetDMPolicyEngine } = await import('../../src/channels/dm-policy/engine.js');
+    resetDMPolicyEngine();
+    getDMPolicyEngine().addRule({ id: 'deny-qa', name: 'deny qa', enabled: true, priority: 10000, conditions: [{ type: 'sender', operator: 'eq', value: 'blocked' }], action: 'deny' });
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const message = { ...makeMessage('question', 'lot-a-dm'), sender: { id: 'blocked' }, timestamp: new Date() };
+    Object.assign(message.channel, { isDM: true });
+    await manager.emit(message, { type: 'discord', send: makeSuccessfulSend() });
+    expect(hoisted.processUserMessage).not.toHaveBeenCalled();
+    resetDMPolicyEngine();
+    delete process.env.CODEBUDDY_CHANNEL_INBOUND_POLICY;
+  });
+
+  it('lot A: /goal drives generation and bounded continuation in its own session', async () => {
+    const { getGoalManager, resetGoalManagers } = await import('../../src/goals/goal-manager.js');
+    resetGoalManagers();
+    hoisted.continueGoal.mockResolvedValueOnce({ continuationPrompt: 'continue QA' }).mockImplementation(async () => {
+      getGoalManager('lot-a-goal').markDone('QA complete');
+      return { message: 'Goal complete' };
+    });
+    const manager = makeManager();
+    const send = makeSuccessfulSend();
+    await registerAIMessageHandler(manager as any);
+    await manager.emit(makeMessage('/goal count once', 'lot-a-goal'), { type: 'discord', send });
+    expect(hoisted.processUserMessage).toHaveBeenCalledTimes(2);
+    expect(hoisted.continueGoal).toHaveBeenCalledTimes(2);
+    expect(getGoalManager('lot-a-goal').isActive()).toBe(false);
+    expect(getGoalManager('other-session').hasGoal()).toBe(false);
+    resetGoalManagers();
+  });
+
+  it('lot A: queued Telegram delivery does not enqueue a second plain fallback or persist a seen reply', async () => {
+    const { logger } = await import('../../src/utils/logger.js');
+    const logged = vi.spyOn(logger, 'info');
+    const manager = makeManager();
+    const send = vi.fn(async () => ({ success: false, queued: true, timestamp: new Date() }));
+    await registerAIMessageHandler(manager as any);
+    await manager.emit(makeMessage('question', 'lot-a-offline'), { type: 'telegram', send });
+    expect(send).toHaveBeenCalledOnce();
+    expect(hoisted.saveSession).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledWith('Channel response delivered', expect.objectContaining({ deliveryMode: 'queued', delivered: false }));
+    logged.mockRestore();
+  });
+
+  it('lot A: getChannelPolicy can disable streaming edits for a platform', async () => {
+    process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+    const { getChannelPolicy, setChannelPolicy } = await import('../../src/channels/streaming-policy.js');
+    const previous = getChannelPolicy('discord');
+    setChannelPolicy('discord', { supportsEdits: false });
+    try {
+      const manager = makeManager();
+      const channel = { type: 'discord', send: makeSuccessfulSend(), editMessage: vi.fn(), deleteMessage: vi.fn() };
+      await registerAIMessageHandler(manager as any);
+      await manager.emit(makeMessage('question', 'lot-a-policy'), channel);
+      expect(hoisted.processUserMessageStream).not.toHaveBeenCalled();
+      expect(channel.editMessage).not.toHaveBeenCalled();
+      expect(channel.send).toHaveBeenCalledOnce();
+    } finally {
+      setChannelPolicy('discord', previous);
+      delete process.env.CODEBUDDY_CHANNEL_STREAM_EDITS;
+    }
+  });
+
+  it('lot A: consumes three provider fragments through the streaming API', async () => {
+    process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+    const { StreamingChunker } = await import('../../src/channels/streaming-policy.js');
+    const write = vi.spyOn(StreamingChunker.prototype, 'write');
+    hoisted.processUserMessageStream.mockImplementation(async function* () {
+      yield { type: 'content', content: 'Un ' };
+      yield { type: 'content', content: 'deux ' };
+      yield { type: 'content', content: 'trois.' };
+      hoisted.getChatHistory.mockReturnValue([{ type: 'assistant', content: 'Un deux trois.' }]);
+    });
+    const manager = makeManager();
+    const channel = { type: 'discord', send: vi.fn(async () => ({ success: true, messageId: 'preview' })), editMessage: vi.fn(), deleteMessage: vi.fn() };
+    await registerAIMessageHandler(manager as any);
+    await manager.emit(makeMessage('compte', 'lot-a-stream'), channel);
+    expect(hoisted.processUserMessageStream).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledTimes(3);
+    write.mockRestore();
+    expect(hoisted.processUserMessage).not.toHaveBeenCalled();
+    expect(channel.send).toHaveBeenCalledOnce();
+    expect(channel.editMessage).toHaveBeenLastCalledWith('chan-42', 'preview', 'Un deux trois.');
+    delete process.env.CODEBUDDY_CHANNEL_STREAM_EDITS;
+  });
+
+  it('lot A: applies configured group security before generation', async () => {
+    process.env.CODEBUDDY_CHANNEL_INBOUND_POLICY = 'true';
+    const { getGroupSecurity, resetGroupSecurity } = await import('../../src/channels/group-security.js');
+    resetGroupSecurity();
+    getGroupSecurity().addGroup({ groupId: 'chan-42', channelType: 'telegram', activationMode: 'inactive' });
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const message = makeMessage('question', 'lot-a-group');
+    Object.assign(message.channel, { isGroup: true, isDM: false });
+    Object.assign(message, { sender: { id: 'tester' }, timestamp: new Date() });
+    await manager.emit(message, { type: 'telegram', send: vi.fn() });
+    expect(hoisted.processUserMessage).not.toHaveBeenCalled();
+    resetGroupSecurity();
+    delete process.env.CODEBUDDY_CHANNEL_INBOUND_POLICY;
+  });
+
+  it('lot A: preprocesses an inbound link on the actual handler path', async () => {
+    const { MessagePreprocessor } = await import('../../src/channels/message-preprocessing.js');
+    const observed = vi.fn();
+    MessagePreprocessor.getInstance({ enableTranscription: false }).on('message:preprocessed', observed);
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    await manager.emit(makeMessage('Lis https://example.test/doc', 'lot-a-preprocess'), { type: 'discord', send: vi.fn() });
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ extractedLinks: [{ url: 'https://example.test/doc' }] }));
+    MessagePreprocessor.resetInstance();
+  });
+
+  it('lot A: /stop cancels an active turn without waiting in its queue', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    hoisted.processUserMessage.mockImplementation(async () => { await blocked; return [{ type: 'assistant', content: 'stale' }]; });
+    hoisted.abortCurrentOperation.mockImplementation(release);
+    const manager = makeManager();
+    const channel = { type: 'discord', send: makeSuccessfulSend() };
+    await registerAIMessageHandler(manager as any);
+    const running = manager.emit(makeMessage('long', 'lot-a-stop'), channel);
+    await vi.waitFor(() => expect(hoisted.processUserMessage).toHaveBeenCalledOnce());
+    const stopping = manager.emit(makeMessage('/stop', 'lot-a-stop'), channel);
+    await vi.waitFor(() => expect(hoisted.abortCurrentOperation).toHaveBeenCalledOnce()).finally(release);
+    await stopping;
+    await running;
+    expect(hoisted.abortCurrentOperation).toHaveBeenCalledOnce();
+    expect(channel.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringMatching(/arrêt/i) }));
+    expect(channel.send).not.toHaveBeenCalledWith(expect.objectContaining({ content: 'stale' }));
+  });
+
   beforeEach(() => {
     __resetChannelAIHandlerForTests();
     vi.clearAllMocks();
@@ -214,6 +476,7 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
     delete process.env.CODEBUDDY_PREFETCH_CACHE_FILE;
     delete process.env.CODEBUDDY_PREFETCH_ITEMS_FILE;
     delete process.env.CODEBUDDY_PREFETCH;
+    delete process.env.CODEBUDDY_INBOUND_AUTONOMY;
     delete process.env.CODEBUDDY_CHANNEL_TURN_TIMEOUT_MS;
     delete process.env.CODEBUDDY_CHANNEL_WAIT_NOTICE_MS;
     delete process.env.CODEBUDDY_CHANNEL_PROFILE;
@@ -228,6 +491,15 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
     hoisted.getRouteAgentConfig.mockReturnValue({ model: 'grok-3-latest', maxToolRounds: 5 });
     hoisted.getDMPairing.mockReturnValue({ getPairingMessage: () => 'Reply with code 123456 to pair.' });
     hoisted.processUserMessage.mockResolvedValue([{ role: 'assistant', content: 'Here is your answer.' }]);
+    hoisted.processUserMessageStream.mockImplementation(async function* (input: string, options: object) {
+      const events: any[] = [];
+      const entries = await hoisted.processUserMessage(input, {
+        ...options,
+        onEvent: (event: any) => events.push(event),
+      });
+      for (const event of events) yield event;
+      hoisted.getChatHistory.mockReturnValue(entries);
+    });
     hoisted.loadSession.mockImplementation(async (key: string) => hoisted.sessions.get(key) ?? null);
     // This double is memory, not a disk. A missing key is proved absent.
     hoisted.readSessionFileState.mockImplementation(async (key: string) => {
@@ -273,6 +545,225 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
     hoisted.cognitiveCancel.mockResolvedValue(undefined);
     hoisted.maybeHandleCameraShareRequest.mockResolvedValue(null);
     hoisted.runCompanionChannelTurn.mockResolvedValue({ text: 'Hey. Je suis là.', model: 'local' });
+  });
+
+  it.each(['/stop', '/new'])('%s aborts before FIFO, drops queued work and suppresses a late response', async (command) => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'telegram', getAllowedUsers: () => ['owner'], send: makeSuccessfulSend() };
+    const msg = (text: string) => ({ ...makeMessage(text), sender: { id: 'owner' } });
+    let release!: (entries: any[]) => void;
+    let signal: AbortSignal | undefined;
+    let aborts = 0;
+    hoisted.processUserMessage.mockImplementationOnce((_text, options) => {
+      signal = options.signal;
+      signal?.addEventListener('abort', () => aborts++);
+      return new Promise((resolve) => { release = resolve; });
+    });
+    const active = manager.emit(msg('blocked'), channel);
+    await vi.waitFor(() => expect(signal).toBeDefined(), { timeout: 5000 });
+    const queued = manager.emit(msg('queued old generation'), channel);
+    await manager.emit(msg(command), channel);
+    await Promise.all([active, queued]);
+    expect(aborts).toBe(1);
+    expect(hoisted.dispose).toHaveBeenCalledWith({ skipSessionLearning: true });
+    expect(hoisted.processUserMessage).toHaveBeenCalledTimes(1);
+    await manager.emit(msg('next generation'), channel);
+    expect(hoisted.processUserMessage).toHaveBeenCalledTimes(2);
+    release([{ type: 'assistant', content: 'LATE MUST NOT BE SENT' }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(channel.send.mock.calls.map(([entry]) => entry.content).join('\n')).not.toContain('LATE');
+    expect(channel.send.mock.calls.some(([entry]) => entry.content === 'Here is your answer.')).toBe(true);
+    expect(hoisted.constructorCalls).toHaveLength(2);
+  });
+
+  it('/new uses another persisted history and another agent', async () => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'telegram', getAllowedUsers: () => ['owner'], send: makeSuccessfulSend() };
+    const msg = (text: string) => ({ ...makeMessage(text), sender: { id: 'owner' } });
+    await manager.emit(msg('old history'), channel);
+    const oldKey = hoisted.setRecoverySessionId.mock.calls[0]?.[0];
+    const oldBytes = JSON.stringify(hoisted.sessions.get(oldKey));
+    await manager.emit(msg('/new'), channel);
+    await manager.emit(msg('new history'), channel);
+    const newKey = hoisted.setRecoverySessionId.mock.calls[1]?.[0];
+    expect(newKey).not.toBe(oldKey);
+    expect(hoisted.loadSession).toHaveBeenCalledWith(newKey);
+    expect(hoisted.sessions.has(newKey)).toBe(true);
+    expect(JSON.stringify(hoisted.sessions.get(oldKey))).toBe(oldBytes);
+    expect(hoisted.setChatHistory).not.toHaveBeenCalled();
+    expect(hoisted.constructorCalls).toHaveLength(2);
+    // Train 3: under inbound autonomy, /new is handled once by the registry, never also by the channel-pointer rotation.
+    const replies = channel.send.mock.calls.map(([entry]) => entry.content);
+    expect(replies.filter((content) => content === 'Nouvelle conversation créée.')).toHaveLength(1);
+    expect(replies).not.toContain('Nouvelle conversation ouverte.');
+    __resetChannelAIHandlerForTests();
+    const restarted = makeManager();
+    await registerAIMessageHandler(restarted as any);
+    await restarted.emit(msg('after restart'), channel);
+    expect(hoisted.setRecoverySessionId.mock.calls[2]?.[0]).toBe(newKey);
+    expect(hoisted.loadSession).toHaveBeenLastCalledWith(newKey);
+  });
+
+  it.each([['bot-a', 'conv-b'], ['bot-b', 'conv-a']])('cannot stop account %s / conversation %s with the same incoming session key', async (secondBot, secondConversation) => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'telegram', getAllowedUsers: () => ['owner'], send: makeSuccessfulSend() };
+    const msg = (text: string, bot: string, conversation: string) => ({
+      ...makeMessage(text, 'colliding-key', bot), channel: { id: conversation, botId: bot }, sender: { id: 'owner' },
+    });
+    const signals: AbortSignal[] = [];
+    const releases: Array<(entries: any[]) => void> = [];
+    hoisted.processUserMessage.mockImplementation((_text, options) => {
+      signals.push(options.signal);
+      return new Promise((resolve) => releases.push(resolve));
+    });
+    const a = manager.emit(msg('A', 'bot-a', 'conv-a'), channel);
+    const b = manager.emit(msg('B', secondBot, secondConversation), channel);
+    await vi.waitFor(() => expect(signals).toHaveLength(2), { timeout: 5000 });
+    await manager.emit(msg('/stop', 'bot-a', 'conv-a'), channel);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    releases[1]!([{ type: 'assistant', content: 'B alive' }]);
+    await Promise.all([a, b]);
+    expect(channel.send.mock.calls.some(([entry]) => entry.content === 'B alive')).toBe(true);
+    releases[0]!([{ type: 'assistant', content: 'A late' }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(channel.send.mock.calls.some(([entry]) => entry.content === 'A late')).toBe(false);
+  });
+
+  it('refuses a paired non-owner control command before agent construction', async () => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'telegram', getAllowedUsers: () => ['owner'], send: makeSuccessfulSend() };
+    await manager.emit({ ...makeMessage('/stop'), sender: { id: 'paired-guest' } }, channel);
+    expect(hoisted.constructorCalls).toHaveLength(0);
+    expect(channel.send).toHaveBeenCalledWith(expect.objectContaining({ content: 'Commande réservée au propriétaire.' }));
+  });
+
+  it.each(['/stop maintenant', '/new sujet'])('train 3: under inbound autonomy a paired guest cannot reach the channel-pointer %s', async (text) => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'telegram', getAllowedUsers: () => ['owner'], send: makeSuccessfulSend() };
+    await manager.emit({ ...makeMessage(text), sender: { id: 'paired-guest' } }, channel);
+    const replies = channel.send.mock.calls.map(([entry]) => entry.content);
+    expect(replies).not.toContain('Arrêt demandé pour cette conversation.');
+    expect(replies).not.toContain('Nouvelle conversation ouverte.');
+  });
+
+  it('stops admitting inbound turns during daemon shutdown', async () => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'slack', send: makeSuccessfulSend() };
+    await stopInboundChannelTurns();
+    await manager.emit(makeMessage('after shutdown'), channel);
+    expect(hoisted.processUserMessage).not.toHaveBeenCalled();
+    expect(channel.send).not.toHaveBeenCalled();
+  });
+
+  it('cleans a failed generation and its pending entries before admitting the next generation', async () => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'slack', send: makeSuccessfulSend() };
+    let fail!: (error: Error) => void;
+    hoisted.processUserMessage.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const failedMessage = makeMessage('fails');
+    const active = manager.emit(failedMessage, channel);
+    await vi.waitFor(() => expect(fail).toBeDefined());
+    const pending = manager.emit(makeMessage('must be cancelled'), channel);
+    fail(new Error('provider failed after starting'));
+    await Promise.all([active, pending]);
+    expect(hoisted.processUserMessage).toHaveBeenCalledTimes(1);
+    expect(hoisted.dispose).toHaveBeenCalledWith({ skipSessionLearning: true });
+    expect(channel.send).toHaveBeenCalledTimes(1);
+    expect(channel.send.mock.calls[0]?.[0]).toMatchObject({ channelId: failedMessage.channel.id, replyTo: failedMessage.id, content: "Je n'ai pas réussi à formuler une réponse fiable. Dis-moi simplement quelle partie tu veux que je reprenne." });
+    expect(channel.send.mock.calls[0]?.[0].content.length).toBeGreaterThan(0);
+    await manager.emit(makeMessage('recovered'), channel);
+    expect(hoisted.processUserMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('timeout aborts and disposes, cancels pending entries and admits a fresh turn', async () => {
+    vi.useFakeTimers();
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    process.env.CODEBUDDY_CHANNEL_TURN_TIMEOUT_MS = '1000';
+    try {
+      let signal: AbortSignal | undefined;
+      hoisted.processUserMessage.mockImplementationOnce((_text, options) => {
+        signal = options.signal;
+        return new Promise(() => undefined);
+      });
+      const manager = makeManager();
+      await registerAIMessageHandler(manager as any);
+      const channel = { type: 'slack', send: makeSuccessfulSend() };
+      const first = manager.emit(makeMessage('stuck'), channel);
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = manager.emit(makeMessage('old pending'), channel);
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all([first, pending]);
+      expect(signal?.aborted).toBe(true);
+      expect(hoisted.dispose).toHaveBeenCalledWith({ skipSessionLearning: true });
+      expect(hoisted.processUserMessage).toHaveBeenCalledTimes(1);
+      await manager.emit(makeMessage('fresh'), channel);
+      expect(hoisted.processUserMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('admits robots only through authenticated internal intake and never grants slash authority', async () => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const directory = mkdtempSync(join(tmpdir(), 'qa-internal-intake-'));
+    try {
+      const manager = makeManager();
+      await registerAIMessageHandler(manager as any);
+      const channel = { type: 'slack', getAllowedUsers: () => ['qa-a', 'owner'], send: makeSuccessfulSend() };
+      await manager.emit({ ...makeMessage('human-looking bot prompt'), sender: { id: 'qa-a', isBot: true }, hop: 1, authenticated: true }, channel);
+      expect(hoisted.constructorCalls).toHaveLength(0);
+      const key = Buffer.alloc(32, 1);
+      const guard = new InboundRobotGuard({ ownId: 'qa-b', trustedKeys: new Map([['qa-a', key]]), statePath: join(directory, 'state.json') });
+      const intake = createAuthenticatedInboundRobotIntake({ guard, channel: channel as any, conversationId: 'internal-conversation' });
+      const event = (body: string, id: string) => signInboundRobotEvent({ from: 'qa-a', to: 'qa-b', conversation: 'internal-conversation', eventId: id, hop: 1, issuedAt: Date.now(), body }, key);
+      const forged = { ...event('forged', 'forged'), hop: 2 };
+      expect((await intake(forged)).accepted).toBe(false);
+      expect(hoisted.constructorCalls).toHaveLength(0);
+      expect((await intake(event('authenticated robot prompt', 'ok'))).accepted).toBe(true);
+      expect(hoisted.processUserMessage).toHaveBeenCalledTimes(1);
+      await intake(event('/approve request-id', 'approval'));
+      await intake(event('/stop', 'stop'));
+      expect(hoisted.processUserMessage).toHaveBeenCalledTimes(1);
+      expect(channel.send.mock.calls.some(([entry]) => entry.content.includes('Approuvé'))).toBe(false);
+      await intake(event('robot prompt four', 'four'));
+      await intake(event('robot prompt five', 'five'));
+      expect((await intake(event('sixth rejected', 'six'))).accepted).toBe(false);
+      expect(hoisted.processUserMessage).toHaveBeenCalledTimes(3);
+      await manager.emit({
+        ...makeMessage('/stop'), channel: { id: 'internal-conversation', botId: 'qa-b' }, sender: { id: 'owner' },
+      }, channel);
+      expect(channel.send).toHaveBeenCalledWith(expect.objectContaining({ content: 'Conversation arrêtée.' }));
+      expect(hoisted.dispose).toHaveBeenCalledWith({ skipSessionLearning: true });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it('allows identical human prompts in two conversations without applying the robot echo guard', async () => {
+    process.env.CODEBUDDY_INBOUND_AUTONOMY = 'true';
+    const manager = makeManager();
+    await registerAIMessageHandler(manager as any);
+    const channel = { type: 'slack', send: makeSuccessfulSend() };
+    await Promise.all(['conversation-a', 'conversation-b'].map((conversation) => manager.emit({
+      ...makeMessage('Same legitimate human question'),
+      channel: { id: conversation, botId: 'qa-bot' }, sender: { id: 'same-human' },
+    }, channel)));
+    expect(hoisted.processUserMessage).toHaveBeenCalledTimes(2);
+    expect(channel.send).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the real Lisa selfie follow-up sequence on the bounded media path', async () => {
@@ -1995,6 +2486,39 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
     });
   });
 
+  it('reprise 1: an offline wait notice is discarded while the final reply is replayed once', async () => {
+    const { ChannelManager, MockChannel } = await vi.importActual<typeof import('../../src/channels/core.js')>('../../src/channels/core.js');
+    vi.useFakeTimers();
+    process.env.CODEBUDDY_CHANNEL_OFFLINE_QUEUE = 'true';
+    process.env.CODEBUDDY_CHANNEL_WAIT_NOTICE_MS = '50';
+    const manager = new ChannelManager();
+    const channel = new MockChannel({ type: 'telegram', enabled: true });
+    const transport = vi.spyOn(channel, 'send').mockResolvedValue({ success: true, timestamp: new Date() });
+    manager.registerChannel(channel);
+    try {
+      hoisted.processUserMessage.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return [{ type: 'assistant', content: 'answer:late' }];
+      });
+      const ingress = makeManager();
+      await registerAIMessageHandler(ingress as never);
+      const turn = ingress.emit(makeMessage('slow hello', 'reprise-offline-notice'), channel);
+      await vi.waitFor(() => expect(hoisted.processUserMessage).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(500);
+      await turn;
+      expect(hoisted.processUserMessage).toHaveBeenCalledOnce();
+      expect(transport).not.toHaveBeenCalled();
+      await manager.connectAll();
+      expect(transport.mock.calls.map(([outbound]) => telegramHtmlChunkToPlain(outbound.content))).toEqual(['answer:late']);
+    } finally {
+      await manager.disconnectAll();
+      manager.unregisterChannel('telegram');
+      delete process.env.CODEBUDDY_CHANNEL_OFFLINE_QUEUE;
+      delete process.env.CODEBUDDY_CHANNEL_WAIT_NOTICE_MS;
+      vi.useRealTimers();
+    }
+  });
+
   it('sends an honest wait notice when generation exceeds 20s (configurable)', async () => {
     vi.useFakeTimers();
     process.env.CODEBUDDY_CHANNEL_WAIT_NOTICE_MS = '50';
@@ -2055,8 +2579,8 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
 
   it('accepts Telegram approval commands only from an owner chat', async () => {
     const { getRemoteApprovalService } = await import('../../src/security/remote-approval.js');
-    const approval = vi.spyOn(getRemoteApprovalService(), 'handleResponse').mockImplementation(() => {});
-    process.env.CODEBUDDY_SENSORY_ALERT_CHAT = 'owner-chat';
+    const approval = vi.spyOn(getRemoteApprovalService(), 'handleResponse').mockImplementation(() => true);
+    process.env.CODEBUDDY_SENSORY_ALERT_CHAT = '424242';
     const manager = makeManager();
     await registerAIMessageHandler(manager as any);
     const send = makeSuccessfulSend();
@@ -2065,10 +2589,11 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
     expect(approval).not.toHaveBeenCalled();
     expect(send.mock.calls.at(-1)?.[0]?.content).toMatch(/réservée au propriétaire/i);
 
-    const ownerMessage = makeMessage('/approve approval-example', 'owner-chat');
-    ownerMessage.channel.id = 'owner-chat';
+    const ownerMessage = makeMessage('/approve approval-example', '424242');
+    ownerMessage.channel.id = '424242';
+    Object.assign(ownerMessage, { sender: { id: '424242' } });
     await manager.emit(ownerMessage, { type: 'telegram', send });
-    expect(approval).toHaveBeenCalledWith('approval-example', true);
+    expect(approval).toHaveBeenCalledWith('approval-example', true, 'telegram:424242');
     approval.mockRestore();
   });
 
@@ -2466,6 +2991,206 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
       } finally {
         selfie.mockRestore();
       }
+    });
+  });
+
+  describe('progressive replies by message edits (CODEBUDDY_CHANNEL_STREAM_EDITS)', () => {
+    type Op = { kind: string; at: number; content: string; parseMode?: string };
+
+    function fakeEditableChannel(type: 'telegram' | 'discord' | 'slack', options: { failEdits?: boolean } = {}) {
+      const ops: Op[] = [];
+      let nextId = 1;
+      const send = vi.fn(async (outbound: { content?: string; parseMode?: string }) => {
+        ops.push({
+          kind: 'send',
+          at: Date.now(),
+          content: String(outbound.content ?? ''),
+          ...(outbound.parseMode ? { parseMode: outbound.parseMode } : {}),
+        });
+        return { success: true, messageId: `sent-${nextId++}`, timestamp: new Date() };
+      });
+      const edit = vi.fn(async (_channelId: string, _messageId: string, content: string, extra?: any) => {
+        if (options.failEdits) throw new Error('Bad Request: message to edit not found');
+        const parseMode = type === 'telegram' ? extra?.parseMode : undefined;
+        ops.push({ kind: 'edit', at: Date.now(), content, ...(parseMode ? { parseMode } : {}) });
+      });
+      const deleteMessage = vi.fn(async () => {
+        ops.push({ kind: 'delete', at: Date.now(), content: '' });
+      });
+      const channel: Record<string, unknown> = { type, send, deleteMessage };
+      if (type === 'slack') channel.updateMessage = edit;
+      else channel.editMessage = edit;
+      return { channel, ops, send, edit, deleteMessage };
+    }
+
+    function streamingAgent(pieces: string[], finalText: string, stepMs = 200) {
+      hoisted.processUserMessageStream.mockImplementation(async function* () {
+        for (const piece of pieces) {
+          yield { type: 'content', content: piece };
+          await new Promise((resolve) => setTimeout(resolve, stepMs));
+        }
+        hoisted.getChatHistory.mockReturnValue([{ type: 'assistant', content: finalText }]);
+      });
+    }
+
+    async function runTurn(channel: Record<string, unknown>, text: string, session: string) {
+      const manager = makeManager();
+      await registerAIMessageHandler(manager as any);
+      const message = makeMessage(text, session);
+      const turn = manager.emit(message, channel);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await turn;
+      return message;
+    }
+
+    async function deliveredWithoutStreaming(type: 'telegram' | 'discord' | 'slack', finalText: string) {
+      delete process.env.CODEBUDDY_CHANNEL_STREAM_EDITS;
+      __resetChannelAIHandlerForTests();
+      hoisted.processUserMessage.mockResolvedValue([{ role: 'assistant', content: finalText }]);
+      const plain = fakeEditableChannel(type);
+      await runTurn(plain.channel, 'Question témoin', `sess-stream-witness-${type}`);
+      expect(plain.edit).not.toHaveBeenCalled();
+      return plain.ops.filter((op) => op.kind === 'send');
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-10-29T10:00:00.000Z'));
+    });
+    afterEach(() => {
+      delete process.env.CODEBUDDY_CHANNEL_STREAM_EDITS;
+      vi.useRealTimers();
+    });
+
+    it.each(['telegram', 'discord', 'slack'] as const)('reprise 1: %s never publishes internal context or usage events', async (type) => {
+      process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+      const finalText = 'Un. Deux. Trois.';
+      streamingAgent([
+        '📊 Context Info: You have used 25.0% of your total context (25/100 tokens)',
+        'Un. ',
+        '🟢 Context Notice: You have used 50.9% of your total context (13,863/27,238 tokens)',
+        'Deux. ',
+        '🟡 Context Warning: You have used 75.0% of your total context (75/100 tokens)',
+        '\n[tokens: 500 in / 50 out | cost: $0.0023]',
+        '🔴 Context Critical: You have used 90.0% of your total context (90/100 tokens)',
+        'Trois.',
+      ], finalText, 1_600);
+      const fake = fakeEditableChannel(type);
+      await runTurn(fake.channel, 'compte', `reprise-internal-${type}`);
+      const published = fake.ops.map((op) => op.content).join('\n');
+      expect(published).not.toMatch(/Context (?:Info|Notice|Warning|Critical):|\[tokens:/);
+      expect(fake.ops.at(-1)?.content).toBe(finalText);
+      expect(fake.send).toHaveBeenCalledOnce();
+      expect(fake.edit).toHaveBeenCalled();
+    });
+
+    it('Telegram: edits one message at most every 1.5 s and ends on today\'s exact final chunk', async () => {
+      const finalText = '**Réponse** finale avec `code` et une liste :\n- un\n- deux';
+      const witness = await deliveredWithoutStreaming('telegram', finalText);
+
+      process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+      __resetChannelAIHandlerForTests();
+      streamingAgent(Array.from({ length: 25 }, (_, index) => `mot${index} `), finalText);
+      const fake = fakeEditableChannel('telegram');
+      const message = await runTurn(fake.channel, 'Explique-moi', 'sess-stream-telegram');
+
+      expect(hoisted.processUserMessageStream).toHaveBeenCalledOnce();
+      const sends = fake.ops.filter((op) => op.kind === 'send');
+      expect(sends).toHaveLength(1);
+      expect(fake.send.mock.calls[0]?.[0]).toMatchObject({ channelId: 'chan-42', parseMode: 'plain', replyTo: message.id });
+      const edits = fake.ops.filter((op) => op.kind === 'edit');
+      expect(edits.length).toBeGreaterThanOrEqual(2);
+      const timeline = fake.ops.filter((op) => op.kind === 'send' || op.kind === 'edit');
+      for (let index = 1; index < timeline.length; index++) {
+        expect(timeline[index]!.at - timeline[index - 1]!.at).toBeGreaterThanOrEqual(1500);
+      }
+      expect(witness).toHaveLength(1);
+      expect(edits.at(-1)).toMatchObject({ content: witness[0]!.content, parseMode: 'html' });
+      expect(witness[0]!.parseMode).toBe('html');
+      expect(fake.deleteMessage).not.toHaveBeenCalled();
+    });
+
+    it('Discord: previews stay under 2000 characters and the final matches today\'s split', async () => {
+      const finalText = Array.from({ length: 80 }, (_, index) => `Paragraphe ${index} : ${'texte '.repeat(8)}`).join('\n');
+      const witness = await deliveredWithoutStreaming('discord', finalText);
+      expect(witness.map((op) => op.content)).toEqual([finalText]);
+
+      process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+      __resetChannelAIHandlerForTests();
+      streamingAgent(Array.from({ length: 12 }, () => 'z'.repeat(400)), finalText, 1_600);
+      const fake = fakeEditableChannel('discord');
+      await runTurn(fake.channel, 'Long', 'sess-stream-discord');
+
+      const expected = splitDiscordContent(finalText);
+      expect(expected.length).toBeGreaterThan(1);
+      const previews = fake.ops.slice(0, fake.ops.length - expected.length);
+      expect(previews.length).toBeGreaterThan(1);
+      for (const preview of previews) expect(preview.content.length).toBeLessThanOrEqual(2000);
+      const final = fake.ops.slice(-expected.length);
+      expect(final.map((op) => op.kind)).toEqual(['edit', ...expected.slice(1).map(() => 'send')]);
+      expect(final.map((op) => op.content)).toEqual(expected);
+    });
+
+    it('Slack: previews stay under 4000 characters and chat.update carries today\'s full text', async () => {
+      const finalText = 'Réponse Slack finale.';
+      const witness = await deliveredWithoutStreaming('slack', finalText);
+
+      process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+      __resetChannelAIHandlerForTests();
+      streamingAgent(Array.from({ length: 12 }, () => 'y'.repeat(500)), finalText, 1_600);
+      const fake = fakeEditableChannel('slack');
+      await runTurn(fake.channel, 'Slack', 'sess-stream-slack');
+
+      for (const op of fake.ops) expect(op.content.length).toBeLessThanOrEqual(4000);
+      expect(fake.ops.filter((op) => op.kind === 'send')).toHaveLength(1);
+      expect(fake.ops.at(-1)).toMatchObject({ kind: 'edit', content: witness[0]!.content });
+      expect(fake.edit).toHaveBeenLastCalledWith('chan-42', 'sent-1', finalText, undefined);
+    });
+
+    it('a failed edit removes the preview and falls back to today\'s final send', async () => {
+      const finalText = 'Réponse **finale**.';
+      const witness = await deliveredWithoutStreaming('telegram', finalText);
+
+      process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+      __resetChannelAIHandlerForTests();
+      streamingAgent(['Bon', 'jour', ' à', ' tous'], finalText, 1_000);
+      const fake = fakeEditableChannel('telegram', { failEdits: true });
+      await runTurn(fake.channel, 'Salut', 'sess-stream-fallback');
+
+      expect(fake.edit).toHaveBeenCalled();
+      expect(fake.deleteMessage).toHaveBeenCalledWith('chan-42', 'sent-1');
+      const finalSends = fake.ops.filter((op) => op.kind === 'send').slice(1);
+      expect(finalSends.map(({ content, parseMode }) => ({ content, parseMode })))
+        .toEqual(witness.map(({ content, parseMode }) => ({ content, parseMode })));
+      expect(hoisted.saveSession).toHaveBeenCalled();
+    });
+
+    it('guarded conversations only show an honest progress indicator, never unguarded text', async () => {
+      process.env.CODEBUDDY_CONVERSATION_CHANNEL = 'telegram';
+      process.env.CODEBUDDY_CONVERSATION_CHANNEL_ID = 'chan-42';
+      process.env.CODEBUDDY_CHANNEL_STREAM_EDITS = 'true';
+      resetCrossChannelConversationBridge();
+      await getCrossChannelConversationBridge().recordVoiceTurn({ role: 'user', content: 'On parlait de confiance.' });
+      streamingAgent(['TEXTE_NON_GARDE ', 'encore'], 'Réponse gardée.', 1_600);
+      const fake = fakeEditableChannel('telegram');
+      await runTurn(fake.channel, 'Et toi, tu en penses quoi ?', 'sess-stream-guarded');
+
+      const shown = fake.ops.map((op) => op.content).join('\n');
+      expect(shown).not.toContain('TEXTE_NON_GARDE');
+      expect(fake.ops[0]).toMatchObject({ kind: 'send' });
+      expect(fake.ops[0]!.content).toContain('Réponse en préparation');
+      expect(telegramHtmlChunkToPlain(fake.ops.at(-1)!.content)).toContain('Réponse gardée.');
+    });
+
+    it('stays byte-identical when the variable is off, even on an editable channel', async () => {
+      streamingAgent(['ne ', 'doit ', 'pas ', 'paraître'], 'Here is your answer.');
+      const fake = fakeEditableChannel('slack');
+      const message = await runTurn(fake.channel, 'What is 2 + 2?', 'sess-stream-off');
+
+      expect(hoisted.processUserMessage).toHaveBeenCalledWith('What is 2 + 2?', { surface: 'slack' });
+      expect(fake.edit).not.toHaveBeenCalled();
+      expect(fake.send).toHaveBeenCalledTimes(1);
+      expect(fake.send).toHaveBeenCalledWith({ channelId: 'chan-42', content: 'Here is your answer.', replyTo: message.id });
     });
   });
 });

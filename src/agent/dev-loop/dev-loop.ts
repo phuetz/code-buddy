@@ -21,7 +21,22 @@ import { getGoalManager, resolveGoalsConfig } from '../../goals/goal-manager.js'
 import type { GoalStatus } from '../../goals/goal-state.js';
 import { getAgentRegistry, initializeAgentRegistry } from '../specialized/agent-registry.js';
 import { getCostTracker } from '../../utils/cost-tracker.js';
+import { getShellConfiguration } from '../../utils/shell-configuration.js';
+import path from 'node:path';
 import { logger } from '../../utils/logger.js';
+import {
+  appendImplementationTestLockNotice,
+  armImplementationTestLock,
+  disarmImplementationTestLock,
+  getImplementationTestLock,
+} from '../../security/implementation-test-lock.js';
+import {
+  formatInconsistentTestFlags,
+  resetInconsistentTestFlags,
+  snapshotInconsistentTestFlags,
+  withInconsistentTestFlagBlock,
+  type InconsistentTestFlag,
+} from './inconsistent-tests.js';
 import { buildIntentGraph, intentCriterionIds } from '../../goals/intent-graph.js';
 import {
   ProofLedger,
@@ -102,17 +117,55 @@ export interface DevLoopOptions {
   outcomeStore?: ProvenOutcomeStore | false;
   /** Propose a review-gated lesson after a proven outcome (default true). */
   promoteOutcomeToLesson?: boolean;
+  /**
+   * Opt-out du verrou des tests existants pendant l'exécution.
+   * Défaut : verrouillé, même avec `--no-verify`.
+   */
+  allowTestEdits?: boolean;
+  /** Motifs du verrou. Défaut : tests/**, **\/*.test.*, **\/*.spec.* */
+  testLockGlobs?: readonly string[];
   onMessage?: (text: string) => void;
+  /**
+   * Texte préfixé au PREMIER tour seulement (Memento : carnet de la génération
+   * précédente). Le juge et le vérificateur lisent toujours l'objectif seul.
+   */
+  firstTurnPreamble?: string;
+  /** Observateur des preuves de chaque tour (Memento : matière du carnet). */
+  onTurnEvidence?: (info: DevLoopTurnEvidence) => void;
+  /** Durée maximale de la boucle, vérifiée entre deux tours (Memento : durée d'une génération). */
+  maxDurationMs?: number;
+  /** Horloge (tests). Défaut : Date.now. */
+  now?: () => number;
+  /**
+   * Le vérificateur indépendant décide seul du « done » : la porte de preuve du
+   * juge (champ `evidence` exigé) n'est pas ajoutée. Posé par Memento ; absent,
+   * le juge reçoit `verifyGated` comme avant.
+   */
+  verifierOwnsDone?: boolean;
+}
+
+/** Ce qu'un tour a produit, tel que la boucle l'a vu. */
+export interface DevLoopTurnEvidence {
+  turn: number;
+  summary: string;
+  verdict: VerifierVerdict;
+  verifyEvidence: string;
+  touchedFiles: string[];
+  decisionReason: string;
 }
 
 export interface DevLoopResult {
   status: GoalStatus | 'unknown';
   turnsUsed: number;
   lastReason?: string;
+  /** Raison de la pause (budget de tours, coût, blocage…). Absent si non en pause. */
+  pausedReason?: string;
   lastVerifierVerdict: VerifierVerdict;
   costUsd: number;
   outcomeId?: string;
   lessonCandidateId?: string;
+  /** Signalements flag_inconsistent_test émis pendant la boucle. Absent si vide. */
+  inconsistentTests?: InconsistentTestFlag[];
 }
 
 const TOOL_RESULT_SNIPPET_CHARS = 1600;
@@ -156,7 +209,7 @@ export const defaultDevLoopVerifier: DevLoopVerifier = async ({ agent, goal, evi
       (criteria.length > 0
         ? `Acceptance criteria:\n${criteria.map((criterion) => `- ${criterion.id}: ${criterion.title}`).join('\n')}\n\n`
         : '') +
-      `Agent's turn evidence:\n${evidence.slice(0, 3000)}\n\n` +
+      `Agent's turn evidence:\n${evidence.slice(0, 3000)}\n\n${formatInconsistentTestFlags(snapshotInconsistentTestFlags())}\n\n` +
       `End with one machine-readable line: CRITERIA_JSON: ` +
       `[{"criterionId":"<exact id>","status":"passed|failed|unknown","evidence":"short oracle result"}].`;
     const result = await registry.executeOn('verifier', {
@@ -204,7 +257,8 @@ export function makeShellVerifier(
   return async () => {
     try {
       const { spawnSync } = await import('child_process');
-      const r = spawnSync('sh', ['-c', command], {
+      const shellConfiguration = getShellConfiguration();
+      const r = spawnSync(shellConfiguration.executable, [...shellConfiguration.argsPrefix, command], {
         cwd: opts.cwd ?? process.cwd(),
         encoding: 'utf-8',
         timeout: opts.timeoutMs ?? 120_000,
@@ -269,6 +323,29 @@ export async function runDevLoop(
   goalText: string,
   options: DevLoopOptions = {},
 ): Promise<DevLoopResult> {
+  const previousTestLock = getImplementationTestLock();
+  if (options.allowTestEdits) {
+    disarmImplementationTestLock();
+  } else {
+    armImplementationTestLock(path.resolve(options.cwd ?? process.cwd()), options.testLockGlobs);
+  }
+  resetInconsistentTestFlags();
+  try {
+    return await runDevLoopUnlocked(agent, goalText, options);
+  } finally {
+    if (previousTestLock) {
+      armImplementationTestLock(previousTestLock.root, previousTestLock.patterns);
+    } else {
+      disarmImplementationTestLock();
+    }
+  }
+}
+
+async function runDevLoopUnlocked(
+  agent: DevLoopAgent,
+  goalText: string,
+  options: DevLoopOptions = {},
+): Promise<DevLoopResult> {
   const cfg = resolveGoalsConfig();
   const emit = options.onMessage ?? (() => {});
   const judgeClient = options.judgeClient ?? agent.getClient();
@@ -313,7 +390,9 @@ export async function runDevLoop(
     }
   }
 
-  let prompt = state.goal;
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  let prompt = options.firstTurnPreamble ? `${options.firstTurnPreamble}\n\n${state.goal}` : state.goal;
   let lastVerifierVerdict: VerifierVerdict = 'unverified';
   let lastVerifyEvidence = '';
   const structuralCwd =
@@ -321,11 +400,14 @@ export async function runDevLoop(
   const maxIterations = state.maxTurns + 1;
 
   for (let i = 0; i < maxIterations; i++) {
+    // A verdict belongs to the turn that produced it, never to the next turn.
+    lastVerifierVerdict = 'unverified';
+    lastVerifyEvidence = '';
     // 1) EXECUTE (snapshot git avant/après pour la couche structurelle)
     const preStatus = structuralCwd ? await gitStatusSnapshot(structuralCwd) : null;
     let entries: ChatEntry[];
     try {
-      entries = await agent.processUserMessage(prompt);
+      entries = await agent.processUserMessage(appendImplementationTestLockNotice(prompt));
     } catch (error) {
       // A stalled/thrown turn must never look like success: pause with the
       // raw error so `buddy loop` can exit 1 instead of vanishing.
@@ -335,7 +417,18 @@ export async function runDevLoop(
       emit(`⏸ Dev-loop en pause — erreur du tour : ${reason}`);
       break;
     }
+    const failedTurn = entries.find(entry => entry.turnError !== undefined);
+    if (failedTurn) {
+      manager.pause(`turn error: ${failedTurn.turnError}`);
+      emit(`Dev-loop paused — turn failed: ${failedTurn.turnError}`);
+      break;
+    }
     const turnSummary = summarizeTurn(entries);
+    if (!turnSummary.trim()) {
+      manager.pause('empty response (nothing to evaluate)');
+      emit("⏸ Dev-loop en pause — l'agent n'a produit aucune réponse évaluable.");
+      break;
+    }
 
     // 2a) VERIFY — couche structurelle zéro-LLM d'abord (jarvis-OS layer 1) :
     // un défaut indiscutable (fichier vide, conflit, omission, JSON cassé) sur
@@ -360,7 +453,9 @@ export async function runDevLoop(
     let criterionResults: CriterionProofResult[] = [];
     if (structuralEvidence) {
       lastVerifierVerdict = 'NEEDS REVIEW';
-      lastVerifyEvidence = `Défauts structurels détectés (vérification déterministe) :\n${structuralEvidence}`;
+      lastVerifyEvidence = withInconsistentTestFlagBlock(
+        `Défauts structurels détectés (vérification déterministe) :\n${structuralEvidence}`,
+      );
       emit(`🔎 Verifier : NEEDS REVIEW (structurel, sans LLM)`);
       evidence = `${turnSummary}\n\n[Verifier verdict: NEEDS REVIEW]\n${lastVerifyEvidence.slice(0, 2000)}`;
       criterionResults = criteria.map((criterion) => ({
@@ -369,9 +464,14 @@ export async function runDevLoop(
         evidence: 'Structural verifier rejected the turn before criterion validation.',
       }));
     } else if (!options.noVerify && turnSummary.trim()) {
-      const v = await verify({ agent, goal: state.goal, evidence: turnSummary, criteria });
+      const v = await verify({
+        agent,
+        goal: state.goal,
+        evidence: withInconsistentTestFlagBlock(turnSummary),
+        criteria,
+      });
       lastVerifierVerdict = v.verdict;
-      lastVerifyEvidence = v.evidence;
+      lastVerifyEvidence = withInconsistentTestFlagBlock(v.evidence);
       criterionResults = v.criterionResults?.length
         ? v.criterionResults
         : criteria.map((criterion) => ({
@@ -412,6 +512,9 @@ export async function runDevLoop(
     const gatedJudge: GoalJudgeFn = async (params) => {
       const base = await judgeGoal(judgeClient, {
         ...params,
+        // Memento : un seul garde-fou pour « done », le vérificateur (comme goal-loop.ts
+        // pour /loop). Sans l'option, le juge garde sa porte de preuve.
+        ...(options.verifierOwnsDone && !options.noVerify ? { verifyGated: false } : {}),
         ...(judgeModel ? { model: judgeModel } : {}),
         maxTokens: cfg.judgeMaxTokens,
         timeoutMs: cfg.judgeTimeoutMs,
@@ -426,7 +529,10 @@ export async function runDevLoop(
       return base;
     };
 
-    const decision = await manager.evaluateAfterTurn(evidence.trim() || turnSummary, { judge: gatedJudge });
+    const decision = await manager.evaluateAfterTurn(
+      withInconsistentTestFlagBlock(evidence.trim() || turnSummary),
+      { judge: gatedJudge },
+    );
     if (decision.message) emit(decision.message);
     const currentState = manager.state;
     const completedCriteria =
@@ -446,6 +552,14 @@ export async function runDevLoop(
       sessionKey: manager.sessionKey,
       source: 'buddy-loop',
     });
+    options.onTurnEvidence?.({
+      turn: currentState?.turnsUsed ?? i + 1,
+      summary: turnSummary,
+      verdict: lastVerifierVerdict,
+      verifyEvidence: lastVerifyEvidence,
+      touchedFiles,
+      decisionReason: decision.reason,
+    });
 
     // 4) BUDGET COÛT — stop-condition indépendante du budget de tours.
     if (options.budgetUsd !== undefined && readCost() >= options.budgetUsd) {
@@ -454,12 +568,30 @@ export async function runDevLoop(
       break;
     }
 
-    if (!turnSummary.trim() && manager.isActive()) {
-      manager.pause('empty response (nothing to evaluate)');
-      emit("⏸ Dev-loop en pause — l'agent n'a produit aucune réponse évaluable.");
+    // Un test contradictoire signalé et une vérification échouée ne se
+    // corrigent pas en réécrivant le test (il est en lecture seule). Continuer
+    // jusqu'au budget ne fait que rejouer le même échec. Un signalement seul,
+    // ou un NEEDS REVIEW sans signalement, ne s'arrête pas ici.
+    if (
+      !options.noVerify
+      && lastVerifierVerdict === 'NEEDS REVIEW'
+      && snapshotInconsistentTestFlags().length > 0
+      && manager.state?.status === 'active'
+    ) {
+      manager.pause('blocked: test incohérent signalé et vérification non confirmée');
+      emit(
+        '⏸ Dev-loop bloquée — un test existant a été signalé incohérent et la vérification a échoué. '
+        + 'La boucle s\'arrête au lieu d\'épuiser le budget.',
+      );
       break;
     }
     if (!decision.shouldContinue || !decision.continuationPrompt) break;
+    if (options.maxDurationMs !== undefined && now() - startedAt >= options.maxDurationMs) {
+      const minutes = Math.round((now() - startedAt) / 60_000);
+      manager.pause(`time limit reached (${minutes} min)`);
+      emit(`⏸ Dev-loop en pause — durée maximale atteinte (${minutes} min).`);
+      break;
+    }
     prompt = decision.continuationPrompt;
     // Réinjection des échecs de vérification : le tour suivant reçoit ce qui a
     // été refusé et pourquoi (sinon le continuation prompt générique ne porte
@@ -471,6 +603,10 @@ export async function runDevLoop(
     }
   }
 
+  const inconsistentTests = snapshotInconsistentTestFlags();
+  if (inconsistentTests.length > 0) {
+    emit(formatInconsistentTestFlags(inconsistentTests));
+  }
   const final = manager.state;
   let outcomeId: string | undefined;
   let lessonCandidateId: string | undefined;
@@ -502,9 +638,11 @@ export async function runDevLoop(
     status: final?.status ?? 'unknown',
     turnsUsed: final?.turnsUsed ?? 0,
     ...(final?.lastReason ? { lastReason: final.lastReason } : {}),
+    ...(final?.status === 'paused' && final.pausedReason ? { pausedReason: final.pausedReason } : {}),
     lastVerifierVerdict,
     costUsd: readCost(),
     ...(outcomeId ? { outcomeId } : {}),
     ...(lessonCandidateId ? { lessonCandidateId } : {}),
+    ...(inconsistentTests.length > 0 ? { inconsistentTests } : {}),
   };
 }

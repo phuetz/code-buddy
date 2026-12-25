@@ -24,7 +24,6 @@ validation de l'argument provider non supporté.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/login/terminal.txt)
 
 ## Invocation prévue
 

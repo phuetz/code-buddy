@@ -17,7 +17,7 @@ import {
   type Session,
   type SessionMessage,
 } from '../../persistence/session-store.js';
-import { verifyToken } from '../auth/jwt.js';
+import { readActiveMobileJwt } from './request-auth.js';
 import {
   buildHttpAgentSessionKey,
   withHttpSessionAgent,
@@ -136,14 +136,14 @@ export function inferResumeOrigin(session: Pick<Session, 'id' | 'metadata'>): Re
   return 'cli';
 }
 
-export function resumeSessionOwner(session: Pick<Session, 'metadata'>): string | undefined {
+export function resumeSessionOwner(session: { metadata?: Record<string, unknown> }): string | undefined {
   const raw = session.metadata?.ownerUserId;
   if (typeof raw !== 'string') return undefined;
   const owner = raw.trim();
   return owner || undefined;
 }
 
-export function resumeAuthorizedUserIds(session: Pick<Session, 'metadata'>): string[] {
+export function resumeAuthorizedUserIds(session: { metadata?: Record<string, unknown> }): string[] {
   const raw = session.metadata?.authorizedUserIds;
   if (!Array.isArray(raw)) return [];
   const ids: string[] = [];
@@ -155,30 +155,32 @@ export function resumeAuthorizedUserIds(session: Pick<Session, 'metadata'>): str
   return ids;
 }
 
+/** Whether the session is this user's own: theirs by its tag, or untagged on the machine of the configured owner. */
+export function ownsResumeSession(
+  session: { metadata?: Record<string, unknown> },
+  userId: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return Boolean(userId) && userId === (resumeSessionOwner(session) ?? (env.CODEBUDDY_OWNER_USER_ID ?? '').trim());
+}
+
 /**
  * A session tagged with ownerUserId is visible to that JWT subject and to
  * profiles listed in metadata.authorizedUserIds. Untagged local (CLI)
- * sessions belong to the machine owner: CODEBUDDY_OWNER_USER_ID, or any
- * authenticated caller when that env is unset. There is no public share.
+ * sessions require CODEBUDDY_OWNER_USER_ID to be explicitly configured and
+ * equal to the JWT subject. An authorizedUserIds list alone grants no access.
  */
 export function canAccessResumeSession(
-  session: Pick<Session, 'metadata'>,
+  session: { metadata?: Record<string, unknown> },
   userId: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   if (!userId) return false;
-  const owner = resumeSessionOwner(session);
-  if (owner) {
-    if (owner === userId) return true;
-    return resumeAuthorizedUserIds(session).includes(userId);
-  }
-  const configured = (env.CODEBUDDY_OWNER_USER_ID ?? '').trim();
-  if (!configured) return true;
-  if (userId === configured) return true;
-  return resumeAuthorizedUserIds(session).includes(userId);
+  if (ownsResumeSession(session, userId, env)) return true;
+  return Boolean(resumeSessionOwner(session)) && resumeAuthorizedUserIds(session).includes(userId);
 }
 
-function redactText(text: string): string {
+export function redactText(text: string): string {
   try {
     return getDataRedactionEngine().redact(text).redacted;
   } catch {
@@ -201,7 +203,7 @@ function nextSeq(session: Session): number {
   return current + 1;
 }
 
-function visibleMessages(session: Session): ResumeSessionMessage[] {
+function visibleMessages(session: Session, limit = MAX_DETAIL_MESSAGES): ResumeSessionMessage[] {
   const out: ResumeSessionMessage[] = [];
   for (const message of session.messages) {
     if (message.type !== 'user' && message.type !== 'assistant') continue;
@@ -218,7 +220,7 @@ function visibleMessages(session: Session): ResumeSessionMessage[] {
       row.seq = message.seq;
     }
     out.push(row);
-    if (out.length >= MAX_DETAIL_MESSAGES) break;
+    if (out.length >= limit) break;
   }
   return out;
 }
@@ -231,6 +233,25 @@ function toSummary(session: Session): ResumeSessionSummary {
     createdAt: iso(session.createdAt),
     updatedAt: iso(session.lastAccessedAt),
     messageCount: session.messages.length,
+  };
+}
+
+/**
+ * What a guest gets of a session shared with them, to read, export or copy: its
+ * turns, redacted like on the mobile page. The folder, the costs, the results of
+ * tools and the other guests stay with its owner.
+ */
+export function guestView(session: Session): Pick<Session, 'encrypted' | 'id' | 'name' | 'model' | 'createdAt' | 'lastAccessedAt' | 'messages' | 'metadata'> {
+  const { title, origin } = toSummary(session);
+  return {
+    ...(session.encrypted ? { encrypted: true } : {}),
+    id: session.id,
+    name: title,
+    model: session.model,
+    createdAt: session.createdAt,
+    lastAccessedAt: session.lastAccessedAt,
+    messages: visibleMessages(session, Infinity).map(({ role, ...message }) => ({ type: role, ...message })),
+    metadata: { origin },
   };
 }
 
@@ -336,7 +357,7 @@ async function persistTurnUnlocked(
   session.metadata = {
     ...session.metadata,
     lastSurface: surface,
-    ownerUserId: resumeSessionOwner(session) ?? userId,
+    ownerUserId: resumeSessionOwner(session) ?? process.env.CODEBUDDY_OWNER_USER_ID?.trim(),
     messageSeq: assistantSeq,
     ...(authorized.length ? { authorizedUserIds: authorized } : {}),
   };
@@ -430,20 +451,21 @@ export async function grantResumeAccess(
 }
 
 export function readMobileJwtUserId(req: Request): string | undefined {
-  const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const secret = process.env.JWT_SECRET ?? '';
-  if (!token || !secret) return undefined;
-  const payload = verifyToken(token, secret);
+  const payload = readActiveMobileJwt(req);
   const sub = payload && typeof payload.sub === 'string' ? payload.sub.trim() : '';
   return sub || undefined;
 }
 
-/** Resume routes require a real JWT — loopback without a token is not enough. */
+/** Resume routes require a JWT with sessions scope (or admin). */
 export function requireResumeAccess(req: Request, res: Response, next: NextFunction): void {
   const userId = readMobileJwtUserId(req);
   if (!userId) {
     res.status(401).json({ error: 'Unauthorized', message: 'Session access requires a token' });
+    return;
+  }
+  const payload = readActiveMobileJwt(req);
+  if (!payload?.scopes?.some((scope) => scope === 'sessions' || scope === 'admin')) {
+    res.status(403).json({ error: 'Forbidden', message: 'Session access requires sessions scope' });
     return;
   }
   (req as Request & { resumeUserId: string }).resumeUserId = userId;

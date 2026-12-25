@@ -6,6 +6,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isSafeSessionId } from '../persistence/session-store.js';
+import { getCliSessionsDir, getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 import { RunStore } from './run-store.js';
 import {
   buildTrajectory,
@@ -47,8 +49,7 @@ function safeReadJsonl<T>(filePath: string, pick: (value: unknown) => T | null):
   }
 }
 
-function listAuditFiles(homeDir: string): string[] {
-  const dir = path.join(homeDir, '.codebuddy');
+function listAuditFiles(dir: string): string[] {
   try {
     if (!fs.existsSync(dir)) return [];
     return fs.readdirSync(dir)
@@ -59,10 +60,10 @@ function listAuditFiles(homeDir: string): string[] {
   }
 }
 
-function loadAuditEntries(homeDir: string): { entries: TrajectoryAuditEntry[]; found: boolean } {
-  const files = listAuditFiles(homeDir);
+function loadAuditEntries(dir: string): { entries: TrajectoryAuditEntry[]; found: boolean } {
+  const files = listAuditFiles(dir);
   const envDir = process.env.CODEBUDDY_AUDIT_DIR;
-  if (envDir) {
+  if (envDir && path.resolve(envDir) !== path.resolve(dir)) {
     try {
       files.push(
         ...fs.readdirSync(envDir)
@@ -123,12 +124,12 @@ function loadTimeline(homeDir: string, sessionId: string | undefined, enabled: b
   return { entries, found: entries.length > 0 };
 }
 
-function loadSessionTurns(homeDir: string, sessionId: string | undefined): {
+function loadSessionTurns(directory: string, sessionId: string | undefined): {
   turns: TrajectorySessionTurn[] | null;
   found: boolean;
 } {
-  if (!sessionId) return { turns: null, found: false };
-  const filePath = path.join(homeDir, '.codebuddy', 'sessions', `${sessionId}.json`);
+  if (!sessionId || !isSafeSessionId(sessionId, directory)) return { turns: null, found: false };
+  const filePath = path.join(directory, `${sessionId}.json`);
   try {
     if (!fs.existsSync(filePath)) return { turns: null, found: false };
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as {
@@ -208,7 +209,7 @@ export function loadTrajectorySources(runId: string, options: LoadTrajectoryOpti
   if (!record) missing.push('run introuvable dans RunStore');
 
   const sessionId = record?.summary.metadata?.sessionId;
-  const audit = loadAuditEntries(homeDir);
+  const audit = loadAuditEntries(options.homeDir === undefined ? getCodeBuddyProfilePath() : path.join(homeDir, '.codebuddy'));
   if (!audit.found) missing.push('audit JSONL (auditLogger.init n\'est appelé nulle part en production)');
 
   const timelineEnabled = options.timelineEnabled ?? process.env.CODEBUDDY_TIMELINE === 'true';
@@ -216,7 +217,8 @@ export function loadTrajectorySources(runId: string, options: LoadTrajectoryOpti
   if (!timelineEnabled) missing.push('timeline désactivée (CODEBUDDY_TIMELINE ≠ true)');
   else if (!timeline.found) missing.push('timeline session absente');
 
-  const sessionTurns = loadSessionTurns(homeDir, sessionId);
+  const sessionsDir = options.homeDir === undefined ? getCliSessionsDir() : path.join(homeDir, '.codebuddy', 'sessions');
+  const sessionTurns = loadSessionTurns(sessionsDir, sessionId);
   if (!sessionTurns.found) missing.push('session.turns (usage par tour)');
 
   const cost = loadCostRecords(homeDir);

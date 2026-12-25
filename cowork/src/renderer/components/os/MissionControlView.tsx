@@ -6,6 +6,7 @@
  * renderer store; the store itself is fed by the existing fleet IPC events.
  */
 import { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 
 import { usePolling } from './util/use-polling';
 
@@ -136,6 +137,7 @@ function postureFromPermissionMode(
 }
 
 export function MissionControlView() {
+  const { t } = useTranslation();
   const fleetPeers = useAppStore((state) => state.fleetPeers);
   const activeSessionId = useAppStore((state) => state.activeSessionId);
   const permissionMode = useAppStore((state) => state.permissionMode);
@@ -567,7 +569,7 @@ export function MissionControlView() {
     <div className="h-full min-h-0 overflow-y-auto bg-background">
       <div className="mx-auto max-w-[1500px] space-y-4 p-4 sm:p-5">
         <header>
-          <h1 className="text-xl font-semibold text-foreground">Mission Control</h1>
+          <h1 className="text-xl font-semibold text-foreground">{t('missionControl.title')}</h1>
         </header>
 
         <IntentProofPanel

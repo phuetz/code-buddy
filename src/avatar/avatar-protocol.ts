@@ -79,6 +79,17 @@ export type AvatarEvent = AvatarEventMetadata &
         cue: AvatarPerformanceCue;
       })
     | (AvatarTurnEvent & {
+        type: 'avatar.listening';
+        cue: AvatarPerformanceCue;
+      })
+    | (AvatarTurnEvent & {
+        type: 'avatar.audio.clock';
+        playedFrames: number;
+        sampleRate: number;
+        atMs: number;
+        boundary: 'software_loopback' | 'device';
+      })
+    | (AvatarTurnEvent & {
         type: 'avatar.speech.prepared';
         text: string;
         cue: AvatarPerformanceCue;
@@ -126,6 +137,8 @@ export type AvatarEvent = AvatarEventMetadata &
     | (AvatarTurnEvent & {
         type: 'avatar.speech.interrupted';
         reason: 'barge_in' | 'cancelled';
+        /** Opt-in hard reset of queued audio, gestures and late events. */
+        purge?: true;
       })
     | (AvatarTurnEvent & {
         type: 'avatar.speech.failed';
@@ -148,6 +161,8 @@ export interface AvatarPlaybackState {
   cue?: AvatarPerformanceCue;
   text: string;
   lastSequence: number;
+  listening?: boolean;
+  playbackClock?: { playedFrames: number; sampleRate: number; atMs: number };
 }
 
 export interface AvatarSyncState {
@@ -321,6 +336,10 @@ export class AvatarPlaybackStateMachine {
 
   consume(event: AvatarEvent): AvatarPlaybackState {
     if (event.sequence <= this.state.lastSequence) return this.snapshot();
+    if (event.type === 'avatar.listening') {
+      this.state = { ...this.state, listening: true, cue: event.cue, lastSequence: event.sequence };
+      return this.snapshot();
+    }
     if (this.ignoredTurnIds.has(event.turnId)) {
       if (
         event.type === 'avatar.speech.completed' ||
@@ -370,13 +389,21 @@ export class AvatarPlaybackStateMachine {
       case 'avatar.speech.started':
         this.state = { ...this.state, phase: 'speaking', lastSequence: event.sequence };
         break;
+      case 'avatar.audio.clock':
+        if (event.playedFrames >= 0 && event.sampleRate > 0 && Number.isFinite(event.atMs)) {
+          this.state = { ...this.state, playbackClock: { playedFrames: event.playedFrames,
+            sampleRate: event.sampleRate, atMs: event.atMs }, lastSequence: event.sequence };
+        }
+        break;
       case 'avatar.audio.started':
       case 'avatar.audio.chunk':
       case 'avatar.audio.ended':
         this.state = { ...this.state, lastSequence: event.sequence };
         break;
       case 'avatar.speech.interrupted':
-        this.state = { ...this.state, phase: 'interrupted', lastSequence: event.sequence };
+        this.state = event.purge || this.state.playbackClock || this.state.listening
+          ? { phase: 'interrupted', turnId: event.turnId, text: '', lastSequence: event.sequence }
+          : { ...this.state, phase: 'interrupted', lastSequence: event.sequence };
         break;
       case 'avatar.speech.completed':
       case 'avatar.speech.failed':

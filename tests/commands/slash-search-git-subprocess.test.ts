@@ -17,8 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleSearch } from '../../src/commands/handlers/extra-handlers.js';
 import { handleConflicts } from '../../src/commands/handlers/conflicts-handler.js';
 import { CommentWatcher } from '../../src/tools/comment-watcher.js';
+import { gitNullDevice } from '../../src/utils/git-safety.js';
 
-const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devnull, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitNullDevice(), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
 
 function git(cwd: string, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync('git', ['-c', 'user.name=Code Buddy QA', '-c', 'user.email=qa@example.invalid', ...args], {

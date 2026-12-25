@@ -1,5 +1,6 @@
 import http from 'http';
 import { CodeBuddyAgent, ChatEntry } from '../../agent/codebuddy-agent.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 import { withStreamTimeout as _withStreamTimeout, withMaxIterations as _withMaxIterations, handleStreamError as _handleStreamError } from '../../utils/stream-helpers.js';
 
 /**
@@ -352,10 +353,7 @@ export class HttpServer {
   <header>
     <h1>🤖 Code Buddy</h1>
     <select id="model-select">
-      <option value="grok-4-latest">Grok 4 (Latest)</option>
-      <option value="grok-3-latest">Grok 3 (Latest)</option>
-      <option value="grok-3-fast">Grok 3 (Fast)</option>
-      <option value="grok-3-mini-fast">Grok 3 Mini (Fast)</option>
+${fallbackData.httpUiModels.map(id => `      <option value="${id}">${id}</option>`).join('\n')}
     </select>
   </header>
 

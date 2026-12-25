@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 import type { Command } from 'commander';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -47,7 +48,7 @@ export function registerFleetMissionCommands(fleet: Command): void {
   group.command('reconcile <store> <id> <generation> <resolution> <evidence>').action(output((directory, id, generation, resolution, evidence) =>
     new MissionStore(directory!).reconcile(id!, generation!, resolution as 'retry' | 'completed', evidence!)));
   group.command('ack <store> <id> <consumer>').action(output((directory, id, consumer) => new MissionStore(directory!).acknowledge(id!, consumer!)));
-  const head = (workspace: string) => execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: workspace, encoding: 'utf8', timeout: 5000 }).trim();
+  const head = (workspace: string) => execFileSync('git', withGitSafety(['rev-parse', '--verify', 'HEAD'], workspace), { cwd: workspace, encoding: 'utf8', timeout: 5000 }).trim();
   group.command('submit <store> <id> <owner> <generation>').action(output((directory, id, owner, generation) => {
     const store = new MissionStore(directory!);
     return store.submit(id!, { owner: owner!, generation: generation! }, head(store.get(id!).operation.workspace));

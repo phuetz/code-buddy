@@ -7,6 +7,15 @@
 export const LISTEN_PORT_MIN = 1;
 export const LISTEN_PORT_MAX = 65535;
 
+/**
+ * `--port`, else a non-empty `PORT`, else 3000. An empty `PORT` means unset,
+ * as in the server's own default (`process.env.PORT || 3000`).
+ */
+export function resolveListenPortSource(optionPort: unknown, envPort: string | undefined): string {
+  if (optionPort !== undefined && optionPort !== null) return String(optionPort);
+  return envPort !== undefined && envPort.trim() !== '' ? envPort : '3000';
+}
+
 export function parseListenPort(value: string): number {
   const trimmed = value.trim();
   const range = `${LISTEN_PORT_MIN}–${LISTEN_PORT_MAX}`;

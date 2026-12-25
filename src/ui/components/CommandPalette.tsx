@@ -1,3 +1,4 @@
+import supportedModels from '../../config/data/supported-models.json' with { type: 'json' };
 /**
  * Command Palette Component (Ctrl+K)
  *
@@ -8,6 +9,7 @@
  * - `#` for sessions/recent prompts
  */
 
+import { ANTHROPIC_MODEL_CATALOG } from '../../config/model-defaults.js';
 import React, { useState, useMemo, useCallback } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { getNavigableHistory } from '../navigable-history.js';
@@ -39,18 +41,9 @@ export interface CommandPaletteProps {
  * Common models available for selection
  */
 const COMMON_MODELS: Array<{ model: string; description: string }> = [
-  { model: 'grok-3', description: 'xAI Grok 3' },
-  { model: 'grok-3-mini', description: 'xAI Grok 3 Mini' },
-  { model: 'grok-3-fast', description: 'xAI Grok 3 Fast' },
-  { model: 'claude-sonnet-4-20250514', description: 'Anthropic Claude Sonnet 4' },
-  { model: 'claude-opus-4-20250514', description: 'Anthropic Claude Opus 4' },
-  { model: 'gpt-4o', description: 'OpenAI GPT-4o' },
-  { model: 'gpt-4o-mini', description: 'OpenAI GPT-4o Mini' },
-  { model: 'o3', description: 'OpenAI o3' },
-  { model: 'gemini-2.5-pro', description: 'Google Gemini 2.5 Pro' },
-  { model: 'gemini-2.5-flash', description: 'Google Gemini 2.5 Flash' },
-  { model: 'deepseek-r1', description: 'DeepSeek R1' },
-  { model: 'deepseek-v3', description: 'DeepSeek V3' },
+  ...supportedModels.palette.grok,
+  ...ANTHROPIC_MODEL_CATALOG.map(model => ({ model, description: `Anthropic ${model}` })),
+  ...supportedModels.palette.other,
 ];
 
 /**

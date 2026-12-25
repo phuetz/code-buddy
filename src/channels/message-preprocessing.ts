@@ -73,7 +73,7 @@ export class MessagePreprocessor extends EventEmitter {
   // Main Pipeline
   // --------------------------------------------------------------------------
 
-  async preprocess(message: InboundMessage): Promise<PreprocessingResult> {
+  async preprocess(message: InboundMessage, overrides: Pick<Partial<PreprocessingConfig>, 'enableTranscription'> = {}): Promise<PreprocessingResult> {
     const start = Date.now();
     const result: PreprocessingResult = {
       originalMessage: message,
@@ -93,7 +93,7 @@ export class MessagePreprocessor extends EventEmitter {
     }
 
     // Stage 2: Audio transcription
-    if (this.config.enableTranscription && message.attachments?.length) {
+    if ((overrides.enableTranscription ?? this.config.enableTranscription) && message.attachments?.length) {
       const audioAttachments = message.attachments.filter(
         a => a.type === 'audio' || a.type === 'voice'
       );
@@ -188,7 +188,7 @@ export class MessagePreprocessor extends EventEmitter {
     const enrichments: Record<string, unknown> = {};
 
     // Add timestamp context
-    enrichments.receivedAt = message.timestamp.toISOString();
+    enrichments.receivedAt = (message.timestamp ?? new Date()).toISOString();
 
     // Detect if message is a reply
     if (message.replyTo) {

@@ -45,6 +45,22 @@ describe('Code Buddy core runtime packaging', () => {
     expect(config.files).not.toContain('../dist/**/*');
   });
 
+  it('preserves upstream package LICENSE files and ships product notices on every platform', () => {
+    expect(config.files).not.toContain('!**/LICENSE');
+    expect(config.files).not.toContain('!**/LICENSE.md');
+    for (const platform of ['win', 'mac', 'linux'] as const) {
+      const resources = config[platform]?.extraResources ?? [];
+      expect(resources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ from: '../LICENSE', to: 'LICENSE' }),
+          expect.objectContaining({ from: '../NOTICE', to: 'NOTICE' }),
+          expect.objectContaining({ from: '../THIRD_PARTY_NOTICES.md', to: 'THIRD_PARTY_NOTICES.md' }),
+          expect.objectContaining({ from: 'LICENSE', to: 'COWORK-LICENSE' }),
+        ]),
+      );
+    }
+  });
+
   it('prepares the core runtime before the fatal packaging checks run', () => {
     const packageJson = JSON.parse(
       fs.readFileSync(path.join(coworkRoot, 'package.json'), 'utf8'),

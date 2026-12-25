@@ -18,6 +18,10 @@ module.exports = {
   ],
   theme: {
     extend: {
+      spacing: {
+        // Largeur du rail de navigation du shell E7 : libellés de 7 à 10 caractères sur une ligne.
+        rail: '4.5rem',
+      },
       colors: {
         // Existing tokens and compatibility aliases share the same theme source.
         background: {

@@ -15,6 +15,7 @@ import { handleBackup } from '../../src/commands/handlers/backup-handlers.js';
 import { handleCopy } from '../../src/commands/handlers/clipboard-handler.js';
 import { handleModelRouter as handleResearchModelRouter } from '../../src/commands/handlers/research-handlers.js';
 import { getCommentWatcher, resetCommentWatcher } from '../../src/tools/comment-watcher.js';
+import { gitNullDevice } from '../../src/utils/git-safety.js';
 
 interface SlashLike {
   failed?: boolean;
@@ -81,6 +82,13 @@ vi.mock('../../src/input/text-to-speech.js', async (importOriginal) => {
   return { ...actual, getTTSManager: () => manager };
 });
 
+/** /companion status probes host audio/camera binaries; this suite tests only slash outcomes. */
+vi.mock('../../src/companion/companion-mode.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/companion/companion-mode.js')>()),
+  getCompanionStatus: async () => ({}),
+  formatCompanionStatus: () => 'Companion status',
+}));
+
 /**
  * La détection réelle dit oui sur macOS, Windows et un Linux avec xclip,
  * non ailleurs. Le test fixe la réponse pour ne pas dépendre de l'hôte.
@@ -105,7 +113,7 @@ function gitIn(cwd: string, args: string[]): void {
   const env = { ...process.env };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
-  env.GIT_CONFIG_GLOBAL = os.devnull;
+  env.GIT_CONFIG_GLOBAL = gitNullDevice();
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_TERMINAL_PROMPT = '0';
   const result = spawnSync(
@@ -134,7 +142,7 @@ async function diffInIsolatedRepo(withChange: boolean): Promise<SlashLike | null
   process.env.GIT_CEILING_DIRECTORIES = root;
   delete process.env.GIT_DIR;
   delete process.env.GIT_WORK_TREE;
-  process.env.GIT_CONFIG_GLOBAL = os.devnull;
+  process.env.GIT_CONFIG_GLOBAL = gitNullDevice();
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   const project = path.join(root, 'repo');
   fs.mkdirSync(project);

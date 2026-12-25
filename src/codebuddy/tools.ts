@@ -9,7 +9,7 @@ import { integrationToolHints } from '../tools/integration-tool-hints.js';
  * Tools are now organized in modular files under tool-definitions/.
  */
 
-import { TOOL_METADATA as SEARCH_TOOL_METADATA } from '../tools/metadata.js';
+import { catalogMetadataFor } from '../tools/metadata.js';
 import type { CodeBuddyTool, JsonSchemaProperty } from "./client.js";
 import { setDeferredMCPSchemas, resolveDeferredSchemas as resolveSelectedSchemas } from "../tools/deferred-schema-state.js";
 import { MCPManager, MCPTool } from "../mcp/client.js";
@@ -96,6 +96,7 @@ import { GIT_SUMMARY_TOOL_DEFINITION } from "../tools/git-summary-tool.js";
 import { TODO_SCAN_TOOL_DEFINITION } from "../tools/todo-scan-tool.js";
 import { JSON_QUERY_TOOL_DEFINITION } from "../tools/json-query-tool.js";
 import { CSV_PREVIEW_TOOL_DEFINITION } from "../tools/csv-preview-tool.js";
+import { CSV_ANALYZE_TOOL_DEFINITION } from '../tools/csv-analyze-tool.js';
 import { ENV_DOCTOR_TOOL_DEFINITION } from "../tools/env-doctor-tool.js";
 import { PORT_CHECK_TOOL_DEFINITION } from "../tools/port-check-tool.js";
 import { LINT_PROJECT_TOOL_DEFINITION } from "../tools/lint-project-tool.js";
@@ -108,6 +109,7 @@ import { SBOM_GENERATE_TOOL_DEFINITION } from "../tools/sbom-generate-tool.js";
 import { HTTP_PROBE_TOOL_DEFINITION } from "../tools/http-probe-tool.js";
 import { FILE_SEARCH_TOOL_DEFINITION } from "../tools/file-search-tool.js";
 import { DIFF_FILES_TOOL_DEFINITION } from "../tools/diff-files-tool.js";
+import { TERMINATE_TOOL_DEFINITION } from "../tools/terminate-tool.js";
 
 /**
  * The 20 pre-authored tools, exposed to the LLM. Their adapters are registered
@@ -123,6 +125,7 @@ const AUTHORED_EXTRA_TOOLS: CodeBuddyTool[] = [
   TODO_SCAN_TOOL_DEFINITION,
   JSON_QUERY_TOOL_DEFINITION,
   CSV_PREVIEW_TOOL_DEFINITION,
+  CSV_ANALYZE_TOOL_DEFINITION,
   ENV_DOCTOR_TOOL_DEFINITION,
   PORT_CHECK_TOOL_DEFINITION,
   LINT_PROJECT_TOOL_DEFINITION,
@@ -185,63 +188,17 @@ export {
 } from "./tool-definitions/index.js";
 
 export function getBuiltinToolNames(): string[] {
-  const groups: CodeBuddyTool[][] = [
-    CORE_TOOLS,
-    SELF_DESCRIBE_TOOLS,
-    SELF_EVOLUTION_TOOLS,
-    [MORPH_EDIT_TOOL],
-    SEARCH_TOOLS,
-    WORKSPACE_TOOLS,
-    TODO_TOOLS,
-    KANBAN_TOOLS,
-    MESSAGING_TOOLS,
-    YUANBAO_TOOLS,
-    HOMEASSISTANT_TOOLS,
-    MOA_TOOLS,
-    SPOTIFY_TOOLS,
-    X_SEARCH_TOOLS,
-    FEISHU_TOOLS,
-    CRON_TOOLS,
-    WEB_TOOLS,
-    RESEARCH_TOOLS,
-    CODE_EXEC_TOOLS,
-    MEETING_TOOLS,
-    COMFY_RECIPE_TOOLS,
-    ADVANCED_TOOLS,
-    MULTIMODAL_TOOLS,
-    COMPUTER_CONTROL_TOOLS,
-    BROWSER_TOOLS,
-    CANVAS_TOOLS,
-    AGENT_TOOLS,
-    FIRECRAWL_TOOLS,
-    LSP_TOOLS,
-    SECRETS_TOOLS,
-    ADVISOR_TOOLS,
-    VERIFY_TOOLS,
-    DELEGATE_AGENT_TOOLS,
-    BUG_FINDER_TOOLS,
-    DOCUMENT_GENERATOR_TOOLS,
-    ASK_USER_QUESTION_TOOLS,
-    EXIT_PLAN_MODE_TOOLS,
-    CODEBASE_REPLACE_TOOLS,
-    MERGE_CONFLICT_TOOLS,
-    VULN_SCANNER_TOOLS,
-    SESSION_TOOLS,
-    [RAGCHAT_TOOL_DEF, RESOURCE_CATALOG_TOOL_DEF, A2A_CALL_TOOL_DEF],
-    FLEET_TOOLS,
-    CODE_EXPLORER_TOOLS,
-    WINDOWS_TOOLS,
-    AUTHORED_EXTRA_TOOLS,
-    [CONTEXT_EXPAND_TOOL],
-  ];
-
-  const names = Array.from(new Set(
-    groups.flatMap((tools) => tools.map((tool) => tool.function.name)),
-  ));
-  const surfaceNames = isContextZoomEnabled()
-    ? names
-    : names.filter((name) => name !== 'context_expand');
-  return filterToolNamesForSurface(surfaceNames);
+  initializeToolRegistry();
+  const names = getToolRegistry()
+    .getEnabledTools()
+    .map((tool) => tool.function.name)
+    .filter(
+      (name) =>
+        !name.startsWith('mcp__') &&
+        !name.startsWith('plugin__') &&
+        !name.startsWith('authored__'),
+    );
+  return filterToolNamesForSurface(Array.from(new Set(names)));
 }
 
 // ============================================================================
@@ -277,7 +234,7 @@ export function initializeToolRegistry(): void {
   registerGroup(CORE_TOOLS);
   registerGroup(SELF_DESCRIBE_TOOLS);
   registerGroup(SELF_EVOLUTION_TOOLS);
-  registerGroup([CONTEXT_EXPAND_TOOL], () => process.env.CODEBUDDY_CONTEXT_ZOOM === 'true');
+  registerGroup([CONTEXT_EXPAND_TOOL], isContextZoomEnabled);
 
   // Register Morph tool separately with its own enabled check
   const morphMetadata = metadataMap.get('edit_file') || {
@@ -399,6 +356,9 @@ export function initializeToolRegistry(): void {
   // Dispatch adapters registered in ToolHandler.initializeRegistry() via
   // createAuthoredExtraTools() so exposition and dispatch stay in lockstep.
   registerGroup(AUTHORED_EXTRA_TOOLS);
+
+  // Control signal tool (terminate — explicit agent-loop completion signal)
+  registerGroup([TERMINATE_TOOL_DEFINITION as CodeBuddyTool]);
 
   // tool_search — the progressive-disclosure escape hatch. The class existed
   // (ToolSearchTool, dispatched via ToolHandler.initializeRegistry) but was
@@ -569,12 +529,15 @@ export function convertMCPToolToCodeBuddyTool(mcpTool: MCPTool): CodeBuddyTool {
   };
 }
 
-/** Threshold: defer MCP schemas when there are more than this many MCP tools.
- *  Deferred tools become param-less stubs that REQUIRE a `tool_search` round
- *  before they can be called — many models skip that and fall back to `bash`,
- *  so for moderate tool counts it's better to keep full schemas and let RAG
- *  tool-selection pick the relevant ~15. Override with CODEBUDDY_MCP_DEFER_THRESHOLD. */
-const DEFERRED_SCHEMA_THRESHOLD = Number(process.env.CODEBUDDY_MCP_DEFER_THRESHOLD) || 30;
+/** Before RAG, 24 synthetic MCP schemas cost 7,994 cl100k tokens vs 2,018
+ *  for stubs (scripts/bench-cache-context.ts). RAG hydrates selected stubs;
+ *  catalog consumers can discover full parameters via tool_search.
+ *  Operators may retain eager schemas. */
+export function getMCPDeferThreshold(): number {
+  const raw = process.env.CODEBUDDY_MCP_DEFER_THRESHOLD?.trim();
+  const value = raw ? Number(raw) : NaN;
+  return Number.isSafeInteger(value) && value >= 0 ? value : 10;
+}
 
 // The deferred-schema STATE lives in tools/deferred-schema-state.ts so that
 // tool_search reads it without importing this module (cycle break). These are
@@ -591,16 +554,17 @@ export function addMCPToolsToCodeBuddyTools(baseTools: CodeBuddyTool[]): CodeBud
   }
 
   const mcpTools = mcpManager.getTools();
+  const threshold = getMCPDeferThreshold();
 
   // If below threshold, include full schemas as before
-  if (mcpTools.length <= DEFERRED_SCHEMA_THRESHOLD) {
+  if (mcpTools.length <= threshold) {
     setDeferredMCPSchemas(null);
     const codebuddyMCPTools = mcpTools.map(convertMCPToolToCodeBuddyTool);
     return [...baseTools, ...codebuddyMCPTools];
   }
 
   // Deferred mode: store full schemas, only send stubs to LLM
-  logger.debug(`Deferred MCP schema loading active: ${mcpTools.length} tools exceed threshold ${DEFERRED_SCHEMA_THRESHOLD}`);
+  logger.debug(`Deferred MCP schema loading active: ${mcpTools.length} tools exceed threshold ${threshold}`);
   const deferred = new Map<string, CodeBuddyTool>();
 
   const stubs: CodeBuddyTool[] = [];
@@ -771,7 +735,7 @@ export async function getAllCodeBuddyTools(): Promise<CodeBuddyTool[]> {
         name: t.function.name,
         description: t.function.description ?? '',
         parameters: t.function.parameters,
-        keywords: SEARCH_TOOL_METADATA.find(meta => meta.name === t.function.name)?.keywords,
+        keywords: catalogMetadataFor(t.function.name)?.keywords,
       })),
     );
   } catch {

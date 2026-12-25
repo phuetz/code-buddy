@@ -10,6 +10,7 @@ import {
   resetSearchInstance,
 } from '../../src/tools/registry/search-tools.js';
 import { resetEnhancedSearch } from '../../src/tools/enhanced-search.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 
 const roots: string[] = [];
 
@@ -24,8 +25,10 @@ describe('registry search workspace confinement', () => {
     const left = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-search-left-'));
     const right = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-search-right-'));
     roots.push(left, right);
-    await fs.writeFile(path.join(left, 'left.txt'), 'shared-needle left-only-marker\n');
-    await fs.writeFile(path.join(right, 'right.txt'), 'shared-needle right-only-marker\n');
+    initializeGitFixture(left);
+    initializeGitFixture(right);
+    await fs.writeFile(path.join(left, 'left.md'), 'shared-needle left-only-marker\n');
+    await fs.writeFile(path.join(right, 'right.md'), 'shared-needle right-only-marker\n');
 
     const tool = new UnifiedSearchTool();
     const [leftResult, rightResult] = await Promise.all([
@@ -40,11 +43,11 @@ describe('registry search workspace confinement', () => {
     ]);
 
     expect(leftResult.success).toBe(true);
-    expect(leftResult.output).toContain('left.txt');
-    expect(leftResult.output).not.toContain('right.txt');
+    expect(leftResult.output).toContain('left.md');
+    expect(leftResult.output).not.toContain('right.md');
     expect(rightResult.success).toBe(true);
-    expect(rightResult.output).toContain('right.txt');
-    expect(rightResult.output).not.toContain('left.txt');
+    expect(rightResult.output).toContain('right.md');
+    expect(rightResult.output).not.toContain('left.md');
   });
 
   it('isolates enhanced symbol and definition caches by execution cwd', async () => {

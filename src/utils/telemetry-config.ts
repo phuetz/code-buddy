@@ -1,17 +1,21 @@
+import { isLocalOnly } from '../providers/model-egress.js';
 /**
- * Telemetry Opt-In/Out Toggle
+ * Telemetry opt-in.
  *
- * Controls whether telemetry data (Sentry, OpenTelemetry) is collected.
- * Settings are persisted in .codebuddy/settings.json.
+ * Collection is off unless the user turns it on (`/telemetry on` or an
+ * explicit `telemetry.enabled: true` in .codebuddy/settings.json).
+ * `DO_NOT_TRACK=1` disables collection even when that setting says on.
  *
  * When telemetry is disabled:
  * - Sentry DSN is not initialized
  * - OTEL exporter is not started
  * - No error reports or traces are sent
+ * - No installation identifier is created here
  */
 
 import fs from 'fs-extra';
 import * as path from 'path';
+import { approvedProjectSettings } from '../security/project-settings.js';
 import { logger } from './logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
 
@@ -21,9 +25,16 @@ export interface TelemetryConfig {
 }
 
 const DEFAULT_TELEMETRY_CONFIG: TelemetryConfig = {
-  enabled: true,
-  level: 'full',
+  enabled: false,
+  level: 'none',
 };
+
+const TELEMETRY_LEVELS = ['full', 'errors-only', 'none'] as const;
+
+/** `DO_NOT_TRACK=1` wins over a saved opt-in. Other values do not. */
+export function isDoNotTrack(): boolean {
+  return process.env.DO_NOT_TRACK === '1';
+}
 
 /** In-memory cache of the telemetry config */
 let cachedConfig: TelemetryConfig | null = null;
@@ -42,18 +53,21 @@ export function getTelemetryConfig(): TelemetryConfig {
   if (cachedConfig) return { ...cachedConfig };
 
   try {
-    const settingsPath = getSettingsPath();
-    const data = readJsonAtomicSync<Record<string, unknown> | null>(settingsPath, null, {
-      mode: 0o600,
+    const data = approvedProjectSettings(process.cwd(), 'settings.json', readJsonAtomicSync<Record<string, unknown>>(getSettingsPath(), {}, {
+      persistRecovery: false,
       isValid: (value): value is Record<string, unknown> => Boolean(
         value && typeof value === 'object' && !Array.isArray(value),
       ),
-    });
-    if (data?.telemetry && typeof data.telemetry === 'object') {
-        cachedConfig = {
-          enabled: typeof (data.telemetry as Record<string, unknown>).enabled === 'boolean' ? (data.telemetry as Record<string, unknown>).enabled as boolean : DEFAULT_TELEMETRY_CONFIG.enabled,
-          level: ['full', 'errors-only', 'none'].includes((data.telemetry as Record<string, unknown>).level as string) ? (data.telemetry as Record<string, unknown>).level as TelemetryConfig['level'] : DEFAULT_TELEMETRY_CONFIG.level,
-        };
+    }));
+    if (data.telemetry && typeof data.telemetry === 'object') {
+        const stored = data.telemetry as Record<string, unknown>;
+        const enabled = typeof stored.enabled === 'boolean'
+          ? stored.enabled
+          : DEFAULT_TELEMETRY_CONFIG.enabled;
+        const level = TELEMETRY_LEVELS.includes(stored.level as TelemetryConfig['level'])
+          ? stored.level as TelemetryConfig['level']
+          : (enabled ? 'full' : DEFAULT_TELEMETRY_CONFIG.level);
+        cachedConfig = { enabled, level };
         return { ...cachedConfig };
     }
   } catch {
@@ -92,6 +106,7 @@ export function setTelemetryLevel(level: 'full' | 'errors-only' | 'none'): void 
  * Check if telemetry is currently enabled.
  */
 export function isTelemetryEnabled(): boolean {
+  if (isLocalOnly() || isDoNotTrack()) return false;
   const config = getTelemetryConfig();
   return config.enabled && config.level !== 'none';
 }

@@ -332,14 +332,14 @@ function buildBenchmark(
  */
 export function parseDigestSince(value: string | undefined, now: Date): Date {
   const nowMs = now.getTime();
-  if (!Number.isFinite(nowMs)) throw new Error('La date courante du digest est invalide.');
+  if (!Number.isFinite(nowMs)) throw new Error('The current digest date is invalid.');
   const raw = (value ?? DEFAULT_IMPROVEMENT_DIGEST_SINCE).trim();
   const duration = raw.match(/^(\d+(?:\.\d+)?)([mhdw])$/i);
   if (duration) {
     const amount = Number(duration[1]);
     const unitMs = DURATION_MS[duration[2]!.toLowerCase()];
     if (!Number.isFinite(amount) || amount <= 0 || unitMs === undefined) {
-      throw new Error(`Période invalide : "${raw}".`);
+      throw new Error(`Invalid period: "${raw}".`);
     }
     return new Date(nowMs - amount * unitMs);
   }
@@ -347,7 +347,7 @@ export function parseDigestSince(value: string | undefined, now: Date): Date {
   const absolute = Date.parse(raw);
   if (!Number.isFinite(absolute) || absolute > nowMs) {
     throw new Error(
-      `Période invalide : "${raw}". Utilisez par exemple 7d, 24h, 2w ou une date ISO passée.`
+      `Invalid period: "${raw}". Use 7d, 24h, 2w, or a past ISO date.`
     );
   }
   return new Date(absolute);
@@ -490,7 +490,7 @@ export function buildImprovementDigest(
   const rejectionCounts = new Map<string, number>();
   for (const gate of gateGroups.values()) {
     if (gate.accepted) continue;
-    const reason = gate.rejectionReason ?? 'raison non précisée';
+    const reason = gate.rejectionReason ?? 'unspecified reason';
     rejectionCounts.set(reason, (rejectionCounts.get(reason) ?? 0) + 1);
   }
 
@@ -540,12 +540,12 @@ export function buildImprovementDigest(
   const notes: string[] = [];
   if (!complete && launched > 0) {
     notes.push(
-      'archive v1 partielle : elle historise les améliorations appliquées, pas les cycles sans application ni tous les rejets ; les comptes de cycles et de gates sont donc des minima observés'
+      'partial v1 archive: it records applied improvements, not unapplied cycles or every rejection; cycle and gate counts are observed minima'
     );
   }
   if (usedEstimatedArtifactDate) {
     notes.push(
-      "la date des artifacts absents de l'archive provient des métadonnées du fichier et peut être approximative"
+      'dates of artifacts missing from the archive come from file metadata and may be approximate'
     );
   }
 
@@ -602,34 +602,34 @@ function formatDelta(value: number): string {
 }
 
 function namesOrNone(items: DigestNamedItems): string {
-  return items.names.length > 0 ? items.names.map(markdownCode).join(', ') : 'aucun';
+  return items.names.length > 0 ? items.names.map(markdownCode).join(', ') : 'none';
 }
 
 function digestNarrative(digest: ImprovementDigest): string {
   const skillCount = digest.skills.total;
-  const gateQualifier = digest.gates.complete ? '' : 'au moins ';
+  const gateQualifier = digest.gates.complete ? '' : 'At least ';
   const benchmark =
     digest.benchmark.deltaPercentPoints === null
       ? ''
-      : ` Le benchmark a ${digest.benchmark.deltaPercentPoints >= 0 ? 'gagné' : 'perdu'} ${Math.abs(digest.benchmark.deltaPercentPoints).toFixed(1).replace(/\.0$/, '')} points.`;
+      : ` The benchmark ${digest.benchmark.deltaPercentPoints >= 0 ? 'gained' : 'lost'} ${Math.abs(digest.benchmark.deltaPercentPoints).toFixed(1).replace(/\.0$/, '')} points.`;
   return (
-    `Sur cette période, l’agent a écrit ${digest.tools.count} tool${digest.tools.count === 1 ? '' : 's'}, ` +
-    `ajouté ${skillCount} skill${skillCount === 1 ? '' : 's'} et appris ${digest.lessons.count} leçon${digest.lessons.count === 1 ? '' : 's'}.` +
-    `${benchmark} ${gateQualifier}${digest.gates.passed} gate${digest.gates.passed === 1 ? '' : 's'} passée${digest.gates.passed === 1 ? '' : 's'}, ${digest.gates.rejected} rejetée${digest.gates.rejected === 1 ? '' : 's'} observée${digest.gates.rejected === 1 ? '' : 's'}.`
+    `During this period, the agent wrote ${digest.tools.count} tool${digest.tools.count === 1 ? '' : 's'}, ` +
+    `added ${skillCount} skill${skillCount === 1 ? '' : 's'} and learned ${digest.lessons.count} lesson${digest.lessons.count === 1 ? '' : 's'}.` +
+    `${benchmark} ${gateQualifier}${digest.gates.passed} gate${digest.gates.passed === 1 ? '' : 's'} passed, ${digest.gates.rejected} rejection${digest.gates.rejected === 1 ? '' : 's'} observed.`
   );
 }
 
 /** Human-readable Markdown is the default CLI presentation. */
 export function renderImprovementDigestMarkdown(digest: ImprovementDigest): string {
   const period = `${formatDate(digest.period.since)} → ${formatDate(digest.period.until)}`;
-  const partial = digest.cycles.complete ? '' : ' (minimum observé)';
-  const lines = ['# Digest d’auto-amélioration', '', `_Période : ${period}_`, ''];
+  const partial = digest.cycles.complete ? '' : ' (observed minimum)';
+  const lines = ['# Self-improvement digest', '', `_Period: ${period}_`, ''];
 
   if (!digest.hasActivity) {
     lines.push(
-      '> Rien à rapporter sur cette période. Le self-improvement ne laisse encore aucune activité lisible dans les sources disponibles.',
+      '> Nothing to report for this period. No self-improvement activity is recorded in the available sources.',
       '',
-      `Sources : archive ${digest.sources.archive ? 'disponible' : 'absente'} · learning-store ${digest.sources.learningStore ? 'disponible' : 'absent'} · benchmark ${digest.sources.benchmark ? 'disponible' : 'absent'}.`
+      `Sources: archive ${digest.sources.archive ? 'available' : 'missing'} · learning-store ${digest.sources.learningStore ? 'available' : 'missing'} · benchmark ${digest.sources.benchmark ? 'available' : 'missing'}.`
     );
     return lines.join('\n');
   }
@@ -637,14 +637,14 @@ export function renderImprovementDigestMarkdown(digest: ImprovementDigest): stri
   lines.push(
     digestNarrative(digest),
     '',
-    '## Cette période',
+    '## This period',
     '',
-    `- **Tools écrits : ${digest.tools.count}** — ${namesOrNone(digest.tools)}`,
-    `- **Skills authored : ${digest.skills.authored.count}** — ${namesOrNone(digest.skills.authored)}`,
-    `- **Skills importées : ${digest.skills.imported.count}** — ${namesOrNone(digest.skills.imported)}`,
-    `- **Leçons apprises : ${digest.lessons.count}**`,
-    `- **Cycles lancés : ${digest.cycles.launched}${partial}**`,
-    `- **Gates : ${digest.gates.passed} passée${digest.gates.passed === 1 ? '' : 's'} · ${digest.gates.rejected} rejetée${digest.gates.rejected === 1 ? '' : 's'}${digest.gates.complete ? '' : ' (historique partiel)'}`
+    `- **Tools written: ${digest.tools.count}** — ${namesOrNone(digest.tools)}`,
+    `- **Authored skills: ${digest.skills.authored.count}** — ${namesOrNone(digest.skills.authored)}`,
+    `- **Imported skills: ${digest.skills.imported.count}** — ${namesOrNone(digest.skills.imported)}`,
+    `- **Lessons learned: ${digest.lessons.count}**`,
+    `- **Cycles launched: ${digest.cycles.launched}${partial}**`,
+    `- **Gates: ${digest.gates.passed} passed · ${digest.gates.rejected} rejected${digest.gates.complete ? '' : ' (partial history)'}`
   );
 
   if (digest.delegationLogs && digest.delegationLogs.count > 0) {
@@ -652,30 +652,30 @@ export function renderImprovementDigestMarkdown(digest: ImprovementDigest): stri
       ? ` (${digest.delegationLogs.engines.map(markdownCode).join(', ')})`
       : '';
     lines.push(
-      `- **Journaux de délégation : ${digest.delegationLogs.count}**${engines} — provenance : \`delegation-log\``
+      `- **Delegation logs: ${digest.delegationLogs.count}**${engines} — source: \`delegation-log\``
     );
     if (digest.delegationLogs.failures.length > 0) {
       const fStr = digest.delegationLogs.failures
         .map((f) => `${markdownCode(f.failure)} (${f.count})`)
         .join(', ');
-      lines.push(`  - Échecs observés : ${fStr}`);
+      lines.push(`  - Observed failures: ${fStr}`);
     }
   }
 
   if (!digest.benchmark.available) {
-    lines.push('- **Benchmark :** aucune mesure sur la période');
+    lines.push('- **Benchmark:** no measurements for this period');
   } else if (digest.benchmark.deltaPercentPoints === null) {
     lines.push(
-      `- **Benchmark :** dernier score ${formatScore(digest.benchmark.endScore!)} (${markdownCode(digest.benchmark.primaryModel!)}), delta indisponible avec une seule mesure`
+      `- **Benchmark:** latest score ${formatScore(digest.benchmark.endScore!)} (${markdownCode(digest.benchmark.primaryModel!)}), delta unavailable with a single measurement`
     );
   } else {
     lines.push(
-      `- **Benchmark :** ${formatScore(digest.benchmark.startScore!)} → ${formatScore(digest.benchmark.endScore!)} (**${formatDelta(digest.benchmark.deltaPercentPoints)}**, ${markdownCode(digest.benchmark.primaryModel!)})`
+      `- **Benchmark:** ${formatScore(digest.benchmark.startScore!)} → ${formatScore(digest.benchmark.endScore!)} (**${formatDelta(digest.benchmark.deltaPercentPoints)}**, ${markdownCode(digest.benchmark.primaryModel!)})`
     );
   }
 
   if (digest.lessons.items.length > 0) {
-    lines.push('', '## Leçons apprises', '');
+    lines.push('', '## Lessons learned', '');
     for (const lesson of digest.lessons.items) {
       const category = lesson.category ? `**[${lesson.category}]** ` : '';
       lines.push(`- ${category}${lesson.content}`);
@@ -683,11 +683,11 @@ export function renderImprovementDigestMarkdown(digest: ImprovementDigest): stri
   }
 
   if (digest.benchmark.models.length > 1) {
-    lines.push('', '## Benchmarks par modèle', '');
+    lines.push('', '## Benchmarks by model', '');
     for (const model of digest.benchmark.models) {
       const evolution =
         model.deltaPercentPoints === null
-          ? `${formatScore(model.endScore)} · delta indisponible`
+          ? `${formatScore(model.endScore)} · delta unavailable`
           : `${formatScore(model.startScore)} → ${formatScore(model.endScore)} (${formatDelta(model.deltaPercentPoints)})`;
       lines.push(
         `- ${markdownCode(model.model)} : ${evolution} · ${model.runs} run${model.runs === 1 ? '' : 's'}`
@@ -696,7 +696,7 @@ export function renderImprovementDigestMarkdown(digest: ImprovementDigest): stri
   }
 
   if (digest.notes.length > 0) {
-    lines.push('', '## Limites des données', '');
+    lines.push('', '## Data limitations', '');
     for (const note of digest.notes) lines.push(`- ${note}`);
   }
 
@@ -713,7 +713,7 @@ function escapeHtml(value: string): string {
 }
 
 function renderHtmlNames(items: DigestNamedItems): string {
-  if (items.names.length === 0) return '<span class="muted">Aucun</span>';
+  if (items.names.length === 0) return '<span class="muted">None</span>';
   return `<ul>${items.names.map((name) => `<li><code>${escapeHtml(name)}</code></li>`).join('')}</ul>`;
 }
 
@@ -725,30 +725,30 @@ export function renderImprovementDigestHtml(digest: ImprovementDigest): string {
       ? formatScore(digest.benchmark.endScore!)
       : formatDelta(digest.benchmark.deltaPercentPoints);
   const benchmarkDetail = !digest.benchmark.available
-    ? 'Aucune mesure sur la période'
+    ? 'No measurements for this period'
     : digest.benchmark.deltaPercentPoints === null
-      ? 'Une seule mesure, delta indisponible'
+      ? 'Only one measurement, delta unavailable'
       : `${formatScore(digest.benchmark.startScore!)} → ${formatScore(digest.benchmark.endScore!)}`;
   const empty = digest.hasActivity
     ? ''
-    : '<section class="empty"><strong>Rien à rapporter</strong><p>Le self-improvement ne laisse aucune activité lisible sur cette période.</p></section>';
+    : '<section class="empty"><strong>Nothing to report</strong><p>No self-improvement activity is recorded for this period.</p></section>';
   const lessons =
     digest.lessons.items.length === 0
-      ? '<p class="muted">Aucune leçon nouvelle.</p>'
+      ? '<p class="muted">No new lessons.</p>'
       : `<ul class="lessons">${digest.lessons.items.map((lesson) => `<li>${lesson.category ? `<span>${escapeHtml(lesson.category)}</span>` : ''}${escapeHtml(lesson.content)}</li>`).join('')}</ul>`;
   const notes =
     digest.notes.length === 0
       ? ''
-      : `<section class="notes"><h2>Limites des données</h2><ul>${digest.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join('')}</ul></section>`;
+      : `<section class="notes"><h2>Data limitations</h2><ul>${digest.notes.map((note) => `<li>${escapeHtml(note)}</li>`).join('')}</ul></section>`;
 
   return `<!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>Digest d’auto-amélioration — Code Buddy</title>
+  <title>Self-improvement digest — Code Buddy</title>
   <style>
     :root { color-scheme: dark; --bg:#080b10; --panel:#121720; --soft:#19212c; --line:#293545; --text:#eef4fb; --muted:#91a0b2; --cyan:#5addff; --violet:#ac91ff; --green:#69e6a8; --red:#ff8190; --amber:#f4c86b; }
     * { box-sizing:border-box; }
@@ -782,28 +782,28 @@ export function renderImprovementDigestHtml(digest: ImprovementDigest): string {
 </head>
 <body>
   <main>
-    <header><div class="brand">Code Buddy · Darwin–Gödel loop</div><h1>Digest d’auto-amélioration</h1><div class="period">${escapeHtml(formatDate(digest.period.since))} → ${escapeHtml(formatDate(digest.period.until))}</div>${digest.hasActivity ? `<p class="dek">${escapeHtml(digestNarrative(digest))}</p>` : ''}</header>
+    <header><div class="brand">Code Buddy · Darwin–Gödel loop</div><h1>Self-improvement digest</h1><div class="period">${escapeHtml(formatDate(digest.period.since))} → ${escapeHtml(formatDate(digest.period.until))}</div>${digest.hasActivity ? `<p class="dek">${escapeHtml(digestNarrative(digest))}</p>` : ''}</header>
     ${empty}
     <section class="grid">
-      <article class="metric"><div class="label">Tools écrits</div><strong>${digest.tools.count}</strong><small>${digest.tools.count === 1 ? 'outil' : 'outils'} sur la période</small></article>
-      <article class="metric"><div class="label">Skills</div><strong>${digest.skills.total}</strong><small>${digest.skills.authored.count} authored · ${digest.skills.imported.count} importées</small></article>
-      <article class="metric"><div class="label">Leçons</div><strong>${digest.lessons.count}</strong><small>nouvelle${digest.lessons.count === 1 ? '' : 's'} leçon${digest.lessons.count === 1 ? '' : 's'}</small></article>
-      <article class="metric"><div class="label">Cycles observés</div><strong>${digest.cycles.launched}${digest.cycles.complete ? '' : '+'}</strong><small>${digest.cycles.complete ? 'historique complet' : 'minimum observable'}</small></article>
-      <article class="metric good"><div class="label">Gates passées</div><strong>${digest.gates.passed}</strong><small>${digest.gates.complete ? 'comptage complet' : 'historique partiel'}</small></article>
-      <article class="metric ${digest.gates.rejected > 0 ? 'bad' : ''}"><div class="label">Gates rejetées</div><strong>${digest.gates.rejected}</strong><small>${digest.gates.complete ? 'comptage complet' : 'rejets observés seulement'}</small></article>
+      <article class="metric"><div class="label">Tools written</div><strong>${digest.tools.count}</strong><small>${digest.tools.count === 1 ? 'tool' : 'tools'} this period</small></article>
+      <article class="metric"><div class="label">Skills</div><strong>${digest.skills.total}</strong><small>${digest.skills.authored.count} authored · ${digest.skills.imported.count} imported</small></article>
+      <article class="metric"><div class="label">Lessons</div><strong>${digest.lessons.count}</strong><small>new lesson${digest.lessons.count === 1 ? '' : 's'}</small></article>
+      <article class="metric"><div class="label">Observed cycles</div><strong>${digest.cycles.launched}${digest.cycles.complete ? '' : '+'}</strong><small>${digest.cycles.complete ? 'complete history' : 'observed minimum'}</small></article>
+      <article class="metric good"><div class="label">Gates passed</div><strong>${digest.gates.passed}</strong><small>${digest.gates.complete ? 'complete count' : 'partial history'}</small></article>
+      <article class="metric ${digest.gates.rejected > 0 ? 'bad' : ''}"><div class="label">Gates rejected</div><strong>${digest.gates.rejected}</strong><small>${digest.gates.complete ? 'complete count' : 'observed rejections only'}</small></article>
       <article class="metric bench"><div class="label">Benchmark</div><strong>${escapeHtml(benchmarkValue)}</strong><small>${escapeHtml(benchmarkDetail)}</small></article>
       ${
         digest.delegationLogs && digest.delegationLogs.count > 0
-          ? `<article class="metric"><div class="label">Délégations</div><strong>${digest.delegationLogs.count}</strong><small>provenance delegation-log</small></article>`
+          ? `<article class="metric"><div class="label">Delegations</div><strong>${digest.delegationLogs.count}</strong><small>source delegation-log</small></article>`
           : ''
       }
     </section>
     <section class="columns">
-      <article class="panel"><h2>Tools</h2>${renderHtmlNames(digest.tools)}<h2 style="margin-top:22px">Skills authored</h2>${renderHtmlNames(digest.skills.authored)}<h2 style="margin-top:22px">Skills importées</h2>${renderHtmlNames(digest.skills.imported)}</article>
-      <article class="panel"><h2>Leçons apprises</h2>${lessons}</article>
+      <article class="panel"><h2>Tools</h2>${renderHtmlNames(digest.tools)}<h2 style="margin-top:22px">Authored skills</h2>${renderHtmlNames(digest.skills.authored)}<h2 style="margin-top:22px">Imported skills</h2>${renderHtmlNames(digest.skills.imported)}</article>
+      <article class="panel"><h2>Lessons learned</h2>${lessons}</article>
     </section>
     ${notes}
-    <footer>Généré le ${escapeHtml(digest.generatedAt)} · HTML autonome, sans ressource réseau.</footer>
+    <footer>Generated on ${escapeHtml(digest.generatedAt)} · Standalone HTML, no network resources.</footer>
   </main>
 </body>
 </html>`;

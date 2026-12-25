@@ -129,7 +129,7 @@ function requireStatefulAgent(agent: ServerAgent): StatefulServerAgent {
 async function getServerAgent(): Promise<StatefulServerAgent> {
   if (!serverAgentPromise) {
     const pending = Promise.resolve()
-      .then(() => createServerAgent())
+      .then(() => createServerAgent({ sharedByUsers: true }))
       .then((agent) => {
         try {
           const statefulAgent = requireStatefulAgent(agent);

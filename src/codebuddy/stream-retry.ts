@@ -179,7 +179,7 @@ async function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
       cleanup();
       resolve();
     }, ms);
-    timer.unref?.();
+    // This delay is awaited work: keep Node alive until retry or cancellation.
     const onAbort = () => {
       cleanup();
       const err = new Error('Stream retry aborted by signal');

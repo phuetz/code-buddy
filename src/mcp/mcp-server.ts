@@ -1,3 +1,5 @@
+import '../security/local-network.js';
+import { runDetached } from '../providers/session-llm-route.js';
 /**
  * MCP Server - expose Code Buddy's real tool registry over stdio.
  *
@@ -35,6 +37,7 @@ import type { ToolResult } from '../types/index.js';
 import { getToolRegistry } from '../tools/registry.js';
 import { createInteractiveToolAdapters } from '../tools/registry/interactive-adapters.js';
 import { getFormalToolRegistry } from '../tools/registry/tool-registry.js';
+import { TOOL_ALIASES } from '../tools/registry/tool-alias-map.js';
 import type {
   ITool,
   IToolExecutionContext,
@@ -42,6 +45,7 @@ import type {
 } from '../tools/registry/types.js';
 import { matchAnyGlob } from '../utils/glob-matcher.js';
 import { logger } from '../utils/logger.js';
+import { getWorkspaceIsolation } from '../workspace/workspace-isolation.js';
 import { ConfirmationService } from '../utils/confirmation-service.js';
 import { createMcpApprovalBridge } from '../server/mcp/approval-elicitation.js';
 import { registerAgentTools } from './mcp-agent-tools.js';
@@ -55,6 +59,7 @@ import { registerPrompts } from './mcp-prompts.js';
 import { registerResources } from './mcp-resources.js';
 import { registerSessionTools } from './mcp-session-tools.js';
 import { runWithRefusedUnconfinedEscalation } from '../tools/bash/unconfined-escalation.js';
+import { CompactMCPTools } from './mcp-compact-tools.js';
 
 const PACKAGE_VERSION_FALLBACK = '0.1.0';
 const WRITE_ENV = 'CODEBUDDY_MCP_ALLOW_WRITE';
@@ -245,7 +250,10 @@ function buildRegistryCatalog(
     try {
       const schema = adapter.getSchema();
       const adapterMetadata = safeAdapterMetadata(adapter);
+      // Aliases now inherit their target's fleetSafe; they still join only the
+      // write-enabled surface, so the default read-only list keeps canonical names.
       const readOnly =
+        !Object.prototype.hasOwnProperty.call(TOOL_ALIASES, name) &&
         adapterMetadata?.fleetSafe === true && adapterMetadata.modifiesFiles !== true;
       candidates.push({
         definition: {
@@ -428,6 +436,8 @@ function shouldMatchPatterns(name: string, patterns: string[]): boolean {
 /** MCP server exposing the live Code Buddy registry. */
 export class CodeBuddyMCPServer {
   private readonly mcpServer: McpServer;
+  private readonly toolRegistrar: McpServer;
+  private readonly compact = process.env.CODEBUDDY_MCP_COMPACT === 'true' ? new CompactMCPTools() : undefined;
   private transport: StdioServerTransport | null = null;
   private running = false;
   private readonly allowWrite: boolean;
@@ -439,7 +449,7 @@ export class CodeBuddyMCPServer {
   private writeAccessInitialized = false;
 
   private agent: import('../agent/codebuddy-agent.js').CodeBuddyAgent | null = null;
-  private agentInitPromise: Promise<import('../agent/codebuddy-agent.js').CodeBuddyAgent> | null = null;
+  private agentTarget?: string;
   private guardedHandler: import('../agent/tool-handler.js').ToolHandler | null = null;
   private guardedHandlerPromise: Promise<import('../agent/tool-handler.js').ToolHandler> | null = null;
 
@@ -454,9 +464,11 @@ export class CodeBuddyMCPServer {
       { name: 'code-buddy', version: readPackageVersion() },
       { capabilities: { tools: {}, resources: {}, prompts: {} } },
     );
+    this.toolRegistrar = this.compact?.registrar(this.mcpServer) ?? this.mcpServer;
 
     this.registerTools();
     this.registerAgentLayer();
+    this.compact?.install(this.mcpServer, this.allowWrite);
   }
 
   /** Definitions selected from the real registry for this exposure policy. */
@@ -477,6 +489,12 @@ export class CodeBuddyMCPServer {
   }
 
   getExposedToolDefinitions(): MCPToolDefinition[] {
+    if (this.compact) return this.compact.getDefinitions().map(tool => ({
+      name: tool.name,
+      description: tool.description ?? '',
+      inputSchema: tool.inputSchema,
+      readOnly: tool.annotations?.readOnlyHint === true,
+    }));
     return this.registryCatalog.tools.map(({ definition }) => ({
       ...definition,
       inputSchema: { ...definition.inputSchema },
@@ -484,6 +502,7 @@ export class CodeBuddyMCPServer {
   }
 
   getExposedToolNames(): string[] {
+    if (this.compact) return this.compact.getNames();
     return [
       ...this.registryCatalog.tools.map(({ definition }) => definition.name),
       ...this.supplementalToolNames,
@@ -491,12 +510,16 @@ export class CodeBuddyMCPServer {
   }
 
   getExposureSummary(): MCPExposureSummary {
+    const registryExposed = this.compact
+      ? this.compact.getNames().filter(name => this.registryCatalog.tools.some(entry => entry.definition.name === name) && !this.compact!.isReserved(name)).length
+      : this.registryCatalog.tools.length;
+    const exposed = this.compact ? this.compact.getNames().length : registryExposed + this.supplementalToolNames.length;
     return {
       ...this.registryCatalog.stats,
       mode: this.allowWrite ? 'read-write' : 'read-only',
-      exposed: this.registryCatalog.tools.length + this.supplementalToolNames.length,
-      registryExposed: this.registryCatalog.tools.length,
-      supplementalExposed: this.supplementalToolNames.length,
+      exposed,
+      registryExposed,
+      supplementalExposed: exposed - registryExposed,
       patterns: [...this.patterns],
     };
   }
@@ -560,55 +583,47 @@ export class CodeBuddyMCPServer {
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
     const handler = await this.ensureGuardedHandler();
-    return runWithRefusedUnconfinedEscalation(() => handler.executeTool({
+    return getWorkspaceIsolation().withWorkspaceRootAsync(this.workingDirectory, () => runWithRefusedUnconfinedEscalation(() => handler.executeTool({
       id: `mcp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       type: 'function',
       function: {
         name,
         arguments: JSON.stringify(args),
       },
-    }, { refuseUnconfinedShellEscalation: true }));
+    }, { refuseUnconfinedShellEscalation: true })));
   }
 
   private async ensureAgent(): Promise<import('../agent/codebuddy-agent.js').CodeBuddyAgent> {
     await this.ensureWriteAccess();
-    if (this.agent) return this.agent;
-    if (this.agentInitPromise) return this.agentInitPromise;
-
-    this.agentInitPromise = (async () => {
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const injected = this.agentModelClient;
-      const apiKey = injected ? 'local-model' : (resolveActiveProviderApiKey() || '');
-
-      if (!apiKey) {
-        throw new Error(
-          'No API key found. Set GROK_API_KEY, OPENAI_API_KEY, or ANTHROPIC_API_KEY.',
-        );
-      }
-
-      const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
-      this.agent = new CodeBuddyAgent(
-        injected ? 'local-model' : apiKey,
-        process.env.GROK_BASE_URL,
-        process.env.GROK_MODEL,
-        undefined,
-        true,
-        undefined,
-        this.workingDirectory,
-        undefined,
-        undefined,
-        {
-          mcpToolContext: {
-            workspaceRoot: this.workingDirectory,
-            refuseUnconfinedShellEscalation: true,
-          },
-          ...(injected ? { modelClient: injected } : {}),
+    const injected = this.agentModelClient;
+    const { requireAuxiliaryEndpoint, endpointIdentity } = await import('../providers/auxiliary-llm.js');
+    const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
+    const endpoint = injected ? undefined : requireAuxiliaryEndpoint('mcp_agent', { purpose: 'the MCP agent tools', ownRoleOnly: true });
+    const target = endpoint && endpointIdentity(endpoint);
+    // Compare and replace synchronously after imports, including concurrent first calls.
+    if (this.agent && this.agentTarget === target) return this.agent;
+    this.agent?.dispose();
+    this.agent = null;
+    this.agent = runDetached(() => new CodeBuddyAgent(
+      endpoint?.apiKey ?? 'local-model',
+      endpoint ? endpoint.baseURL : process.env.GROK_BASE_URL,
+      endpoint ? endpoint.model : process.env.GROK_MODEL,
+      undefined,
+      true,
+      undefined,
+      this.workingDirectory,
+      undefined,
+      undefined,
+      {
+        mcpToolContext: {
+          workspaceRoot: this.workingDirectory,
+          refuseUnconfinedShellEscalation: true,
         },
-      );
-      return this.agent;
-    })();
-
-    return this.agentInitPromise;
+        ...(injected ? { modelClient: injected } : {}),
+      },
+    ));
+    this.agentTarget = target;
+    return this.agent;
   }
 
   private registerAgentLayer(): void {
@@ -626,13 +641,13 @@ export class CodeBuddyMCPServer {
       !dynamicNames.has(name) && shouldMatchPatterns(name, this.patterns);
     const getAgent = () => this.ensureAgent();
 
-    registerAgentTools(this.mcpServer, getAgent, shouldRegister, {
+    registerAgentTools(this.toolRegistrar, getAgent, shouldRegister, {
       workspaceRoot: this.workingDirectory,
     });
-    registerMemoryTools(this.mcpServer, shouldRegister);
-    registerCkgTools(this.mcpServer, shouldRegister);
-    registerSessionTools(this.mcpServer, getAgent, shouldRegister);
-    registerDesktopTools(this.mcpServer, shouldRegister, this.workingDirectory);
+    registerMemoryTools(this.toolRegistrar, shouldRegister);
+    registerCkgTools(this.toolRegistrar, shouldRegister);
+    registerSessionTools(this.toolRegistrar, getAgent, shouldRegister);
+    registerDesktopTools(this.toolRegistrar, shouldRegister, this.workingDirectory);
 
     const candidates = [
       'agent_chat',
@@ -669,7 +684,8 @@ export class CodeBuddyMCPServer {
   private registerTools(): void {
     for (const entry of this.registryCatalog.tools) {
       const { definition, adapter, metadata } = entry;
-      this.mcpServer.registerTool(
+      if (this.compact?.isReserved(definition.name)) continue;
+      this.toolRegistrar.registerTool(
         definition.name,
         {
           description: definition.description,
@@ -742,7 +758,7 @@ export class CodeBuddyMCPServer {
         // Best-effort shutdown: the transport must still be closed.
       }
       this.agent = null;
-      this.agentInitPromise = null;
+      this.agentTarget = undefined;
     }
     this.guardedHandler = null;
     this.guardedHandlerPromise = null;

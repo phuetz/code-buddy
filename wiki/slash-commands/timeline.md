@@ -24,7 +24,6 @@ contrôle du prérequis d'activation de la variable d'environnement CODEBUDDY\_T
 
 Attendu : Affichage de la chronologie de session enregistree
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/timeline/terminal.txt)
 
 ## Invocation prévue
 

@@ -1,7 +1,9 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
+import fs from 'fs';
 import { spawn } from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
+import { resolveSessionPath, sessionDirectory, resolveWorkspaceOutputPath } from '../workspace/workspace-isolation.js';
 
 interface FFProbeStream {
   codec_type: string;
@@ -53,11 +55,34 @@ export class VideoTool {
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
+   * Same write policy as the editor tools: workspace boundary, credential
+   * files, `.git`, symlink resolution. Throws when the destination is refused.
+   */
+  private validateDestination(destination: string): void {
+    const validation = this.vfs.resolvePath(destination, sessionDirectory(), 'write');
+    if (!validation.valid) throw new Error(validation.error ?? `Destination refused: ${destination}`);
+  }
+
+  /** A new output file: validated, and never replaces anything (symlinks included). */
+  private async assertNewOutputFile(destination: string): Promise<void> {
+    this.validateDestination(destination);
+    let exists = true;
+    try {
+      fs.lstatSync(destination);
+    } catch {
+      exists = false;
+    }
+    if (exists || await this.vfs.exists(destination)) {
+      throw new Error(`Output already exists, refusing to overwrite: ${destination}. Choose a new output_dir/output_path; existing files are preserved, including in the default directory.`);
+    }
+  }
+
+  /**
    * Get video file information
    */
   async getInfo(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'video');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -189,7 +214,7 @@ export class VideoTool {
     } = {}
   ): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'video');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -215,8 +240,12 @@ export class VideoTool {
         };
       }
 
-      const outputDir = options.outputDir || path.join(process.cwd(), '.codebuddy', 'frames', path.basename(filePath, ext));
+      const outputDir = options.outputDir
+        ? path.resolve(sessionDirectory(), options.outputDir)
+        : resolveWorkspaceOutputPath('.codebuddy', 'frames', path.basename(filePath, ext));
+      this.validateDestination(outputDir);
       await this.vfs.ensureDir(outputDir);
+      this.validateDestination(outputDir);
 
       const format = options.format || 'jpg';
       const frames: ExtractedFrame[] = [];
@@ -225,6 +254,7 @@ export class VideoTool {
         // Extract specific timestamps
         for (const [i, timestamp] of options.timestamps.entries()) {
           const outputPath = path.join(outputDir, `frame_${i + 1}.${format}`);
+          await this.assertNewOutputFile(outputPath);
           await this.extractFrameAtTimestamp(resolvedPath, timestamp, outputPath);
           frames.push({
             path: outputPath,
@@ -249,6 +279,7 @@ export class VideoTool {
           if (timestamp >= duration) break;
 
           const outputPath = path.join(outputDir, `frame_${i + 1}.${format}`);
+          await this.assertNewOutputFile(outputPath);
           await this.extractFrameAtTimestamp(resolvedPath, timestamp, outputPath);
           frames.push({
             path: outputPath,
@@ -283,7 +314,7 @@ export class VideoTool {
   private extractFrameAtTimestamp(videoPath: string, timestamp: number, outputPath: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const ffmpeg = spawn('ffmpeg', [
-        '-y',
+        '-n',
         '-ss', timestamp.toString(),
         '-i', videoPath,
         '-vframes', '1',
@@ -314,7 +345,7 @@ export class VideoTool {
    */
   async createThumbnail(filePath: string, timestamp: number = 1, outputPath?: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'video');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -332,7 +363,10 @@ export class VideoTool {
       }
 
       const ext = path.extname(resolvedPath);
-      const thumbPath = outputPath || resolvedPath.replace(ext, '_thumb.jpg');
+      const thumbPath = outputPath
+        ? path.resolve(sessionDirectory(), outputPath)
+        : resolvedPath.replace(ext, '_thumb.jpg');
+      await this.assertNewOutputFile(thumbPath);
 
       await this.extractFrameAtTimestamp(resolvedPath, timestamp, thumbPath);
 
@@ -354,7 +388,7 @@ export class VideoTool {
    */
   async extractAudio(filePath: string, outputPath?: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'video');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -372,11 +406,14 @@ export class VideoTool {
       }
 
       const ext = path.extname(resolvedPath);
-      const audioPath = outputPath || resolvedPath.replace(ext, '.mp3');
+      const audioPath = outputPath
+        ? path.resolve(sessionDirectory(), outputPath)
+        : resolvedPath.replace(ext, '.mp3');
+      await this.assertNewOutputFile(audioPath);
 
       return new Promise((resolve) => {
         const ffmpeg = spawn('ffmpeg', [
-          '-y',
+          '-n',
           '-i', resolvedPath,
           '-vn',
           '-acodec', 'libmp3lame',
@@ -458,7 +495,7 @@ export class VideoTool {
    */
   async listVideos(dirPath: string = '.'): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), dirPath);
+      const resolvedPath = resolveSessionPath(dirPath, 'video');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

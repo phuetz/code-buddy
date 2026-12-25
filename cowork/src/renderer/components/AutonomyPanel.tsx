@@ -15,6 +15,7 @@
  *    ones because they feed the fleet's shared worklog.
  * Mirrors the ReasoningTraceViewer/MemoryPanel shell.
  */
+import { AUTONOMY_LOCAL_MODEL } from '../../shared/model-data';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { LiveBudgetMeter } from './LiveBudgetMeter';
@@ -440,7 +441,7 @@ export function AutonomyPanel({ isOpen, onClose }: AutonomyPanelProps) {
                 <input
                   value={installModel}
                   onChange={(e) => setInstallModel(e.target.value)}
-                  placeholder={t('autonomy.installModel', 'Model (default qwen2.5:7b-instruct)')}
+                  placeholder={t('autonomy.installModel', 'Model (default {{model}})', { model: AUTONOMY_LOCAL_MODEL })}
                   className="w-full px-2 py-1 rounded bg-background border border-border text-text-primary placeholder:text-text-muted"
                   data-testid="autonomy-install-model"
                 />

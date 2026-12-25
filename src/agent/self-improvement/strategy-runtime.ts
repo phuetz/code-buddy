@@ -28,6 +28,18 @@ export function strategiesEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   return raw === 'true' || raw === '1' || raw === 'on' || raw === 'yes';
 }
 
+/**
+ * Separate opt-in for the framed INV/DOM proposers + composition in the idle
+ * self-trigger (`buddy improve strategies --compose` is the CLI switch). Unset ⇒
+ * the historical single-operator heuristic proposer runs, byte for byte.
+ */
+export const STRATEGY_COMPOSE_ENV = 'CODEBUDDY_SELF_IMPROVE_STRATEGIES_COMPOSE';
+
+export function strategiesComposeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env[STRATEGY_COMPOSE_ENV]?.trim().toLowerCase() ?? '';
+  return raw === 'true' || raw === '1' || raw === 'on' || raw === 'yes';
+}
+
 export function renderDirectives(spec: StrategySpec): string | undefined {
   if (spec.directives.length === 0) return undefined;
   return ['<execution_strategy>', ...spec.directives.map((d) => `- ${d}`), '</execution_strategy>'].join('\n');

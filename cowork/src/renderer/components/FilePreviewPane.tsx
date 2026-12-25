@@ -60,12 +60,21 @@ function formatBytes(bytes: number): string {
 interface FilePreviewPaneProps {
   /** Phase 3 step 8: render inline inside a split layout instead of as a fixed slide-out. */
   inline?: boolean;
+  /**
+   * Controlled file (E8: the Result panel of ONE thread). `undefined` keeps the historical global
+   * `previewFilePath` slot. A controlled pane has no window-wide Escape handler.
+   */
+  path?: string | null;
+  /** Close action of a controlled pane. */
+  onClose?: () => void;
 }
 
-export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({ inline = false }) => {
+export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({ inline = false, path, onClose }) => {
   const { t } = useTranslation();
-  const previewFilePath = useAppStore((s) => s.previewFilePath);
+  const globalPath = useAppStore((s) => s.previewFilePath);
   const setPreviewFilePath = useAppStore((s) => s.setPreviewFilePath);
+  const controlled = path !== undefined;
+  const previewFilePath = controlled ? path : globalPath;
 
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -76,6 +85,9 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({ inline = false
       setPreview(null);
       return;
     }
+    // A slower answer for a previous file (or another thread) must never land on this one (E8).
+    let cancelled = false;
+    setPreview(null);
     setLoading(true);
     setCopied(false);
     (async () => {
@@ -93,8 +105,9 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({ inline = false
           return;
         }
         const result = await api.preview.get(previewFilePath);
-        setPreview(result);
+        if (!cancelled) setPreview(result);
       } catch (err) {
+        if (cancelled) return;
         console.error('[FilePreviewPane] failed:', err);
         setPreview({
           kind: 'error',
@@ -105,12 +118,15 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({ inline = false
           error: (err as Error).message ?? 'Unknown error',
         });
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [previewFilePath]);
 
-  const handleClose = () => setPreviewFilePath(null);
+  const handleClose = () => (controlled ? onClose?.() : setPreviewFilePath(null));
 
   const handleCopy = async () => {
     if (!preview?.text && !preview?.pdfText && !preview?.documentText) return;
@@ -125,16 +141,16 @@ export const FilePreviewPane: React.FC<FilePreviewPaneProps> = ({ inline = false
     }
   };
 
-  // Esc to close
+  // Esc to close (the global drawer only: inside the Result panel, Escape belongs to the conversation)
   useEffect(() => {
-    if (!previewFilePath) return;
+    if (!previewFilePath || controlled) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewFilePath]);
+  }, [previewFilePath, controlled]);
 
   const agenticHarness = useMemo(() => {
     if (preview?.kind !== 'text' || !preview.text) {

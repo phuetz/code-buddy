@@ -19,7 +19,6 @@
 import fs from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
 import {
@@ -27,7 +26,10 @@ import {
   formatSecretRefusal,
   type SecretFileAccess,
 } from '../security/secret-files.js';
-import { isPathInside } from '../security/path-comparison.js';
+import { isPathInside, isSamePath } from '../security/path-comparison.js';
+import { currentWorkspaceScope, runInWorkspaceScope, type WorkspaceScope } from './session-scope.js';
+import { canonicalViaExistingAncestor, realPathOf, rootForms } from '../security/protected-project-paths.js';
+import { writeGuardRefusal } from '../security/write-guard.js';
 
 // ============================================================================
 // Types
@@ -60,7 +62,10 @@ export interface PathValidationResult {
     | 'symlink_escape'
     | 'blocked_path'
     | 'secret_file'
-    | 'read_only_path';
+    | 'read_only_path'
+    | 'protected_project_path'
+    | 'implementation_test_lock'
+    | 'user_data_protected';
 }
 
 export interface BlockedAccessLog {
@@ -78,13 +83,13 @@ export interface BlockedAccessLog {
 /**
  * System directories that tools may need to access for proper functioning.
  *
- * Only the temporary directories are writable. Every other entry is READ-ONLY
+ * Every system entry, including shared temporary directories, is READ-ONLY
  * for agent tools (a write under `~/.codebuddy` or a toolchain cache is refused
  * with `read_only_path`). Credential files below them (`codex-auth.json`,
  * `*.env`, `*auth*.json`, keys…) are refused for read too — see
  * `src/security/secret-files.ts`, which is checked BEFORE this list.
  */
-const WRITABLE_SYSTEM_WHITELIST: readonly string[] = [os.tmpdir(), '/tmp', '/var/tmp'];
+const WRITABLE_SYSTEM_WHITELIST: readonly string[] = [];
 
 const SYSTEM_WHITELIST: readonly string[] = [
   // Node.js and package management
@@ -135,38 +140,10 @@ const BLOCKED_PATHS: readonly string[] = [
   '/etc/security',
 ];
 
-/**
- * Canonical (symlink-resolved) form of a path, resolving through the nearest
- * existing ancestor when the leaf does not exist yet. Returns `null` when no
- * ancestor can be resolved. Needed because workspace roots and whitelist
- * entries are often reached through benign system symlinks — on macOS
- * `os.tmpdir()` is `/var/folders/…` → `/private/var/folders/…`, `/tmp` →
- * `/private/tmp`, `/home` → `/System/Volumes/Data/home` — and `realpath` of a
- * file below them would otherwise never match the lexical root.
- */
-function canonicalizeViaExistingAncestor(resolvedPath: string): string | null {
-  let ancestor = resolvedPath;
-  while (!fs.existsSync(ancestor)) {
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) return null;
-    ancestor = parent;
-  }
-
-  try {
-    const canonicalAncestor = fs.realpathSync(ancestor);
-    const missingSuffix = path.relative(ancestor, resolvedPath);
-    return missingSuffix ? path.resolve(canonicalAncestor, missingSuffix) : canonicalAncestor;
-  } catch {
-    return null;
-  }
-}
-
-/** Lexical + canonical forms of a root (deduplicated). */
-function rootForms(root: string): string[] {
-  const lexical = path.resolve(root);
-  const canonical = canonicalizeViaExistingAncestor(lexical);
-  return canonical && canonical !== lexical ? [lexical, canonical] : [lexical];
-}
+// `canonicalViaExistingAncestor` / `rootForms` live in protected-project-paths
+// so the write guard and this isolation layer share one symlink resolution.
+// A lexical root alone misses macOS `/tmp` → `/private/tmp` and a repo opened
+// through a symlink.
 
 // ============================================================================
 // Workspace Isolation Class
@@ -181,8 +158,6 @@ export class WorkspaceIsolation extends EventEmitter {
   /** Whitelist entries that also accept writes (tmp dirs + operator-added paths). */
   private writableWhitelist: Set<string>;
   private blockedPaths: Set<string>;
-  /** Extra workspace roots attached to one async actor/turn only. */
-  private readonly workspaceContext = new AsyncLocalStorage<readonly string[]>();
 
   constructor(config: Partial<WorkspaceIsolationConfig> = {}) {
     super();
@@ -221,6 +196,11 @@ export class WorkspaceIsolation extends EventEmitter {
     return { ...this.config };
   }
 
+  /** The current turn's root, without changing the process-wide configuration. */
+  getActiveWorkspaceRoot(): string {
+    return currentWorkspaceScope()?.workspaceRoot ?? this.config.workspaceRoot;
+  }
+
   /**
    * Update workspace root
    */
@@ -231,7 +211,7 @@ export class WorkspaceIsolation extends EventEmitter {
   }
 
   private computeCanonicalRoot(lexicalRoot: string): string | null {
-    const canonical = canonicalizeViaExistingAncestor(lexicalRoot);
+    const canonical = canonicalViaExistingAncestor(lexicalRoot);
     return canonical && canonical !== lexicalRoot ? canonical : null;
   }
 
@@ -273,7 +253,7 @@ export class WorkspaceIsolation extends EventEmitter {
 
     let canonicalRoot: string;
     try {
-      canonicalRoot = fs.realpathSync(lexicalRoot);
+      canonicalRoot = realPathOf(lexicalRoot);
       if (!fs.statSync(canonicalRoot).isDirectory()) {
         return Promise.reject(new Error(`Scoped workspace root is not a directory: ${workspaceRoot}`));
       }
@@ -288,9 +268,53 @@ export class WorkspaceIsolation extends EventEmitter {
       return Promise.reject(new Error(`Scoped workspace root resolves to a protected path: ${workspaceRoot}`));
     }
 
-    const inherited = this.workspaceContext.getStore() ?? [];
-    const roots = Array.from(new Set([...inherited, lexicalRoot, canonicalRoot]));
-    return this.workspaceContext.run(roots, fn);
+    return runInWorkspaceScope(this.scopeFor(lexicalRoot, lexicalRoot), fn);
+  }
+
+  /**
+   * A scope holds its own root only. Nothing is inherited: work started by one
+   * session must not open the files of another.
+   */
+  private scopeFor(workspaceRoot: string, cwd: string): WorkspaceScope {
+    const forms = rootForms(workspaceRoot);
+    return {
+      workspaceRoot,
+      cwd,
+      allowedRoots: forms,
+      replacesHost: !forms.some((form) => this.hostRoots().some((root) => isSamePath(form, root))),
+    };
+  }
+
+  private hostRoots(): string[] {
+    return [this.config.workspaceRoot, ...(this.canonicalWorkspaceRoot ? [this.canonicalWorkspaceRoot] : [])];
+  }
+
+  /**
+   * The one entry into the workspace of a session. `root` is the directory the
+   * session was opened on, `cwd` the one it moved to since.
+   *
+   * - Root is the host directory: the host rules stay, and tools work in `cwd`.
+   *   `cd packages/api` then `../web` remains inside the project.
+   * - Any other root, a project below the host included, replaces the host: only
+   *   that root is reachable, besides the paths granted explicitly (`--add-dir`).
+   *
+   * Without `root`, the active workspace is kept when it contains `cwd`; else
+   * `cwd` is taken for the root, the strict reading. Returns a runner, so that a
+   * stream enters the same scope at each step. A missing or protected directory
+   * is not an error here: its files are refused one by one.
+   */
+  sessionScope(root: string | undefined, cwd: string): <T>(run: () => T) => T {
+    const directory = path.resolve(cwd);
+    const outer = currentWorkspaceScope();
+    const contains = (parents: readonly string[]): boolean =>
+      rootForms(directory).every((form) => parents.some((parent) => isPathInside(form, parent)));
+    const base = root !== undefined ? path.resolve(root)
+      : outer && contains(outer.allowedRoots) ? outer.workspaceRoot
+        : directory;
+    const scope = this.scopeFor(contains(rootForms(base)) ? base : directory, directory);
+    // The plain CLI, in the directory it was started from: nothing to add.
+    if (!outer && !scope.replacesHost && isSamePath(directory, process.cwd())) return (run) => run();
+    return (run) => runInWorkspaceScope(scope, run);
   }
 
   /**
@@ -310,39 +334,23 @@ export class WorkspaceIsolation extends EventEmitter {
 
     const list = access === 'write' ? this.writableWhitelist : this.systemWhitelist;
 
-    // Check exact matches
-    if (list.has(resolvedPath)) {
-      return true;
-    }
+    return Array.from(list).some((allowed) => isPathInside(resolvedPath, allowed));
+  }
 
-    // Check if path is under a whitelisted directory
-    const whitelistArray = Array.from(list);
-    for (let i = 0; i < whitelistArray.length; i++) {
-      if (resolvedPath.startsWith(whitelistArray[i] + path.sep)) {
-        return true;
-      }
-    }
-
-    return false;
+  /** Session-wide file grants apply only inside the workspace, including realpaths. */
+  isWorkspaceWrite(filePath: string): boolean {
+    const resolved = path.resolve(currentWorkspaceScope()?.cwd ?? this.config.workspaceRoot, filePath);
+    const canonical = this.resolveViaExistingAncestor(resolved);
+    return this.isWithinWorkspace(resolved) && canonical !== null && this.isWithinWorkspace(canonical);
   }
 
   /**
    * Check if a path is within the workspace
    */
   private isWithinWorkspace(resolvedPath: string): boolean {
-    const normalizedPath = path.normalize(resolvedPath);
-    const roots = [
-      this.config.workspaceRoot,
-      ...(this.canonicalWorkspaceRoot ? [this.canonicalWorkspaceRoot] : []),
-      ...(this.workspaceContext.getStore() ?? []),
-    ];
-    return roots.some((root) => {
-      const normalizedWorkspace = path.normalize(root);
-      return (
-        normalizedPath === normalizedWorkspace ||
-        normalizedPath.startsWith(normalizedWorkspace + path.sep)
-      );
-    });
+    const scope = currentWorkspaceScope();
+    const roots = [...(scope?.replacesHost ? [] : this.hostRoots()), ...(scope?.allowedRoots ?? [])];
+    return roots.some((root) => isPathInside(resolvedPath, root));
   }
 
   /**
@@ -352,7 +360,7 @@ export class WorkspaceIsolation extends EventEmitter {
    * where `link` already points outside the workspace.
    */
   private resolveViaExistingAncestor(resolvedPath: string): string | null {
-    return canonicalizeViaExistingAncestor(resolvedPath);
+    return canonicalViaExistingAncestor(resolvedPath);
   }
 
   /**
@@ -385,7 +393,7 @@ export class WorkspaceIsolation extends EventEmitter {
         resolvedPath,
         reason,
         operation,
-        workspaceRoot: this.config.workspaceRoot,
+        workspaceRoot: this.getActiveWorkspaceRoot(),
       });
     }
 
@@ -442,6 +450,31 @@ export class WorkspaceIsolation extends EventEmitter {
       };
     }
 
+    // Project .git / hooks.json / settings.json, and the dev-loop test lock.
+    // Runs even when isolation is disabled: `--allow-outside` must not reopen them.
+    if (access === 'write') {
+      const scoped = currentWorkspaceScope()?.allowedRoots ?? [];
+      const guard = writeGuardRefusal({
+        resolvedPath: resolved,
+        workspaceRoots: [...new Set([
+          ...rootForms(this.config.workspaceRoot),
+          ...(this.canonicalWorkspaceRoot ? rootForms(this.canonicalWorkspaceRoot) : []),
+          ...scoped.flatMap((root) => rootForms(root)),
+        ])],
+        access,
+        displayPath: filePath,
+      });
+      if (guard) {
+        this.logBlockedAccess(filePath, resolved, guard.reason, operation);
+        return {
+          valid: false,
+          resolved,
+          error: guard.error,
+          reason: guard.reason,
+        };
+      }
+    }
+
     // If isolation is disabled, allow everything else
     if (!this.config.enabled) {
       return {
@@ -462,7 +495,7 @@ export class WorkspaceIsolation extends EventEmitter {
       return {
         valid: false,
         resolved,
-        error: `Path is read-only for agent tools: ${filePath} (outside the workspace, whitelisted for reading only)`,
+        error: `Path is read-only for agent tools: ${filePath} (outside the workspace, whitelisted for reading only). Do not try to edit it; write inside the workspace and say so in your final answer.`,
         reason: 'read_only_path',
       };
     }
@@ -473,7 +506,7 @@ export class WorkspaceIsolation extends EventEmitter {
       return {
         valid: false,
         resolved,
-        error: `Path outside workspace not allowed: ${filePath} (workspace: ${this.config.workspaceRoot})`,
+        error: `Path outside workspace not allowed: ${filePath} (workspace: ${this.getActiveWorkspaceRoot()}). Write the deliverable inside the workspace and name that path in your final answer; do not search the filesystem for a way around this.`,
         reason: 'outside_workspace',
       };
     }
@@ -481,6 +514,16 @@ export class WorkspaceIsolation extends EventEmitter {
     // Resolve the complete path when it exists, or its nearest existing parent
     // before a create. This closes the missing-target symlink escape.
     const realPath = this.resolveViaExistingAncestor(resolved);
+    if (!realPath && access === 'write') {
+      // A symlink loop or an unreadable link: the written path cannot be known.
+      this.logBlockedAccess(filePath, resolved, 'symlink_escape', operation);
+      return {
+        valid: false,
+        resolved,
+        error: `Symlink cannot be resolved for a write: ${filePath}`,
+        reason: 'symlink_escape',
+      };
+    }
     if (realPath) {
       if (this.isBlockedPath(realPath)) {
         this.logBlockedAccess(filePath, realPath, 'blocked_path_via_symlink', operation);
@@ -670,6 +713,60 @@ export function validateWorkspacePath(
   access: SecretFileAccess = 'read'
 ): PathValidationResult {
   return getWorkspaceIsolation().validatePath(filePath, operation, access);
+}
+
+/**
+ * Resolve tool-chosen defaults at call time, including embedded/concurrent
+ * turns. This is not a write grant: callers must still validate the destination.
+ */
+export function resolveWorkspaceOutputPath(...segments: string[]): string {
+  return path.resolve(getWorkspaceIsolation().getActiveWorkspaceRoot(), ...segments);
+}
+
+/** Current directory of the session, when a scope is active. */
+export function scopedSessionDirectory(): string | undefined {
+  return currentWorkspaceScope()?.cwd;
+}
+
+/** Directory a tool works in. */
+export function sessionDirectory(): string {
+  return scopedSessionDirectory() ?? process.cwd();
+}
+
+/** Root of the project a tool works for: stable when the session moves below it. */
+export function sessionWorkspaceRoot(): string {
+  return currentWorkspaceScope()?.workspaceRoot ?? process.cwd();
+}
+
+/** True when the host directory is outside the workspace of the session. */
+export function sessionReplacesHost(): boolean {
+  return currentWorkspaceScope()?.replacesHost === true;
+}
+
+function sessionPath(requested: string, operation: string, access: SecretFileAccess): string {
+  const resolved = path.resolve(sessionDirectory(), requested);
+  return sessionReplacesHost() ? getWorkspaceIsolation().resolveOrThrow(resolved, operation, access) : resolved;
+}
+
+/**
+ * Resolve a path received by a tool. When the session replaces the host, a path
+ * it may not read throws. In the host directory nothing is checked here: a
+ * read elsewhere goes through a human approval before the tool starts. This is
+ * never a write grant: writers still call `validateWorkspacePath`.
+ */
+export function resolveSessionPath(requested: string, operation: string): string {
+  return sessionPath(requested, operation, 'read');
+}
+
+/** Same base for an output path, unchanged without a session. Not validated here. */
+export function sessionOutputPath(requested: string): string {
+  const session = scopedSessionDirectory();
+  return session ? path.resolve(session, requested) : requested;
+}
+
+/** Destination of a tool. When the session replaces the host, one it may not write throws. */
+export function sessionWritePath(requested: string, operation: string): string {
+  return scopedSessionDirectory() ? sessionPath(requested, operation, 'write') : requested;
 }
 
 /**

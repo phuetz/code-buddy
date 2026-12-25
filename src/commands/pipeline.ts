@@ -6,6 +6,7 @@
  */
 
 import { Command } from 'commander';
+import { randomUUID } from 'node:crypto';
 import { logger } from '../utils/logger.js';
 import type { PipelineConfig, ApprovalGateConfig } from '../workflows/pipeline.js';
 import type { ConfirmationOptions } from '../utils/confirmation-service.js';
@@ -18,21 +19,26 @@ export function createPipelineRuntime(): Pick<PipelineConfig, 'toolExecutor' | '
   let repair: import('../agent/execution/repair-coordinator.js').RepairCoordinator | undefined;
   let service: import('../utils/confirmation-service.js').ConfirmationService | undefined;
   let readline: import('node:readline/promises').Interface | undefined;
+  let displayedRequestId: string | undefined;
   let ownsListener = false;
   const onConfirmation = (options: ConfirmationOptions): void => {
     void (async () => {
       try {
         const { createInterface } = await import('node:readline/promises');
         readline = createInterface({ input: process.stdin, output: process.stderr });
+        displayedRequestId = options.requestId;
         process.stderr.write(`${JSON.stringify({ operation: options.operation, target: options.filename,
           preview: options.diffPreview ?? options.content })}\n`);
         const answer = await readline.question('Approve this operation? [y/N] ');
-        service?.confirmOperation(/^(y|yes|o|oui)$/i.test(answer.trim()));
+        service?.confirmOperation(/^(y|yes|o|oui)$/i.test(answer.trim()), false, options.requestId);
       } catch {
-        service?.rejectOperation('Approval input closed');
+        service?.rejectOperation('Approval input closed', options.requestId);
       } finally {
-        readline?.close();
-        readline = undefined;
+        if (displayedRequestId === options.requestId) {
+          readline?.close();
+          readline = undefined;
+          displayedRequestId = undefined;
+        }
       }
     })();
   };
@@ -69,19 +75,23 @@ export function createPipelineRuntime(): Pick<PipelineConfig, 'toolExecutor' | '
     },
     approvalHandler: async (gate) => {
       const confirmation = await confirmations();
+      const requestId = randomUUID();
       const timer = setTimeout(() => {
-        confirmation.rejectOperation('Pipeline approval timed out');
-        readline?.close();
+        confirmation.rejectOperation('Pipeline approval timed out', requestId);
+        if (displayedRequestId === requestId) readline?.close();
       }, gate.timeoutMs);
       try {
         const result = await confirmation.requestConfirmation({ operation: 'Approve pipeline step',
-          filename: gate.message, toolName: 'pipeline_approval', forcePrompt: true }, 'tool');
+          filename: gate.message, toolName: 'pipeline_approval', forcePrompt: true, requestId }, 'tool');
         return { approved: result.confirmed, timestamp: new Date(), comment: result.feedback };
       } finally { clearTimeout(timer); }
     },
     dispose: async () => {
       controller.abort();
-      if (ownsListener) service?.off('confirmation-requested', onConfirmation);
+      if (ownsListener) {
+        service?.off('confirmation-requested', onConfirmation);
+        service?.resetSession();
+      }
       readline?.close();
       repair?.dispose();
       await marketplace?.dispose();

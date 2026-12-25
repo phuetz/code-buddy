@@ -1,9 +1,10 @@
+import { modelHttp } from '../providers/model-http.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 import { EventEmitter } from "events";
 import fs from "fs-extra";
 import * as path from "path";
 import os from "os";
 import { spawn, ChildProcess } from "child_process";
-import axios from "axios";
 import { getErrorMessage } from "../types/index.js";
 import { commandExists } from "../utils/command-exists.js";
 
@@ -178,10 +179,12 @@ export class VoiceInput extends EventEmitter {
     }
 
     try {
-      const response = await axios.post(
+      assertAddressAllowed(undefined, undefined, 'voice transcription');
+      const response = await modelHttp.post(
         "https://api.openai.com/v1/audio/transcriptions",
         formData,
         {
+          maxRedirects: 0,
           headers: {
             Authorization: `Bearer ${apiKey}`,
             "Content-Type": "multipart/form-data",
@@ -208,10 +211,12 @@ export class VoiceInput extends EventEmitter {
     const audioData = await fs.readFile(audioFile);
 
     try {
-      const response = await axios.post(
+      assertAddressAllowed(undefined, undefined, 'voice transcription');
+      const response = await modelHttp.post(
         "https://api.deepgram.com/v1/listen",
         audioData,
         {
+          maxRedirects: 0,
           headers: {
             Authorization: `Token ${apiKey}`,
             "Content-Type": "audio/wav",

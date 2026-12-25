@@ -62,6 +62,11 @@ vi.mock('../src/main/claude/claude-sdk-one-shot', () => ({
   generateTitleWithClaudeSdk: vi.fn(async () => 'Unified Title'),
 }));
 
+vi.mock('../src/main/utils/core-loader', () => ({
+  loadCoreModule: vi.fn(),
+}));
+
+import { loadCoreModule } from '../src/main/utils/core-loader';
 import { configStore } from '../src/main/config/config-store';
 import { SessionManager } from '../src/main/session/session-manager';
 import { generateTitleWithClaudeSdk } from '../src/main/claude/claude-sdk-one-shot';
@@ -99,6 +104,24 @@ describe('SessionManager unified title generation', () => {
     configStore.set('baseUrl', previous.baseUrl);
     configStore.set('model', previous.model);
     vi.restoreAllMocks();
+  });
+
+  it('tries the local title before starting the normal provider timeout', async () => {
+    vi.stubEnv('CODEBUDDY_LOCAL_SUBTASKS', 'true');
+    const tryLocalSubtask = vi.fn()
+      .mockResolvedValueOnce('Local title')
+      .mockResolvedValueOnce(null);
+    vi.mocked(loadCoreModule).mockResolvedValue({ tryLocalSubtask });
+    try {
+      const manager = Object.create(SessionManager.prototype) as SessionManager;
+      expect(await manager.generateSessionTitleFromPrompt('Summarize this project')).toBe('Local title');
+      expect(mockedGenerateTitleWithClaudeSdk).not.toHaveBeenCalled();
+      expect(await manager.generateSessionTitleFromPrompt('Summarize this project')).toBe('Unified Title');
+      expect(mockedGenerateTitleWithClaudeSdk).toHaveBeenCalledOnce();
+      expect(tryLocalSubtask).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('routes title generation through Claude SDK in unified mode', async () => {

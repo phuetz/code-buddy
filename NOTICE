@@ -1,0 +1,10 @@
+TokenEconomizer — Experience-Driven Black-Box Cost Control for Coding Agents
+https://github.com/microsoft/TokenEconomizer
+Aaron J. Li et al., Microsoft Research and UC Berkeley, arXiv:2610.22732.
+Upstream license: Apache License, Version 2.0
+https://www.apache.org/licenses/LICENSE-2.0
+
+The repository evidence thresholds, candidate/confirmed/retired lifecycle and
+single redirection concept in src/agent/economizer/ are independently implemented
+in TypeScript, informed by the paper and the upstream Python implementation.
+No upstream Python source or prompt template is distributed in Code Buddy.

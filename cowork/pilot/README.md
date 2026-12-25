@@ -22,7 +22,7 @@ state, IPC, Test Runner bundles) from a shell or from any MCP client.
 
 - Run from this directory (or anywhere under `cowork/`) so Node resolves
   `playwright`/`electron` from `cowork/node_modules`.
-- A built Cowork bundle: `cd cowork && npx vite build` (produces
+- A built Cowork bundle: `cd cowork && npm run build:vite` (produces
   `dist-electron/` + `dist/`).
 - An X display. Defaults to `DISPLAY=:10.0` (xrdp); override via env.
 - To use the **real ChatGPT subscription**, the OAuth token must exist at

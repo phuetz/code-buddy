@@ -54,7 +54,7 @@ describe('CLI model listing', () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
 
-    expect(fetchImpl).toHaveBeenCalledWith('http://localhost:1234/v1/models');
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('http://localhost:1234/v1/models', { redirect: 'manual' });
     expect(result).toEqual({
       source: 'openai-compatible',
       models: [{ id: 'local-model', owned_by: 'local' }],
@@ -73,7 +73,7 @@ describe('CLI model listing', () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
 
-    expect(fetchImpl).toHaveBeenCalledWith('http://localhost:1234/v1/models');
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('http://localhost:1234/v1/models', { redirect: 'manual' });
   });
 
   it('surfaces OpenAI-compatible model listing failures', async () => {

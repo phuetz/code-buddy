@@ -7,6 +7,7 @@
  */
 
 import { EventEmitter } from 'events';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'crypto';
 import { logger } from '../utils/logger.js';
 
@@ -29,13 +30,20 @@ export interface ApprovalRequest {
   status: 'pending' | 'approved' | 'denied' | 'expired';
 }
 
-export type ChannelSendFn = (message: string) => Promise<void>;
+export type ChannelSendFn = (message: string, request: ApprovalRequest) => Promise<void>;
 
 // ============================================================================
 // Remote Approval Service
 // ============================================================================
 
 export class RemoteApprovalService extends EventEmitter {
+  private readonly scope = new AsyncLocalStorage<string>();
+  private readonly requestScopes = new Map<string, string>();
+
+  withChannel<T>(channelKey: string, work: () => T): T {
+    return this.scope.run(channelKey, work);
+  }
+
   private pending = new Map<string, ApprovalRequest>();
   private resolvers = new Map<string, (approved: boolean) => void>();
   private channels = new Map<string, ChannelSendFn>();
@@ -87,63 +95,54 @@ export class RemoteApprovalService extends EventEmitter {
 
     this.pending.set(id, request);
 
-    // Broadcast to all registered channels
-    const message = this.formatApprovalMessage(request);
-    const sendPromises = Array.from(this.channels.entries()).map(
-      async ([type, send]) => {
-        try {
-          await send(message);
-        } catch (err) {
-          logger.warn(`Failed to send approval to ${type}`, { error: err });
-        }
-      }
-    );
-    await Promise.allSettled(sendPromises);
-
-    this.emit('approval-requested', request);
-
-    // Wait for response or timeout
-    return new Promise<boolean>((resolve) => {
-      this.resolvers.set(id, resolve);
-
-      // Timeout handler
+    const channelScope = this.scope.getStore();
+    if (channelScope) this.requestScopes.set(id, channelScope);
+    // Install the resolver BEFORE transport I/O: a fast button press can arrive
+    // before send() resolves, and the timeout must include delivery latency.
+    const outcome = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
-        if (request.status === 'pending') {
-          request.status = 'expired';
-          this.resolvers.delete(id);
-          this.pending.delete(id);
-          this.emit('approval-expired', request);
-          resolve(false);
-        }
+        if (request.status !== 'pending') return;
+        request.status = 'expired';
+        this.resolvers.delete(id);
+        this.pending.delete(id);
+        this.requestScopes.delete(id);
+        this.emit('approval-expired', request);
+        resolve(false);
       }, timeoutMs);
-
-      // Clean up timer if resolved early
-      const originalResolve = resolve;
-      this.resolvers.set(id, (approved: boolean) => {
-        clearTimeout(timer);
-        originalResolve(approved);
-      });
+      this.resolvers.set(id, (approved) => { clearTimeout(timer); resolve(approved); });
     });
+    const message = this.formatApprovalMessage(request);
+    const destinations = [...this.channels.entries()].filter(([key]) => !channelScope || key === channelScope);
+    void Promise.allSettled(destinations.map(async ([type, send]) => {
+      try { await send(message, request); }
+      catch (err) { logger.warn(`Failed to send approval to ${type}`, { error: err }); }
+    }));
+    this.emit('approval-requested', request);
+    return outcome;
   }
 
   /**
    * Handle an approval response (called when user sends /approve or /deny)
    */
-  handleResponse(requestId: string, approved: boolean): void {
+  handleResponse(requestId: string, approved: boolean, channelKey?: string): boolean {
+    const expectedScope = this.requestScopes.get(requestId);
+    if (expectedScope && channelKey !== expectedScope) return false;
     const request = this.pending.get(requestId);
     const resolver = this.resolvers.get(requestId);
 
     if (!request || !resolver) {
       logger.warn(`Unknown or expired approval request: ${requestId}`);
-      return;
+      return false;
     }
 
     request.status = approved ? 'approved' : 'denied';
     this.pending.delete(requestId);
     this.resolvers.delete(requestId);
+    this.requestScopes.delete(requestId);
 
     this.emit(approved ? 'approval-approved' : 'approval-denied', request);
     resolver(approved);
+    return true;
   }
 
   /**

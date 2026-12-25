@@ -23,8 +23,12 @@ describe('buildAiGenerationPrompt — stacks', () => {
     const expo = findStack('expo')!;
     expect(out).toContain(`"stack":"${expo.planStack}"`);
     expect(out).toContain(`(${expo.label})`);
-    expect(out).toContain(expo.guidance);
-    expect(out).toContain(expo.previewNote);
+    // Reprise 7 : consignes de pile dans la langue de l'interface (anglais par défaut).
+    expect(out).toContain(expo.guidance.en);
+    expect(out).toContain(expo.previewNote.en);
+    const fr = buildAiGenerationPrompt(req('expo'), { lang: 'fr' });
+    expect(fr).toContain(expo.guidance.fr);
+    expect(fr).toContain(expo.previewNote.fr);
   });
 
   it('injects the React + Vite stack', () => {

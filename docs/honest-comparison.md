@@ -5,24 +5,32 @@ modifier un dépôt et d'exécuter des commandes. Le bon choix dépend surtout d
 modèle économique, du besoin de rester local et du niveau d'orchestration
 souhaité.
 
-Cette matrice a été vérifiée le **23 août 2026** à partir des documentations
-officielles liées plus bas. Les offres et quotas changent : vérifiez les pages
-tarifaires avant de choisir un abonnement.
+Les cinq premières colonnes de produits ont été vérifiées le **23 août 2026**.
+Les colonnes Hermes et OpenClaw ont été relues le **2026-12-15** à partir de
+[l’audit de parité du 2026-07-06](hermes-openclaw-parity.md), ancré sur
+Hermes v2026.7.1 et OpenClaw 2026.6.11. Les offres et quotas peuvent changer.
+
+## English overview
+
+Code Buddy can edit repositories and execute tools through local and cloud providers. It offers an optional Cowork desktop interface, MCP client/server support and authenticated peer collaboration. Provider accounts, model capabilities and permission settings determine what a configured installation can do. Local inference requires a separately installed runtime and model.
+
+The first five product columns reflect the documentation reviewed on 23 August 2026. The Hermes and OpenClaw columns use the July 2026 parity audit. Check the linked sources for current limits.
 
 ## Matrice
 
 Légende : ✅ natif ; ◐ partiel, séparé ou conditionnel ; ❌ non proposé
 nativement dans la documentation publique. Un « non » décrit une capacité, pas
-la qualité générale du produit.
+la qualité générale du produit. « ND » indique que les sources de l’audit
+ne permettent pas de conclure.
 
-| Critère                                          | Code Buddy                                                                | Claude Code                                                              | Codex CLI                                                             | Aider                                                                                       | Gemini CLI                                                            |
-| :----------------------------------------------- | :------------------------------------------------------------------------ | :----------------------------------------------------------------------- | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------- |
-| Plusieurs fournisseurs de modèles                | ✅ 64 intégrations, routage et repli                                      | ❌ modèles Claude uniquement, avec plusieurs backends d'hébergement      | ◐ OpenAI, providers compatibles configurables et modèles locaux OSS   | ✅ nombreux fournisseurs via LiteLLM et APIs compatibles                                    | ❌ modèles Gemini via Google AI ou Vertex AI                          |
-| Forfait existant, sans facture API marginale     | ✅ ChatGPT Plus/Pro et SuperGrok ; limites du forfait                     | ✅ Claude Pro, Max, Team ou Enterprise ; limites du forfait              | ✅ connexion ChatGPT ; limites du forfait                             | ◐ forfait GitHub Copilot possible ; les forfaits ChatGPT/Claude ne remplacent pas leurs API | ✅ compte Google gratuit ; quotas supérieurs avec Google AI Pro/Ultra |
-| Inférence locale / hors ligne                    | ✅ Ollama et LM Studio                                                    | ❌ connexion réseau requise pour le modèle                               | ✅ `--oss` avec Ollama ou LM Studio                                   | ✅ Ollama, LM Studio et endpoints locaux compatibles                                        | ❌ le CLI appelle les services Gemini                                 |
-| MCP                                              | ✅ client **et** serveur                                                  | ✅ client **et** serveur                                                 | ✅ client **et** serveur                                              | ❌ pas de prise en charge MCP native documentée                                             | ✅ client MCP                                                         |
-| Fleet de pairs sur plusieurs machines et modèles | ✅ événements live, appels de modèles et outils distants en lecture seule | ❌ Agent Teams existe, mais ce n'est pas un mesh de pairs multi-provider | ❌ les sous-agents existent, mais pas un mesh de pairs multi-provider | ❌                                                                                          | ❌ un sous-agent d'exploration existe, pas une fleet réseau           |
-| Interface graphique                              | ✅ Cowork, application Electron                                           | ✅ Claude Code Desktop sur macOS et Windows                              | ✅ application desktop séparée du CLI                                 | ◐ interface navigateur expérimentale                                                        | ❌ terminal-first                                                     |
+| Critère                                          | Code Buddy                                                                | Claude Code                                                              | Codex CLI                                                             | Aider                                                                                       | Gemini CLI                                                            | Hermes | OpenClaw |
+| :----------------------------------------------- | :------------------------------------------------------------------------ | :----------------------------------------------------------------------- | :-------------------------------------------------------------------- | :------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------- | :--- | :--- |
+| Plusieurs fournisseurs de modèles                | ✅ fournisseurs locaux et cloud, routage et repli                                      | ❌ modèles Claude uniquement, avec plusieurs backends d'hébergement      | ◐ OpenAI, providers compatibles configurables et modèles locaux OSS   | ✅ nombreux fournisseurs via LiteLLM et APIs compatibles                                    | ❌ modèles Gemini via Google AI ou Vertex AI                          | ✅ OpenRouter, Anthropic, Gemini et autres | ◐ fournisseurs personnalisés dans `models.providers` |
+| Forfait existant, sans facture API marginale     | ✅ ChatGPT Plus/Pro et SuperGrok ; limites du forfait                     | ✅ Claude Pro, Max, Team ou Enterprise ; limites du forfait              | ✅ connexion ChatGPT ; limites du forfait                             | ◐ forfait GitHub Copilot possible ; les forfaits ChatGPT/Claude ne remplacent pas leurs API | ✅ compte Google gratuit ; quotas supérieurs avec Google AI Pro/Ultra | ND | ND |
+| Inférence locale / hors ligne                    | ✅ Ollama et LM Studio                                                    | ❌ connexion réseau requise pour le modèle                               | ✅ `--oss` avec Ollama ou LM Studio                                   | ✅ Ollama, LM Studio et endpoints locaux compatibles                                        | ❌ le CLI appelle les services Gemini                                 | ◐ modèles locaux ou personnalisés | ◐ configuration Ollama observée, exécution hors ligne ND |
+| MCP                                              | ✅ client **et** serveur                                                  | ✅ client **et** serveur                                                 | ✅ client **et** serveur                                              | ❌ pas de prise en charge MCP native documentée                                             | ✅ client MCP                                                         | ✅ configuration et mode serveur | ◐ serveurs configurés dans `mcp.servers` |
+| Fleet de pairs sur plusieurs machines et modèles | ✅ événements live, appels de modèles et outils distants en lecture seule | ❌ Agent Teams existe, mais ce n'est pas un mesh de pairs multi-provider | ❌ les sous-agents existent, mais pas un mesh de pairs multi-provider | ❌                                                                                          | ❌ un sous-agent d'exploration existe, pas une fleet réseau           | ND pour les pairs distants, délégation locale documentée | ND pour les pairs distants, passerelle WebSocket vérifiée |
+| Interface graphique                              | ✅ Cowork, application Electron                                           | ✅ Claude Code Desktop sur macOS et Windows                              | ✅ application desktop séparée du CLI                                 | ◐ interface navigateur expérimentale                                                        | ❌ terminal-first                                                     | ✅ application de bureau et tableau de bord | ND |
 
 ### Ce que les critères veulent dire
 
@@ -72,6 +80,11 @@ modèle frontier hébergé : cela dépend du matériel et du modèle choisis.
 - [Fleet multi-AI](fleet-guide.md)
 - [Cowork desktop](cowork.md)
 - [Commandes MCP](commands.md)
+
+### Hermes et OpenClaw
+
+- [Manifeste Hermes](../src/agent/hermes-parity-manifest.ts), rubriques Providers/models, Delegation/parallelism et MCP/ACP.
+- [Audit de juillet](hermes-openclaw-parity.md), interface Hermes, configuration des fournisseurs et import MCP d’OpenClaw.
 
 ### Claude Code
 

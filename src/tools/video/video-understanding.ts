@@ -16,7 +16,7 @@
 
 import { mkdir, writeFile } from 'fs/promises';
 import { existsSync as realExistsSync } from 'fs';
-import { basename, join, isAbsolute, resolve as resolvePath } from 'path';
+import { basename, join } from 'path';
 import type { ToolResult } from '../../types/index.js';
 import type { Transcriber } from '../../sensory/speech-reaction.js';
 import { logger } from '../../utils/logger.js';
@@ -24,9 +24,9 @@ import { checkSecretFileAccess, formatSecretRefusal } from '../../security/secre
 import {
   fetchYoutubeCaptions,
   extractYoutubeVideoId,
-  isYoutubeUrl,
   type Segment,
 } from './youtube-captions.js';
+import { resolveVideoSource, type VideoSource } from './video-source.js';
 import {
   downloadAudioWav,
   downloadVideoFile,
@@ -173,7 +173,7 @@ export interface UnderstandVideoDeps {
   // --- Phase 3 (`cloud`) injectables — untouched unless `input.cloud` is set. ---
   /** Cloud (Gemini) understanding (default: `understandVideoCloud`). Never throws. */
   understandCloud?: (
-    source: string,
+    source: VideoSource,
     question: string | undefined,
     deps?: CloudUnderstandDeps,
   ) => Promise<CloudUnderstandOutcome>;
@@ -261,13 +261,15 @@ function renderTranscript(segments: TimedSegment[]): string {
     .join('\n');
 }
 
-function safeSlug(source: string): string {
-  const id = extractYoutubeVideoId(source);
-  if (id) return `yt-${id}`;
+function safeSlug({ kind, location: source }: VideoSource): string {
+  if (kind === 'youtube') return `yt-${extractYoutubeVideoId(source)}`;
   const base = basename(source.split(/[?#]/)[0] ?? source).replace(/\.[^.]+$/, '');
   const cleaned = base.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
   return cleaned || `video-${Date.now()}`;
 }
+
+/** The request once its source is identified: no leg reads the text again. */
+type IdentifiedInput = Omit<UnderstandVideoInput, 'source'> & { source: VideoSource };
 
 interface ResolvedSegments {
   segments: TimedSegment[];
@@ -277,13 +279,13 @@ interface ResolvedSegments {
 }
 
 async function resolveSegments(
-  input: UnderstandVideoInput,
+  input: IdentifiedInput,
   deps: UnderstandVideoDeps,
   outDir: string,
 ): Promise<ResolvedSegments | UnderstandVideoFailure> {
-  const source = input.source;
+  const { kind, location: source } = input.source;
   const fetchCaptions = deps.fetchCaptions ?? fetchYoutubeCaptions;
-  const downloadAudio = deps.downloadAudio ?? ((s: string, d: string) => downloadAudioWav(s, d));
+  const downloadAudio = deps.downloadAudio ?? ((s: string, d: string) => downloadAudioWav(s, d, { youtube: kind === 'youtube' }));
   const runTranscribe = deps.transcribeLong
     ?? ((audioPath: string, opts?: LongTranscribeOptions) => transcribeLong(audioPath, opts));
   const existsSync = deps.existsSync ?? realExistsSync;
@@ -293,7 +295,7 @@ async function resolveSegments(
   const uniqueLangs = [...new Set(langs)];
 
   // --- YouTube: captions first, then audio download + local STT ---
-  if (isYoutubeUrl(source)) {
+  if (kind === 'youtube') {
     const captions = await withinTimeout('video captions', 30_000, () => fetchCaptions(source, uniqueLangs))
       .catch((err) => {
         logger.warn(`[video] caption lookup skipped: ${err instanceof Error ? err.message : String(err)}`);
@@ -308,31 +310,26 @@ async function resolveSegments(
     return { segments: await runTranscribe(dl.wavPath, transcribeOpts), method: 'youtube-audio' };
   }
 
-  // --- Local file: ffmpeg audio extract + local STT ---
-  const localPath = isAbsolute(source) ? source : resolvePath(deps.cwd ?? process.cwd(), source);
-  if (existsSync(source) || existsSync(localPath)) {
-    const filePath = existsSync(source) ? source : localPath;
-    const secret = checkSecretFileAccess(filePath, 'read');
-    if (secret.secret) return { error: formatSecretRefusal(filePath, secret) };
-    const extract = deps.extractAudio ?? (await defaultExtractAudio());
-    const extracted = await withinTimeout('video audio extraction', DEFAULT_EXTERNAL_TIMEOUT_MS + 1_000, () => extract(filePath));
-    if (!extracted.success) {
-      return { error: extracted.error ?? 'audio extraction failed' };
-    }
-    const audioPath = (extracted.data as { path?: string } | undefined)?.path;
-    if (!audioPath) return { error: 'audio extraction produced no output path' };
-    // The local file IS the video → available for Phase 2 frame sampling.
-    return { segments: await runTranscribe(audioPath, transcribeOpts), method: 'local-file', videoPath: filePath };
-  }
-
   // --- Direct media URL: yt-dlp handles generic URLs too ---
-  if (/^https?:\/\//i.test(source)) {
+  if (kind === 'url') {
     const dl = await withinTimeout('video audio download', 10 * 60_000 + 1_000, () => downloadAudio(source, outDir));
     if (!isDownloadOk(dl)) return { error: dl.error };
     return { segments: await runTranscribe(dl.wavPath, transcribeOpts), method: 'direct-url' };
   }
 
-  return { error: `source introuvable (ni fichier local, ni URL): ${source}` };
+  // --- Local file: ffmpeg audio extract + local STT ---
+  if (!existsSync(source)) return { error: `source introuvable (ni fichier local, ni URL): ${source}` };
+  const secret = checkSecretFileAccess(source, 'read');
+  if (secret.secret) return { error: formatSecretRefusal(source, secret) };
+  const extract = deps.extractAudio ?? (await defaultExtractAudio());
+  const extracted = await withinTimeout('video audio extraction', DEFAULT_EXTERNAL_TIMEOUT_MS + 1_000, () => extract(source));
+  if (!extracted.success) {
+    return { error: extracted.error ?? 'audio extraction failed' };
+  }
+  const audioPath = (extracted.data as { path?: string } | undefined)?.path;
+  if (!audioPath) return { error: 'audio extraction produced no output path' };
+  // The local file IS the video → available for Phase 2 frame sampling.
+  return { segments: await runTranscribe(audioPath, transcribeOpts), method: 'local-file', videoPath: source };
 }
 
 async function defaultExtractAudio(): Promise<(filePath: string) => Promise<ToolResult>> {
@@ -429,35 +426,39 @@ export async function fuseTranscriptWithFrames(
  *  download the picture track for a remote source. Returns `null` (with a note) when
  *  the visual analysis can't run — the caller degrades to transcript-only. */
 async function resolveVisualSource(
-  input: UnderstandVideoInput,
+  input: IdentifiedInput,
   deps: UnderstandVideoDeps,
   outDir: string,
   localVideoPath: string | undefined,
   downloadTimeoutMs?: number,
 ): Promise<{ videoPath: string } | { frames: SampledFrame[]; note: string } | { note: string }> {
   if (localVideoPath) return { videoPath: localVideoPath };
+  const { kind, location } = input.source;
 
   // Remote source (YouTube / direct URL): download the picture track, BOUNDED by the
   // visual budget so a huge 75-min file can't hang the tool — on timeout/failure we
   // degrade to the transcript with a "visuel ignoré" note (never a crash/hang).
-  if (/^https?:\/\//i.test(input.source) || isYoutubeUrl(input.source)) {
+  if (kind !== 'file') {
     const download =
       deps.downloadVideo ??
       ((s: string, d: string) =>
-        downloadVideoFile(s, d, downloadTimeoutMs !== undefined ? { timeoutMs: downloadTimeoutMs } : {}));
-    const dl = await withinTimeout('video picture download', (downloadTimeoutMs ?? DEFAULT_VISUAL_BUDGET_MS) + 1_000, () => download(input.source, outDir));
+        downloadVideoFile(s, d, {
+          youtube: kind === 'youtube',
+          ...(downloadTimeoutMs !== undefined ? { timeoutMs: downloadTimeoutMs } : {}),
+        }));
+    const dl = await withinTimeout('video picture download', (downloadTimeoutMs ?? DEFAULT_VISUAL_BUDGET_MS) + 1_000, () => download(location, outDir));
     if (isVideoDownloadOk(dl)) return { videoPath: dl.videoPath };
 
     // YouTube can expose captions + public storyboard sheets while refusing the
     // actual media stream without a PO token. Keep visual understanding useful by
     // sampling those low-bandwidth sheets locally; direct URLs still degrade as before.
-    if (isYoutubeUrl(input.source)) {
+    if (kind === 'youtube') {
       const sampleStoryboard =
         deps.sampleYoutubeStoryboard ??
         ((source: string, dir: string, timeoutMs: number) =>
           sampleYoutubeStoryboardFrames(source, dir, { timeoutMs }));
       const storyboard = await withinTimeout('video storyboard', Math.max(1000, downloadTimeoutMs ?? DEFAULT_VISUAL_BUDGET_MS), () => sampleStoryboard(
-        input.source,
+        location,
         outDir,
         Math.max(1000, downloadTimeoutMs ?? DEFAULT_VISUAL_BUDGET_MS),
       ));
@@ -482,7 +483,7 @@ async function resolveVisualSource(
  *  on any failure OR when the budget runs out it returns a degraded/partial VisualResult
  *  carrying a note (transcript untouched — the visual leg is a pure enrichment). */
 async function runVisualPipeline(
-  input: UnderstandVideoInput,
+  input: IdentifiedInput,
   deps: UnderstandVideoDeps,
   outDir: string,
   segments: TimedSegment[],
@@ -594,9 +595,15 @@ export async function understandVideo(
   input: UnderstandVideoInput,
   deps: UnderstandVideoDeps = {},
 ): Promise<UnderstandVideoResult> {
-  const source = input.source?.trim();
-  if (!source) return { error: 'source is required' };
+  if (!input.source?.trim()) return { error: 'source is required' };
+  let identified: IdentifiedInput;
+  try {
+    identified = { ...input, source: resolveVideoSource(input.source.trim(), deps) };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
 
+  const source = identified.source.location;
   const cwd = deps.cwd ?? process.cwd();
   const outDir = deps.outDir ?? join(cwd, '.codebuddy', 'video');
   const maxChars = deps.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS;
@@ -609,21 +616,21 @@ export async function understandVideo(
 
   let resolved: ResolvedSegments | UnderstandVideoFailure;
   try {
-    resolved = await resolveSegments({ ...input, source }, deps, outDir);
+    resolved = await resolveSegments(identified, deps, outDir);
   } catch (err) {
     return { error: `video input failed: ${err instanceof Error ? err.message : String(err)}` };
   }
   if ('error' in resolved) return resolved;
 
   const { segments, method } = resolved;
-  const transcriptPath = join(outDir, `transcript-${safeSlug(source)}.txt`);
+  const transcriptPath = join(outDir, `transcript-${safeSlug(identified.source)}.txt`);
   const rendered = renderTranscript(segments);
 
   // --- Phase 2: visual analysis (opt-in). Phase 1 is STRICTLY untouched otherwise. ---
   let visual: VisualResult | undefined;
   if (input.visual) {
     try {
-      visual = await runVisualPipeline({ ...input, source }, deps, outDir, segments, resolved.videoPath);
+      visual = await runVisualPipeline(identified, deps, outDir, segments, resolved.videoPath);
     } catch (err) {
       // Fail-soft: a broken visual pipeline degrades to the transcript, never crashes.
       logger.warn(`[video] visual pipeline error: ${err instanceof Error ? err.message : String(err)}`);
@@ -635,7 +642,7 @@ export async function understandVideo(
   //     Additive: the local transcript above is always produced; cloud failure degrades to it. ---
   let cloud: CloudResult | undefined;
   if (input.cloud) {
-    cloud = await runCloudUnderstanding({ ...input, source }, deps);
+    cloud = await runCloudUnderstanding(identified, deps);
   }
 
   const visualRendered = visual ? renderVisual(visual) : '';
@@ -657,7 +664,7 @@ export async function understandVideo(
   // which is intentionally truncated for context safety, this card surfaces
   // technology passages and claims from the beginning, middle, and end so the
   // main agent can research the video without anchoring on its opening minutes.
-  const researchCardCandidate = join(outDir, `research-${safeSlug(source)}.md`);
+  const researchCardCandidate = join(outDir, `research-${safeSlug(identified.source)}.md`);
   let researchCardPath: string | undefined;
   let experimentBacklogPath: string | undefined;
   let experimentBacklog: VideoExperimentBacklog | undefined;
@@ -676,7 +683,7 @@ export async function understandVideo(
     researchCardPreview = buildVideoResearchCardPreview(researchCardInput);
     await writeFile(researchCardCandidate, researchCard, 'utf8');
     researchCardPath = researchCardCandidate;
-    const backlogCandidate = join(outDir, `experiments-${safeSlug(source)}.json`);
+    const backlogCandidate = join(outDir, `experiments-${safeSlug(identified.source)}.json`);
     await writeFile(backlogCandidate, `${JSON.stringify(experimentBacklog, null, 2)}\n`, 'utf8');
     experimentBacklogPath = backlogCandidate;
   } catch (err) {
@@ -760,12 +767,12 @@ async function ingestVideoCkg(
  * `note` so the caller falls back to the local transcript.
  */
 async function runCloudUnderstanding(
-  input: UnderstandVideoInput,
+  input: IdentifiedInput,
   deps: UnderstandVideoDeps,
 ): Promise<CloudResult> {
   const run =
     deps.understandCloud ??
-    (async (s: string, q: string | undefined, d?: CloudUnderstandDeps) =>
+    (async (s: VideoSource, q: string | undefined, d?: CloudUnderstandDeps) =>
       (await import('./cloud-understand.js')).understandVideoCloud(s, q, d));
   try {
     const outcome = await withinTimeout('video cloud understanding', (deps.cloudDeps?.timeoutMs ?? DEFAULT_EXTERNAL_TIMEOUT_MS) + 1_000, () => run(input.source, input.question, deps.cloudDeps));

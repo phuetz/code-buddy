@@ -5,6 +5,7 @@
 // We mock the LLM client to avoid real API calls
 
 import { ComputerSkills } from '../src/interpreter/computer/skills.js';
+import { stubAllProviderApiKeys } from './helpers/provider-env.js';
 
 jest.mock('../src/codebuddy/client.js', () => ({
   CodeBuddyClient: jest.fn().mockImplementation(function() { return {
@@ -16,14 +17,13 @@ jest.mock('../src/codebuddy/client.js', () => ({
 }));
 
 describe('ComputerSkills — LLM step', () => {
-  const OLD_ENV = process.env;
-
   beforeEach(() => {
-    process.env = { ...OLD_ENV, GROK_API_KEY: 'test-key' };
+    stubAllProviderApiKeys();
+    vi.stubEnv('GROK_API_KEY', 'test-key');
   });
 
   afterEach(() => {
-    process.env = OLD_ENV;
+    vi.unstubAllEnvs();
     jest.clearAllMocks();
   });
 

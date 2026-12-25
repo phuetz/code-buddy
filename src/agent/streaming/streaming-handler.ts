@@ -8,9 +8,13 @@
  * @module agent/streaming
  */
 
+import { newToolCallId } from '../../utils/tool-call-id.js';
+import type { AnthropicContentBlock } from '../../codebuddy/providers/anthropic-message-codec.js';
 import { CodeBuddyToolCall } from '../../codebuddy/client.js';
 import { TokenCounter, createTokenCounter } from '../../context/token-counter.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../../config/model-fallbacks.js';
 import { sanitizeLLMOutput, extractCommentaryToolCalls, ExtractedToolCall } from '../../utils/sanitize.js';
+import { extractTextToolCalls, mayBecomeTextToolCall } from '../../utils/text-tool-calls.js';
 import { reduceStreamChunk } from './message-reducer.js';
 
 /**
@@ -20,8 +24,12 @@ export interface StreamingConfig {
   /** Whether to sanitize LLM output (remove control tokens). Default: true */
   sanitizeOutput?: boolean;
 
-  /** Whether to extract commentary-style tool calls from content. Default: true */
-  extractToolCalls?: boolean;
+  /**
+   * Whether to read tool calls the model wrote as text. Default: true.
+   * A function is read again when each response starts: routing and failover
+   * can change the target.
+   */
+  extractToolCalls?: boolean | (() => boolean);
 
   /** Whether to track token counts during streaming. Default: true */
   trackTokens?: boolean;
@@ -99,9 +107,14 @@ export interface RawStreamingChunk {
 
   /** Usage information (may be provided at end of stream) */
   usage?: {
+    costParts?: import('../../codebuddy/providers/anthropic-advisor.js').AdvisorCostPart[];
     prompt_tokens?: number;
     completion_tokens?: number;
     total_tokens?: number;
+    /** USD billed for this call (OpenRouter). Absent on most providers. */
+    cost?: number;
+    cached_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
   };
 }
 
@@ -110,8 +123,13 @@ export interface RawStreamingChunk {
  * A field is present only when the provider actually sent it.
  */
 export interface ProviderStreamUsage {
+  costParts?: import('../../codebuddy/providers/anthropic-advisor.js').AdvisorCostPart[];
   promptTokens?: number;
   completionTokens?: number;
+  cost?: number;
+  cachedTokens?: number;
+  /** USD the provider billed for this round, when it sent `usage.cost`. */
+  reportedCostUsd?: number;
 }
 
 function normalizeUsageCount(value: number | undefined): number | undefined {
@@ -169,6 +187,8 @@ export interface AccumulatedMessage {
 
   /** Accumulated tool calls */
   tool_calls?: CodeBuddyToolCall[];
+  anthropic_content?: AnthropicContentBlock[];
+  anthropic_advisor_state?: import('../../codebuddy/providers/anthropic-advisor.js').AdvisorConversationState;
 
   /**
    * The terminal `finish_reason`/`stop_reason` reported by the provider on the
@@ -195,6 +215,12 @@ const STREAMING_SUPPRESSION_MARKERS: readonly StreamingSuppressionMarker[] = [
   { start: '<reasoning>', ends: ['</reasoning>'] },
   { start: '[INST]', ends: ['[/INST]'] },
   { start: '<<SYS>>', ends: ['<</SYS>>'] },
+  // Harmony reasoning: hidden like <think>, not just its tokens.
+  { start: '<|channel|>analysis<|message|>', ends: ['<|end|>'] },
+  { start: '<|channel|>analysis <|message|>', ends: ['<|end|>'] },
+  // Harmony names its role and its channel in clear; the empty end hides the header only.
+  { start: '<|start|>assistant', ends: [''] },
+  { start: '<|channel|>final<|message|>', ends: [''] },
   { start: '<|channel', ends: ['>'] },
   { start: '<|message', ends: ['>'] },
   { start: '<|tool_call', ends: ['>'] },
@@ -260,6 +286,10 @@ export class StreamingHandler {
   private toolCallsYielded: boolean = false;
   private pendingDisplayContent: string = '';
   private displaySuppressionEnds: readonly string[] | null = null;
+  /** Start of a message that may be calls only; `null` once shown to the user. */
+  private heldCallText: string | null = null;
+  private readsTextCalls = false;
+  private textCallsArmed = false;
   private providerUsage: ProviderStreamUsage | null = null;
 
   /**
@@ -272,12 +302,34 @@ export class StreamingHandler {
       sanitizeOutput: config.sanitizeOutput ?? true,
       extractToolCalls: config.extractToolCalls ?? true,
       trackTokens: config.trackTokens ?? true,
-      model: config.model ?? 'gpt-4',
+      model: config.model ?? DEFAULT_TOKENIZER_MODEL,
       tokenUpdateInterval: config.tokenUpdateInterval ?? 500,
     };
 
     if (this.config.trackTokens) {
       this.tokenCounter = createTokenCounter(this.config.model);
+    }
+  }
+
+  /**
+   * At the first chunk, not before: a failover inside the request changes who
+   * answers, and at construction the owner of the setting is not ready.
+   */
+  private armTextCalls(): void {
+    if (this.textCallsArmed) return;
+    this.textCallsArmed = true;
+    const setting = this.config.extractToolCalls;
+    this.readsTextCalls = typeof setting === 'function' ? setting() : setting;
+    this.heldCallText = this.readsTextCalls ? '' : null;
+  }
+
+  /** Follow a model change: token counts depend on the tokenizer. */
+  setModel(model: string): void {
+    if (model === this.config.model) return;
+    this.config.model = model;
+    if (this.config.trackTokens) {
+      this.tokenCounter?.dispose();
+      this.tokenCounter = createTokenCounter(model);
     }
   }
 
@@ -323,14 +375,16 @@ export class StreamingHandler {
       this.accumulatedFinishReason = chunk.choices[0].finish_reason;
     }
 
+    this.armTextCalls();
+
     // Extract content delta
     const rawContentDelta = chunk.choices[0].delta?.content || '';
     this.accumulatedRawContent += rawContentDelta;
 
     // Sanitize content for display
-    const displayContent = this.config.sanitizeOutput
+    const displayContent = this.holdPossibleCall(this.config.sanitizeOutput
       ? this.sanitizeStreamingDelta(rawContentDelta)
-      : rawContentDelta;
+      : rawContentDelta);
 
     // Check for tool calls
     const toolCalls = this.accumulatedMessage.tool_calls;
@@ -406,18 +460,15 @@ export class StreamingHandler {
   }
 
   /**
-   * Extracts tool calls from commentary patterns in the accumulated content.
-   * This handles models that don't support native OpenAI tool calls.
+   * Extracts tool calls written as text by models that don't send native
+   * ones. Accepted shapes and the "calls only" rule: see text-tool-calls.ts.
    *
-   * Supported patterns:
-   * - "commentary to=tool_name {...}"
-   * - "commentary to=tool_name <|constrain|>json<|message|>{...}"
-   * - Direct tool patterns: "web_search {...}"
-   *
+   * @param allowedNames - Tools really offered in this round; no other can run
    * @returns Extracted tool calls and remaining content
    */
-  extractToolCalls(): ExtractedToolCallsResult {
-    if (!this.config.extractToolCalls || !this.accumulatedRawContent) {
+  extractToolCalls(allowedNames: Iterable<string>): ExtractedToolCallsResult {
+    if (allowedNames == null) throw new TypeError('extractToolCalls() needs the names of the offered tools');
+    if (!this.readsTextCalls || !this.accumulatedRawContent) {
       return {
         toolCalls: [],
         remainingContent: this.accumulatedRawContent,
@@ -433,9 +484,7 @@ export class StreamingHandler {
       };
     }
 
-    // Extract commentary-style tool calls
-    const { toolCalls: extractedCalls, remainingContent } =
-      extractCommentaryToolCalls(this.accumulatedRawContent);
+    const extractedCalls = extractTextToolCalls(this.accumulatedRawContent, allowedNames);
 
     if (extractedCalls.length === 0) {
       return {
@@ -446,8 +495,8 @@ export class StreamingHandler {
 
     // Convert extracted calls to OpenAI tool call format
     const convertedCalls: CodeBuddyToolCall[] = extractedCalls.map(
-      (tc: ExtractedToolCall, index: number) => ({
-        id: `commentary_${Date.now()}_${index}`,
+      (tc) => ({
+        id: newToolCallId('text'),
         type: 'function' as const,
         function: {
           name: tc.name,
@@ -456,7 +505,9 @@ export class StreamingHandler {
       })
     );
 
-    // Update accumulated message state
+    // The message held nothing but calls: no text is left to show.
+    const remainingContent = '';
+    this.heldCallText = null;
     this.accumulatedMessage.tool_calls = convertedCalls;
     this.accumulatedMessage.content = remainingContent;
     this.accumulatedRawContent = remainingContent;
@@ -504,15 +555,29 @@ export class StreamingHandler {
    * Unterminated hidden/control blocks stay suppressed.
    */
   flushDisplayContent(): string {
-    if (!this.config.sanitizeOutput) return '';
+    const held = this.heldCallText ?? '';
+    this.heldCallText = null;
+    if (!this.config.sanitizeOutput) return held;
     if (this.displaySuppressionEnds) {
       this.pendingDisplayContent = '';
       this.displaySuppressionEnds = null;
-      return '';
+      return held;
     }
     const content = sanitizeLLMOutput(this.pendingDisplayContent);
     this.pendingDisplayContent = '';
-    return content;
+    return held + content;
+  }
+
+  /** Keep back the start of a message that may be a raw call; release prose at once. */
+  private holdPossibleCall(visible: string): string {
+    if (this.heldCallText === null || !visible) return visible;
+    const text = this.heldCallText + visible;
+    if (mayBecomeTextToolCall(text)) {
+      this.heldCallText = text;
+      return '';
+    }
+    this.heldCallText = null;
+    return text;
   }
 
   /**
@@ -560,10 +625,28 @@ export class StreamingHandler {
     if (!usage) return;
     const promptTokens = normalizeUsageCount(usage.prompt_tokens);
     const completionTokens = normalizeUsageCount(usage.completion_tokens);
-    if (promptTokens === undefined && completionTokens === undefined) return;
+    const cachedTokens = normalizeUsageCount(
+      usage.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens,
+    );
+    const reportedCostUsd = typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
+      ? usage.cost
+      : undefined;
+    if (
+      promptTokens === undefined
+      && completionTokens === undefined
+      && cachedTokens === undefined
+      && reportedCostUsd === undefined
+    ) {
+      return;
+    }
     this.providerUsage = {
+      ...(this.providerUsage ?? {}),
+      ...(usage.costParts ? { costParts: usage.costParts } : {}),
+      ...(reportedCostUsd !== undefined ? { cost: reportedCostUsd } : {}),
       ...(promptTokens !== undefined ? { promptTokens } : {}),
       ...(completionTokens !== undefined ? { completionTokens } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+      ...(reportedCostUsd !== undefined ? { reportedCostUsd } : {}),
     };
   }
 
@@ -581,6 +664,9 @@ export class StreamingHandler {
     this.pendingDisplayContent = '';
     this.displaySuppressionEnds = null;
     this.providerUsage = null;
+    this.textCallsArmed = false;
+    this.readsTextCalls = false;
+    this.heldCallText = null;
   }
 
   private sanitizeStreamingDelta(rawContentDelta: string): string {
@@ -630,6 +716,13 @@ export class StreamingHandler {
       }
 
       if (openingMarker) {
+        const rest = this.pendingDisplayContent.slice(openingIndex);
+        if (STREAMING_SUPPRESSION_MARKERS.some(({ start }) => start.length > rest.length && start.startsWith(rest))) {
+          // A longer marker may still complete: wait for the next chunk.
+          visible += sanitizeLLMOutput(this.pendingDisplayContent.slice(0, openingIndex));
+          this.pendingDisplayContent = rest;
+          break;
+        }
         visible += sanitizeLLMOutput(this.pendingDisplayContent.slice(0, openingIndex));
         this.pendingDisplayContent = this.pendingDisplayContent.slice(
           openingIndex + openingMarker.start.length,

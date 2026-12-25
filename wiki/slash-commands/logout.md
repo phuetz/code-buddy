@@ -24,7 +24,6 @@ déconnexion en l'absence d'identifiants sur le disque.
 
 Attendu : Suppression locale des identifiants stockes pour le fournisseur
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/logout/terminal.txt)
 
 ## Invocation prévue
 

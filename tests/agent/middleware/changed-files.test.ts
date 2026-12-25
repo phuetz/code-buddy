@@ -57,4 +57,15 @@ describe('extractEditedFilesFromHistory (V3)', () => {
     ];
     expect(extractEditedFilesFromHistory(history)).toEqual(['src/a.ts']);
   });
+
+  it('ignores a view of the editor and a call that failed', () => {
+    const call = (id: string, args: unknown): ChatEntry => {
+      const entry = callEntry('str_replace_editor', args);
+      return { ...entry, toolCall: { ...entry.toolCall!, id } };
+    };
+    const result = (entry: ChatEntry, success: boolean): ChatEntry =>
+      ({ ...entry, type: 'tool_result', toolResult: success ? { success, output: 'ok' } : { success, error: 'non' } });
+    const [view, failed, done] = [call('1', { command: 'view', path: 'vu.ts' }), call('2', { path: 'rate.ts' }), call('3', { path: 'fait.ts' })];
+    expect(extractEditedFilesFromHistory([view!, result(view!, true), failed!, result(failed!, false), done!, result(done!, true)])).toEqual(['fait.ts']);
+  });
 });

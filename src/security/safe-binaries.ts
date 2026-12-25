@@ -51,6 +51,15 @@ const UNSAFE_FIND_ACTIONS = new Set([
 ]);
 
 const SAFE_ENV_OPTIONS_WITH_VALUE = new Set(['-u', '--unset', '-C', '--chdir']);
+const UNIQ_OPTIONS_WITH_VALUE = new Set(['-f', '-s', '-w', '--skip-fields', '--skip-chars', '--check-chars']);
+/** Environment prefixes that cannot change which program runs or what it executes. */
+const HARMLESS_ENV_PREFIX = /^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|TERM|COLUMNS|LINES)$/;
+/** Prefixes that are harmless only with these exact values. */
+const HARMLESS_ENV_VALUES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['GIT_PAGER', ['', 'cat']],
+  ['PAGER', ['', 'cat']],
+  ['GIT_TERMINAL_PROMPT', ['0']],
+]);
 const SAFE_ENV_OPTIONS = new Set([
   '-i',
   '--ignore-environment',
@@ -64,6 +73,20 @@ const SAFE_ENV_OPTIONS = new Set([
 // ============================================================================
 // SafeBinariesChecker
 // ============================================================================
+
+/**
+ * GNU getopt_long and git parse-options accept any unambiguous prefix of a
+ * long option: `sort --out=F` is `sort --output=F` (audit 2026-10-21,
+ * finding 16). True when `arg` is `--X` or `--X=…` and X (one character
+ * suffices) starts one of `names`. Ambiguous prefixes are treated as matching:
+ * the command is then prompted, never run unprompted.
+ */
+export function isLongOptionPrefixOf(arg: string, names: readonly string[]): boolean {
+  if (!arg.startsWith('--') || arg.length <= 2) return false;
+  const name = arg.slice(2).split('=')[0]?.toLowerCase() ?? '';
+  if (name === '') return false;
+  return names.some((option) => option.startsWith(name));
+}
 
 export class SafeBinariesChecker {
   private static instance: SafeBinariesChecker | null = null;
@@ -134,6 +157,8 @@ export class SafeBinariesChecker {
 
   private isParsedCommandSafe(parsedCommand: ParsedCommand): boolean {
     if (parsedCommand.isSubshell) return false;
+    // The parsers drop leading `NAME=value` assignments from `command`/`args`.
+    if (!this.hasOnlyHarmlessEnvPrefix(parsedCommand.raw)) return false;
 
     const binary = this.basename(parsedCommand.command);
     const canonicalPowerShellBinary = SAFE_POWERSHELL_BINARIES.get(binary.toLowerCase());
@@ -165,17 +190,18 @@ export class SafeBinariesChecker {
           const option = arg.toLowerCase();
           return option === '-o'
             || /^-o.+/.test(option)
-            || option === '--output'
-            || option.startsWith('--output=')
-            || option === '--compress-program'
-            || option.startsWith('--compress-program=');
+            || this.isSortClusterWithOutput(arg)
+            || isLongOptionPrefixOf(arg, ['output', 'compress-program']);
         });
+      case 'uniq':
+        // `uniq INPUT OUTPUT`: the second operand is written.
+        return this.countOperands(args, UNIQ_OPTIONS_WITH_VALUE) <= 1;
       case 'file':
-        return !args.some(arg => arg === '-C' || arg === '--compile');
+        return !args.some(arg => arg === '-C' || isLongOptionPrefixOf(arg, ['compile']));
       case 'hostname':
         return this.isHostnameQuery(args);
       case 'date':
-        return !args.some(arg => arg === '-s' || arg === '--set' || arg.startsWith('--set='));
+        return !args.some(arg => arg === '-s' || isLongOptionPrefixOf(arg, ['set']));
       case 'env':
         return this.isEnvironmentQuery(args);
       case 'git':
@@ -275,8 +301,7 @@ export class SafeBinariesChecker {
   }
 
   private isHostnameQuery(args: string[]): boolean {
-    const mutatingOptions = new Set(['-b', '--boot', '-F', '--file']);
-    if (args.some(arg => mutatingOptions.has(arg) || arg.startsWith('--file='))) {
+    if (args.some(arg => arg === '-b' || arg === '-F' || isLongOptionPrefixOf(arg, ['boot', 'file']))) {
       return false;
     }
 
@@ -291,10 +316,12 @@ export class SafeBinariesChecker {
       'status', 'diff', 'show', 'rev-parse', 'describe', 'ls-files',
       'ls-tree', 'cat-file', 'blame', 'shortlog',
     ]);
-    if (safe.has(subcommand)) return true;
-    if (subcommand === 'log') {
-      return !rest.some(arg => arg === '--output' || arg.startsWith('--output='));
+    // diff/show/log accept the diff option `--output=<file>`, which writes.
+    if (['diff', 'show', 'log'].includes(subcommand)
+      && rest.some(arg => isLongOptionPrefixOf(arg, ['output']))) {
+      return false;
     }
+    if (safe.has(subcommand) || subcommand === 'log') return true;
     if (subcommand === 'remote') {
       return rest.length === 0 || (rest.length === 1 && rest[0] === '-v');
     }
@@ -309,6 +336,54 @@ export class SafeBinariesChecker {
       return rest.length === 0 || rest[0] === '--list';
     }
     return false;
+  }
+
+  /**
+   * Leading assignments can change what runs (`PATH`, `LD_PRELOAD`) or make
+   * a read-only binary start a program (`GIT_CONFIG_*`, `GIT_EXTERNAL_DIFF`,
+   * `RIPGREP_CONFIG_PATH`). Only locale/display variables are accepted.
+   */
+  private hasOnlyHarmlessEnvPrefix(raw: string): boolean {
+    let rest = raw.trimStart();
+    for (;;) {
+      const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(rest);
+      if (!assignment) return true;
+      const name = assignment[1] ?? '';
+      rest = rest.slice(assignment[0].length);
+      const valueToken = /^(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^\s'"]+)*/.exec(rest)?.[0] ?? '';
+      rest = rest.slice(valueToken.length).trimStart();
+      if (HARMLESS_ENV_PREFIX.test(name)) continue;
+      // A pager IS a command: `GIT_PAGER=cat` / empty keep git non-interactive.
+      const value = valueToken.replace(/^(['"])(.*)\1$/, '$2');
+      if (HARMLESS_ENV_VALUES.get(name)?.includes(value)) continue;
+      return false;
+    }
+  }
+
+  /** `-uo F`, `-no F`: a short-option cluster that contains `o` (output). */
+  private isSortClusterWithOutput(arg: string): boolean {
+    if (!/^-[^-]/.test(arg)) return false;
+    for (const flag of arg.slice(1)) {
+      if (flag === 'o') return true;
+      // The rest of the cluster is the value of these options (`-t,`, `-k2`).
+      if ('ktST'.includes(flag)) return false;
+    }
+    return false;
+  }
+
+  /** Count the non-option operands of a command line. */
+  private countOperands(args: string[], optionsWithValue: ReadonlySet<string>): number {
+    let operands = 0;
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index] ?? '';
+      if (arg === '--') return operands + (args.length - index - 1);
+      if (arg.startsWith('-') && arg !== '-') {
+        if (optionsWithValue.has(arg)) index++;
+        continue;
+      }
+      operands++;
+    }
+    return operands;
   }
 
   private stripOuterQuotes(value: string): string {

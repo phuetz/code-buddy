@@ -90,6 +90,16 @@ fs.writeFileSync(
 );
 Object.assign(process.env, isolatedHomeEnv(home));
 
+// Fixtures hermétiques (22/11) : un dépôt Git qui englobe le TMPDIR (un `git init` dans un dossier
+// parent) ne doit pas devenir la racine des fixtures créées sous `os.tmpdir()`. Sinon
+// `git rev-parse --show-toplevel` remonte jusqu'à lui et le bac à sable refuse, à bon droit, cette
+// racine qui contient le HOME jetable (« Unsafe native sandbox project root »). Les enfants en héritent.
+const tmpCeiling = os.tmpdir();
+const ceilings = (process.env.GIT_CEILING_DIRECTORIES ?? '').split(path.delimiter).filter(Boolean);
+if (!ceilings.includes(tmpCeiling)) {
+  process.env.GIT_CEILING_DIRECTORIES = [...ceilings, tmpCeiling].join(path.delimiter);
+}
+
 const callerProfile = process.env[OWNED_PROFILE_ENV] ? undefined : process.env.CODEBUDDY_HOME?.trim();
 if (callerProfile) {
   if (isSameOrInside(callerProfile, realProfile) || isSameOrInside(realProfile, callerProfile)) {

@@ -1,3 +1,4 @@
+import { readForEdit } from '../../security/project-file.js';
 /**
  * Permissions Handlers - Standard tool permissions management
  *
@@ -8,7 +9,7 @@ import { ChatEntry } from "../../agent/codebuddy-agent.js";
 import { getToolFilter, setToolFilter, createToolFilter, resetToolFilter } from "../../utils/tool-filter.js";
 import * as fs from 'fs';
 import * as path from 'path';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { writeJsonAtomicSync } from '../../utils/atomic-write.js';
 import { failureFlag } from '../slash-failure.js';
 
 export interface CommandHandlerResult {
@@ -231,7 +232,7 @@ function savePermissions(): string {
     if (fs.existsSync(path.dirname(projectSettingsPath))) {
       let projectSettings: Record<string, unknown> = {};
       if (fs.existsSync(projectSettingsPath)) {
-        projectSettings = readJsonAtomicSync<Record<string, unknown>>(projectSettingsPath, {}, { mode: 0o600 });
+        projectSettings = readForEdit<Record<string, unknown>>(projectSettingsPath, {}, { mode: 0o600 });
       }
 
       projectSettings.allowedTools = filter.enabledPatterns;

@@ -1,3 +1,30 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { validateWorkspacePath } from '../workspace/workspace-isolation.js';
+import { isPlainReader, plainSegments } from './plain-command.js';
+import { classifySecretPath } from './secret-files.js';
+
+const SHOWS_FILES = new Set(['cat', 'head', 'tail', 'wc']);
+
+/**
+ * The words that count in a command. When it is nothing but plain reads, a file
+ * that `view_file` shows as well is left out: `cat config/production.json`
+ * deploys nothing. Any other command, and any other word, is judged in full.
+ */
+function withoutReadableFiles(command: string, cwd: string): string {
+  const segments = cwd ? plainSegments(command) : null;
+  if (!segments?.every(isPlainReader)) return command;
+  return segments.map(([reader = '', ...words]) => [reader, ...words.filter((word) => {
+    if (!SHOWS_FILES.has(reader)) return true;
+    const file = path.resolve(cwd, word);
+    try {
+      return !(fs.statSync(file).isFile() && validateWorkspacePath(file, 'bash', 'read').valid);
+    } catch {
+      return true; // Absent or unreadable: its name counts.
+    }
+  })].join(' ')).join('\n');
+}
+
 export type Capability =
   | 'fs:read'
   | 'fs:write:scoped'
@@ -20,6 +47,9 @@ export interface PolicyResult {
   decision: PolicyDecision;
   reason: string;
 }
+
+export const SECRET_OR_DEPLOYMENT_APPROVAL_REASON =
+  'Operation accesses secrets or deployment configuration. Approval required.';
 
 interface PolicyGlobalState {
   CODEBUDDY_KILL_SWITCH?: boolean;
@@ -89,11 +119,19 @@ export class PolicyEngine {
       };
     }
 
-    // Check for secrets or deployment in details
-    if (this.isSecretsOrDeployment(req.detail)) {
+    const checkedPeerRead = req.capability === 'peer:invoke' && req.risk === 'low'
+      && req.detail?.fleetSafe === true && req.detail.readOnly === true
+      && req.detail.scopeAuthorized === true && req.detail.workspaceRestricted === true
+      && req.detail.secretFileChecked === true
+      && !classifySecretPath(String(req.detail.path ?? '')).secret;
+    // A peer path has already passed the credential classifier and workspace
+    // gates. Ignore path keywords only; command/deployment checks still apply.
+    const sensitiveDetail = checkedPeerRead ? { ...req.detail, path: '' } : req.detail;
+    if ((req.capability === 'peer:invoke' && classifySecretPath(String(req.detail?.path ?? '')).secret)
+      || this.isSecretsOrDeployment(sensitiveDetail)) {
       return {
         decision: 'needs_approval',
-        reason: 'Operation accesses secrets or deployment configuration. Approval required.',
+        reason: SECRET_OR_DEPLOYMENT_APPROVAL_REASON,
       };
     }
 
@@ -166,19 +204,56 @@ export class PolicyEngine {
   private isSecretsOrDeployment(detail?: Record<string, unknown>): boolean {
     if (!detail) return false;
     const rawPath = String(detail.path || '');
+    // `cwd` is the working directory of a shell command. It is not a file being
+    // read: a directory named token-ws must not flag every command.
+    const workspace = String(detail.cwd || '');
     const pathStr = rawPath.toLowerCase().replace(/^\/private(?=\/|$)/, '');
-    let cmdStr = String(detail.command || '').toLowerCase();
-    if (rawPath) {
-      cmdStr = cmdStr.split(rawPath.toLowerCase()).join('');
+    let cmdStr = withoutReadableFiles(String(detail.command || ''), workspace).toLowerCase();
+    const strip = rawPath || workspace;
+    if (strip) {
+      cmdStr = cmdStr.split(strip.toLowerCase()).join('');
     }
     const peerIdStr = String(detail.peerId || '').toLowerCase();
 
-    const secretKeywords = ['.env', 'secret', 'credential', 'token', 'key', 'password', 'private'];
-    const deployKeywords = ['deploy', 'publish', 'release', 'prod', 'production', 'kube', 'docker'];
+    const secretWords = ['secret', 'credential', 'token', 'key', 'password', 'private'];
+    const deployWords = ['deploy', 'publish', 'release', 'prod', 'production', 'kube', 'docker'];
+    const secretKeywords = ['.env', ...secretWords];
+    // File paths keep the substring guard (`src/keys.ts`, `private-keys`, `.env`).
+    // The command text does not: `Object.keys` and `reproduce` are ordinary words.
+    const pathHasSecret = secretKeywords.some((keyword) => pathStr.includes(keyword));
+    // A test file name such as token-counter.test.ts is not a credential.
+    // The guarded Git prefix (GIT_SAFETY_ARGS) empties the credential helper:
+    // `-c credential.helper=` with no value disables credentials, it reads none.
+    const commandForSecrets = cmdStr
+      .replace(/\S+\.(?:test|spec)\.[a-z0-9]+/g, ' ')
+      .replace(/(^|\s)-c\s+credential\.helper=(?=\s|$)/g, ' ');
+    // `cargo build --release` is a build profile, not a deployment.
+    const commandForDeploy = cmdStr.replace(/(^|\s)--release\b/g, ' ');
 
-    const hasSecret = secretKeywords.some(kw => pathStr.includes(kw) || cmdStr.includes(kw) || peerIdStr.includes(kw));
-    const hasDeploy = deployKeywords.some(kw => cmdStr.includes(kw));
+    const hasSecret = pathHasSecret
+      || this.mentionsCredentialFile(commandForSecrets)
+      || this.mentionsWord(commandForSecrets, secretWords)
+      || secretKeywords.some((keyword) => peerIdStr.includes(keyword));
+    const hasDeploy = this.mentionsWord(commandForDeploy, deployWords);
 
     return hasSecret || hasDeploy;
+  }
+
+  /** `.env` as its own file name, not a prefix of `.environment`. */
+  private mentionsCredentialFile(text: string): boolean {
+    return /(^|[^a-z0-9])\.env($|[^a-z0-9])/.test(text);
+  }
+
+  /**
+   * Whole words only. `key` does not match `keys` (`Object.keys`) and `prod`
+   * does not match `reproduce`. Other keywords also match a simple plural.
+   */
+  private mentionsWord(text: string, keywords: string[]): boolean {
+    const words = new Set(text.split(/[^a-z0-9]+/).filter(Boolean));
+    return keywords.some((keyword) => {
+      if (words.has(keyword)) return true;
+      if (keyword === 'key' || keyword === 'prod') return false;
+      return words.has(`${keyword}s`);
+    });
   }
 }

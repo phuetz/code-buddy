@@ -1,4 +1,5 @@
 import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { WebTestReport } from './web-test-report-model.js';
 import { summarizeReport } from './web-test-report-model.js';
 
@@ -7,9 +8,11 @@ import { summarizeReport } from './web-test-report-model.js';
  * PASSED/FAILED verdict, error counts, per-check list, and the screenshot.
  */
 export function VerifyReportCard({ report, onRerun }: { report: WebTestReport; onRerun?: () => void }) {
+  const { t } = useTranslation();
   const summary = summarizeReport(report);
+  const counts = { passed: summary.total - summary.failed, total: summary.total };
   return (
-    <section className="rounded-lg border border-border bg-surface p-3" aria-label="Verification report" data-testid="verify-report">
+    <section className="rounded-lg border border-border bg-surface p-3" aria-label={t('studio.verifyReport.label', 'Verification report')} data-testid="verify-report">
       <header className="mb-2 flex items-center gap-2">
         {report.passed ? (
           <CheckCircle2 className="h-4 w-4 text-green-500" aria-hidden="true" />
@@ -17,27 +20,29 @@ export function VerifyReportCard({ report, onRerun }: { report: WebTestReport; o
           <XCircle className="h-4 w-4 text-red-500" aria-hidden="true" />
         )}
         <h3 className={`flex-1 text-xs font-semibold ${report.passed ? 'text-green-500' : 'text-red-500'}`}>
-          web_test {report.passed ? 'PASSED' : 'FAILED'} · {summary.total - summary.failed}/{summary.total}
+          {report.passed
+            ? t('studio.verifyReport.passed', { ...counts, defaultValue: 'web_test PASSED · {{passed}}/{{total}}' })
+            : t('studio.verifyReport.failed', { ...counts, defaultValue: 'web_test FAILED · {{passed}}/{{total}}' })}
         </h3>
         {onRerun ? (
           <button
             type="button"
             onClick={onRerun}
             className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-            title="Re-run verification"
+            title={t('studio.verifyReport.rerunTitle', 'Re-run verification')}
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Re-run
+            {t('studio.verifyReport.rerun', 'Re-run')}
           </button>
         ) : null}
       </header>
 
       <div className="mb-2 flex gap-3 text-[11px] tabular-nums text-muted-foreground">
         <span className={report.consoleErrorCount > 0 ? 'text-red-500' : undefined}>
-          {report.consoleErrorCount} console error(s)
+          {t('studio.verifyReport.consoleErrors', { n: report.consoleErrorCount, defaultValue: '{{n}} console error(s)' })}
         </span>
         <span className={report.networkFailureCount > 0 ? 'text-red-500' : undefined}>
-          {report.networkFailureCount} network failure(s)
+          {t('studio.verifyReport.networkFailures', { n: report.networkFailureCount, defaultValue: '{{n}} network failure(s)' })}
         </span>
       </div>
 
@@ -60,7 +65,7 @@ export function VerifyReportCard({ report, onRerun }: { report: WebTestReport; o
       {report.screenshotPath ? (
         <img
           src={`file://${report.screenshotPath}`}
-          alt="Verification screenshot"
+          alt={t('studio.verifyReport.screenshotAlt', 'Verification screenshot')}
           className="mt-2 max-h-48 w-full rounded-md border border-border object-contain"
         />
       ) : null}

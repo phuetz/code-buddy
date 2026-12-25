@@ -654,6 +654,34 @@ function collectSuppressions(
   return { accepted, rejected };
 }
 
+/** Public project defaults may contain references, never credential values. */
+function shareableProjectConfig(abs: string): boolean {
+  const loaded = readText(abs);
+  if (loaded.text === null || loaded.error || loaded.skip) return false;
+  const parsed = readStructured(loaded.text, abs.endsWith('.toml') ? 'toml' : 'json');
+  if (!parsed.ok) return false;
+  const reference = new RegExp(`^(?:${SECRET_REF.source}|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})$`);
+  const sensitiveKey = /api[_-]?key|token|secret|password|passwd|credential|authorization|cookie|private[_-]?key|(?:^|[_-])key$/i;
+  const containsCredential = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+      if (reference.test(value)) return false;
+      // Credentials can also appear in positional arguments or URL userinfo.
+      return SECRET_PATTERNS.some(({ pattern }) => new RegExp(pattern.source, pattern.flags).test(value))
+        || /[a-z][a-z0-9+.-]*:\/\/[^/\s]*@/i.test(value)
+        || /(?:^|\s)--?(?:api[_-]?key|token|secret|password|credential|authorization|cookie|private[_-]?key)(?:[=\s]|$)/i.test(value);
+    }
+    if (Array.isArray(value)) return value.some(containsCredential);
+    if (!value || typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, item]) => {
+      if (sensitiveKey.test(key)
+        && item !== null && item !== '' && item !== false
+        && !(typeof item === 'string' && reference.test(item))) return true;
+      return containsCredential(item);
+    });
+  };
+  return !containsCredential(parsed.value);
+}
+
 function permissionFindings(
   request: ConsolidatedAuditRequest,
   announced: Set<string>,
@@ -715,12 +743,16 @@ function permissionFindings(
         subject,
       ));
     }
-    if (kind === 'file' && (mode & 0o077) !== 0) {
+    const publicProjectConfig = rootName === 'project'
+      && ['.codebuddy/settings.json', '.codebuddy/mcp.json', '.codebuddy/config.toml'].includes(label)
+      && shareableProjectConfig(abs);
+    const forbiddenBits = publicProjectConfig ? 0o022 : 0o077;
+    if (kind === 'file' && (mode & forbiddenBits) !== 0) {
       out.push(finding(
         'profile.file.loose_permissions',
         'high',
-        'Configuration file is group or world accessible',
-        `${label} mode ${mode.toString(8)} is broader than owner-only. The fix removes group and world bits and does not add owner bits.`,
+        publicProjectConfig ? 'Project configuration is writable by another account' : 'Configuration file is group or world accessible',
+        `${label} mode ${mode.toString(8)} is broader than ${publicProjectConfig ? 'owner-write, public-read' : 'owner-only'}. The fix removes group and world bits and does not add owner bits.`,
         true,
         subject,
       ));

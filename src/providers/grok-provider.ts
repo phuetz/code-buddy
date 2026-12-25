@@ -1,3 +1,5 @@
+import { modelFetch } from './model-egress.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { getPricingPer1M } from '../config/model-pricing.js';
 
 /**
@@ -26,7 +28,7 @@ import type {
 export class GrokProvider extends BaseProvider {
   readonly type: ProviderType = 'grok';
   readonly name = 'Grok (xAI)';
-  readonly defaultModel = 'grok-3-latest';
+  readonly defaultModel = fallbackData.offlineGrokDefault;
 
   private client: unknown = null;
 
@@ -40,6 +42,7 @@ export class GrokProvider extends BaseProvider {
     // Dynamic import to avoid bundling OpenAI if not used
     const { default: OpenAI } = await import('openai');
     this.client = new OpenAI({
+      fetch: modelFetch,
       apiKey: config.apiKey,
       baseURL: config.baseUrl || 'https://api.x.ai/v1',
       timeout: config.timeout || 120000,
@@ -159,7 +162,7 @@ export class GrokProvider extends BaseProvider {
   }
 
   async getModels(): Promise<string[]> {
-    return ['grok-4.6', 'grok-4-1-fast', 'grok-4-latest', 'grok-4-fast', 'grok-code-fast-1', 'grok-3-latest', 'grok-3-fast', 'grok-3-mini'];
+    return [...fallbackData.offlineProviderModels.grok];
   }
 
   getPricing(): { input: number; output: number } {

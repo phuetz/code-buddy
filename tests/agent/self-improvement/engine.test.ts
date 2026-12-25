@@ -7,7 +7,7 @@ import { SEED_BENCHMARK_SCENARIOS } from '../../../src/agent/self-improvement/ca
 import type { LessonMutatorPort } from '../../../src/agent/self-improvement/empirical-gate.js';
 import { EvolutionaryArchive } from '../../../src/agent/self-improvement/evolutionary-archive.js';
 import { SelfImprovementEngine, resolveAutonomy } from '../../../src/agent/self-improvement/engine.js';
-import { StaticProposer, SEED_LESSON_DRAFTS } from '../../../src/agent/self-improvement/proposer.js';
+import { LlmProposer, StaticProposer, SEED_LESSON_DRAFTS } from '../../../src/agent/self-improvement/proposer.js';
 
 function fakePort(): LessonMutatorPort & { items: Array<{ id: string; content: string; context?: string }> } {
   const items: Array<{ id: string; content: string; context?: string }> = [];
@@ -71,6 +71,21 @@ describe('resolveAutonomy', () => {
     expect(result.applied).toBe(false);
     expect(port.items).toHaveLength(0);
     expect(archive.list()).toHaveLength(0);
+  });
+
+  it('reports the proposed lesson so a propose-only result can be reviewed', async () => {
+    const drafted = 'Run npm test with a path filter: npm test -- tests/one.test.ts.';
+    const engine = new SelfImprovementEngine({
+      scenarios: SEED_BENCHMARK_SCENARIOS,
+      port: fakePort(),
+      proposer: new LlmProposer(async () => ({ category: 'RULE', content: drafted })),
+      archive: new EvolutionaryArchive({ workDir: dir, now }),
+      autonomy: 'propose-only',
+      now,
+    });
+    const result = await engine.runCycle();
+    expect(result.applied).toBe(false);
+    expect(result.lesson).toEqual({ category: 'RULE', content: drafted, context: undefined });
   });
 });
 

@@ -8,7 +8,7 @@ import {
 
 describe('prepareSpeech — the gate before text reaches the speakers', () => {
   it('keeps a clean French reply unchanged (modulo trim)', () => {
-    expect(prepareSpeech('  Bonjour Patrice, tout va bien ?  ')).toBe('Bonjour Patrice, tout va bien ?');
+    expect(prepareSpeech('  Bonjour Auteur, tout va bien ?  ')).toBe('Bonjour Auteur, tout va bien ?');
     expect(prepareSpeech('Oui.')).toBe('Oui.');
     expect(prepareSpeech('42')).toBe('quarante-deux');
   });
@@ -23,7 +23,7 @@ describe('prepareSpeech — the gate before text reaches the speakers', () => {
   });
 
   it('strips CJK mid-sentence and closes the gap', () => {
-    expect(prepareSpeech('Bonjour 你好 Patrice')).toBe('Bonjour Patrice');
+    expect(prepareSpeech('Bonjour 你好 Auteur')).toBe('Bonjour Auteur');
   });
 
   it('mutes (returns null) when nothing pronounceable remains', () => {
@@ -38,7 +38,7 @@ describe('prepareSpeech — the gate before text reaches the speakers', () => {
 
   it('strips leaked model control tokens / thinking blocks', () => {
     expect(prepareSpeech('<think>je réfléchis</think>Bonjour')).toBe('Bonjour');
-    expect(prepareSpeech('<|im_end|>Salut Patrice')).toBe('Salut Patrice');
+    expect(prepareSpeech('<|im_end|>Salut Auteur')).toBe('Salut Auteur');
     expect(prepareSpeech('<think>only reasoning, no answer</think>')).toBeNull();
   });
 
@@ -64,8 +64,8 @@ describe('prepareSpeech — the gate before text reaches the speakers', () => {
     );
   });
 
-  it('turns list bullets into spoken comma pauses', () => {
-    expect(prepareSpeech('- alpha\n- bêta')).toBe('alpha, bêta');
+  it('turns list bullets into short spoken phrases', () => {
+    expect(prepareSpeech('- alpha\n- bêta')).toBe('alpha. bêta');
   });
 });
 

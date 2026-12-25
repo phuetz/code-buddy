@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * Advanced Parallel Executor
  *
@@ -14,6 +15,7 @@ import { EventEmitter } from 'events';
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as os from 'os';
+import { removeWorktreeSafely } from '../../git/safe-worktree-removal.js';
 
 export interface ParallelAgentConfig {
   id: string;
@@ -274,7 +276,7 @@ export class AdvancedParallelExecutor extends EventEmitter {
       try {
         // Create worktree
         await this.executeCommand(
-          `git worktree add -b "${branch}" "${worktreePath}"`,
+          safeGitCommand(`git worktree add -b "${branch}" "${worktreePath}"`),
           this.config.workspaceRoot
         );
 
@@ -299,17 +301,8 @@ export class AdvancedParallelExecutor extends EventEmitter {
   private async cleanupWorktrees(): Promise<void> {
     for (const [agentId, worktree] of this.worktrees) {
       try {
-        // Remove worktree
-        await this.executeCommand(
-          `git worktree remove "${worktree.path}" --force`,
-          this.config.workspaceRoot
-        );
-
-        // Delete branch
-        await this.executeCommand(
-          `git branch -D "${worktree.branch}"`,
-          this.config.workspaceRoot
-        );
+        removeWorktreeSafely(this.config.workspaceRoot, worktree.path);
+        this.worktrees.delete(agentId);
 
         this.emit('worktree:removed', { agentId, path: worktree.path });
       } catch (error) {
@@ -317,7 +310,6 @@ export class AdvancedParallelExecutor extends EventEmitter {
       }
     }
 
-    this.worktrees.clear();
   }
 
   /**
@@ -412,7 +404,7 @@ export class AdvancedParallelExecutor extends EventEmitter {
           const baseWorktree = worktrees[0]!;
           for (let i = 1; i < worktrees.length; i++) {
             await this.executeCommand(
-              `git merge ${worktrees[i]!.branch} --no-edit`,
+              safeGitCommand(`git merge ${worktrees[i]!.branch} --no-edit`),
               baseWorktree.path
             );
           }

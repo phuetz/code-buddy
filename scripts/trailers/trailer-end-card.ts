@@ -116,7 +116,7 @@ export function buildTrailerEndCardSpec(
       fontSize: Math.max(64, Math.round(height * 0.075)),
       color: END_CARD_FOREGROUND,
     },
-    row('author', 'Patrice Huetz', 0, Math.max(42, Math.round(height * 0.044)), END_CARD_ACCENT),
+    row('author', 'Auteur Exemple', 0, Math.max(42, Math.round(height * 0.044)), END_CARD_ACCENT),
     row('status', 'MANUSCRIT COMPLET · ÉDITION APPROUVÉE', 1, Math.max(32, Math.round(height * 0.032))),
     row('cta', commercial.cta, 2, Math.max(40, Math.round(height * 0.04))),
     row('url', commercial.url, 3, Math.max(30, Math.round(height * 0.03)), END_CARD_ACCENT),

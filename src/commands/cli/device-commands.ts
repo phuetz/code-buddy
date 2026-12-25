@@ -82,6 +82,7 @@ export function registerDeviceCommands(program: Command): void {
       const manager = DeviceNodeManager.getInstance();
       const path = await manager.cameraSnap(id);
       console.log(path ? `Snapshot saved: ${path}` : 'Camera snap failed');
+      if (!path) process.exitCode = 1;
     });
 
   device
@@ -92,6 +93,7 @@ export function registerDeviceCommands(program: Command): void {
       const manager = DeviceNodeManager.getInstance();
       const path = await manager.screenshot(id);
       console.log(path ? `Screenshot saved: ${path}` : 'Screenshot failed');
+      if (!path) process.exitCode = 1;
     });
 
   device
@@ -103,15 +105,23 @@ export function registerDeviceCommands(program: Command): void {
       const manager = DeviceNodeManager.getInstance();
       const path = await manager.screenRecord(id, opts.duration);
       console.log(path ? `Recording saved: ${path}` : 'Screen recording failed');
+      if (!path) process.exitCode = 1;
     });
 
   device
     .command('run <id> <command...>')
     .description('Run a command on a device')
-    .action(async (id: string, commandParts: string[]) => {
+    .option('--timeout <ms>', 'Execution timeout in milliseconds')
+    .action(async (id: string, commandParts: string[], opts: { timeout?: string }) => {
+      const timeout = opts.timeout === undefined ? undefined : Number(opts.timeout);
+      if (timeout !== undefined && (!/^\d+$/.test(opts.timeout!) || timeout < 1 || timeout > 2_147_483_647)) {
+        console.error('Invalid device timeout: expected milliseconds between 1 and 2147483647');
+        process.exitCode = 1;
+        return;
+      }
       const { DeviceNodeManager } = await import('../../nodes/device-node.js');
       const manager = DeviceNodeManager.getInstance();
-      const result = await manager.systemRun(id, commandParts.join(' '));
+      const result = await manager.systemRun(id, commandParts.join(' '), timeout);
       if (!result) {
         console.error('Command execution failed');
         process.exit(1);

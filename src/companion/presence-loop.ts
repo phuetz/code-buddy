@@ -39,6 +39,7 @@ import {
   type DailyInteractionReservation,
 } from './daily-interaction-budget.js';
 import { resolveHouseholdClock } from './household-time.js';
+import { buildMemoryCallback, episodeOpenLoop, type VoiceCallbackEpisode } from './voice-callbacks.js';
 
 export interface PresenceCtx {
   now: Date;
@@ -56,6 +57,8 @@ export interface PresenceCtx {
   daysTogether: number;
   /** Whole days since the last confirmed sighting (0 on a continuous presence). */
   daysSinceLastSeen: number;
+  /** Recall derived from the latest open loop, if any. */
+  memoryCallback?: string | null;
   /** Tenure milestones already celebrated — so a milestone moment fires exactly once. */
   celebratedMilestones: number[];
   /** An event the user mentioned that is now due for a "how did it go?" follow-up, or null. */
@@ -81,6 +84,7 @@ export interface PresenceDeps {
   recentHearing?: () => Promise<string[]>;
   drowsy?: () => boolean | Promise<boolean>;
   projectThread?: () => Promise<string | null>;
+  recentEpisode?: () => Promise<VoiceCallbackEpisode> | VoiceCallbackEpisode;
   /** Open the conversation window after an engaging moment. */
   onEngage?: () => void;
   /** Override the moment library (tests). */
@@ -140,7 +144,7 @@ export const RELATIONSHIP_MOMENTS: Moment[] = [
               `Ça faisait un moment, ${ctx.daysSinceLastSeen} jours sans te voir. Je suis contente que tu sois là.`,
             ],
             ctx.now
-          )
+          ) + (ctx.memoryCallback ? ` ${ctx.memoryCallback}` : '')
         : null,
   },
   {
@@ -328,6 +332,17 @@ export async function runPresenceTick(deps: PresenceDeps = {}): Promise<string |
       process.env.CODEBUDDY_COMPANION_EVENT_FOLLOWUPS === 'true' || deps.eventFollowUpsPath != null;
     const due = efEnabled ? dueFollowUp(nowMs, deps.eventFollowUpsPath) : null;
 
+    // Memory is optional: its failure must never suppress a reunion greeting.
+    let memoryCallback: string | null = null;
+    if (daysSinceLastSeen >= REUNION_DAYS && homeDecision?.privateContentAllowed !== false && deps.recentEpisode) {
+      try {
+        const openLoop = episodeOpenLoop(await deps.recentEpisode());
+        memoryCallback = buildMemoryCallback({ openLoops: openLoop ? [openLoop] : [], commitments: [] });
+      } catch {
+        // Keep the original greeting when memory is unavailable.
+      }
+    }
+
     // — Build context once —
     const ctx: PresenceCtx = {
       now,
@@ -338,6 +353,7 @@ export async function runPresenceTick(deps: PresenceDeps = {}): Promise<string |
       projectThread: await (deps.projectThread ?? (async () => null))(),
       daysTogether,
       daysSinceLastSeen,
+      memoryCallback,
       celebratedMilestones: relState.celebratedMilestones,
       dueEventFollowUp: due ? { id: due.id, followUp: due.followUp } : null,
     };
@@ -403,6 +419,12 @@ export function wirePresenceLoop(deps: PresenceDeps = {}): () => void {
     deps.tickMs ?? (Number(process.env.CODEBUDDY_COMPANION_PRESENCE_TICK_MS) || 300_000); // 5 min
   const householdAwareDeps: PresenceDeps = {
     ...deps,
+    recentEpisode: deps.recentEpisode ?? (async () => {
+      const { getMemoryManager } = await import('../memory/persistent-memory.js');
+      const manager = getMemoryManager();
+      await manager.initialize();
+      return manager.recall('episode:recent', 'project');
+    }),
     homePolicy: deps.homePolicy ?? ((now) => resolveCurrentHomeInteractionPolicy('presence', { now })),
     claimDailyBudget: deps.claimDailyBudget ?? ((limit, now) =>
       reserveDailyInteraction({ limit, now, surface: 'presence' })),

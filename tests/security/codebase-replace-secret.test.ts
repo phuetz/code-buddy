@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CodebaseReplaceTool } from '../../src/tools/registry/codebase-replace-tools.js';
 import { codebaseReplace } from '../../src/tools/codebase-replace-tool.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 
 const fake = 'FAKE-PROJECT-SECRET-259';
 let work: string;
@@ -30,6 +31,7 @@ beforeAll(() => {
   fs.rmSync(qa.root, { recursive: true, force: true });
   fs.mkdirSync(qa.home, { recursive: true });
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'codebuddy-codebase-secret-'));
+  initializeGitFixture(work);
 });
 
 beforeEach(() => {

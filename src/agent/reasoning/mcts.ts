@@ -246,7 +246,9 @@ export class MCTS {
             candidate.metadata.codeGenerated = code;
             candidate.metadata.executionResult = result;
 
-            if (result.success) {
+            if (result.skipped) {
+              // Never ran: keep the evaluator score, no bonus, no penalty.
+            } else if (result.success) {
               candidate.score = Math.min(1, candidate.score + 0.3);
               candidate.state = 'completed';
             } else {
@@ -512,7 +514,9 @@ export class MCTS {
         node.metadata.executionResult = result;
 
         // Adjust score based on execution
-        if (result.success) {
+        if (result.skipped) {
+          // Never ran: keep the evaluator score, no bonus, no penalty.
+        } else if (result.success) {
           node.score = Math.min(1, node.score + 0.3);
           node.state = 'completed';
         } else {

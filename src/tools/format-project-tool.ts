@@ -1,3 +1,4 @@
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { execFile } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -21,6 +22,8 @@ export class FormatProjectTool {
     try {
       if (!isRecord(input)) return { success: false, error: 'Input must be an object' };
       const root = await safeRoot(String(input.root ?? ''));
+      const refusal = await refuseTrackedSecretExecution(root);
+      if (refusal) return refusal;
       const prettierPath = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'prettier.cmd' : 'prettier');
       if (!(await exists(prettierPath))) return { success: false, error: 'Prettier not found at node_modules/.bin/prettier; no-op.', data: { root, missing: true, files: [] } };
       const write = input.write === true;

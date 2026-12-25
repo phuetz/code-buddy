@@ -11,6 +11,8 @@ import * as fs from 'fs';
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
+  realpathSync: jest.fn((value: string) => value),
+  lstatSync: jest.fn(() => ({ isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, nlink: 1 })),
   readFileSync: jest.fn(),
 };
   return { ...impl, default: impl };

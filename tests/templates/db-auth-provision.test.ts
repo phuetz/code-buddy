@@ -335,6 +335,25 @@ describe('provision db-auth', () => {
     expect(await fs.access(path.join(projectDir, '.env.local')).then(() => true, () => false)).toBe(false);
   });
 
+  it('writes a complete JSON document to stdout in JSON mode', async () => {
+    const root = await makeTmpDir();
+    const program = new Command();
+    registerProvisionCommands(program);
+    let output = '';
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      output += String(chunk);
+      return true;
+    });
+    try {
+      await program.parseAsync([
+        'provision', 'db-auth', '--target', 'local', '--dir', root, '--name', 'json-demo', '--json',
+      ], { from: 'user' });
+      expect(JSON.parse(output)).toMatchObject({ target: 'local', projectName: 'json-demo', written: false });
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it('applies supabase overlay with a simulated CLI executor without network or a remote project', async () => {
     const root = await makeTmpDir();
     const projectDir = path.join(root, 'demo-app');

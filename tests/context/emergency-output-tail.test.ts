@@ -13,9 +13,19 @@ describe('context output diagnostics', () => {
     expect(Buffer.byteLength(String(result[0]?.content))).toBeLessThanOrEqual(500);
   });
   it('also bounds giant lines in age-based previews', () => {
-    const messages: CodeBuddyMessage[] = [{ role: 'tool', tool_call_id: 'call-1', content: Array(30).fill('x'.repeat(10000)).join('\n') + 'FINAL_ERROR' }];
-    expireOldToolResults(messages, 12, 20);
-    expect(String(messages[0]?.content)).toContain('FINAL_ERROR');
-    expect(Buffer.byteLength(String(messages[0]?.content))).toBeLessThanOrEqual(4000);
+    const content = Array(30).fill('x'.repeat(10000)).join('\n') + 'FINAL_ERROR';
+    const messages: CodeBuddyMessage[] = [
+      { role: 'user', content: 'Run' },
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'call-1', type: 'function', function: { name: 'run', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'call-1', content },
+    ];
+    expect(expireOldToolResults(messages, 12, 20)).toBe(0);
+    expect(messages[2]?.content).toBe(content);
+    messages.push({ role: 'user', content: 'Next task' });
+    expect(expireOldToolResults(messages, 12, 20)).toBe(1);
+    expect(String(messages[2]?.content)).toContain('FINAL_ERROR');
+    expect(Buffer.byteLength(String(messages[2]?.content))).toBeLessThanOrEqual(4000);
   });
 });

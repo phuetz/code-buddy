@@ -22,7 +22,6 @@ garde-fou en l'absence de modifications préalablement annulées.
 
 Attendu : Retablissement des modifications precedemment annulees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/redo/terminal.txt)
 
 ## Invocation prévue
 

@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const qa = vi.hoisted(() => {
+const qa = await vi.hoisted(async () => {
+  const { mkdtempSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
-  const home = `${process.cwd()}/_qa/socle/archive-home`;
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'cb-archive-home-')));
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   delete process.env.CODEBUDDY_ALLOW_SECRET_FILE_READ;

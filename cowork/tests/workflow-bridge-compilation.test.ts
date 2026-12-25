@@ -14,7 +14,7 @@ const baseDef = (overrides: Partial<WorkflowVisualDefinition>): WorkflowVisualDe
   ...overrides,
 });
 
-const node = (id: string, type: string, config?: Record<string, unknown>) => ({
+const node = (id: string, type: string, config?: WorkflowVisualDefinition['nodes'][number]['config']) => ({
   id,
   type: type as WorkflowVisualDefinition['nodes'][number]['type'],
   name: id,
@@ -25,7 +25,7 @@ const node = (id: string, type: string, config?: Record<string, unknown>) => ({
 const edge = (
   source: string,
   target: string,
-  label?: 'true' | 'false'
+  label?: WorkflowVisualDefinition['edges'][number]['label']
 ) => ({
   id: `${source}-${target}`,
   source,
@@ -511,7 +511,7 @@ describe('dag-compiler / V0.5 — convergence', () => {
     const def = baseDef({
       nodes: [
         node('start', 'start'),
-        node('v1', 'setVariable', { valueExpression: '42' }),
+        node('v1', 'setVariable', { valueExpression: '42' } as unknown as WorkflowVisualDefinition['nodes'][number]['config']),
         node('end', 'end'),
       ],
       edges: [edge('start', 'v1'), edge('v1', 'end')],
@@ -523,7 +523,7 @@ describe('dag-compiler / V0.5 — convergence', () => {
     const def = baseDef({
       nodes: [
         node('start', 'start'),
-        node('v1', 'setVariable', { name: 'foo' }),
+        node('v1', 'setVariable', { name: 'foo' } as unknown as WorkflowVisualDefinition['nodes'][number]['config']),
         node('end', 'end'),
       ],
       edges: [edge('start', 'v1'), edge('v1', 'end')],

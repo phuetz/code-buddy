@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * MCP Resources - Read-only project context exposed via URI scheme
  *
@@ -30,7 +31,7 @@ export function registerResources(server: McpServer): void {
         // Append git status
         try {
           const { execSync } = await import('child_process');
-          const gitStatus = execSync('git status --short 2>/dev/null', { encoding: 'utf-8', timeout: 5000 });
+          const gitStatus = execSync(safeGitCommand('git status --short 2>/dev/null'), { encoding: 'utf-8', timeout: 5000 });
           if (gitStatus.trim()) {
             text += `\n\n## Git Status\n\`\`\`\n${gitStatus.trim()}\n\`\`\``;
           }

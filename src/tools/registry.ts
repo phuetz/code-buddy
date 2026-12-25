@@ -1,6 +1,7 @@
-import { CodeBuddyTool } from "../codebuddy/client.js";
+import type { CodeBuddyTool } from "../codebuddy/client.js";
 import { ToolMetadata, RegisteredTool, ToolCategory as _ToolCategory } from "./types.js";
 import { logger } from "../utils/logger.js";
+import { TOOL_ALIASES } from "./registry/tool-alias-map.js";
 
 /**
  * Legacy tool registry for LLM schema definitions.
@@ -131,8 +132,11 @@ export class ToolRegistry {
    * this before exposing or running a tool on behalf of a remote agent.
    */
   public isFleetSafe(name: string): boolean {
-    const tool = this.tools.get(name);
-    return tool?.metadata.fleetSafe === true;
+    // An alias follows its target's registration. Looking up the alias first
+    // would let a wrapper flag itself safer than the tool it actually runs.
+    const target = TOOL_ALIASES[name];
+    const canonical = target && target !== name ? target : name;
+    return this.tools.get(canonical)?.metadata.fleetSafe === true;
   }
 
   /**

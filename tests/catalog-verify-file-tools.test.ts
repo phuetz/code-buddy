@@ -9,6 +9,7 @@ import { WorkspaceReadTool } from '../src/tools/workspace-tools.js';
 import { MultiEditExecuteTool } from '../src/tools/registry/advanced-tools.js';
 import { CodebaseReplaceTool } from '../src/tools/registry/codebase-replace-tools.js';
 import { ConfirmationService } from '../src/utils/confirmation-service.js';
+import { initializeWorkspaceIsolation, resetWorkspaceIsolation } from '../src/workspace/workspace-isolation.js';
 
 describe('File Tools Verification', () => {
   let tempDir: string;
@@ -16,6 +17,9 @@ describe('File Tools Verification', () => {
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-test-'));
+    // Declare this fixture as the project, rather than granting all of /tmp.
+    resetWorkspaceIsolation();
+    initializeWorkspaceIsolation({ directory: tempDir });
     originalEnv = { ...process.env };
     process.env.HOME = tempDir;
     process.env.CODEBUDDY_HOME = tempDir;
@@ -31,6 +35,7 @@ describe('File Tools Verification', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    resetWorkspaceIsolation();
     fs.rmSync(tempDir, { recursive: true, force: true });
     process.env = { ...originalEnv };
   });
@@ -88,8 +93,9 @@ describe('File Tools Verification', () => {
         { path: outsidePath, content: 'hello world' },
         { cwd: tempDir, workspaceRoot: tempDir } as any
       );
-      expect(resultOut.success).toBe(true);
-      expect(fs.readFileSync(outsidePath, 'utf8')).toBe('hello world');
+      expect(resultOut.success).toBe(false);
+      expect(resultOut.error).toMatch(/read-only|outside workspace/i);
+      expect(fs.existsSync(outsidePath)).toBe(false);
     } finally {
       if (fs.existsSync(outsidePath)) fs.unlinkSync(outsidePath);
     }
@@ -98,7 +104,10 @@ describe('File Tools Verification', () => {
   it('list_directory works', async () => {
     const tool = new ListDirectoryTool();
     fs.mkdirSync(path.join(tempDir, 'sub'));
-    fs.writeFileSync(path.join(tempDir, 'sub', 'a.txt'), 'a');
+    // A source file is visible by default; txt/log fixtures can be ignored by
+    // an ancestor .gitignore when TMPDIR lives inside the repository.
+    fs.writeFileSync(path.join(tempDir, 'sub', 'a.ts'), 'a');
+    fs.mkdirSync(path.join(tempDir, 'sub', 'node_modules'));
 
     const result = await tool.execute(
       { path: path.join(tempDir, 'sub') },
@@ -106,7 +115,8 @@ describe('File Tools Verification', () => {
     );
     expect(result.success).toBe(true);
     const output = (result as any).data || (result as any).output || JSON.stringify(result);
-    expect(output).toContain('a.txt');
+    expect(output).toContain('a.ts');
+    expect(output).not.toContain('node_modules');
   });
 
   it('workspace_read works', async () => {
@@ -160,8 +170,9 @@ describe('File Tools Verification', () => {
         { path: outsidePath, old_string: 'old', new_string: 'new' },
         { cwd: tempDir, workspaceRoot: tempDir } as any
       );
-      expect(resultOut.success).toBe(true);
-      expect(fs.readFileSync(outsidePath, 'utf8')).toBe('hello new world');
+      expect(resultOut.success).toBe(false);
+      expect(resultOut.error).toMatch(/read-only|outside workspace/i);
+      expect(fs.readFileSync(outsidePath, 'utf8')).toBe('hello old world');
     } finally {
       if (fs.existsSync(outsidePath)) fs.unlinkSync(outsidePath);
     }

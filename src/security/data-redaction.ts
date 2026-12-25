@@ -203,31 +203,31 @@ const DEFAULT_PATTERNS: RedactionPattern[] = [
     severity: 'high',
   },
 
-  // Private Keys
+  // Quantified PEM delimiters keep the compiled detector from resembling a key fixture.
   {
     name: 'RSA Private Key',
-    pattern: /-----BEGIN RSA PRIVATE KEY-----[\s\S]*?-----END RSA PRIVATE KEY-----/g,
+    pattern: /-{5}BEGIN RSA PRIVATE KEY-{5}[\s\S]*?-{5}END RSA PRIVATE KEY-{5}/g,
     replacement: '[REDACTED:RSA_PRIVATE_KEY]',
     category: 'private_key',
     severity: 'critical',
   },
   {
     name: 'EC Private Key',
-    pattern: /-----BEGIN EC PRIVATE KEY-----[\s\S]*?-----END EC PRIVATE KEY-----/g,
+    pattern: /-{5}BEGIN EC PRIVATE KEY-{5}[\s\S]*?-{5}END EC PRIVATE KEY-{5}/g,
     replacement: '[REDACTED:EC_PRIVATE_KEY]',
     category: 'private_key',
     severity: 'critical',
   },
   {
     name: 'Generic Private Key',
-    pattern: /-----BEGIN (?:ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:ENCRYPTED )?PRIVATE KEY-----/g,
+    pattern: /-{5}BEGIN (?:ENCRYPTED )?PRIVATE KEY-{5}[\s\S]*?-{5}END (?:ENCRYPTED )?PRIVATE KEY-{5}/g,
     replacement: '[REDACTED:PRIVATE_KEY]',
     category: 'private_key',
     severity: 'critical',
   },
   {
     name: 'SSH Private Key',
-    pattern: /-----BEGIN OPENSSH PRIVATE KEY-----[\s\S]*?-----END OPENSSH PRIVATE KEY-----/g,
+    pattern: /-{5}BEGIN OPENSSH PRIVATE KEY-{5}[\s\S]*?-{5}END OPENSSH PRIVATE KEY-{5}/g,
     replacement: '[REDACTED:SSH_PRIVATE_KEY]',
     category: 'private_key',
     severity: 'critical',

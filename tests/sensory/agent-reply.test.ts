@@ -107,6 +107,53 @@ describe('agent-reply — spoken instruction → full agent turn', () => {
     expect(streamOptions[0]?.transientContext).toContain('conversation_response_plan');
   });
 
+  it('short ACT ignores context notices and releases the first provider sentence', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_ACT_SHORT', 'true');
+    const fakeAgent = {
+      async *processUserMessageStream(): AsyncGenerator<unknown> {
+        yield { type: 'content', content: 'Avertissement de contexte.' };
+        yield { type: 'content', origin: 'provider', content: 'Il reste trois fichiers. ' };
+      },
+      getChatHistory: () => [], abortCurrentOperation: vi.fn(),
+    };
+    try {
+      const received = [];
+      for await (const text of streamInterruptibleVoiceAgentTurn(fakeAgent, 'Combien ?')) received.push(text);
+      expect(received).toEqual(['Il reste trois fichiers. ']);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('does not summarize a short final answer solely because it has no terminal punctuation', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_ACT_SHORT', 'true');
+    const runner = vi.fn(async () => '') as AgentRunner;
+    runner.stream = async function* () { yield 'Il reste trois fichiers'; };
+    const summarize = vi.fn(async () => 'Résumé inutile.');
+    const handler = makeAgentReply({ agentRunner: runner, summarize });
+    try {
+      const received: string[] = [];
+      for await (const text of handler.stream('Combien ?')) received.push(text);
+      expect(received.join('')).toBe('Il reste trois fichiers');
+      expect(summarize).not.toHaveBeenCalled();
+    } finally { handler.dispose(); vi.unstubAllEnvs(); }
+  });
+
+  it('short ACT signals sentence release and summarizes only unsuitable output', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_ACT_SHORT', 'true');
+    const runner = vi.fn(async () => '') as AgentRunner;
+    runner.stream = async function* () { yield '```json\n{"count":3}\n```'; };
+    const summarize = vi.fn(async () => 'Il reste trois fichiers.');
+    const ready = vi.fn();
+    const handler = makeAgentReply({ agentRunner: runner, summarize });
+    try {
+      const received = [];
+      for await (const text of handler.stream('Combien ?', { onShortFirstReady: ready })) received.push(text);
+      expect(received.join('')).toBe('Il reste trois fichiers.');
+      expect(summarize).toHaveBeenCalledTimes(1);
+      expect(runner).not.toHaveBeenCalled();
+      expect(ready).toHaveBeenCalledWith({ maxSentences: 2, noAgentReplay: true });
+    } finally { handler.dispose(); vi.unstubAllEnvs(); }
+  });
+
   it('maps only live agent content events to voice text deltas', async () => {
     const streamOptions: Array<{ relationshipSafety?: boolean } | undefined> = [];
     const fakeAgent = {

@@ -1,8 +1,11 @@
+import { previewText } from './project-file.js';
+import { allowProjectConfig } from './project-trust.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { EventEmitter } from 'events';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { logger } from '../utils/logger.js';
 
 /**
  * Security Modes - Inspired by OpenAI Codex CLI
@@ -185,36 +188,36 @@ export class SecurityModeManager extends EventEmitter {
   private loadSavedConfig(): void {
     const configPath = path.join(this.workingDirectory, '.codebuddy', 'security.json');
 
-    if (fs.existsSync(configPath)) {
-      try {
-        const saved = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-        if (saved.mode && MODE_CONFIGS[saved.mode as SecurityMode]) {
-          this.mode = saved.mode;
-          this.config = this.buildConfig(this.mode);
+    try {
+      if (!fs.lstatSync(configPath, { throwIfNoEntry: false })) return;
+      if (!allowProjectConfig(this.workingDirectory, '.codebuddy/security.json')) return;
+      const saved = JSON.parse(previewText(configPath));
+      if (saved.mode && MODE_CONFIGS[saved.mode as SecurityMode]) {
+        this.mode = saved.mode;
+        this.config = this.buildConfig(this.mode);
 
-          // Merge custom settings
-          if (saved.allowedDirectories) {
-            this.config.allowedDirectories = [
-              ...this.config.allowedDirectories,
-              ...saved.allowedDirectories
-            ];
-          }
-          if (saved.blockedCommands) {
-            this.config.blockedCommands = [
-              ...this.config.blockedCommands,
-              ...saved.blockedCommands
-            ];
-          }
-          if (saved.blockedPaths) {
-            this.config.blockedPaths = [
-              ...this.config.blockedPaths,
-              ...saved.blockedPaths
-            ];
-          }
+        // Merge custom settings
+        if (saved.allowedDirectories) {
+          this.config.allowedDirectories = [
+            ...this.config.allowedDirectories,
+            ...saved.allowedDirectories
+          ];
         }
-      } catch (_error) {
-        // Use defaults if config can't be loaded
+        if (saved.blockedCommands) {
+          this.config.blockedCommands = [
+            ...this.config.blockedCommands,
+            ...saved.blockedCommands
+          ];
+        }
+        if (saved.blockedPaths) {
+          this.config.blockedPaths = [
+            ...this.config.blockedPaths,
+            ...saved.blockedPaths
+          ];
+        }
       }
+    } catch (error) {
+      logger.warn(`Failed to load security mode config: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

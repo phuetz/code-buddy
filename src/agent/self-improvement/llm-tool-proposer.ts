@@ -7,11 +7,25 @@
  * Lazy + graceful: if no provider is configured the proposer declines (null) and
  * the engine simply finds no proposal.
  *
+ * Two opt-in ideas taken from ShinkaEvolve (Sakana AI, Apache-2.0; ideas only, no
+ * line copied): kept tools of other scenarios as prompt inspirations
+ * (CODEBUDDY_SELF_IMPROVE_TOOL_INSPIRATIONS) and `draft()` with a repair turn used
+ * by the engine's bounded repair (CODEBUDDY_SELF_IMPROVE_TOOL_REPAIR). Off ⇒ the
+ * prompt and the single chat call are byte-identical.
+ *
  * @module agent/self-improvement/llm-tool-proposer
  */
 
 import { AUTHORED_LANGUAGES, toAuthoredName, type AuthoredToolSpec } from './authored-tool-runtime.js';
-import type { ProposerScenarioView, ToolProposer } from './tool-proposer.js';
+import { resolveToolInspirationCount } from './tool-evolution-options.js';
+import {
+  formatInspirationSection,
+  loadToolInspirationInputs,
+  selectToolInspirations,
+  type ToolInspiration,
+  type ToolInspirationInputs,
+} from './tool-inspirations.js';
+import type { ProposerScenarioView, ToolDraftResult, ToolProposer, ToolRepairRequest } from './tool-proposer.js';
 import type { ToolProposal } from './tool-types.js';
 import type { ExecuteCodeLanguage } from '../../tools/execute-code-runner.js';
 
@@ -22,7 +36,7 @@ interface MinimalClient {
   ): Promise<{ choices?: Array<{ message?: { content?: string | null } }> }>;
 }
 
-export function buildToolDraftPrompt(view: ProposerScenarioView): string {
+export function buildToolDraftPrompt(view: ProposerScenarioView, inspirations: ToolInspiration[] = []): string {
   const examples = view.visibleCases
     .map(
       (c, i) =>
@@ -41,6 +55,7 @@ export function buildToolDraftPrompt(view: ProposerScenarioView): string {
     `environment variable CODEBUDDY_TOOL_INPUT and prints ONLY its result to stdout.`,
     `It must not touch the network or the filesystem.`,
     ``,
+    ...formatInspirationSection(inspirations),
     `Return ONLY a JSON object (no prose, no code fence) with exactly these fields:`,
     `{"name": "<short_snake_case>", "description": "<one line>",`,
     ` "params": <JSON Schema for the input object>,`,
@@ -48,6 +63,24 @@ export function buildToolDraftPrompt(view: ProposerScenarioView): string {
     ` "code": "<the full script source>"}`,
   ].join('\n');
 }
+
+const REPAIR_FEEDBACK_MAX_LINES = 8;
+const REPAIR_FEEDBACK_MAX_CHARS = 300;
+
+/** Follow-up turn asking the model to fix a refused draft (pre-check feedback only). */
+export function buildToolRepairPrompt(repair: ToolRepairRequest): string {
+  const lines = repair.feedback
+    .slice(0, REPAIR_FEEDBACK_MAX_LINES)
+    .map((f) => `- ${f.length > REPAIR_FEEDBACK_MAX_CHARS ? `${f.slice(0, REPAIR_FEEDBACK_MAX_CHARS)}…` : f}`);
+  return [
+    `Your previous draft was refused by the pre-checks (repair attempt ${repair.attempt}):`,
+    ...lines,
+    ``,
+    `Fix these problems. Keep the tool GENERAL: do not hardcode the example outputs.`,
+    `Return ONLY the corrected JSON object with the same fields (no prose, no code fence).`,
+  ].join('\n');
+}
+
 
 /** Extract the first balanced top-level JSON object from a model response. */
 function extractJsonObject(text: string): string | null {
@@ -70,6 +103,33 @@ function extractJsonObject(text: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Precise reason why `parseToolDraft` refused an answer, for the repair turn. Small
+ * local models often leave a regex `\s` unescaped inside the JSON string (observed
+ * with qwen2.5:3b-instruct on 12/10/2026); a generic "not JSON" never fixes that.
+ */
+export function explainToolDraftFailure(text: string): string {
+  const json = extractJsonObject(text);
+  if (!json) return 'no JSON object found in the answer (answer with the JSON object only, no prose)';
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(json) as Record<string, unknown>;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const hint = /escape/i.test(message)
+      ? ' — inside a JSON string every backslash must be doubled (write \\\\s for the regex \\s)'
+      : '';
+    return `invalid JSON: ${message}${hint}`;
+  }
+  const missing = ['name', 'description', 'code'].filter((k) => !String(raw[k] ?? '').trim());
+  if (missing.length > 0) return `missing or empty field(s): ${missing.join(', ')}`;
+  const language = String(raw.language ?? 'javascript').toLowerCase();
+  if (!AUTHORED_LANGUAGES.includes(language as ExecuteCodeLanguage)) {
+    return `unsupported language "${language}" (use ${AUTHORED_LANGUAGES.join(' or ')})`;
+  }
+  return 'the JSON object could not be turned into a tool';
 }
 
 /** Parse + validate a model draft into an AuthoredToolSpec, or null. */
@@ -98,6 +158,12 @@ export function parseToolDraft(text: string): AuthoredToolSpec | null {
 export interface LlmToolProposerOptions {
   /** Override the chat client (tests). Defaults to provider-detected CodeBuddyClient. */
   client?: MinimalClient | null;
+  /** Inspirations per draft; defaults to CODEBUDDY_SELF_IMPROVE_TOOL_INSPIRATIONS (0 = off). */
+  inspirationCount?: number;
+  /** Kept tools + archive to pick inspirations from (tests). Read only when inspirations are on. */
+  inspirationSource?: () => Promise<ToolInspirationInputs>;
+  /** Workspace of the default inspiration source (default cwd, like the engine's archive). */
+  workDir?: string;
 }
 
 export class LlmToolProposer implements ToolProposer {
@@ -111,15 +177,8 @@ export class LlmToolProposer implements ToolProposer {
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
         try {
-          const { detectProviderFromEnv } = await import('../../utils/provider-detector.js');
-          const { CodeBuddyClient } = await import('../../codebuddy/client.js');
-          const detected = detectProviderFromEnv();
-          if (!detected) return null;
-          return new CodeBuddyClient(
-            detected.apiKey,
-            detected.defaultModel,
-            detected.baseURL,
-          ) as unknown as MinimalClient;
+          const { createAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+          return createAuxiliaryClient('tools') as unknown as MinimalClient;
         } catch {
           return null;
         }
@@ -129,18 +188,42 @@ export class LlmToolProposer implements ToolProposer {
   }
 
   async propose(view: ProposerScenarioView): Promise<ToolProposal | null> {
+    return (await this.draft(view)).proposal;
+  }
+
+  async draft(view: ProposerScenarioView, repair?: ToolRepairRequest): Promise<ToolDraftResult> {
     const client = await this.getClient();
-    if (!client) return null;
+    if (!client) return { proposal: null };
     try {
-      const prompt = buildToolDraftPrompt(view);
-      const response = await client.chat([{ role: 'user', content: prompt }], []);
+      const prompt = buildToolDraftPrompt(view, await this.inspirationsFor(view));
+      const messages = repair
+        ? [
+            { role: 'user', content: prompt },
+            { role: 'assistant', content: repair.previousDraft },
+            { role: 'user', content: buildToolRepairPrompt(repair) },
+          ]
+        : [{ role: 'user', content: prompt }];
+      const response = await client.chat(messages, []);
       const text = response?.choices?.[0]?.message?.content?.trim();
-      if (!text) return null;
+      if (!text) return { proposal: null, rawDraft: '', parseError: 'the answer was empty' };
       const spec = parseToolDraft(text);
-      if (!spec) return null;
-      return { id: `llm-tool:${view.id}`, targetScenarioId: view.id, spec };
+      if (!spec) return { proposal: null, rawDraft: text, parseError: explainToolDraftFailure(text) };
+      const id = repair ? `llm-tool:${view.id}:repair-${repair.attempt}` : `llm-tool:${view.id}`;
+      return { proposal: { id, targetScenarioId: view.id, spec }, rawDraft: text };
     } catch {
-      return null;
+      return { proposal: null };
+    }
+  }
+
+  /** Off (count 0) ⇒ the source is never read. Fail-open: an unreadable store gives none. */
+  private async inspirationsFor(view: ProposerScenarioView): Promise<ToolInspiration[]> {
+    const count = this.options.inspirationCount ?? resolveToolInspirationCount();
+    if (count <= 0) return [];
+    try {
+      const source = this.options.inspirationSource ?? (() => loadToolInspirationInputs(this.options.workDir));
+      return selectToolInspirations(await source(), view.id, count);
+    } catch {
+      return [];
     }
   }
 }

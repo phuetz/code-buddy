@@ -1,3 +1,5 @@
+import { anthropicDefaultModel } from '../../shared/anthropic-models';
+import { defaultModelOf } from '../../shared/model-data';
 import { DEFAULT_YOLO_SESSION_COST_USD, YOLO_SESSION_COST_HARD_CAP_USD } from '../../../../src/config/session-cost-defaults.js';
 /**
  * @module main/config/config-store
@@ -14,10 +16,8 @@ import { DEFAULT_YOLO_SESSION_COST_USD, YOLO_SESSION_COST_HARD_CAP_USD } from '.
  */
 import Store, { type Options as StoreOptions } from 'electron-store';
 import { log, logWarn } from '../utils/logger';
-import {
-  createEncryptedStoreWithKeyRotation,
-  getLegacyDerivedKeyHexes,
-} from '../utils/store-encryption';
+import { createEncryptedStoreWithKeyRotation } from '../utils/store-encryption';
+import { openEncryptedStoreKeys } from '../utils/store-key-material';
 import {
   isOpenAIProvider,
   isLmStudioLegacyCustomOpenAIConfig,
@@ -216,8 +216,8 @@ export interface AppConfig {
   /**
    * Embedded Code Buddy HTTP server (the one started by the titlebar
    * power button). Persisted so settings survive Cowork restarts.
-   * If absent, defaults are 127.0.0.1:3000 with WS on 3001 and a
-   * runtime-generated JWT secret.
+   * Defaults to 127.0.0.1:3000 with WebSocket at /ws on the same port
+   * and a runtime-generated JWT secret.
    */
   server?: {
     port?: number;
@@ -306,22 +306,22 @@ const defaultProfiles: Record<ProviderProfileKey, ProviderProfile> = {
     // routing in CodeBuddyClient. Real auth lives in ~/.codebuddy/codex-auth.json.
     apiKey: 'oauth-chatgpt',
     baseUrl: 'https://chatgpt.com/backend-api/codex',
-    model: 'gpt-5.6-sol',
+    model: defaultModelOf('chatgpt'),
   },
   openrouter: {
     apiKey: '',
     baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'openrouter/free',
+    model: defaultModelOf('openrouter'),
   },
   anthropic: {
     apiKey: '',
     baseUrl: 'https://api.anthropic.com',
-    model: 'claude-sonnet-4-6',
+    model: anthropicDefaultModel(),
   },
   openai: {
     apiKey: '',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-5.4',
+    model: defaultModelOf('openai'),
   },
   ollama: {
     apiKey: '',
@@ -331,57 +331,57 @@ const defaultProfiles: Record<ProviderProfileKey, ProviderProfile> = {
   lmstudio: {
     apiKey: '',
     baseUrl: 'http://localhost:1234/v1',
-    model: 'local-model',
+    model: defaultModelOf('lmstudio'),
   },
   gemini: {
     apiKey: '',
     baseUrl: 'https://generativelanguage.googleapis.com',
-    model: 'gemini-2.5-flash',
+    model: defaultModelOf('gemini'),
   },
   'custom:anthropic': {
     apiKey: '',
     baseUrl: 'https://open.bigmodel.cn/api/anthropic',
-    model: 'glm-5',
+    model: defaultModelOf('zai'),
   },
   'custom:openai': {
     apiKey: '',
     baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-5.4',
+    model: defaultModelOf('openai'),
   },
   'custom:gemini': {
     apiKey: '',
     baseUrl: 'https://generativelanguage.googleapis.com',
-    model: 'gemini-2.5-flash',
+    model: defaultModelOf('gemini'),
   },
   grok: {
     apiKey: '',
     baseUrl: 'https://api.x.ai/v1',
-    model: 'grok-3-latest',
+    model: defaultModelOf('grok'),
   },
   groq: {
     apiKey: '',
     baseUrl: 'https://api.groq.com/openai/v1',
-    model: 'qwen/qwen3.8-27b',
+    model: defaultModelOf('groq'),
   },
   together: {
     apiKey: '',
     baseUrl: 'https://api.together.xyz/v1',
-    model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    model: defaultModelOf('together'),
   },
   fireworks: {
     apiKey: '',
     baseUrl: 'https://api.fireworks.ai/inference/v1',
-    model: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+    model: defaultModelOf('fireworks'),
   },
   vllm: {
     apiKey: '',
     baseUrl: 'http://localhost:8000/v1',
-    model: 'model',
+    model: defaultModelOf('vllm'),
   },
   mistral: {
     apiKey: '',
     baseUrl: 'https://api.mistral.ai/v1',
-    model: 'mistral-large-latest',
+    model: defaultModelOf('mistral'),
   },
 };
 
@@ -662,9 +662,21 @@ function defaultProtocolForProvider(provider: ProviderType): CustomProtocolType 
 }
 
 export class ConfigStore {
-  private store: Store<AppConfig>;
+  private encryptedStore: Store<AppConfig> | null = null;
 
-  constructor() {
+  /**
+   * Le fichier chiffré s'ouvre au premier accès, une fois l'application prête.
+   * Avant cela, safeStorage est indisponible.
+   */
+  private get store(): Store<AppConfig> {
+    if (!this.encryptedStore) {
+      this.encryptedStore = this.openEncryptedStore();
+      this.ensureNormalized();
+    }
+    return this.encryptedStore;
+  }
+
+  private openEncryptedStore(): Store<AppConfig> {
     const storeOptions: StoreOptions<AppConfig> & { projectName?: string } = {
       name: 'config',
       projectName: 'open-cowork',
@@ -674,23 +686,15 @@ export class ConfigStore {
     // Cast to satisfy the Record<string, unknown> constraint of the encrypted store utility;
     // AppConfig is a structurally compatible object type at runtime.
     type AppConfigRecord = AppConfig & Record<string, unknown>;
-    this.store = createEncryptedStoreWithKeyRotation<AppConfigRecord>({
-      stableKey: 'open-cowork-config-stable-v1',
-      legacyKeys: [
-        'open-cowork-config-v1',
-        ...getLegacyDerivedKeyHexes({
-          moduleDirname: __dirname,
-          stableSeed: 'open-cowork-config-stable-v1',
-          legacySeed: 'open-cowork-config-v1',
-          salt: 'open-cowork-config-salt',
-        }),
-      ],
+    const storeKeys = openEncryptedStoreKeys({ scope: 'config', moduleDirname: __dirname });
+    return createEncryptedStoreWithKeyRotation<AppConfigRecord>({
+      stableKey: storeKeys.stableKey,
+      legacyKeys: storeKeys.legacyKeys,
       storeOptions: storeOptions as StoreOptions<AppConfigRecord> & { projectName?: string },
       logPrefix: '[ConfigStore]',
       log,
       warn: logWarn,
     }) as unknown as Store<AppConfig>;
-    this.ensureNormalized();
   }
 
   private ensureNormalized(): void {
@@ -1279,7 +1283,11 @@ export class ConfigStore {
 
   /** Renderer-safe config view. Provider secrets never cross the IPC boundary. */
   getAllRedacted(): AppConfig {
-    const config = this.getAll();
+    // Exclude legacy sections at the renderer boundary even if a future
+    // normalizer starts retaining them.
+    const config = { ...this.getAll() };
+    Reflect.deleteProperty(config, 'server');
+    Reflect.deleteProperty(config, 'codebuddy');
     const redactProfile = (profile: ProviderProfile): ProviderProfile => {
       const apiKey = profile.apiKey.trim();
       return {

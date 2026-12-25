@@ -6,7 +6,7 @@
  * package ships the same bundled tier a source checkout loads from
  * src/skills/bundled/.
  */
-import { mkdirSync, readdirSync, copyFileSync, cpSync } from 'node:fs';
+import { mkdirSync, readdirSync, copyFileSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,3 +31,16 @@ for (const entry of readdirSync(srcDir)) {
   }
 }
 console.log(`copy-bundled-skills: ${copied} skill package(s) → dist/skills/bundled/`);
+
+// Ship the standalone CLI skill under dist, within the npm contents policy.
+// Its helper lives at the skill root: the package excludes scripts/ directories.
+const cliSkillDir = join(root, '.claude', 'skills', 'code-buddy');
+const cliOutDir = join(root, 'dist', 'skills', 'code-buddy');
+mkdirSync(cliOutDir, { recursive: true });
+cpSync(join(cliSkillDir, 'references'), join(cliOutDir, 'references'), { recursive: true });
+copyFileSync(join(cliSkillDir, 'scripts', 'buddy-local.sh'), join(cliOutDir, 'buddy-local.sh'));
+writeFileSync(
+  join(cliOutDir, 'SKILL.md'),
+  readFileSync(join(cliSkillDir, 'SKILL.md'), 'utf8').replaceAll('scripts/buddy-local.sh', 'buddy-local.sh'),
+);
+console.log('copy-bundled-skills: Code Buddy CLI skill → dist/skills/code-buddy/');

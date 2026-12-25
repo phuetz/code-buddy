@@ -21,6 +21,8 @@ import { reviewApplyWithRevisions, type RevisionRound } from './revision-loop.js
 import type { CouncilChatClient } from '../council/types.js';
 import type { ApplyMode, ReviewAnnotation, ReviewMode } from './types.js';
 import type { ProposedChangeInput } from './diff-model.js';
+import type { ActionDecision } from '../security/action-decision.js';
+import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
 
 export interface ReviewGatedWriteInput {
   changes: ProposedChangeInput[];
@@ -60,6 +62,7 @@ export function resolveRevisionConfig(env: NodeJS.ProcessEnv = process.env): { e
 export interface ReviewGatedWriteOutcome {
   ok: boolean;
   summary: string;
+  actionDecision?: ActionDecision;
 }
 
 export function formatReviewAnnotations(annotations: ReviewAnnotation[]): string {
@@ -120,6 +123,7 @@ export async function reviewGatedWrite(
   }
 
   const { verdict, apply } = result;
+  const scope = buildToolApprovalKey(input.originLabel ?? 'agent-write', { changes: input.changes, intent: input.intent }, input.cwd);
   const reviewers = verdict.reviewers.map((r) => r.reviewer).join(', ');
   const revisionCount = rounds ? rounds.length - 1 : 0;
   const revisionSuffix = revisionCount > 0 ? ` after ${revisionCount} revision round${revisionCount > 1 ? 's' : ''}` : '';
@@ -149,7 +153,9 @@ export async function reviewGatedWrite(
       ...apply.conflicts.map((c) => `  [conflict] ${c.path}: ${c.kind} — ${c.detail}`),
       'Nothing was left half-applied. Re-read the files and re-propose against the current base.',
     ];
-    return { ok: false, summary: lines.join('\n') };
+    return { ok: false, summary: lines.join('\n'), actionDecision: {
+      outcome: 'invalidated', source: 'diff-apply', scope, reason: lines.join('\n'),
+    } };
   }
 
   const header = verdict.failClosed
@@ -161,5 +167,6 @@ export async function reviewGatedWrite(
   return {
     ok: false,
     summary: [header, revisionNotes, formatReviewAnnotations(verdict.annotations)].filter(Boolean).join('\n'),
+    actionDecision: { outcome: verdict.failClosed ? 'review_unavailable' : 'deny', source: 'diff-review', scope, reason: header },
   };
 }

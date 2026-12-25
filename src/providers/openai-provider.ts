@@ -1,10 +1,13 @@
+import { modelFetch } from './model-egress.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { getPricingPer1M } from '../config/model-pricing.js';
+import { getModelToolConfig } from '../config/model-tools.js';
 
 /**
  * OpenAI Provider (GPT)
  *
  * LLM provider implementation for OpenAI API.
- * Provides access to GPT-4o, GPT-4 Turbo, and O-series models.
+ * Provides access to GPT-6, GPT-5, GPT-4, and O-series models.
  */
 
 import { BaseProvider } from './base-provider.js';
@@ -28,7 +31,7 @@ import type {
 export class OpenAIProvider extends BaseProvider {
   readonly type: ProviderType = 'openai';
   readonly name = 'GPT (OpenAI)';
-  readonly defaultModel = 'gpt-4o';
+  readonly defaultModel = fallbackData.defaults.openai;
 
   private client: unknown = null;
 
@@ -64,6 +67,7 @@ export class OpenAIProvider extends BaseProvider {
 
     const { default: OpenAI } = await import('openai');
     this.client = new OpenAI({
+      fetch: modelFetch,
       apiKey: apiKey,
       baseURL: config.baseUrl,
       timeout: config.timeout || 120000,
@@ -82,14 +86,10 @@ export class OpenAIProvider extends BaseProvider {
 
     const openai = this.client as import('openai').default;
     const messages = this.formatMessages(options);
+    const model = this.config.model || this.defaultModel;
+    const requestPayload = this.buildRequestPayload(model, messages, options);
 
-    const response = await openai.chat.completions.create({
-      model: this.config.model || this.defaultModel,
-      messages: messages as import('openai').OpenAI.ChatCompletionMessageParam[],
-      tools: options.tools ? this.formatTools(options.tools) : undefined,
-      temperature: options.temperature ?? this.config.temperature ?? 0.7,
-      max_tokens: options.maxTokens ?? this.config.maxTokens ?? 4096,
-    });
+    const response = await openai.chat.completions.create(requestPayload);
 
     const choice = response.choices?.[0];
     if (!choice?.message) {
@@ -140,13 +140,11 @@ export class OpenAIProvider extends BaseProvider {
 
     const openai = this.client as import('openai').default;
     const messages = this.formatMessages(options);
+    const model = this.config.model || this.defaultModel;
+    const requestPayload = this.buildRequestPayload(model, messages, options);
 
     const stream = await openai.chat.completions.create({
-      model: this.config.model || this.defaultModel,
-      messages: messages as import('openai').OpenAI.ChatCompletionMessageParam[],
-      tools: options.tools ? this.formatTools(options.tools) : undefined,
-      temperature: options.temperature ?? this.config.temperature ?? 0.7,
-      max_tokens: options.maxTokens ?? this.config.maxTokens ?? 4096,
+      ...requestPayload,
       stream: true,
     });
 
@@ -183,7 +181,7 @@ export class OpenAIProvider extends BaseProvider {
   }
 
   async getModels(): Promise<string[]> {
-    return ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'o1', 'o1-mini', 'o3-mini'];
+    return [...fallbackData.offlineProviderModels.openai];
   }
 
   getPricing(): { input: number; output: number } {
@@ -193,12 +191,34 @@ export class OpenAIProvider extends BaseProvider {
   supports(feature: ProviderFeature): boolean {
     switch (feature) {
       case 'vision':
-        return true; // GPT-4o supports vision
+        return true; // Modern GPT models support vision
       case 'json_mode':
         return true;
       default:
         return super.supports(feature);
     }
+  }
+
+  private buildRequestPayload(
+    model: string,
+    messages: ReturnType<OpenAIProvider['formatMessages']>,
+    options: CompletionOptions,
+  ): import('openai').OpenAI.ChatCompletionCreateParamsNonStreaming {
+    const usesReasoningParams = /^(?:o\d|gpt-(?:[5-9]|\d{2,}))/i.test(model);
+    const acceptsTemperature = !usesReasoningParams && getModelToolConfig(model).acceptsTemperature !== false;
+    const maxTokens = options.maxTokens ?? this.config?.maxTokens ?? 4096;
+
+    return {
+      model,
+      messages: messages as import('openai').OpenAI.ChatCompletionMessageParam[],
+      tools: options.tools ? this.formatTools(options.tools) : undefined,
+      ...(acceptsTemperature
+        ? { temperature: options.temperature ?? this.config?.temperature ?? 0.7 }
+        : {}),
+      ...(usesReasoningParams
+        ? { max_completion_tokens: maxTokens }
+        : { max_tokens: maxTokens }),
+    };
   }
 
   /**

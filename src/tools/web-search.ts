@@ -1,4 +1,8 @@
-import axios, { type AxiosRequestConfig } from 'axios';
+import { checkRequestAddress } from '../providers/model-egress.js';
+import { modelHttp } from '../providers/model-http.js';
+import { outputPresentationConfig } from '../config/output-presentation.js';
+import { renderOutput } from '../conversation/output-presentation.js';
+import type { AxiosRequestConfig } from 'axios';
 import { ToolResult, getErrorMessage } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { assertSafeUrl } from '../security/ssrf-guard.js';
@@ -11,7 +15,7 @@ import { safeFetchFollow } from '../security/safe-fetch.js';
 export type SearchProvider = 'brave' | 'perplexity' | 'serper' | 'duckduckgo' | 'brave-mcp' | 'searxng';
 
 /**
- * Injectable HTTP GET boundary. Defaults to `axios.get`; the SearXNG provider
+ * Injectable HTTP GET boundary. Defaults to `modelHttp.get`; the SearXNG provider
  * routes through this so tests can supply a fake without any real network.
  */
 export type WebSearchHttpGet = (url: string, config?: AxiosRequestConfig) => Promise<{ data: unknown }>;
@@ -292,11 +296,11 @@ export class WebSearchTool {
   private perplexityApiKey: string | undefined;
   private searxngUrl: string | undefined;
 
-  // Injectable HTTP GET boundary (SearXNG only) — defaults to axios.get
+  // Injectable HTTP GET boundary (SearXNG only) — defaults to modelHttp.get
   private readonly httpGet: WebSearchHttpGet;
 
   constructor(deps: WebSearchToolDeps = {}) {
-    this.httpGet = deps.httpGet ?? ((url, config) => axios.get(url, config));
+    this.httpGet = deps.httpGet ?? ((url, config) => modelHttp.get(url, config));
 
     this.serperApiKey = process.env.SERPER_API_KEY;
     this.braveApiKey = process.env.BRAVE_API_KEY;
@@ -346,7 +350,7 @@ export class WebSearchTool {
       const cacheKey = this.buildCacheKey(query, count, options);
       const cached = this.cache.get(cacheKey);
       if (cached && Date.now() - cached.timestamp < this.cacheTTL) {
-        return { success: true, output: this.formatResults(cached.results, query) };
+        return { success: true, output: this.formatResults(cached.results, query), spokenOutput: this.formatSpokenResults(cached.results) };
       }
 
       // Check if this query recently failed (avoid wasting 20s+ on repeated timeouts)
@@ -415,13 +419,13 @@ export class WebSearchTool {
     const cacheKey = `perplexity:${query}`;
     const cached = this.perplexityCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < this.cacheTTL) {
-      return { success: true, output: this.formatPerplexityResult(cached.result, query) };
+      return { success: true, output: this.formatPerplexityResult(cached.result, query), spokenOutput: renderOutput(cached.result.content, 'spoken') };
     }
 
     const result = await this.runPerplexitySearch(query, options);
 
     this.perplexityCache.set(cacheKey, { result, timestamp: Date.now() });
-    return { success: true, output: this.formatPerplexityResult(result, query) };
+    return { success: true, output: this.formatPerplexityResult(result, query), spokenOutput: renderOutput(result.content, 'spoken') };
   }
 
   // ============================================================================
@@ -457,7 +461,7 @@ export class WebSearchTool {
     }
 
     this.cache.set(cacheKey, { results, timestamp: Date.now() });
-    return { success: true, output: this.formatResults(results, query) };
+    return { success: true, output: this.formatResults(results, query), spokenOutput: this.formatSpokenResults(results) };
   }
 
   /**
@@ -641,7 +645,9 @@ export class WebSearchTool {
     url.searchParams.set('safesearch', options.safeSearch ? '1' : '0');
     if (options.search_lang) url.searchParams.set('language', options.search_lang);
 
+    checkRequestAddress(url.href);
     const response = await this.httpGet(url.toString(), {
+      maxRedirects: 0, proxy: false,
       headers: {
         'Accept': 'application/json',
         'User-Agent': 'CodeBuddyCLI/1.0 (+https://github.com/code-buddy)',
@@ -694,6 +700,7 @@ export class WebSearchTool {
     const { getMCPManager } = await import('../codebuddy/tools.js');
     const manager = getMCPManager();
 
+    checkRequestAddress(BRAVE_SEARCH_ENDPOINT);
     const result = await manager.callTool('mcp__brave-search__brave_web_search', {
       query,
       count: maxResults,
@@ -744,7 +751,7 @@ export class WebSearchTool {
     const freshness = normalizeFreshness(options.freshness);
     if (freshness) url.searchParams.set('freshness', freshness);
 
-    const response = await axios.get<BraveSearchResponse>(url.toString(), {
+    const response = await modelHttp.get<BraveSearchResponse>(url.toString(), {
       headers: {
         'Accept': 'application/json',
         'X-Subscription-Token': this.braveApiKey!,
@@ -779,7 +786,7 @@ export class WebSearchTool {
 
     const endpoint = `${baseUrl.replace(/\/$/, '')}/chat/completions`;
 
-    const response = await axios.post<PerplexityResponse>(
+    const response = await modelHttp.post<PerplexityResponse>(
       endpoint,
       {
         model,
@@ -808,7 +815,7 @@ export class WebSearchTool {
   // ============================================================================
 
   private async searchSerper(query: string, maxResults: number): Promise<SearchResult[]> {
-    const response = await axios.post<SerperResponse>(
+    const response = await modelHttp.post<SerperResponse>(
       'https://google.serper.dev/search',
       { q: query, num: maxResults },
       {
@@ -860,7 +867,7 @@ export class WebSearchTool {
   private async searchDuckDuckGo(query: string, maxResults: number): Promise<SearchResult[]> {
     const searchUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
 
-    const response = await axios.get(searchUrl, {
+    const response = await modelHttp.get(searchUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
@@ -951,6 +958,7 @@ export class WebSearchTool {
 
     try {
       // SSRF guard: block requests to internal/private network addresses
+      checkRequestAddress(url);
       const ssrfCheck = await assertSafeUrl(url);
       if (!ssrfCheck.safe) {
         return {
@@ -1024,6 +1032,14 @@ export class WebSearchTool {
   // search results, with no weather data behind it) was removed 2026-07-03.
   // Weather questions are served by the dedicated `weather` tool (real
   // Open-Meteo data); weather-ish searches now get normal result formatting.
+
+  private formatSpokenResults(results: SearchResult[]): string {
+    const filtered = results.filter((result) => !result.url || isDomainAllowed(result.url));
+    const limit = outputPresentationConfig().CODEBUDDY_OUTPUT_SPOKEN_MAX_ITEMS;
+    const selected = filtered.slice(0, limit);
+    const lead = filtered.length > limit ? `Voici les ${limit} premiers résultats sur ${filtered.length}. ` : '';
+    return renderOutput(lead + selected.map((result) => `${result.title}. ${result.snippet}`).join('. '), 'spoken');
+  }
 
   private formatResults(results: SearchResult[], query: string): string {
     // Apply domain policy filter (Codex-inspired allowlist/denylist)

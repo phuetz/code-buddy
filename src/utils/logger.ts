@@ -13,8 +13,20 @@
 import chalk from 'chalk';
 import * as fs from 'fs';
 import * as path from 'path';
-import { homedir } from 'os';
+import { getDiagnosticLogPath } from './log-path.js';
 import { scrubSecrets, scrubValue } from '../security/secret-scrubber.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const privateLogContext = new AsyncLocalStorage<{ id: string; chars: number }>();
+
+/** Keep provider/tool diagnostics from echoing a private dictated turn. Async-scoped:
+ * concurrent CLI/channel turns retain their normal logging and permissions. */
+export function withPrivateLogContext<T>(
+  metadata: { id: string; chars: number },
+  fn: () => Promise<T>,
+): Promise<T> {
+  return privateLogContext.run(metadata, fn);
+}
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export type LogFormat = 'text' | 'json';
@@ -94,6 +106,14 @@ const ROTATION_CHECK_INTERVAL = 100;
 /**
  * Structured Logger class
  */
+// Ink owns the terminal during a conversation. Keep diagnostics in the log
+// file, including loggers created before the UI or by background services.
+let interactiveLogging = false;
+
+export function setInteractiveLogging(enabled: boolean): void {
+  interactiveLogging = enabled;
+}
+
 export class Logger {
   private options: LoggerOptions;
   private logHistory: LogEntry[] = [];
@@ -114,7 +134,9 @@ export class Logger {
       level: getLogLevelFromEnv(),
       format: (process.env.LOG_FORMAT as LogFormat) || 'text',
       enableColors: !process.env.NO_COLOR && (process.stdout.isTTY ?? true),
-      enableTimestamps: true,
+      // Logs go to stderr. A person reading a terminal does not need an ISO
+      // UTC stamp on every line; files, pipes and CI keep it.
+      enableTimestamps: process.env.LOG_TIMESTAMPS === 'true' || process.stderr.isTTY !== true,
       silent: process.env.NODE_ENV === 'test',
       logFile: process.env.LOG_FILE,
       ...options,
@@ -236,6 +258,9 @@ export class Logger {
     const parts: string[] = [];
     const color = this.options.enableColors ? LOG_LEVEL_COLORS[entry.level] : (s: string) => s;
     const icon = this.options.enableColors ? LOG_LEVEL_ICONS[entry.level] : '';
+    // A user-facing message that already starts with its level icon ("❌ No
+    // AI provider configured.") carries its level: no second icon, no label.
+    const carriesLevel = entry.message.startsWith(LOG_LEVEL_ICONS[entry.level]);
 
     // Timestamp
     if (this.options.enableTimestamps) {
@@ -243,7 +268,7 @@ export class Logger {
     }
 
     // Level with icon
-    parts.push(color(`${icon} ${entry.level.toUpperCase().padEnd(5)}`));
+    if (!carriesLevel) parts.push(color(`${icon} ${entry.level.toUpperCase().padEnd(5)}`));
 
     // Source
     if (entry.source) {
@@ -270,6 +295,12 @@ export class Logger {
       return;
     }
 
+    const privateMetadata = privateLogContext.getStore();
+    if (privateMetadata) {
+      message = '[private-turn] diagnostic';
+      context = privateMetadata;
+    }
+
     // Scrub secrets from the message and any structured context BEFORE the
     // entry is stored, printed, or written to disk. Secret-free values are
     // returned reference-identical, so normal logs are byte-for-byte unchanged.
@@ -278,7 +309,7 @@ export class Logger {
       level,
       message: scrubSecrets(message),
       context: context ? (scrubValue(context) as LogContext) : context,
-      source: this.options.source,
+      source: privateMetadata ? 'private-turn' : this.options.source,
     };
 
     // Store in history
@@ -288,7 +319,7 @@ export class Logger {
     }
 
     // Output to console
-    if (!this.options.silent) {
+    if (!this.options.silent && !interactiveLogging) {
       // Re-scrub the fully rendered line as a final guard: safeStringify may
       // surface Error message/stack (non-enumerable, so invisible to
       // scrubValue) that could still carry a token. Idempotent + fast-path.
@@ -509,9 +540,7 @@ let defaultLogger: Logger | null = null;
  */
 function getDefaultLogFile(): string | undefined {
   if (process.env.NODE_ENV === 'test') return undefined;
-  // Respect explicit LOG_FILE env var (including empty string to disable)
-  if (process.env.LOG_FILE !== undefined) return process.env.LOG_FILE || undefined;
-  return path.join(homedir(), '.codebuddy', 'logs', 'codebuddy.log');
+  return getDiagnosticLogPath();
 }
 
 /**

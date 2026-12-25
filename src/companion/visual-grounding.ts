@@ -1,3 +1,5 @@
+import { serviceKeyAt } from '../providers/key-destination.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Explicit, one-shot visual grounding for the companion.
  *
@@ -27,7 +29,6 @@ const MAX_VISUAL_UTTERANCE_CHARS = 600;
 const MAX_VISUAL_DESCRIPTION_CHARS = 1_200;
 const MAX_VISUAL_RESPONSE_CHARS = 1_600;
 const MAX_ONE_SHOT_IMAGE_BYTES = 12 * 1024 * 1024;
-const DEFAULT_VISION_BASE_URL = getOllamaV1BaseUrl();
 const DEFAULT_VISION_ANALYSIS_TIMEOUT_MS = 30_000;
 
 export type VisualGroundingStatus =
@@ -252,8 +253,8 @@ function isMissingPathError(error: unknown): boolean {
   );
 }
 
-function normalizeVisionBaseURL(raw: string | undefined): string {
-  const base = raw?.trim() || DEFAULT_VISION_BASE_URL;
+function normalizeVisionBaseURL(raw: string | undefined, env: NodeJS.ProcessEnv): string {
+  const base = raw?.trim() || getOllamaV1BaseUrl(env);
   return base.replace(/\/+$/, '');
 }
 
@@ -322,24 +323,8 @@ function createTimedAbortSignal(
 }
 
 function visualApiKey(env: NodeJS.ProcessEnv, baseURL: string): string {
-  if (env.CODEBUDDY_VISION_API_KEY) return env.CODEBUDDY_VISION_API_KEY;
-
-  try {
-    const url = new URL(baseURL);
-    const host = url.hostname.toLowerCase();
-    if (host === 'api.openai.com' && url.protocol === 'https:') {
-      return env.OPENAI_API_KEY || '';
-    }
-    if (isLoopbackHost(host)) {
-      return env.OLLAMA_API_KEY || 'ollama';
-    }
-  } catch {
-    // The client will report an invalid endpoint; never attach an unrelated key.
-  }
-
-  // A custom/GPU node endpoint receives no ambient provider credential. Set
-  // CODEBUDDY_VISION_API_KEY explicitly when that endpoint requires auth.
-  return 'ollama';
+  assertAddressAllowed(undefined, baseURL, 'visual grounding', env);
+  return env.CODEBUDDY_VISION_API_KEY?.trim() || serviceKeyAt(baseURL, env)?.apiKey || 'ollama';
 }
 
 async function defaultAnalyzeVisualFrame(input: VisualAnalysisInput): Promise<string> {
@@ -361,7 +346,7 @@ async function defaultAnalyzeVisualFrame(input: VisualAnalysisInput): Promise<st
     [image],
     'high',
   );
-  const client = new CodeBuddyClient(input.apiKey, input.model, input.baseURL);
+  const client = new CodeBuddyClient(input.apiKey, input.model, input.baseURL, { enableFallbacks: false });
   const response = await client.chat(
     [
       {
@@ -444,7 +429,7 @@ export async function groundExplicitVisualRequest(
   if (options.signal?.aborted) {
     return { matched: true, status: 'aborted', response: '' };
   }
-  const baseURL = normalizeVisionBaseURL(env.CODEBUDDY_VISION_BASE_URL);
+  const baseURL = normalizeVisionBaseURL(env.CODEBUDDY_VISION_BASE_URL, env);
   if (!isAllowedVisionEndpoint(baseURL, env)) {
     return { matched: true, status: 'analysis_failed', response: blockedEndpointResponse() };
   }

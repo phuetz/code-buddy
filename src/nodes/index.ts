@@ -12,6 +12,7 @@
  * Nodes pair via short codes and communicate through the Gateway WS.
  */
 
+import { NodeStore, type NodeState } from './node-store.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../utils/logger.js';
@@ -164,7 +165,7 @@ export class NodeManager extends EventEmitter {
   private config: NodeManagerConfig;
   private pendingInvocations = new Map<string, PendingInvocation>();
 
-  constructor(config?: Partial<NodeManagerConfig>) {
+  constructor(config?: Partial<NodeManagerConfig>, private readonly store?: NodeStore) {
     super();
     this.config = {
       pairingCodeLength: config?.pairingCodeLength ?? 6,
@@ -174,11 +175,12 @@ export class NodeManager extends EventEmitter {
       invocationTimeoutMs: config?.invocationTimeoutMs ?? 30_000,
       maxInvocationTimeoutMs: config?.maxInvocationTimeoutMs ?? 120_000,
     };
+    if (store) ({ nodes: this.nodes, pendingPairings: this.pendingPairings } = store.read());
   }
 
   static getInstance(config?: Partial<NodeManagerConfig>): NodeManager {
     if (!NodeManager.instance) {
-      NodeManager.instance = new NodeManager(config);
+      NodeManager.instance = new NodeManager(config, new NodeStore());
     }
     return NodeManager.instance;
   }
@@ -202,54 +204,75 @@ export class NodeManager extends EventEmitter {
   }
 
   requestPairing(platform: NodePlatform, name: string): NodePairingRequest {
-    if (this.nodes.size >= this.config.maxNodes) {
-      throw new Error(`Maximum number of nodes (${this.config.maxNodes}) reached`);
-    }
-
-    const code = this.generatePairingCode();
-    const request: NodePairingRequest = {
-      code,
-      platform,
-      name,
-      capabilities: PLATFORM_CAPABILITIES[platform] || [],
-      expiresAt: new Date(Date.now() + this.config.pairingTimeoutMs),
-    };
-
-    this.pendingPairings.set(code, request);
-    logger.info(`Node pairing requested: ${name} (${platform}) — code: ${code}`);
+    if (!Object.hasOwn(PLATFORM_CAPABILITIES, platform)) throw new Error(`Unknown node platform: ${platform}`);
+    const request = this.updatePairingState(({ nodes, pendingPairings }) => {
+      if (nodes.size >= this.config.maxNodes) {
+        throw new Error(`Maximum number of nodes (${this.config.maxNodes}) reached`);
+      }
+      const now = Date.now();
+      for (const [code, pending] of pendingPairings) {
+        if (+pending.expiresAt < now) pendingPairings.delete(code);
+      }
+      let code = this.generatePairingCode();
+      for (let attempt = 0; pendingPairings.has(code) && attempt < 16; attempt++) {
+        code = this.generatePairingCode();
+      }
+      if (pendingPairings.has(code)) throw new Error('Could not allocate a unique pairing code');
+      const entry = {
+        code,
+        platform,
+        name,
+        capabilities: PLATFORM_CAPABILITIES[platform],
+        expiresAt: new Date(now + this.config.pairingTimeoutMs),
+      };
+      pendingPairings.set(code, entry);
+      return entry;
+    });
+    logger.info(`Node pairing requested: ${name} (${platform})`);
     this.emit('pairing:requested', request);
-
     return request;
   }
 
   approvePairing(code: string): NodeInfo {
-    const request = this.pendingPairings.get(code);
-    if (!request) {
-      throw new Error(`No pending pairing with code: ${code}`);
-    }
-    if (request.expiresAt < new Date()) {
-      this.pendingPairings.delete(code);
-      throw new Error(`Pairing code ${code} has expired`);
-    }
-
-    this.pendingPairings.delete(code);
-
-    const nodeId = `node_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const node: NodeInfo = {
-      id: nodeId,
-      name: request.name,
-      platform: request.platform,
-      capabilities: request.capabilities,
-      pairedAt: new Date(),
-      lastSeen: new Date(),
-      status: 'online',
-    };
-
-    this.nodes.set(nodeId, node);
-    logger.info(`Node paired: ${node.name} (${node.platform}) — id: ${nodeId}`);
+    const node = this.updatePairingState(({ nodes, pendingPairings }) => {
+      const request = pendingPairings.get(code);
+      if (!request) throw new Error(`No pending pairing with code: ${code}`);
+      const now = new Date();
+      if (request.expiresAt < now) {
+        pendingPairings.delete(code);
+        return null;
+      }
+      if (nodes.size >= this.config.maxNodes) {
+        throw new Error(`Maximum number of nodes (${this.config.maxNodes}) reached`);
+      }
+      pendingPairings.delete(code);
+      const entry: NodeInfo = {
+        id: `node_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: request.name,
+        platform: request.platform,
+        capabilities: request.capabilities,
+        pairedAt: now,
+        lastSeen: now,
+        status: this.store ? 'offline' : 'online',
+      };
+      nodes.set(entry.id, entry);
+      return entry;
+    });
+    if (!node) throw new Error(`Pairing code ${code} has expired`);
+    logger.info(`Node paired: ${node.name} (${node.platform}) — id: ${node.id}`);
     this.emit('node:paired', node);
-
     return node;
+  }
+
+  private updatePairingState<T>(update: (state: NodeState) => T): T {
+    if (!this.store) return update({ nodes: this.nodes, pendingPairings: this.pendingPairings });
+    const { state, result } = this.store.update(update);
+    for (const [id, current] of this.nodes) {
+      if (current.status === 'online' && state.nodes.has(id)) state.nodes.set(id, current);
+    }
+    this.nodes = state.nodes;
+    this.pendingPairings = state.pendingPairings;
+    return result;
   }
 
   // --------------------------------------------------------------------------
@@ -272,15 +295,16 @@ export class NodeManager extends EventEmitter {
   }
 
   removeNode(nodeId: string): boolean {
-    const node = this.nodes.get(nodeId);
-    if (node) {
-      this.cancelNodeInvocations(nodeId, 'Node was removed');
-      this.nodes.delete(nodeId);
-      logger.info(`Node removed: ${node.name} (${nodeId})`);
-      this.emit('node:removed', node);
-      return true;
-    }
-    return false;
+    const node = this.updatePairingState(({ nodes }) => {
+      const existing = nodes.get(nodeId);
+      nodes.delete(nodeId);
+      return existing;
+    });
+    if (!node) return false;
+    this.cancelNodeInvocations(nodeId, 'Node was removed');
+    logger.info(`Node removed: ${node.name} (${nodeId})`);
+    this.emit('node:removed', node);
+    return true;
   }
 
   describeNode(nodeId: string): {

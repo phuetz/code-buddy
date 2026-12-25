@@ -11,6 +11,7 @@
  *
  * Dependencies: database, agent-runner, config-store, mcp-manager, sandbox-adapter
  */
+import { ProjectSecretsService } from '../studio/project-secrets-service.js';
 import { v4 as uuidv4 } from 'uuid';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -327,6 +328,16 @@ export interface SessionMemoryPreview {
 }
 
 const WORKSPACE_MOUNT_VIRTUAL_PATH = '/mnt/workspace';
+async function generateOptionalLocalTitle(prompt: string, normalTitle: () => Promise<string | null>): Promise<string | null> {
+  if (process.env.CODEBUDDY_LOCAL_SUBTASKS === 'true') {
+    const { loadCoreModule } = await import('../utils/core-loader');
+    const core = await loadCoreModule<typeof import('@codebuddy/providers/local-subtasks.js')>('providers/local-subtasks.js');
+    const title = normalizeGeneratedTitle(await core?.tryLocalSubtask([{ role: 'user', content: prompt }]));
+    if (title) return title;
+  }
+  return normalTitle();
+}
+
 const TITLE_GENERATION_TIMEOUT_MS = 20000;
 
 function extractSessionTags(title: string): string[] {
@@ -498,6 +509,8 @@ export class SessionManager {
   private mcpManager: MCPManager;
   private pluginRuntimeService?: PluginRuntimeService;
   private activeSessions: Map<string, AbortController> = new Map();
+  private promptPreparations = new Map<string, Promise<void>>();
+  private stopGenerations = new Map<string, number>();
   private promptQueues: Map<string, QueuedPromptItem[]> = new Map();
   private pendingEnginePermissionIds = new Set<string>();
   private pendingPermissions = new Map<
@@ -543,6 +556,7 @@ export class SessionManager {
     engineAdapter?: EngineAdapterLike,
     private readonly cognition?: CoworkCognitionPort,
     private readonly isRemoteSession: (sessionId: string) => boolean = () => false,
+    private projectSecrets?: Pick<ProjectSecretsService, 'redact'>,
   ) {
     this.db = db;
     this.engineAdapter = engineAdapter;
@@ -874,7 +888,7 @@ export class SessionManager {
     this.saveSession(session);
 
     // Start processing the prompt with content blocks
-    this.enqueuePrompt(session, prompt, content);
+    await this.enqueuePrompt(session, prompt, content);
 
     return session;
   }
@@ -931,7 +945,7 @@ export class SessionManager {
     });
 
     // Enqueue prompt — executes without blocking UI
-    this.enqueuePrompt(session, prompt, content);
+    await this.enqueuePrompt(session, prompt, content);
 
     return session;
   }
@@ -1115,6 +1129,12 @@ export class SessionManager {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
+  }
+
+  /** One session by id (DB source of truth), or null when unknown. */
+  getSession(sessionId: string): Session | null {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    return this.loadSession(sessionId);
   }
 
   // List all sessions
@@ -1363,7 +1383,7 @@ export class SessionManager {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
-    this.enqueuePrompt(session, prompt, content, {
+    await this.enqueuePrompt(session, prompt, content, {
       permissionModeOverride: options?.permissionModeOverride,
     });
   }
@@ -1375,11 +1395,17 @@ export class SessionManager {
     intentId?: string,
     permissionModeOverride?: PermissionMode,
   ): Promise<{ delivered: boolean; fallbackQueued: boolean }> {
+    const stopGeneration = this.stopGenerations.get(sessionId) ?? 0;
     const session = this.loadSession(sessionId);
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
+    ({ prompt, content } = await this.maskProjectSubmission(session, prompt, content));
+
+    if ((this.stopGenerations.get(sessionId) ?? 0) !== stopGeneration) {
+      return { delivered: false, fallbackQueued: false };
+    }
     const delivered = Boolean(
       this.activeSessions.has(sessionId) &&
         this.agentRunner.steer &&
@@ -1387,7 +1413,7 @@ export class SessionManager {
     );
 
     if (!delivered) {
-      this.enqueuePrompt(session, prompt, content, { permissionModeOverride });
+      await this.enqueuePrompt(session, prompt, content, { permissionModeOverride, stopGeneration });
       this.turnJournal.append(session.id, 'steer_fallback_queued', {
         intentId,
         promptPreview: prompt.slice(0, 240),
@@ -1428,11 +1454,12 @@ export class SessionManager {
       return 'New Session';
     }
 
-    const generated = await this.withTimeout(
-      this.generateTitleWithConfig(buildTitlePrompt(normalizedPrompt)),
+    const titlePrompt = buildTitlePrompt(normalizedPrompt);
+    const generated = await generateOptionalLocalTitle(titlePrompt, () => this.withTimeout(
+      this.generateTitleWithConfig(titlePrompt),
       TITLE_GENERATION_TIMEOUT_MS,
       'session-title-preview'
-    );
+    ));
     const normalizedGenerated = normalizeGeneratedTitle(generated);
     return normalizedGenerated ?? getDefaultTitleFromPrompt(normalizedPrompt);
   }
@@ -1712,6 +1739,7 @@ export class SessionManager {
             }
           } catch (err) {
             logCtxError('[SessionManager] Mention processing failed:', err);
+            throw new Error('Mention processing failed; prompt was not submitted');
           }
         }
 
@@ -1809,6 +1837,9 @@ export class SessionManager {
         const turnSession = options?.permissionModeOverride
           ? { ...session, permissionModeOverride: options.permissionModeOverride }
           : session;
+        // Mentions, attachments and memory can introduce values absent from the
+        // submitted text. Mask the complete prompt at the runner boundary too.
+        enhancedPrompt = (await this.maskProjectSubmission(session, enhancedPrompt)).prompt;
         await this.agentRunner.run(
           turnSession,
           enhancedPrompt,
@@ -1969,11 +2000,11 @@ export class SessionManager {
           if (shouldAbort()) {
             return null;
           }
-          const title = await this.withTimeout(
+          const title = await generateOptionalLocalTitle(titlePrompt, () => this.withTimeout(
             this.generateTitleWithConfig(titlePrompt),
             TITLE_GENERATION_TIMEOUT_MS,
             session.id
-          );
+          ));
           return normalizeGeneratedTitle(title);
         },
         getLatestTitle: () => this.db.sessions.get(session.id)?.title ?? null,
@@ -2033,7 +2064,51 @@ export class SessionManager {
     );
   }
 
+  private async maskProjectSubmission(session: Session, prompt: string, content?: ContentBlock[]): Promise<{ prompt: string; content?: ContentBlock[] }> {
+    if (!session.cwd) return { prompt, content };
+    // The standalone fallback can mask stored vault values only. Production
+    // injects the explicit workspace policy required for .env discovery.
+    this.projectSecrets ??= new ProjectSecretsService({
+      storeDir: path.join(path.dirname(this.safeCwdBase()), 'studio-secrets'),
+    });
+    const mask = async (text: string): Promise<string> => {
+      const result = await this.projectSecrets!.redact(session.cwd, text);
+      if (!result.ok) throw new Error('Project secrets could not be masked; prompt was not submitted');
+      return result.data;
+    };
+    const [maskedPrompt, maskedContent] = await Promise.all([
+      mask(prompt),
+      content ? Promise.all(content.map(async (block) => block.type === 'text'
+        ? { ...block, text: await mask(block.text) }
+        : block)) : undefined,
+    ]);
+    return { prompt: maskedPrompt, content: maskedContent };
+  }
+
   private enqueuePrompt(
+    session: Session,
+    prompt: string,
+    content?: ContentBlock[],
+    options?: { stopGeneration?: number; turnId?: string; recordJournal?: boolean; permissionModeOverride?: PermissionMode },
+  ): Promise<void> {
+    // Preparation is serialized per session, so a slower secret scan cannot reorder requests.
+    const generation = options?.stopGeneration ?? this.stopGenerations.get(session.id) ?? 0;
+    const previous = this.promptPreparations.get(session.id) ?? Promise.resolve();
+    const prepared = previous.catch(() => undefined).then(async () => {
+      const masked = await this.maskProjectSubmission(session, prompt, content);
+      if ((this.stopGenerations.get(session.id) ?? 0) !== generation) {
+        log('[SessionManager] Submission cancelled by Stop:', session.id);
+        return;
+      }
+      this.queuePrompt(session, masked.prompt, masked.content, options);
+    });
+    this.promptPreparations.set(session.id, prepared);
+    const cleanup = () => { if (this.promptPreparations.get(session.id) === prepared) this.promptPreparations.delete(session.id); };
+    void prepared.then(cleanup, cleanup);
+    return prepared;
+  }
+
+  private queuePrompt(
     session: Session,
     prompt: string,
     content?: ContentBlock[],
@@ -2137,6 +2212,10 @@ export class SessionManager {
           continue;
         }
 
+        // Keep the queue owner while submissions accepted during this turn are still being masked.
+        const preparing = this.promptPreparations.get(session.id);
+        if (preparing) await preparing.catch(() => undefined);
+
         // Re-check: items may have been enqueued during the last processPrompt await.
         const pendingQueue = this.promptQueues.get(session.id);
         if (!pendingQueue || pendingQueue.length === 0) {
@@ -2190,6 +2269,7 @@ export class SessionManager {
 
   // Stop a running session
   stopSession(sessionId: string): void {
+    this.stopGenerations.set(sessionId, (this.stopGenerations.get(sessionId) ?? 0) + 1);
     log('[SessionManager] Stopping session:', sessionId);
     this.turnJournal.append(
       sessionId,

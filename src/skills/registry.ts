@@ -13,20 +13,32 @@ import * as os from 'os';
 import type {
   Skill,
   SkillTier,
+  SkillSourceOrigin,
   SkillRegistryConfig,
   SkillMatch,
   SkillSearchOptions,
   UnifiedSkill,
 } from './types.js';
-import { DEFAULT_SKILL_REGISTRY_CONFIG } from './types.js';
+import { DEFAULT_SKILL_REGISTRY_CONFIG, SKILL_SOURCE_PRIORITIES } from './types.js';
 import { parseSkillFile, validateSkill } from './parser.js';
 import {
   skillMdToUnified,
   type LegacySkill,
 } from './adapters/index.js';
-import { scanDeniesInstall, scanFile as scanSkillFile } from '../security/skill-scanner.js';
+import {
+  scanDeniesInstall,
+  scanFile as scanSkillFile,
+  scanSkillFirewall,
+} from '../security/skill-scanner.js';
 import { getSkillsHub } from './hub.js';
+import {
+  awaitSkillRegistryWatchersClosed,
+  bindSkillRegistryWatch,
+  pauseSkillRegistryWatching,
+} from './skill-registry-watch.js';
 import { logger } from '../utils/logger.js';
+
+export { awaitSkillRegistryWatchersClosed, pauseSkillRegistryWatching };
 
 // ============================================================================
 // Skill Registry Class
@@ -92,6 +104,11 @@ export class SkillRegistry extends EventEmitter {
   private config: SkillRegistryConfig;
   private skills: Map<string, Skill> = new Map();
   private skillsByTier: Map<SkillTier, Map<string, Skill>> = new Map();
+  private skillOrigins: Map<string, { origin: SkillSourceOrigin; priority: number }> = new Map();
+  private candidatesByName: Map<
+    string,
+    Map<string, { skill: Skill; origin: SkillSourceOrigin; priority: number }>
+  > = new Map();
   private watchers: Map<string, fs.FSWatcher> = new Map();
   private loaded: boolean = false;
   private watchingPauses = 0;
@@ -108,13 +125,172 @@ export class SkillRegistry extends EventEmitter {
   ) {
     super();
     const { watchFn, ...rest } = config;
-    this.config = { ...DEFAULT_SKILL_REGISTRY_CONFIG, ...rest };
+    const derivedWorkspaceSiblings = SkillRegistry.deriveWorkspaceSiblingPaths(rest.workspacePath);
+    const derivedManagedAgentsPath = SkillRegistry.deriveManagedAgentsPath(rest.managedPath);
+
+    this.config = {
+      ...DEFAULT_SKILL_REGISTRY_CONFIG,
+      agentsWorkspacePath: derivedWorkspaceSiblings.agentsWorkspacePath,
+      claudeWorkspacePath: derivedWorkspaceSiblings.claudeWorkspacePath,
+      agentsManagedPath: derivedManagedAgentsPath,
+      ...rest,
+    };
     this.watchFn = watchFn ?? fs.watch;
 
     // Initialize tier maps
     this.skillsByTier.set('workspace', new Map());
     this.skillsByTier.set('managed', new Map());
     this.skillsByTier.set('bundled', new Map());
+  }
+
+  private static deriveWorkspaceSiblingPaths(workspacePath: string | undefined): {
+    agentsWorkspacePath: string;
+    claudeWorkspacePath: string;
+  } {
+    if (workspacePath === undefined || workspacePath === '.codebuddy/skills') {
+      return {
+        agentsWorkspacePath: '.agents/skills',
+        claudeWorkspacePath: '.claude/skills',
+      };
+    }
+    if (!workspacePath) {
+      return { agentsWorkspacePath: '', claudeWorkspacePath: '' };
+    }
+    const normalized = path.normalize(workspacePath);
+    if (
+      path.basename(normalized) === 'skills' &&
+      path.basename(path.dirname(normalized)) === '.codebuddy'
+    ) {
+      const rootDir = path.dirname(path.dirname(normalized));
+      return {
+        agentsWorkspacePath: path.join(rootDir, '.agents', 'skills'),
+        claudeWorkspacePath: path.join(rootDir, '.claude', 'skills'),
+      };
+    }
+    return { agentsWorkspacePath: '', claudeWorkspacePath: '' };
+  }
+
+  private static deriveManagedAgentsPath(managedPath: string | undefined): string {
+    if (managedPath === undefined || managedPath === '~/.codebuddy/skills') {
+      return '~/.agents/skills';
+    }
+    if (!managedPath) {
+      return '';
+    }
+    const normalized = path.normalize(managedPath);
+    if (
+      path.basename(normalized) === 'skills' &&
+      path.basename(path.dirname(normalized)) === '.codebuddy'
+    ) {
+      const homeRoot = path.dirname(path.dirname(normalized));
+      return path.join(homeRoot, '.agents', 'skills');
+    }
+    return '';
+  }
+
+  /**
+   * Ordered skill sources from lowest priority (loaded first) to highest priority (loaded last).
+   */
+  private getOrderedSources(): Array<{
+    origin: SkillSourceOrigin;
+    tier: SkillTier;
+    dirPath: string;
+    priority: number;
+  }> {
+    return [
+      {
+        origin: 'bundled',
+        tier: 'bundled',
+        dirPath: this.config.bundledPath,
+        priority: SKILL_SOURCE_PRIORITIES['bundled'],
+      },
+      {
+        origin: 'managed-agents',
+        tier: 'managed',
+        dirPath: this.config.agentsManagedPath ?? '',
+        priority: SKILL_SOURCE_PRIORITIES['managed-agents'],
+      },
+      {
+        origin: 'managed-codebuddy',
+        tier: 'managed',
+        dirPath: this.config.managedPath,
+        priority: SKILL_SOURCE_PRIORITIES['managed-codebuddy'],
+      },
+      {
+        origin: 'workspace-claude',
+        tier: 'workspace',
+        dirPath: this.config.claudeWorkspacePath ?? '',
+        priority: SKILL_SOURCE_PRIORITIES['workspace-claude'],
+      },
+      {
+        origin: 'workspace-agents',
+        tier: 'workspace',
+        dirPath: this.config.agentsWorkspacePath ?? '',
+        priority: SKILL_SOURCE_PRIORITIES['workspace-agents'],
+      },
+      {
+        origin: 'workspace-codebuddy',
+        tier: 'workspace',
+        dirPath: this.config.workspacePath,
+        priority: SKILL_SOURCE_PRIORITIES['workspace-codebuddy'],
+      },
+    ];
+  }
+
+  private getWatchedSources(): Array<{
+    origin: SkillSourceOrigin;
+    tier: SkillTier;
+    path: string;
+  }> {
+    return this.getOrderedSources()
+      .filter((s) => s.tier !== 'bundled' && Boolean(s.dirPath))
+      .map((s) => ({ origin: s.origin, tier: s.tier, path: s.dirPath }));
+  }
+
+  private inferSourceOrigin(filePath: string, tier: SkillTier): SkillSourceOrigin {
+    if (!filePath || filePath.startsWith('legacy://')) {
+      return tier === 'bundled'
+        ? 'bundled'
+        : tier === 'managed'
+          ? 'managed-codebuddy'
+          : 'workspace-codebuddy';
+    }
+    const resolvedFile = path.resolve(filePath);
+    for (const source of this.getOrderedSources()) {
+      if (!source.dirPath) continue;
+      const resolvedRoot = this.resolvePath(source.dirPath);
+      if (
+        resolvedFile === resolvedRoot ||
+        resolvedFile.startsWith(`${resolvedRoot}${path.sep}`)
+      ) {
+        return source.origin;
+      }
+    }
+    const normalized = resolvedFile.split(path.sep).join('/');
+    if (tier === 'managed') {
+      return normalized.includes('/.agents/skills/') ? 'managed-agents' : 'managed-codebuddy';
+    }
+    if (tier === 'workspace') {
+      if (normalized.includes('/.agents/skills/')) return 'workspace-agents';
+      if (normalized.includes('/.claude/skills/')) return 'workspace-claude';
+      return 'workspace-codebuddy';
+    }
+    return 'bundled';
+  }
+
+  private getFirewallScanTarget(sourcePath: string): string {
+    const base = path.basename(sourcePath).toLowerCase();
+    if (base !== 'skill.md') {
+      return sourcePath;
+    }
+    const parentDir = path.resolve(path.dirname(sourcePath));
+    for (const source of this.getOrderedSources()) {
+      if (!source.dirPath) continue;
+      if (this.resolvePath(source.dirPath) === parentDir) {
+        return sourcePath;
+      }
+    }
+    return parentDir;
   }
 
   // ==========================================================================
@@ -130,14 +306,16 @@ export class SkillRegistry extends EventEmitter {
     }
 
     this.skills.clear();
+    this.skillOrigins.clear();
+    this.candidatesByName.clear();
     for (const tierMap of this.skillsByTier.values()) {
       tierMap.clear();
     }
 
-    // Load in priority order (lower priority first, higher priority overwrites)
-    await this.loadTier('bundled', this.config.bundledPath);
-    await this.loadTier('managed', this.config.managedPath);
-    await this.loadTier('workspace', this.config.workspacePath);
+    // Load in explicit priority order (lower priority first, higher priority overwrites)
+    for (const source of this.getOrderedSources()) {
+      await this.loadTier(source.tier, source.dirPath, source.origin);
+    }
 
     this.loaded = true;
     this.emit('registry:reloaded', this.skills.size);
@@ -151,7 +329,11 @@ export class SkillRegistry extends EventEmitter {
   /**
    * Load skills from a specific tier
    */
-  private async loadTier(tier: SkillTier, dirPath: string): Promise<void> {
+  private async loadTier(
+    tier: SkillTier,
+    dirPath: string,
+    origin?: SkillSourceOrigin
+  ): Promise<void> {
     if (!dirPath) {
       return;
     }
@@ -173,7 +355,7 @@ export class SkillRegistry extends EventEmitter {
     for (const file of files) {
       try {
         const skill = await this.loadSkillFile(file, tier);
-        this.registerSkill(skill);
+        this.registerSkill(skill, origin);
       } catch (error) {
         if (!this.isEnoent(error)) {
           this.emit('skill:error', file, error instanceof Error ? error : new Error(String(error)));
@@ -238,18 +420,25 @@ export class SkillRegistry extends EventEmitter {
   /**
    * Register a skill
    */
-  private registerSkill(skill: Skill): void {
-    // Block critical findings, and any scan that did not read a regular file.
+  private registerSkill(skill: Skill, explicitOrigin?: SkillSourceOrigin): void {
+    // Automatic registration requires an allow verdict; review is not approval.
+    // Also block any scan that did not read a regular file.
+    // Applies scanSkillFile + scanSkillFirewall identically across all sources
+    // (.codebuddy/skills, ~/.codebuddy/skills, .agents/skills, ~/.agents/skills, .claude/skills).
     if (skill.sourcePath && !skill.sourcePath.startsWith('legacy://') && fs.existsSync(skill.sourcePath)) {
       try {
         const scanResult = scanSkillFile(skill.sourcePath);
-        if (scanDeniesInstall(scanResult)) {
-          const criticalFindings = scanResult.findings.filter(f => f.severity === 'critical');
-          const unread = scanResult.textRead !== true
-            || scanResult.findings.some(f => f.pattern === 'special-file-not-read');
+        const firewallTarget = this.getFirewallScanTarget(skill.sourcePath);
+        const firewallReport = scanSkillFirewall(firewallTarget);
+        const firewallUnread = firewallReport.findings.some(f => f.pattern === 'special-file-not-read');
+        if (scanDeniesInstall(scanResult) || firewallReport.verdict !== 'allow' || firewallUnread) {
+          const unread =
+            scanResult.textRead !== true ||
+            scanResult.findings.some(f => f.pattern === 'special-file-not-read') ||
+            firewallUnread;
           const detail = unread
             ? 'the scanner did not read a regular file'
-            : `${criticalFindings.length} critical finding(s) — ${criticalFindings.map(f => f.description).join('; ')}`;
+            : firewallReport.summary;
           this.emit('skill:error', skill.sourcePath, new Error(
             `Skill blocked by security scanner: ${detail}`
           ));
@@ -263,8 +452,70 @@ export class SkillRegistry extends EventEmitter {
       }
     }
 
+    const origin = explicitOrigin ?? this.inferSourceOrigin(skill.sourcePath, skill.tier);
+    const priority = SKILL_SOURCE_PRIORITIES[origin];
+    let nameCandidates = this.candidatesByName.get(skill.metadata.name);
+    if (!nameCandidates) {
+      nameCandidates = new Map();
+      this.candidatesByName.set(skill.metadata.name, nameCandidates);
+    }
+    nameCandidates.set(skill.sourcePath, { skill, origin, priority });
+
+    let existing = this.skills.get(skill.metadata.name);
+    if (
+      existing &&
+      existing.sourcePath !== skill.sourcePath &&
+      existing.sourcePath &&
+      !existing.sourcePath.startsWith('legacy://') &&
+      !fs.existsSync(existing.sourcePath)
+    ) {
+      nameCandidates.delete(existing.sourcePath);
+      this.skillsByTier.get(existing.tier)?.delete(skill.metadata.name);
+      this.skills.delete(skill.metadata.name);
+      this.skillOrigins.delete(skill.metadata.name);
+      existing = undefined;
+    }
+
+    if (existing && existing.sourcePath !== skill.sourcePath) {
+      const existingMeta = this.skillOrigins.get(skill.metadata.name);
+      const existingOrigin =
+        existingMeta?.origin ?? this.inferSourceOrigin(existing.sourcePath, existing.tier);
+      const existingPriority =
+        existingMeta?.priority ?? SKILL_SOURCE_PRIORITIES[existingOrigin];
+
+      if (priority < existingPriority) {
+        logger.info(
+          `Duplicate skill "${skill.metadata.name}" ignored from lower-priority source (${origin} < ${existingOrigin})`,
+          {
+            skill: skill.metadata.name,
+            winnerOrigin: existingOrigin,
+            winnerPath: existing.sourcePath,
+            ignoredOrigin: origin,
+            ignoredPath: skill.sourcePath,
+          }
+        );
+        return;
+      }
+
+      logger.info(
+        `Duplicate skill "${skill.metadata.name}" resolved by priority (${origin} overrides ${existingOrigin})`,
+        {
+          skill: skill.metadata.name,
+          winnerOrigin: origin,
+          winnerPath: skill.sourcePath,
+          overriddenOrigin: existingOrigin,
+          overriddenPath: existing.sourcePath,
+        }
+      );
+
+      if (existing.tier !== skill.tier) {
+        this.skillsByTier.get(existing.tier)?.delete(skill.metadata.name);
+      }
+    }
+
     // Add to main map (overwrites lower priority)
     this.skills.set(skill.metadata.name, skill);
+    this.skillOrigins.set(skill.metadata.name, { origin, priority });
 
     // Add to tier-specific map
     const tierMap = this.skillsByTier.get(skill.tier);
@@ -708,9 +959,39 @@ export class SkillRegistry extends EventEmitter {
     }
 
     this.skills.delete(name);
+    this.skillOrigins.delete(name);
     const tierMap = this.skillsByTier.get(skill.tier);
     if (tierMap) {
       tierMap.delete(name);
+    }
+
+    const nameCandidates = this.candidatesByName.get(name);
+    if (nameCandidates) {
+      nameCandidates.delete(skill.sourcePath);
+      let bestFallback: { skill: Skill; origin: SkillSourceOrigin; priority: number } | undefined;
+      for (const [candidatePath, candidate] of [...nameCandidates.entries()]) {
+        const exists =
+          !candidatePath ||
+          candidatePath.startsWith('legacy://') ||
+          fs.existsSync(candidatePath);
+        if (!exists) {
+          nameCandidates.delete(candidatePath);
+          continue;
+        }
+        if (!bestFallback || candidate.priority >= bestFallback.priority) {
+          bestFallback = candidate;
+        }
+      }
+      if (bestFallback) {
+        this.skills.set(name, bestFallback.skill);
+        this.skillOrigins.set(name, {
+          origin: bestFallback.origin,
+          priority: bestFallback.priority,
+        });
+        this.skillsByTier.get(bestFallback.skill.tier)?.set(name, bestFallback.skill);
+      } else if (nameCandidates.size === 0) {
+        this.candidatesByName.delete(name);
+      }
     }
 
     this.emit('skill:unloaded', name);
@@ -732,10 +1013,7 @@ export class SkillRegistry extends EventEmitter {
     }
 
     this.watchPassFailed = false;
-    const paths = [
-      { tier: 'workspace' as SkillTier, path: this.config.workspacePath },
-      { tier: 'managed' as SkillTier, path: this.config.managedPath },
-    ];
+    const paths = this.getWatchedSources();
 
     let attempted = 0;
     for (const { tier, path: dirPath } of paths) {
@@ -1003,10 +1281,7 @@ export class SkillRegistry extends EventEmitter {
 
   private rescanWatchedTiersSync(): void {
     const seen = new Set<string>();
-    const paths = [
-      { tier: 'workspace' as SkillTier, path: this.config.workspacePath },
-      { tier: 'managed' as SkillTier, path: this.config.managedPath },
-    ];
+    const paths = this.getWatchedSources();
 
     for (const { tier, path: dirPath } of paths) {
       if (!dirPath) continue;
@@ -1053,7 +1328,10 @@ export class SkillRegistry extends EventEmitter {
       this.watchUnavailableReason = `${code}: ${watchResourceHint()}`;
       if (!this.watchDegradedLogged) {
         this.watchDegradedLogged = true;
-        logger.warn(
+        // The on-demand rescan keeps skills current and the user has nothing
+        // to do: a WARN here printed raw JSON above the chat banner. The
+        // reason stays in getWatchHealth().
+        logger.debug(
           'Skill directory watching unavailable; falling back to on-demand rescan',
           { directory: targetPath, code, reason: this.watchUnavailableReason }
         );
@@ -1202,6 +1480,7 @@ export class SkillRegistry extends EventEmitter {
   shutdown(): void {
     this.stopWatching();
     this.skills.clear();
+    this.skillOrigins.clear();
     this.skillsByTier.clear();
     this.loaded = false;
   }
@@ -1220,29 +1499,10 @@ export function getSkillRegistry(config?: Partial<SkillRegistryConfig>): SkillRe
   return registryInstance;
 }
 
-/** Do not create a registry just to remove an installed package. */
-export function pauseSkillRegistryWatching(): () => void {
-  return registryInstance?.pauseWatching() ?? (() => {});
-}
-
-/**
- * Wait until every closed watcher released its operating-system handle.
- *
- * Windows refuses to remove a directory that still carries a change
- * notification handle, and `watcher.close()` only starts that release: the
- * 'close' event is emitted on the next tick while libuv frees the handle in a
- * later loop phase. Callers that remove a watched directory must await this
- * before the removal, otherwise the first `rm` attempt races the release.
- */
-export async function awaitSkillRegistryWatchersClosed(): Promise<void> {
-  const pending = [...pendingWatcherCloses];
-  pendingWatcherCloses.clear();
-  await Promise.all(pending);
-  // libuv runs handle close callbacks after the check phase: two turns of the
-  // loop are enough for the descriptor to be gone, on every platform.
-  await new Promise<void>(resolve => { setImmediate(resolve); });
-  await new Promise<void>(resolve => { setImmediate(resolve); });
-}
+bindSkillRegistryWatch({
+  pause: () => registryInstance?.pauseWatching() ?? (() => {}),
+  pending: pendingWatcherCloses,
+});
 
 export function resetSkillRegistry(): void {
   if (registryInstance) {

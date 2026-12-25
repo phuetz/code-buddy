@@ -24,7 +24,6 @@ Gérer les déclencheurs par webhook.
 
 Attendu : Liste des declencheurs de webhooks configures
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/trigger/terminal.txt)
 
 ## Invocation prévue
 

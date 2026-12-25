@@ -24,7 +24,6 @@ Gérer la collaboration de plusieurs IA.
 
 Attendu : Statut du workflow de collaboration multi-IA
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/colab/terminal.txt)
 
 ## Invocation prévue
 

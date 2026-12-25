@@ -4,6 +4,8 @@ import { getSlashCommandManager } from "../slash-commands.js";
 import { getSkillManager } from "../../skills/skill-manager.js";
 import { getConversationExporter } from "../../utils/conversation-export.js";
 import { failureFlag } from '../slash-failure.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
+import type { LlmEndpoint } from '../../providers/auxiliary-llm.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
@@ -16,7 +18,7 @@ export interface CommandHandlerResult {
 /**
  * Help - Show available commands (dynamically from SlashCommandManager)
  */
-export async function handleHelp(): Promise<CommandHandlerResult> {
+export async function handleHelp(args: string[] = []): Promise<CommandHandlerResult> {
   const slashManager = getSlashCommandManager();
   const allCommands = slashManager.getAllCommands();
 
@@ -42,7 +44,7 @@ export async function handleHelp(): Promise<CommandHandlerResult> {
   // Categorize commands
   for (const cmd of allCommands) {
     const name = cmd.name.toLowerCase();
-    if (['help', 'clear', 'exit', 'model', 'mode'].includes(name)) {
+    if (['help', 'clear', 'exit', 'model', 'mode', 'doctor'].includes(name)) {
       coreCmds.push(cmd);
     } else if (['review', 'test', 'lint', 'explain', 'refactor', 'debug', 'docs', 'generate-tests', 'ai-test', 'guardian'].includes(name)) {
       codeDevCmds.push(cmd);
@@ -50,13 +52,44 @@ export async function handleHelp(): Promise<CommandHandlerResult> {
       gitCmds.push(cmd);
     } else if (['memory', 'remember', 'context', 'add', 'workspace', 'scan-todos', 'address-todo'].includes(name)) {
       contextMemoryCmds.push(cmd);
-    } else if (['save', 'export', 'cache', 'cost'].includes(name)) {
+    } else if (['save', 'export', 'cache', 'cost', 'resume'].includes(name)) {
       sessionExportCmds.push(cmd);
     } else if (['theme', 'avatar', 'voice', 'speak', 'tts', 'security', 'autonomy', 'dry-run'].includes(name)) {
       settingsUiCmds.push(cmd);
     } else {
       advancedCmds.push(cmd);
     }
+  }
+
+  // Default page: one terminal screen. The full list (~250 lines with every
+  // option) was taller than the terminal, and Ink then lost the following
+  // input; it stays available under `/help all`.
+  if (args[0]?.toLowerCase() !== 'all') {
+    const byName = new Map(allCommands.map((cmd) => [cmd.name.toLowerCase(), cmd]));
+    const essentials = ['help', 'undo', 'save', 'resume', 'clear', 'model', 'mode', 'compact', 'plan', 'doctor', 'exit']
+      .map((name) => byName.get(name))
+      .filter((cmd): cmd is NonNullable<typeof cmd> => cmd !== undefined);
+    const compact: string[] = ['📚 CODE BUDDY COMMANDS — essentials', ''];
+    compact.push(`  ${'/help all'.padEnd(16)} every command with its options (${allCommands.length})`);
+    for (const cmd of essentials) {
+      if (cmd.name === 'help') continue;
+      compact.push(`  ${`/${cmd.name}`.padEnd(16)} ${cmd.description.split(/[.(]/)[0]!.trim().slice(0, 70)}`);
+    }
+    compact.push('');
+    for (const [category, cmds] of Object.entries(categories)) {
+      if (cmds.length === 0) continue;
+      const names = cmds.map((cmd) => `/${cmd.name}`).join(' ');
+      const label = `  ${category} (${cmds.length}): `;
+      compact.push(label + (label.length + names.length > 110 ? `${names.slice(0, 107 - label.length)}…` : names));
+    }
+    compact.push('');
+    compact.push('  Tip: Type naturally to chat with the AI · Ctrl+C to cancel, "exit" to quit');
+    const text = compact.join('\n');
+    return {
+      handled: true,
+      ...failureFlag(text),
+      entry: { type: 'assistant', content: text, timestamp: new Date() },
+    };
   }
 
   // Build help text
@@ -456,17 +489,23 @@ Use the spawn_parallel_agents tool to launch them concurrently.`,
     
     // Lazy-load wide research
     const { runWideResearch } = await import('../../agent/wide-research.js');
-    const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-    
-    if (!apiKey) {
+    let endpoint: LlmEndpoint;
+    try {
+      const { requireAuxiliaryEndpoint } = await import('../../providers/auxiliary-llm.js');
+      endpoint = requireAuxiliaryEndpoint('research', { purpose: 'the research', ownRoleOnly: true });
+    } catch (error) {
+      const content = `❌ ${error instanceof Error ? error.message : String(error)}`;
       return {
         handled: true,
-...failureFlag('❌ API key missing for research.'),
-        entry: { type: 'assistant', content: '❌ API key missing for research.', timestamp: new Date() },
+...failureFlag(content),
+        entry: { type: 'assistant', content, timestamp: new Date() },
       };
     }
 
-    const result = await runWideResearch(topic, apiKey);
+    // A headless `/parallel research` has no agent to wire the workers.
+    const { ensureResearchWorkerFactory } = await import('../research/wire-research-worker.js');
+    await ensureResearchWorkerFactory();
+    const result = await runWideResearch(topic, endpoint.apiKey, undefined, { baseURL: endpoint.baseURL, model: endpoint.model });
     return {
       handled: true,
       entry: {
@@ -550,24 +589,26 @@ Use /model to change models manually.`;
       break;
 
     case "status":
-    default:
+    default: {
+      const { routerTaskModels } = fallbackData;
       content = `🔄 Model Router Status
 
 Mode: Manual (use /model-router auto to enable)
 
 Task-to-Model Mapping:
-  • search   → grok-code-fast-1
-  • planning → grok-4-latest
-  • coding   → grok-4-latest
-  • review   → grok-4-latest
-  • debug    → grok-4-latest
-  • docs     → grok-code-fast-1
-  • chat     → grok-code-fast-1
+  • search   → ${routerTaskModels.search}
+  • planning → ${routerTaskModels.planning}
+  • coding   → ${routerTaskModels.coding}
+  • review   → ${routerTaskModels.review}
+  • debug    → ${routerTaskModels.debug}
+  • docs     → ${routerTaskModels.docs}
+  • chat     → ${routerTaskModels.chat}
 
 Commands:
   /model-router auto    - Enable auto selection
   /model-router manual  - Disable auto selection`;
       break;
+    }
   }
 
   return {
@@ -778,6 +819,7 @@ export async function handleToolAnalytics(args: string[]): Promise<CommandHandle
   // Lazy import to avoid circular dependencies
   const { getToolAnalytics } = await import('../../analytics/tool-analytics.js');
   const analytics = getToolAnalytics();
+  await analytics.ready();
   const action = args[0]?.toLowerCase();
 
   let content: string;

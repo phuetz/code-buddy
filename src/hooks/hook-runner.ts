@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Hook Runner — Enterprise-grade multi-handler hook execution
  *
@@ -12,10 +13,8 @@
  * @module hook-runner
  */
 
+import { loadHookConfig, canExecuteLoadedHook, buildHookEnv } from './project-hook-config.js';
 import { spawn } from 'child_process';
-import * as fs from 'fs';
-import * as path from 'path';
-import { logger } from '../utils/logger.js';
 import type {
   ExtendedHook,
   ExtendedHookContext,
@@ -55,18 +54,8 @@ export class HookRunner {
    * Looks for the `extendedHooks` array in the config file.
    */
   private loadConfig(): void {
-    const configPath = path.join(this.projectRoot, '.codebuddy', 'hooks.json');
-    if (!fs.existsSync(configPath)) return;
-
-    try {
-      const raw = fs.readFileSync(configPath, 'utf-8');
-      const config = JSON.parse(raw);
-      if (Array.isArray(config.extendedHooks)) {
-        this.hooks = config.extendedHooks;
-      }
-    } catch (err) {
-      logger.debug(`Failed to load extended hooks: ${err}`);
-    }
+    const config = loadHookConfig<{ extendedHooks?: ExtendedHook[] }>(this.projectRoot);
+    this.hooks = Array.isArray(config?.extendedHooks) ? config.extendedHooks : [];
   }
 
   /**
@@ -120,6 +109,7 @@ export class HookRunner {
 
     const matching = this.hooks.filter((h) => {
       if (h.event !== event) return false;
+      if (!canExecuteLoadedHook(h)) return false;
       if (h.enabled === false) return false;
       if (h.pattern && fullContext.toolName) {
         return new RegExp(h.pattern).test(fullContext.toolName);
@@ -211,7 +201,7 @@ export class HookRunner {
       const child = spawn('sh', ['-c', handler.command], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           CODEBUDDY_HOOK_EVENT: context.event,
           CODEBUDDY_HOOK_TOOL: context.toolName || '',
         },
@@ -310,7 +300,7 @@ export class HookRunner {
       const timeout = handler.timeout || 30000;
       const timer = setTimeout(() => controller.abort(), timeout);
 
-      const response = await fetch(handler.url, {
+      const response = await modelFetch(handler.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

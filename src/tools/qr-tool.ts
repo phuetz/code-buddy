@@ -1,3 +1,4 @@
+import { resolveSessionPath, sessionDirectory, sessionOutputPath } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { ToolResult, getErrorMessage } from '../types/index.js';
@@ -23,7 +24,7 @@ export interface QRDecodeResult {
  * Generates QR codes in multiple formats including ASCII for terminal display
  */
 export class QRTool {
-  private readonly outputDir = path.join(process.cwd(), '.codebuddy', 'qrcodes');
+  private get outputDir(): string { return path.join(sessionDirectory(), '.codebuddy', 'qrcodes'); }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -49,7 +50,7 @@ export class QRTool {
 
       const timestamp = Date.now();
       const filename = `qr_${timestamp}.${format}`;
-      const outputPath = options.outputPath || path.join(this.outputDir, filename);
+      const outputPath = options.outputPath ? sessionOutputPath(options.outputPath) : path.join(this.outputDir, filename);
 
       if (format === 'svg') {
         const svg = await this.generateSVG(data, options);
@@ -269,7 +270,7 @@ export class QRTool {
    */
   async decode(imagePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), imagePath);
+      const resolvedPath = resolveSessionPath(imagePath, 'qr');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

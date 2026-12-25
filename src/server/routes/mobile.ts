@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import path from 'path';
 import fs from 'fs';
 import { logger } from '../../utils/logger.js';
+import { isLocalOperatorRequest } from '../middleware/auth.js';
 import { buildMobileSupervisionGatewayContract } from '../../observability/mobile-supervision-gateway-contract.js';
 import { buildMobileSupervisionSnapshot } from '../../observability/mobile-supervision-snapshot.js';
 import { buildMobileSupervisionGatewayReviewDraft } from '../../observability/mobile-supervision-gateway-policy.js';
@@ -30,10 +31,9 @@ function getPairingCodeTtlMs(): number {
   return Math.min(MAX_PAIRING_CODE_TTL_MS, Math.max(MIN_PAIRING_CODE_TTL_MS, Math.floor(configured)));
 }
 
-// In-memory store for active pairing code and tokens. The code is randomized at
-// module load — there is no static default that a LAN host could guess.
-export let activePairingCode = generatePairingCode();
-export let activePairingCodeExpiresAt = Date.now() + getPairingCodeTtlMs();
+// A local operator must request a code; importing the router never mints one.
+export let activePairingCode = '';
+export let activePairingCodeExpiresAt = 0;
 export const activeTokens = new Map<string, { deviceLabel: string; expiresAt: number }>();
 
 function rotatePairingCode(): string {
@@ -52,7 +52,7 @@ function rotatePairingCode(): string {
 }
 
 function ensureActivePairingCodeFresh(): void {
-  if (Date.now() > activePairingCodeExpiresAt) {
+  if (!activePairingCode || Date.now() >= activePairingCodeExpiresAt) {
     rotatePairingCode();
   }
 }
@@ -125,14 +125,7 @@ function isValidToken(token: string): boolean {
  * IPv4 loopback as the IPv4-mapped IPv6 form `::ffff:127.0.0.1`.
  */
 export function isLoopbackRequest(req: Request): boolean {
-  const addr = req.socket?.remoteAddress ?? '';
-  return (
-    addr === '127.0.0.1' ||
-    addr === '::1' ||
-    addr === '::ffff:127.0.0.1' ||
-    addr.startsWith('127.') ||
-    addr.startsWith('::ffff:127.')
-  );
+  return isLocalOperatorRequest(req);
 }
 
 /**
@@ -324,15 +317,17 @@ mobileRouter.post('/followup-draft/:id/dispatch', loopbackOnlyMiddleware, (req: 
 });
 
 // 1. POST /api/mobile/pair: Validate pairing request and issue short-lived token
-mobileRouter.post('/pair', (req: Request, res: Response) => {
+mobileRouter.post('/pair', loopbackOnlyMiddleware, (req: Request, res: Response) => {
   const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
   const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel.trim() : '';
   if (!code || !deviceLabel || !isWithinCharLimit(deviceLabel, MOBILE_SUPERVISION_DEVICE_LABEL_MAX_CHARS)) {
     res.status(400).json({ ok: false, error: 'Missing or invalid code or deviceLabel' });
     return;
   }
-  ensureActivePairingCodeFresh();
-  if (code !== activePairingCode) {
+  const expected = Buffer.from(activePairingCode);
+  const supplied = Buffer.from(code);
+  if (!activePairingCode || Date.now() >= activePairingCodeExpiresAt
+    || supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
     res.status(401).json({ ok: false, error: 'Invalid pairing code' });
     return;
   }
@@ -341,7 +336,8 @@ mobileRouter.post('/pair', (req: Request, res: Response) => {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + 900 * 1000;
   activeTokens.set(token, { deviceLabel, expiresAt });
-  rotatePairingCode();
+  activePairingCode = '';
+  activePairingCodeExpiresAt = 0;
 
   res.json({
     ok: true,
@@ -433,6 +429,11 @@ mobileRouter.get('/runs/:runId/artifacts/*artifactPath', async (req: Request, re
       res.status(500).json({ ok: false, error: 'RunStore not initialized' });
       return;
     }
+    // Express decodes %2F inside a parameter: the id must be a plain name.
+    if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/.test(String(runId))) {
+      res.status(400).json({ ok: false, error: 'Invalid runId' });
+      return;
+    }
     const runDir = path.join(runStore.getRunsDir(), String(runId));
     if (!fs.existsSync(runDir)) {
       res.status(404).json({ ok: false, error: 'Run not found' });
@@ -456,6 +457,12 @@ mobileRouter.get('/runs/:runId/artifacts/*artifactPath', async (req: Request, re
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) {
       res.status(400).json({ ok: false, error: 'Target path is not a file' });
+      return;
+    }
+
+    // A link inside the folder must not lead out of it.
+    if (!isPathInsideDirectory(fs.realpathSync(artifactDir), fs.realpathSync(filePath))) {
+      res.status(403).json({ ok: false, error: 'Access denied: Path traversal detected' });
       return;
     }
 

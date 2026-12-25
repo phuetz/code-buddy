@@ -151,7 +151,7 @@ describe('video_quality_gate — evaluate + review', () => {
       operation: 'review_youtube',
       report: youtubeReport(),
       expected_video_sha256: clipSha256,
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'identity and captions verified',
       checks: passingChecks,
     });

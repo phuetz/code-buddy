@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Read-only sensory surveillance status — a small snapshot the running server
  * writes, plus a collector the `buddy sensory status` CLI reads.
@@ -91,7 +92,7 @@ export function resolveSensoryServerUrl(
 
 export async function isServerReachableHttp(baseUrl: string): Promise<boolean> {
   try {
-    const res = await fetch(`${baseUrl}/api/health`, {
+    const res = await modelFetch(`${baseUrl}/api/health`, {
       signal: AbortSignal.timeout(1000),
     });
     if (!res.ok) return false;

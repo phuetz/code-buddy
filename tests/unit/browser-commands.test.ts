@@ -17,6 +17,7 @@
  * - download
  */
 
+import path from 'node:path';
 import { vi } from 'vitest';
 
 // Use vi.hoisted to define mock manager before vi.mock factories (which are hoisted)
@@ -197,18 +198,20 @@ describe('BrowserTool - New Browser Actions', () => {
   // ==========================================================================
 
   describe('upload_files', () => {
+    // Files of the project: anything outside it is refused (session-scope-edges.test.ts).
     it('should upload files to an element', async () => {
+      const files = ['file1.txt', 'file2.png'].map(name => path.join(process.cwd(), name));
       const result = await tool.execute({
         action: 'upload_files',
         ref: 3,
-        files: ['/path/to/file1.txt', '/path/to/file2.png'],
+        files,
       });
 
       expect(result.success).toBe(true);
       expect(result.output).toContain('Uploaded 2 file(s) to [3]');
       expect(mockManager.uploadFiles).toHaveBeenCalledWith({
         ref: 3,
-        files: ['/path/to/file1.txt', '/path/to/file2.png'],
+        files,
       });
     });
 
@@ -833,7 +836,7 @@ describe('BrowserTool - New Browser Actions', () => {
     it('should dispatch each action to the correct manager method', async () => {
       const actions: Array<{ input: BrowserToolInput; managerMethod: string }> = [
         { input: { action: 'drag', sourceRef: 1, targetRef: 2 }, managerMethod: 'drag' },
-        { input: { action: 'upload_files', ref: 1, files: ['/f.txt'] }, managerMethod: 'uploadFiles' },
+        { input: { action: 'upload_files', ref: 1, files: ['f.txt'] }, managerMethod: 'uploadFiles' },
         { input: { action: 'wait_for_navigation' }, managerMethod: 'waitForNavigation' },
         { input: { action: 'set_timezone', timezone: 'UTC' }, managerMethod: 'setTimezone' },
         { input: { action: 'set_locale', locale: 'en-US' }, managerMethod: 'setLocale' },

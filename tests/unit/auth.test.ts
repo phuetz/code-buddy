@@ -39,6 +39,7 @@ import {
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import fsExtra from 'fs-extra';
@@ -85,6 +86,7 @@ describe('Authentication Flows - ApprovalModeManager', () => {
     jest.clearAllMocks();
     resetApprovalModeManager();
     mockFs.existsSync.mockReturnValue(false);
+    mockFs.lstatSync.mockImplementation(file => mockFs.existsSync(file) ? ({} as fs.Stats) : undefined);
     manager = new ApprovalModeManager(testConfigPath);
   });
 
@@ -99,6 +101,7 @@ describe('Authentication Flows - ApprovalModeManager', () => {
   // Section 1.1: Mode Initialization Tests
   // --------------------------------------------------------
   describe('Mode Initialization', () => {
+    trustProjectFixtures();
     it('should initialize with auto mode by default', () => {
       expect(manager.getMode()).toBe('auto');
     });
@@ -1318,6 +1321,7 @@ describe('Permission Checks - PermissionManager', () => {
     resetPermissionManager();
     mockWriteJsonAtomicSync.mockReset();
     mockFs.existsSync.mockReturnValue(false);
+    mockFs.lstatSync.mockImplementation(file => mockFs.existsSync(file) ? ({} as fs.Stats) : undefined);
     manager = new PermissionManager(testConfigPath);
   });
 
@@ -1332,6 +1336,7 @@ describe('Permission Checks - PermissionManager', () => {
   // Section 3.1: Initialization Tests
   // --------------------------------------------------------
   describe('Initialization', () => {
+    trustProjectFixtures();
     it('should initialize with default configuration', () => {
       const config = manager.getConfig();
 

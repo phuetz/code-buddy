@@ -9,13 +9,13 @@ describe('subprocess env filtering', () => {
         HOME: '/home/user',
         OPENAI_API_KEY: 'sk-test-secret-that-must-not-leak',
         JWT_SECRET: 'x'.repeat(64),
-        GIT_AUTHOR_NAME: 'Patrice',
+        GIT_AUTHOR_NAME: 'Auteur',
       },
     });
 
     expect(env.PATH).toBe('/usr/bin');
     expect(env.HOME).toBe('/home/user');
-    expect(env.GIT_AUTHOR_NAME).toBe('Patrice');
+    expect(env.GIT_AUTHOR_NAME).toBe('Auteur');
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.JWT_SECRET).toBeUndefined();
   });
@@ -34,7 +34,7 @@ describe('subprocess env filtering', () => {
   });
 
   it('does not treat AUTHOR or XAUTHORITY as auth secrets', () => {
-    expect(isSecretLikeEnv('GIT_AUTHOR_NAME', 'Patrice')).toBe(false);
+    expect(isSecretLikeEnv('GIT_AUTHOR_NAME', 'Auteur')).toBe(false);
     expect(isSecretLikeEnv('XAUTHORITY', '/tmp/xauth')).toBe(false);
     expect(isSecretLikeEnv('OPENAI_API_KEY', 'value')).toBe(true);
   });

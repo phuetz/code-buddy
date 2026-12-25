@@ -14,6 +14,7 @@ import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { discoverRulesForPath } from './rules-loader.js';
 import { resolveJitContext, getActiveContextRegistry } from './project-context.js';
+import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 /**
  * Map of source directory prefixes → relevant doc page slugs.
@@ -118,6 +119,8 @@ export function discoverJitContext(
           if (!match) continue;
           const docPath = path.join(docsDir, match);
           if (loadedPaths.has(docPath)) continue;
+          // A doc page can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+          if (!projectInstructionFileAllowed(docPath, normalizedRoot)) break;
           const content = fs.readFileSync(docPath, 'utf-8');
           // Only inject the first 2 sections (title + first H2) to stay compact.
           const sections = content.split(/(?=^## )/m);

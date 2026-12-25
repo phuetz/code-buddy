@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -76,7 +77,12 @@ function inventoryEvidence(root: string): Map<string, { status: string; source: 
 
 /** Inspect declarations only. No application modules are imported or executed. */
 export function generateCatalog(root: string): Catalog {
-  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  let commit = 'unknown';
+  try {
+    commit = execFileSync('git', withGitSafety(['rev-parse', 'HEAD'], root), {
+      cwd: root, encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch { /* An unpacked source directory need not carry Git metadata. */ }
   const entries = new Map<string, CatalogEntry>();
   const evidence = inventoryEvidence(root);
   const add = (family: CatalogFamily, name: string, file: string, node: ts.Node, sourceFile: ts.SourceFile, description?: string): void => {

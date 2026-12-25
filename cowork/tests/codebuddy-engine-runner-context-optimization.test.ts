@@ -39,10 +39,10 @@ describe('CodeBuddyEngineRunner context optimization bridge', () => {
   it('persists contextOptimization on the Cowork tool_result block', async () => {
     const saved: Message[] = [];
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: Record<string, unknown>) => void,
+        onEvent: Parameters<RunSession>[2],
       ) => {
         onEvent({
           type: 'tool_start',
@@ -105,3 +105,6 @@ describe('CodeBuddyEngineRunner context optimization bridge', () => {
     expect(toolResult?.content).toBe('optimized signal');
   });
 });
+
+// Adapter mocks retain the complete public engine signature, including runtime options.
+type RunSession = ConstructorParameters<typeof CodeBuddyEngineRunner>[0]['runSession'];

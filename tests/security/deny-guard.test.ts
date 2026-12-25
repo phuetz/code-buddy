@@ -111,7 +111,8 @@ describe('validateCommand integration (the seam both bash paths run)', () => {
     const verdict = validateCommand('git push --force origin main');
     expect(verdict.valid).toBe(false);
     expect(verdict.reason).toContain('Blocked by user deny rule');
-    expect(verdict.reason).toContain('/allowlist');
+    expect(verdict.reason).toContain('exec-approvals.json');
+    expect(verdict.reason).not.toContain('/allowlist');
   });
 
   it('normal commands still pass validation', () => {

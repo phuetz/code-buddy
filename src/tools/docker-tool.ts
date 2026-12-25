@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, EndpointRefusedError } from '../providers/model-egress.js';
 /**
  * Docker Tool
  *
@@ -5,6 +6,7 @@
  * Supports common Docker operations with proper confirmation for destructive actions.
  */
 
+import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
 import { spawn } from 'child_process';
 import { ToolResult } from '../types/index.js';
 import { ConfirmationService } from '../utils/confirmation-service.js';
@@ -12,11 +14,19 @@ import { ConfirmationService } from '../utils/confirmation-service.js';
 /**
  * Execute a Docker command safely using spawn with array arguments
  */
-function execDockerSafe(
+async function execDockerSafe(
   args: string[],
   cwd: string,
   timeout: number = 30000
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  try {
+    if (args[0] === 'push' || args[0] === 'pull') checkAutomaticNetwork('Docker registry');
+  } catch (error) {
+    if (!(error instanceof EndpointRefusedError)) throw error;
+    return { stdout: '', stderr: error.message, exitCode: 1 };
+  }
+  const refusal = await trackedSecretShellRefusal(cwd);
+  if (refusal) return { stdout: '', stderr: refusal, exitCode: 1 };
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';

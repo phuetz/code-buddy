@@ -1,8 +1,10 @@
+import { sessionResource } from '../providers/session-llm-route.js';
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyToolCall } from "../codebuddy/client.js";
 import { EventEmitter } from "events";
 import { randomUUID } from "crypto";
 import { ToolResult, getErrorMessage } from "../types/index.js";
 import { formatToolResultForRecovery } from "../context/restorable-compression.js";
+import { requireModelForEndpoint } from "../providers/auxiliary-llm.js";
 import { resolveMultiAgentModel } from "./multi-agent/base-agent.js";
 import {
   commandFromToolArguments,
@@ -24,7 +26,7 @@ export interface SubagentConfig {
    * an edit tool would be a silent correctness bug.
    *
    * Pattern from Claude Code's `BuiltInAgentDefinition.disallowedTools`
-   * (see `D:\CascadeProjects\claude-code-source-code-main\src\tools\AgentTool\built-in\exploreAgent.ts:67-73`).
+   * (see `D:\ExampleProjects\claude-code-source-code-main\src\tools\AgentTool\built-in\exploreAgent.ts:67-73`).
    */
   disallowedTools?: string[];
   model?: string;
@@ -73,6 +75,7 @@ Complete the user's search request efficiently and report your findings clearly.
 export interface SubagentResult {
   success: boolean;
   output: string;
+  error?: string;
   toolsUsed: string[];
   rounds: number;
   duration: number;
@@ -115,7 +118,6 @@ End with a summary and overall assessment.`,
       "delete_file",
       "bash",
     ],
-    model: "grok-3-latest",
     maxRounds: 10,
   },
 
@@ -133,7 +135,6 @@ Approach:
 
 Be methodical and thorough. Use the available tools to investigate the codebase.`,
     tools: ["view_file", "search", "bash"],
-    model: "grok-code-fast-1",
     maxRounds: 20,
   },
 
@@ -151,7 +152,6 @@ Responsibilities:
 
 Be clear about which tests pass and fail.`,
     tools: ["bash", "view_file"],
-    model: "grok-code-fast-1",
     maxRounds: 15,
   },
 
@@ -171,7 +171,6 @@ Be clear about which tests pass and fail.`,
       "delete_file",
       "bash",
     ],
-    model: "grok-code-fast-1",
     maxRounds: 10,
   },
 
@@ -192,7 +191,6 @@ Be clear about which tests pass and fail.`,
       "delete_file",
       "bash",
     ],
-    model: "grok-code-fast-1",
     maxRounds: 10,
   },
 
@@ -210,7 +208,6 @@ Focus on:
 
 Always verify that refactoring maintains existing behavior.`,
     tools: ["view_file", "search", "str_replace_editor", "create_file"],
-    model: "grok-3-latest",
     maxRounds: 25,
   },
 
@@ -229,19 +226,18 @@ Create documentation that includes:
 
 Write in clear, concise language accessible to developers of all levels.`,
     tools: ["view_file", "search", "create_file", "str_replace_editor"],
-    model: "grok-3-latest",
     maxRounds: 15,
   },
 };
 
 export class Subagent extends EventEmitter {
-  private client: CodeBuddyClient;
+  private client: Pick<CodeBuddyClient, 'chat'>;
   private config: SubagentConfig;
   private isRunning: boolean = false;
   private startTime: number = 0;
 
   constructor(
-    apiKey: string,
+    clientOrApiKey: string | Pick<CodeBuddyClient, 'chat'>,
     config: SubagentConfig,
     baseURL?: string
   ) {
@@ -251,11 +247,14 @@ export class Subagent extends EventEmitter {
       timeout: 300000,  // 5 minutes default
       ...config,
     };
-    this.client = new CodeBuddyClient(
-      apiKey,
-      config.model || "grok-code-fast-1",
-      baseURL
-    );
+    if (typeof clientOrApiKey === 'string') {
+      const model = config.model || requireModelForEndpoint(baseURL, `the ${config.name} subagent`);
+      this.config.model = model;
+      this.client = new CodeBuddyClient(clientOrApiKey, model, baseURL, { enableFallbacks: false });
+    } else {
+      this.config.model ??= (clientOrApiKey as Partial<CodeBuddyClient>).getCurrentModel?.();
+      this.client = clientOrApiKey;
+    }
   }
 
   async run(
@@ -268,6 +267,7 @@ export class Subagent extends EventEmitter {
       sharedContext?: Map<string, string>;
       /** Workspace used for lossless raw-observation persistence. */
       workspaceRoot?: string;
+      signal?: AbortSignal;
     }
   ): Promise<SubagentResult> {
     this.isRunning = true;
@@ -338,6 +338,7 @@ export class Subagent extends EventEmitter {
 
     try {
       while (this.isRunning && rounds < this.config.maxRounds!) {
+        options?.signal?.throwIfAborted();
         const remainingTime = this.config.timeout! - (Date.now() - this.startTime);
         if (remainingTime <= 0) {
           throw new Error("Subagent timed out");
@@ -347,13 +348,14 @@ export class Subagent extends EventEmitter {
         this.emit("subagent:round", { round: rounds });
         options?.progressCallback?.(rounds, this.config.maxRounds!);
 
-        // Add timeout to chat call
-        const response = await Promise.race([
-          this.client.chat(messages, filteredTools),
-          new Promise<never>((_, reject) => 
-            setTimeout(() => reject(new Error("Subagent timed out")), remainingTime)
-          )
-        ]);
+        const signal = options?.signal;
+        const response = signal
+          ? await this.client.chat(messages, filteredTools, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(remainingTime)]),
+            disableProviderFallback: true,
+          })
+          : await this.chatWithTimeout(messages, filteredTools, remainingTime);
+        signal?.throwIfAborted();
         
         const assistantMessage = response.choices[0]?.message;
 
@@ -391,7 +393,7 @@ export class Subagent extends EventEmitter {
                 query: task,
                 workspaceRoot: options?.workspaceRoot ?? process.cwd(),
                 sessionId: recoverySessionId,
-                model: this.config.model ?? "grok-code-fast-1",
+                model: this.config.model ?? 'unknown',
                 messages,
                 allowOptimization: Boolean(
                   filteredTools?.some((tool) => tool.function?.name === "restore_context"),
@@ -427,13 +429,15 @@ export class Subagent extends EventEmitter {
       // Max rounds reached
       const lastAssistantMessage = [...messages].reverse().find(m => m.role === 'assistant');
       const duration = Date.now() - this.startTime;
+      const error = "Maximum rounds reached without completion";
 
       return {
         success: false,
+        error,
         output:
           (lastAssistantMessage && typeof lastAssistantMessage.content === 'string' && lastAssistantMessage.content)
             ? lastAssistantMessage.content
-            : "Maximum rounds reached without completion",
+            : error,
         toolsUsed: [...new Set(toolsUsed)],
         rounds,
         duration,
@@ -445,6 +449,7 @@ export class Subagent extends EventEmitter {
 
       return {
         success: false,
+        error: errorMessage,
         output: `Error: ${errorMessage}`,
         toolsUsed: [...new Set(toolsUsed)],
         rounds,
@@ -452,6 +457,24 @@ export class Subagent extends EventEmitter {
       };
     } finally {
       this.isRunning = false;
+    }
+  }
+
+  private async chatWithTimeout(
+    messages: CodeBuddyMessage[],
+    tools: import('../codebuddy/client.js').CodeBuddyTool[] | undefined,
+    remainingTime: number,
+  ) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.client.chat(messages, tools),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Subagent timed out')), remainingTime);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -471,9 +494,14 @@ export class SubagentManager {
   private runningAgents: Map<string, Subagent> = new Map();
   private customConfigs: Map<string, SubagentConfig> = new Map();
 
-  constructor(apiKey: string, baseURL?: string) {
+  /** Without a chosen model, each subagent takes the one of the session when it starts. */
+  constructor(apiKey: string, baseURL?: string, private readonly model?: string) {
     this.apiKey = apiKey;
     this.baseURL = baseURL;
+  }
+
+  isFor(apiKey: string, baseURL?: string, model?: string): boolean {
+    return this.apiKey === apiKey && this.baseURL === baseURL && this.model === model;
   }
 
   registerSubagent(config: SubagentConfig): void {
@@ -505,7 +533,7 @@ export class SubagentManager {
       this.apiKey,
       {
         ...config,
-        model: resolveMultiAgentModel(config.model, undefined, process.env.GROK_MODEL),
+        model: resolveMultiAgentModel(config.model, this.model, this.baseURL),
       },
       this.baseURL,
     );
@@ -611,6 +639,10 @@ export class ParallelSubagentRunner extends EventEmitter {
     super();
     this.manager = manager;
     this.maxConcurrent = Math.min(maxConcurrent, 10); // Cap at 10
+  }
+
+  usesManager(manager: SubagentManager): boolean {
+    return this.manager === manager;
   }
 
   /**
@@ -816,36 +848,46 @@ export class ParallelSubagentRunner extends EventEmitter {
   }
 }
 
-// Singleton instance
-let subagentManagerInstance: SubagentManager | null = null;
-let parallelRunnerInstance: ParallelSubagentRunner | null = null;
+interface SubagentSession { manager?: SubagentManager; runner?: ParallelSubagentRunner }
+function stopRunner(state: SubagentSession): void {
+  state.runner?.stop();
+  state.runner?.removeAllListeners();
+  delete state.runner;
+}
+function stopSession(state: SubagentSession): void {
+  if (state.runner) stopRunner(state);
+  else state.manager?.stopAll();
+}
+const subagents = sessionResource<SubagentSession>(() => ({}), stopSession);
 
 export function getSubagentManager(
   apiKey: string,
-  baseURL?: string
+  baseURL?: string,
+  model?: string
 ): SubagentManager {
-  if (!subagentManagerInstance) {
-    subagentManagerInstance = new SubagentManager(apiKey, baseURL);
+  // A session moved to another provider or model must not keep the first one.
+  const state = subagents();
+  if (!state.manager?.isFor(apiKey, baseURL, model)) {
+    stopSession(state);
+    state.manager = new SubagentManager(apiKey, baseURL, model);
   }
-  return subagentManagerInstance;
+  return state.manager;
 }
 
 export function getParallelSubagentRunner(
   apiKey: string,
   baseURL?: string,
-  maxConcurrent: number = 10
+  maxConcurrent: number = 10,
+  model?: string
 ): ParallelSubagentRunner {
-  if (!parallelRunnerInstance) {
-    const manager = getSubagentManager(apiKey, baseURL);
-    parallelRunnerInstance = new ParallelSubagentRunner(manager, maxConcurrent);
+  const manager = getSubagentManager(apiKey, baseURL, model);
+  const state = subagents();
+  if (!state.runner?.usesManager(manager)) {
+    state.runner = new ParallelSubagentRunner(manager, maxConcurrent);
   }
-  return parallelRunnerInstance;
+  return state.runner;
 }
 
 export function resetParallelRunner(): void {
-  if (parallelRunnerInstance) {
-    parallelRunnerInstance.stop();
-    parallelRunnerInstance.removeAllListeners();
-  }
-  parallelRunnerInstance = null;
+  stopRunner(subagents());
 }

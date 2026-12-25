@@ -24,7 +24,6 @@ Piloter l’orchestration multi-agent.
 
 Attendu : Statut de l'orchestration multi-agents
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/agents/terminal.txt)
 
 ## Invocation prévue
 

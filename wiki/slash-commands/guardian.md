@@ -25,7 +25,6 @@ analyse de sécurité du code via Code Guardian.
 
 Attendu : Activation de Code Guardian pour l'analyse de securite du code
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/guardian/terminal.txt)
 
 ## Invocation prévue
 

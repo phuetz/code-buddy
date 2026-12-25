@@ -16,6 +16,7 @@
  *  INSIGHT — Non-obvious observation useful for future tasks
  */
 
+import { containsCredential } from '../fleet/privacy-lint.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -341,6 +342,31 @@ export interface LessonsStats {
   newestAt: number | null;
 }
 
+/**
+ * Why `LessonsTracker.add()` would refuse this lesson, or null. The line format
+ * is `- [id] content <!-- date source[:context] -->`: a comment marker in the
+ * content or context, or a line break in the context, would corrupt it. Callers
+ * that must not fail half-way (bulk restore, gates) check every lesson first.
+ */
+export function lessonFormatProblem(content: string, context?: string): string | null {
+  const flat = content.replace(/[\r\n]+/g, ' ').trim();
+  if (!flat || flat.includes('<!--') || flat.includes('-->')) {
+    return 'lesson content must be non-empty and without HTML comment markers';
+  }
+  const ctx = context?.trim();
+  if (ctx !== undefined && (/[\r\n]/.test(ctx) || ctx.includes('<!--') || ctx.includes('-->'))) {
+    return 'lesson context must be a single line without HTML comment markers';
+  }
+  return credentialProblem(content, context);
+}
+
+/** Lessons are kept in clear and injected into every turn. */
+function credentialProblem(...texts: Array<string | undefined>): string | null {
+  return texts.some(text => text && containsCredential(text))
+    ? 'lesson holds a credential: name the environment variable instead'
+    : null;
+}
+
 // ============================================================================
 // Singleton registry (one tracker per working directory)
 // ============================================================================
@@ -370,6 +396,18 @@ export class LessonsTracker {
   /** Which file(s) each lesson id was loaded from (see load()). */
   private locationsById = new Map<string, LessonLocation[]>();
   private loaded = false;
+  private fileVersions = '';
+  private pendingWrites = 0;
+  private pendingAdditions = new Map<string, LessonItem>();
+
+  private diskVersions(): string {
+    return [this.globalPath, this.projectPath].map(file => {
+      try {
+        const st = fs.statSync(file);
+        return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      } catch { return 'missing'; }
+    }).join('|');
+  }
   private _cachedBlock: string | null = null;
   private _cachedKey = '';
   private _cacheTime = 0;
@@ -390,25 +428,31 @@ export class LessonsTracker {
    */
   private _writeChain: Promise<void> = Promise.resolve();
 
-  constructor(private workDir: string) {
+  constructor(private workDir: string, storage?: { projectPath: string; globalPath: string }) {
     const projectDir = path.join(workDir, '.codebuddy');
-    this.projectPath = path.join(projectDir, 'lessons.md');
-    this.globalPath = path.join(os.homedir(), '.codebuddy', 'lessons.md');
+    this.projectPath = storage?.projectPath ?? path.join(projectDir, 'lessons.md');
+    this.globalPath = storage?.globalPath ?? path.join(os.homedir(), '.codebuddy', 'lessons.md');
   }
 
-  /**
-   * Enqueue a write through the serialized chain. Errors are logged but
-   * don't break the chain so later writes can still proceed.
-   */
+  /** Wait for queued persistence before a session releases its lessons store. */
+  async whenWritesComplete(): Promise<void> {
+    await this._writeChain;
+  }
+
+  /** Serialize writes; failures are logged without poisoning later writes. */
   private enqueueWrite(fn: () => void): Promise<void> {
+    this.pendingWrites++;
     this._writeChain = this._writeChain
       .then(() => {
         try {
           fn();
+          this.fileVersions = this.diskVersions();
         } catch (err) {
           logger.warn('[lessons] write failed', {
             error: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          this.pendingWrites--;
         }
       });
     return this._writeChain;
@@ -419,8 +463,11 @@ export class LessonsTracker {
   // --------------------------------------------------------------------------
 
   load(): void {
-    if (this.loaded) return;
+    const versions = this.diskVersions();
+    if (this.loaded && (this.pendingWrites > 0 || versions === this.fileVersions)) return;
     this.loaded = true;
+    this.fileVersions = versions;
+    this._cachedBlock = null;
     const globalItems = this.loadFile(this.globalPath);
     const projectItems = this.loadFile(this.projectPath);
     // Origin tracking: management ops (rm/edit) must rewrite the FILE(S) an id
@@ -444,6 +491,10 @@ export class LessonsTracker {
         logger.warn(`[lessons] duplicate ID "${item.id}" — project overrides global`);
       }
       byId.set(item.id, item);
+    }
+    for (const item of this.pendingAdditions.values()) {
+      byId.set(item.id, item);
+      this.locationsById.set(item.id, [{ scope: 'project', path: this.projectPath }]);
     }
     this.items = Array.from(byId.values());
   }
@@ -471,6 +522,7 @@ export class LessonsTracker {
         this.locationsOf(item.id).some(loc => loc.path === this.projectPath),
       );
       writeFileAtomicSync(this.projectPath, this.serialiseItems(projectItems), { mode: 0o600 });
+      for (const item of projectItems) this.pendingAdditions.delete(item.id);
     });
   }
 
@@ -482,6 +534,10 @@ export class LessonsTracker {
     provenance?: { runId?: string; outcomeId?: string; sagaId?: string; note?: string }
   ): LessonItem {
     this.load();
+    const problem = lessonFormatProblem(content, context);
+    if (problem) throw new Error(problem);
+    content = content.replace(/[\r\n]+/g, ' ').trim();
+    if (context !== undefined) context = context.trim() || undefined;
     const item: LessonItem = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
       category,
@@ -491,6 +547,7 @@ export class LessonsTracker {
       source,
     };
     this.items.push(item);
+    this.pendingAdditions.set(item.id, item);
     this.locationsById.set(item.id, [{ scope: 'project', path: this.projectPath }]);
     this._cachedBlock = null;
     this.save();
@@ -540,6 +597,8 @@ export class LessonsTracker {
     this.load();
     const item = this.items.find(i => i.id === id);
     if (!item) return undefined;
+    const problem = credentialProblem(patch.content, patch.context ?? undefined);
+    if (problem) throw new Error(problem);
     // The line format is `- [id] content <!-- date source[:context] -->`:
     // the parser cuts content at the first `<!--`; context is a single
     // token (hyphens allowed, e.g. audit-execution) and must stay one line.
@@ -576,6 +635,7 @@ export class LessonsTracker {
     if (idx === -1) return { removed: false, removedFrom: [] };
     const locations = this.locationsOf(id);
     this.items.splice(idx, 1);
+    this.pendingAdditions.delete(id);
     this.locationsById.delete(id);
     this._cachedBlock = null;
     for (const loc of locations) {
@@ -608,6 +668,7 @@ export class LessonsTracker {
     this.items = category
       ? this.items.filter(i => i.category !== category)
       : [];
+    for (const [id, item] of this.pendingAdditions) if (!category || item.category === category) this.pendingAdditions.delete(id);
     this._cachedBlock = null;
     this.save();
     return before - this.items.length;

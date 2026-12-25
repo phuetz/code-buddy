@@ -24,7 +24,6 @@ affichage du statut et des statistiques du mode debug.
 
 Attendu : Affichage de l'etat actuel du mode debug et de la verbosite
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/debug/terminal.txt)
 
 ## Invocation prévue
 

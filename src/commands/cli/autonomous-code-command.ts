@@ -2135,8 +2135,8 @@ export function registerAutonomousCodeCommand(program: Command): void {
     .option('--json', 'output JSON')
     .action(async (options: AutonomousCodeOptions) => {
       try {
-        const dotenv = await import('dotenv');
-        dotenv.config();
+        const { loadProjectEnv } = await import('../../security/project-env.js');
+        loadProjectEnv(process.cwd());
 
         if (options.auditOvernightManifest) {
           if (

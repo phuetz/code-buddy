@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Fleet CLI diagnostics.
  *
@@ -47,7 +48,7 @@ async function fetchFleetEndpoint(
   const token = options.token ?? process.env.CODEBUDDY_SERVER_TOKEN ?? process.env.CODEBUDDY_FLEET_TOKEN;
 
   try {
-    const response = await fetch(`${baseUrl}${endpoint}`, {
+    const response = await modelFetch(`${baseUrl}${endpoint}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       signal: AbortSignal.timeout(5000),
     });

@@ -1,3 +1,4 @@
+import { resolveSessionPath } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { ToolResult, getErrorMessage } from '../types/index.js';
@@ -37,7 +38,7 @@ export class PDFTool {
    */
   async extractText(filePath: string, options: { pages?: number[]; maxPages?: number } = {}): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'pdf');
 
       // Check file existence asynchronously
       if (!await this.vfs.exists(resolvedPath)) {
@@ -189,22 +190,14 @@ export class PDFTool {
       }
     }
 
-    // Also try to extract from stream objects
-    const streamMatches = pdfString.match(/stream[\r\n]+([\s\S]*?)[\r\n]+endstream/g) || [];
-    for (const stream of streamMatches) {
-      // Look for readable text patterns
-      const readableText = stream.match(/[A-Za-z][A-Za-z0-9\s,.!?;:'"()-]{10,}/g) || [];
-      textParts.push(...readableText);
-    }
-
-    // Clean up and join
+    // Only text-showing operators contribute content. Scanning arbitrary
+    // readable stream bytes duplicates text and leaks PDF drawing operators.
     let text = textParts.join(' ')
       .replace(/\s+/g, ' ')
-      .replace(/([a-z])([A-Z])/g, '$1 $2') // Add space between camelCase
       .trim();
 
     // If no text found, indicate that
-    if (text.length < 10) {
+    if (text.length === 0) {
       text = '[PDF contains minimal extractable text - may be image-based or encrypted]';
     }
 
@@ -274,7 +267,7 @@ export class PDFTool {
    */
   async getInfo(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'pdf');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -317,7 +310,7 @@ export class PDFTool {
    */
   async listPDFs(dirPath: string = '.'): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), dirPath);
+      const resolvedPath = resolveSessionPath(dirPath, 'pdf');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -367,7 +360,7 @@ export class PDFTool {
    */
   async toBase64(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'pdf');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

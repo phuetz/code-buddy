@@ -2,11 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isolateGitFixtureConfig } from '../../helpers/git-fixture.js';
 
 const repoRoot = process.cwd();
 const tsxCli = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 const roots: string[] = [];
+let restoreGitConfig: () => void;
+
+beforeEach(() => { restoreGitConfig = isolateGitFixtureConfig(); });
 
 function runDev(args: string[], cwd: string, home: string): Promise<{
   exitCode: number | null;
@@ -53,6 +57,7 @@ function runDev(args: string[], cwd: string, home: string): Promise<{
 }
 
 afterEach(() => {
+  restoreGitConfig();
   for (const root of roots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

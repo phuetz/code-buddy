@@ -24,7 +24,6 @@ affichage de la liste des worktrees git actifs.
 
 Attendu : Affichage de la liste des worktrees git actifs
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/worktree/terminal.txt)
 
 ## Invocation prévue
 

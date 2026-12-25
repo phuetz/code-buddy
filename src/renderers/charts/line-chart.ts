@@ -4,7 +4,7 @@
  * Generates SVG line charts with optional area fill.
  */
 
-import D3Node from 'd3-node';
+import { D3Node } from 'd3-node';
 import type { ChartOptions, LineChartData } from './types.js';
 import { DEFAULT_CHART_OPTIONS, formatNumber } from './types.js';
 

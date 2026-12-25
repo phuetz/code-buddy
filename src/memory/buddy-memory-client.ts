@@ -14,7 +14,7 @@
 import { spawn, type ChildProcessByStdio } from 'child_process';
 import type { Readable, Writable } from 'stream';
 import { existsSync } from 'fs';
-import { homedir } from 'os';
+import { isExecutableFile } from '../utils/command-exists.js';
 import { createInterface, type Interface } from 'readline';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -34,20 +34,28 @@ function repoRoot(): string {
   }
 }
 
+/**
+ * Cargo's output name on this platform. A binary built for the other platform
+ * cannot be spawned here, so it is never selected: on Windows only the .exe,
+ * elsewhere only the unsuffixed name, in every location.
+ */
+function nativeBinaryName(): string {
+  return process.platform === 'win32' ? 'buddy-memory.exe' : 'buddy-memory';
+}
+
 /** On-disk binary only (no PATH fallback). Used by the Phase-4 auto-default. */
-export function resolveBuddyMemoryBin(): string | null {
+export function resolveBuddyMemoryBin(targetRoots: readonly string[] = [
+  join(repoRoot(), 'buddy-memory', 'target'),
+  join(process.cwd(), 'buddy-memory', 'target'),
+]): string | null {
   const env = process.env.CODEBUDDY_BUDDY_MEMORY_BIN;
   if (env && existsSync(env)) return env;
-  // Prefer the in-tree sidecar (like buddy-sense); fall back to a standalone ~/DEV checkout.
-  const roots = [
-    join(repoRoot(), 'buddy-memory', 'target'),
-    join(process.cwd(), 'buddy-memory', 'target'),
-    join(homedir(), 'DEV', 'buddy-memory', 'target'),
-  ];
-  for (const root of roots) {
+  // Prefer the bundled in-tree sidecar (like buddy-sense). External installs use CODEBUDDY_BUDDY_MEMORY_BIN or PATH.
+  const name = nativeBinaryName();
+  for (const root of targetRoots) {
     for (const sub of ['release', 'debug']) {
-      const p = join(root, sub, 'buddy-memory');
-      if (existsSync(p)) return p;
+      const p = join(root, sub, name);
+      if (isExecutableFile(p)) return p;
     }
   }
   return null;
@@ -109,6 +117,12 @@ export class BuddyMemoryClient {
     this.child.stdin.on('error', () => this.fail());
     this.child.stdout.on('error', () => this.fail());
     this.child.on('exit', () => this.fail());
+    // Le sidecar ne doit JAMAIS retenir le processus hôte : enfant et pipes sont « unref ».
+    // Une requête en cours reste protégée par son minuteur d'expiration (non unref, voir
+    // call()), qui garde la boucle d'événements vivante jusqu'à la réponse ou l'expiration.
+    this.child.unref();
+    (this.child.stdin as unknown as { unref?: () => void }).unref?.();
+    (this.child.stdout as unknown as { unref?: () => void }).unref?.();
     this.rl = createInterface({ input: this.child.stdout });
     this.rl.on('line', (line) => this.onLine(line));
   }

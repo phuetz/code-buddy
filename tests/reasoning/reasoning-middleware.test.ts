@@ -238,6 +238,22 @@ describe('ReasoningMiddleware', () => {
 
   // ── Auto-detect ─────────────────────────────────────────────────────
 
+  it('exposes automatic thinking on the current turn without leaking to the next', async () => {
+    const previous = process.env.GROK_API_KEY;
+    process.env.GROK_API_KEY = 'fixture';
+    try {
+      const complex = makeContext(['refactor and implement a new design. You must ensure correctness without breaking changes. Compare alternatives.']);
+      await middleware.beforeTurn(complex);
+      expect((complex as MiddlewareContext & { autoThinkingLevel?: string }).autoThinkingLevel).toBe('high');
+      const simple = makeContext(['hello']);
+      await middleware.beforeTurn(simple);
+      expect((simple as MiddlewareContext & { autoThinkingLevel?: string }).autoThinkingLevel).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.GROK_API_KEY;
+      else process.env.GROK_API_KEY = previous;
+    }
+  });
+
   it('injects guidance on auto-detect when complexity is tot', async () => {
     const complexMessage =
       'refactor and implement a new design. You must ensure correctness ' +

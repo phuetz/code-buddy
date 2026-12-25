@@ -3,7 +3,7 @@
  * rules block commands EVEN under YOLO).
  *
  * The allowlist store (`~/.codebuddy/exec-approvals.json`, managed via
- * `/allowlist deny <pattern>`) existed but was consulted nowhere on the real
+ * stored as deny patterns) existed but was consulted nowhere on the real
  * execution path — deny patterns blocked nothing. This guard is the missing
  * consumer: a synchronous check wired into the SHARED command validator
  * (`src/tools/bash/command-validator.ts`), which both the buffered and the
@@ -12,11 +12,14 @@
  *
  * Sync + fail-open by design: a missing/corrupt store must never break bash
  * (it only disables the extra guard); the file is re-read when its mtime
- * changes so `/allowlist deny` edits apply without a restart.
+ * changes so file edits apply without a restart.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { getCodeBuddyHome } from '../../utils/codebuddy-home.js';
+import { isMissingConfigFile } from '../../utils/config-file.js';
+import { logger } from '../../utils/logger.js';
+import { bashDenyCandidates } from '../declarative-rules.js';
 
 import { matchApprovalPattern } from './pattern-matcher.js';
 import type { ApprovalPattern } from './types.js';
@@ -30,22 +33,28 @@ export interface DenyRuleVerdict {
 }
 
 let cache: { mtimeMs: number; patterns: ApprovalPattern[] } | null = null;
+let warnedReadFailure = false;
 
 function storePath(): string {
   return path.join(getCodeBuddyHome(), 'exec-approvals.json');
 }
 
 function loadDenyPatterns(): ApprovalPattern[] {
+  const file = storePath();
   try {
-    const file = storePath();
     const stat = fs.statSync(file);
     if (cache && cache.mtimeMs === stat.mtimeMs) return cache.patterns;
     const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { patterns?: ApprovalPattern[] };
     const patterns = (parsed.patterns ?? []).filter((p) => p.enabled && p.decision === 'deny');
     cache = { mtimeMs: stat.mtimeMs, patterns };
+    warnedReadFailure = false;
     return patterns;
-  } catch {
+  } catch (error) {
     // No store / unreadable / invalid JSON → no user deny rules.
+    if (!isMissingConfigFile(file, error) && !warnedReadFailure) {
+      warnedReadFailure = true;
+      logger.warn(`Failed to load command deny rules: ${error instanceof Error ? error.message : String(error)}`);
+    }
     return [];
   }
 }
@@ -53,6 +62,7 @@ function loadDenyPatterns(): ApprovalPattern[] {
 /** Test hook: drop the mtime cache so the next check re-reads the store. */
 export function resetDenyGuardCache(): void {
   cache = null;
+  warnedReadFailure = false;
 }
 
 /**
@@ -64,10 +74,12 @@ export function checkUserDenyRules(
   cwd: string = process.cwd(),
 ): DenyRuleVerdict {
   const patterns = loadDenyPatterns();
+  if (patterns.length === 0) return { denied: false };
   const canonicalCwd = path.resolve(cwd);
+  const candidates = bashDenyCandidates(command);
   for (const pattern of patterns) {
     if (pattern.cwd && path.resolve(pattern.cwd) !== canonicalCwd) continue;
-    if (matchApprovalPattern(command, pattern)) {
+    if (candidates.some((candidate) => matchApprovalPattern(candidate, pattern))) {
       return { denied: true, pattern: pattern.pattern, description: pattern.description };
     }
   }

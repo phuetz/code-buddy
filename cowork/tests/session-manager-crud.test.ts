@@ -99,7 +99,7 @@ function makeDb(overrides: Record<string, unknown> = {}): DatabaseInstance {
   } as unknown as DatabaseInstance;
 }
 
-type PrivateSessionManager = SessionManager & {
+type PrivateSessionManager = {
   agentRunner: { run: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn> };
   ensureSandboxInitialized: ReturnType<typeof vi.fn>;
   processFileAttachments: (session: unknown, content: unknown) => Promise<Array<{ relativePath: string; [key: string]: unknown }>>;
@@ -248,7 +248,7 @@ describe('SessionManager.listSessions', () => {
 describe('SessionManager session recall prefill', () => {
   it('only builds recall context for memory-enabled sessions', () => {
     const now = Date.now();
-    const createdTraceSteps: unknown[] = [];
+    const createdTraceSteps: Array<{ content?: string }> = [];
     const sessions = [
       {
         id: 'current',
@@ -490,7 +490,7 @@ describe('SessionManager Hermes-style session actions', () => {
       'turn-1'
     );
 
-    const message = {
+    const message: import('../src/renderer/types').Message = {
       id: 'm1',
       sessionId: 's1',
       role: 'assistant' as const,
@@ -594,7 +594,7 @@ describe('SessionManager Hermes-style session actions', () => {
   it('duplicates messages while remapping tool ids inside the copied session', () => {
     const createdSessions: unknown[] = [];
     const createdMessages: unknown[] = [];
-    const createdTraceSteps: unknown[] = [];
+    const createdTraceSteps: Array<{ content?: string }> = [];
     const db = makeDb({
       raw: {
         transaction: (fn: () => void) => () => fn(),
@@ -1096,51 +1096,56 @@ describe('SessionManager file attachment processing', () => {
   });
 
   it('routes attachment-only Word documents through the workshop prompt', async () => {
-    const db = makeDb();
-    const manager = new SessionManager(db, vi.fn());
-    const run = vi.fn(async () => undefined);
-    (manager as unknown as PrivateSessionManager).agentRunner = { run, cancel: vi.fn() };
-    (manager as unknown as PrivateSessionManager).ensureSandboxInitialized = vi.fn(async () => undefined);
-    (manager as unknown as PrivateSessionManager).processFileAttachments = vi.fn(async (_session: unknown, content: unknown) => content as Array<{ relativePath: string }>);
-    (manager as unknown as PrivateSessionManager).runSessionTitleGeneration = vi.fn(async () => undefined);
+    const root = mkdtempSync(join(tmpdir(), 'cowork-word-workshop-'));
+    try {
+      const db = makeDb();
+      const manager = new SessionManager(db, vi.fn());
+      const run = vi.fn<(session: Session, prompt: string, messages: import('../src/renderer/types').Message[], options?: Record<string, unknown>) => Promise<void>>(async () => undefined);
+      (manager as unknown as PrivateSessionManager).agentRunner = { run, cancel: vi.fn() };
+      (manager as unknown as PrivateSessionManager).ensureSandboxInitialized = vi.fn(async () => undefined);
+      (manager as unknown as PrivateSessionManager).processFileAttachments = vi.fn(async (_session: unknown, content: unknown) => content as Array<{ relativePath: string }>);
+      (manager as unknown as PrivateSessionManager).runSessionTitleGeneration = vi.fn(async () => undefined);
 
-    await (manager as unknown as PrivateSessionManager).processPrompt(
-      {
-        id: 'session-word-workshop',
-        title: 'Word workshop',
-        status: 'idle',
-        cwd: 'D:\\Workspace',
-        mountedPaths: [],
-        allowedTools: [],
-        memoryEnabled: false,
-        model: 'test-model',
-        createdAt: 1,
-        updatedAt: 1,
-      },
-      '',
-      [
+      await (manager as unknown as PrivateSessionManager).processPrompt(
         {
-          type: 'file_attachment',
-          filename: 'questions.docx',
-          relativePath: '.tmp/questions.docx',
-          size: 2048,
-          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          id: 'session-word-workshop',
+          title: 'Word workshop',
+          status: 'idle',
+          cwd: root,
+          mountedPaths: [],
+          allowedTools: [],
+          memoryEnabled: false,
+          model: 'test-model',
+          createdAt: 1,
+          updatedAt: 1,
         },
-      ]
-    );
+        '',
+        [
+          {
+            type: 'file_attachment',
+            filename: 'questions.docx',
+            relativePath: '.tmp/questions.docx',
+            size: 2048,
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          },
+        ]
+      );
 
-    expect(run).toHaveBeenCalledTimes(1);
-    const enhancedPrompt = run.mock.calls[0][1] as string;
-    expect(enhancedPrompt).toContain('Analyze the attached document(s): questions.docx');
-    expect(enhancedPrompt).toContain('[Document workshop guidance]');
-    expect(enhancedPrompt).toContain('[Document workshop path hints]');
-    expect(enhancedPrompt).toContain('questions-livrable.docx');
-    expect(run.mock.calls[0][3]).toEqual({
-      text: '',
-      attachments: [{ kind: 'document' }],
-    });
-    expect(JSON.stringify(run.mock.calls[0][3])).not.toContain('questions.docx');
-    expect(JSON.stringify(run.mock.calls[0][3])).not.toContain('.tmp');
+      expect(run).toHaveBeenCalledTimes(1);
+      const enhancedPrompt = run.mock.calls[0][1] as string;
+      expect(enhancedPrompt).toContain('Analyze the attached document(s): questions.docx');
+      expect(enhancedPrompt).toContain('[Document workshop guidance]');
+      expect(enhancedPrompt).toContain('[Document workshop path hints]');
+      expect(enhancedPrompt).toContain('questions-livrable.docx');
+      expect(run.mock.calls[0][3]).toEqual({
+        text: '',
+        attachments: [{ kind: 'document' }],
+      });
+      expect(JSON.stringify(run.mock.calls[0][3])).not.toContain('questions.docx');
+      expect(JSON.stringify(run.mock.calls[0][3])).not.toContain('.tmp');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('recovers queued prompts that never reached turn_started after a crash', async () => {
@@ -1245,9 +1250,9 @@ describe('SessionManager file attachment processing', () => {
         errors: 0,
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      expect((manager as unknown as PrivateSessionManager).agentRunner.run).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect((manager as unknown as PrivateSessionManager).agentRunner.run).toHaveBeenCalledTimes(1);
+      });
       const runArgs = (manager as unknown as PrivateSessionManager).agentRunner.run.mock.calls[0];
       expect(runArgs[0]).toBe(session);
       expect(runArgs[1]).toBe('Resume the queued prompt');

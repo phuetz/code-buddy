@@ -20,6 +20,7 @@ import {
   executableIdentitiesStillMatch,
   isSandboxBoundaryFailure,
 } from '../../src/tools/bash/execution-policy.js';
+import * as executionPolicyModule from '../../src/tools/bash/execution-policy.js';
 import { sandboxAvailable } from '../helpers/sandbox-availability.js';
 
 describe('Bash runtime execution policy', () => {
@@ -71,7 +72,7 @@ describe('Bash runtime execution policy', () => {
   it.each([
     '.',
     process.cwd(),
-    '~/DEV/cb-headless2-2026-09-03',
+    '~/projets/depot-exemple',
   ])('keeps a read-only git -C %s chain sandboxed in dontAsk mode', async (gitRoot) => {
     getPermissionModeManager().setMode('dontAsk');
 
@@ -113,6 +114,82 @@ describe('Bash runtime execution policy', () => {
       backend: 'docker',
       sandboxed: true,
     })).toBe(false);
+  });
+
+  // Relecture « première heure » (16/10/2026) : le test d'un modèle a lancé
+  // `LISTE_TEST_DIR=. npm test`. La commande a tourné une fois dans le bac à
+  // sable (son rmSync a supprimé test/), puis la relance hors bac à sable a été
+  // refusée en headless. Le modèle n'a reçu que « this operation was not
+  // executed », a cru que rien n'avait tourné et a cherché test/ pendant 7 min.
+  describe('refused host retry after a sandbox boundary failure', () => {
+    const boundaryAttempt = {
+      available: true as const,
+      result: {
+        exitCode: 1,
+        stdout: 'TEST_RUN_OUTPUT',
+        stderr: "rm: cannot remove '.': Permission denied",
+        duration: 1,
+        timedOut: false,
+        backend: 'landlock' as const,
+        sandboxed: true,
+      },
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+      (ConfirmationService as unknown as { instance?: ConfirmationService }).instance = undefined;
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      (ConfirmationService as unknown as { instance?: ConfirmationService }).instance = undefined;
+    });
+
+    it('tells the model the command already ran in the sandbox and returns that output', async () => {
+      vi.spyOn(executionPolicyModule, 'executeInWorkspaceSandbox').mockResolvedValue(boundaryAttempt as never);
+      const tool = new BashTool();
+      const result = await tool.execute('cat README.md');
+      tool.dispose();
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/already ran once inside the workspace sandbox/i);
+      expect(result.error).toContain('TEST_RUN_OUTPUT');
+      expect(result.error).toContain('Permission denied');
+      expect(result.error).toMatch(/exit code 1/);
+      expect(result.error).toMatch(/headless/);
+    });
+
+    it('does the same on the streaming path', async () => {
+      vi.spyOn(executionPolicyModule, 'executeInWorkspaceSandbox').mockResolvedValue(boundaryAttempt as never);
+      const tool = new BashTool();
+      const gen = tool.executeStreaming('cat README.md', 10000);
+      let step = await gen.next();
+      while (!step.done) step = await gen.next();
+      tool.dispose();
+
+      expect(step.value.success).toBe(false);
+      expect(step.value.error).toMatch(/already ran once inside the workspace sandbox/i);
+      expect(step.value.error).toContain('TEST_RUN_OUTPUT');
+    });
+
+    it.each([false, true])('preserves a refused Git read scope in headless feedback (streaming=%s)', async streaming => {
+      vi.spyOn(executionPolicyModule, 'executeInWorkspaceSandbox').mockResolvedValue({
+        available: false, reason: 'Workspace sandbox read access refused: Unsafe Git metadata root',
+      });
+      const tool = new BashTool();
+      try {
+        let result;
+        if (streaming) {
+          const gen = tool.executeStreaming('git status', 10_000);
+          let step = await gen.next();
+          while (!step.done) step = await gen.next();
+          result = step.value;
+        } else result = await tool.execute('git status');
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('Unsafe Git metadata root');
+        expect(result.error).toContain('native git tool');
+      } finally { tool.dispose(); }
+    });
   });
 
   it('recognizes an explicit filesystem boundary denial', () => {

@@ -1,10 +1,16 @@
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import {
   PROVIDER_CONFIGS,
   getProviderConfig,
   getValidationConfigForGuide,
   validateProviderKey,
 } from '../../src/wizard/provider-onboarding.js';
+
+vi.hoisted(() => {
+  vi.stubEnv('OLLAMA_HOST', '');
+  vi.stubEnv('OLLAMA_BASE_URL', '');
+});
+afterAll(() => vi.unstubAllEnvs());
 
 describe('provider-onboarding validation lib', () => {
   const fetchMock = vi.fn<typeof fetch>();

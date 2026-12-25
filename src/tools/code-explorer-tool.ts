@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * CodeExplorer Tool Client
  *
@@ -68,7 +69,7 @@ export class CodeExplorerTool {
         fetchOptions.body = JSON.stringify(options.body);
       }
 
-      const response = await fetch(url, fetchOptions);
+      const response = await modelFetch(url, fetchOptions);
 
       if (!response.ok) {
         const errText = await response.text().catch(() => '');

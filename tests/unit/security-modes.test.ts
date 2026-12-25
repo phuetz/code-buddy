@@ -29,6 +29,10 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les fichiers d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 // Mock fs module
 jest.mock('fs');
@@ -42,6 +46,7 @@ describe('SecurityModeManager', () => {
     jest.clearAllMocks();
     resetSecurityModeManager();
     mockFs.existsSync.mockReturnValue(false);
+    mockFs.lstatSync.mockImplementation(file => mockFs.existsSync(file) ? ({} as fs.Stats) : undefined);
     manager = new SecurityModeManager(testWorkingDir, 'suggest');
   });
 

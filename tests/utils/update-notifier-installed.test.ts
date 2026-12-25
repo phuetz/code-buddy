@@ -13,7 +13,7 @@ vi.mock('../../src/utils/atomic-write.js', () => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe('installed update notifier', () => {
-  it.each(['Z:\\Partage', '/tmp/unrelated-code-buddy-project'])('reads its own manifest when launched from %s', async (cwd) => {
+  it.each(['Z:\\qa-artifacts', '/tmp/unrelated-code-buddy-project'])('reads its own manifest when launched from %s', async (cwd) => {
     vi.spyOn(process, 'cwd').mockReturnValue(cwd);
     vi.mocked(fs.readFileSync).mockImplementation((path) => {
       expect(path).toBeInstanceOf(URL);

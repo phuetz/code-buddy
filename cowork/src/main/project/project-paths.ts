@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from '../utils/path-containment.js';
 import {
   closeSync,
   constants,
@@ -30,7 +31,7 @@ const SENSITIVE_PROJECT_FILE_NAMES = new Set([
 
 function isContained(root: string, candidate: string): boolean {
   const child = relative(root, candidate);
-  return child !== '' && !child.startsWith('..') && !isAbsolute(child);
+  return child !== '' && isPathWithinRoot(root, candidate);
 }
 
 function existingDirectory(path: string): boolean {

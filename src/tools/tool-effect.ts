@@ -1,5 +1,5 @@
 import { logger } from '../utils/logger.js';
-import { TOOL_METADATA } from './metadata.js';
+import { catalogMetadataFor } from './metadata.js';
 import { TOOL_EFFECT_CLASSES, type ToolEffectClass, type ToolMetadata } from './types.js';
 
 // Runtime warnings live here so the tool catalog can also serve browser previews.
@@ -15,7 +15,9 @@ export function resolveToolEffect(
   metadata?: Pick<ToolMetadata, 'effect'> | null,
 ): ToolEffectClass | 'unknown' {
   if (isToolEffectClass(metadata?.effect)) return metadata.effect;
-  const catalog = TOOL_METADATA.find((entry) => entry.name === name)?.effect;
+  // Alias names are not all catalog rows. Inherit the target's class so
+  // `shell_git` stays `emission` like `git`, instead of warning as `unknown`.
+  const catalog = catalogMetadataFor(name)?.effect;
   if (isToolEffectClass(catalog)) return catalog;
   if (!missingEffectWarned.has(name)) {
     missingEffectWarned.add(name);

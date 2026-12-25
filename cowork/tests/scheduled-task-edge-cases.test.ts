@@ -37,6 +37,7 @@ function createStore(initialTasks: ScheduledTask[]): ScheduledTaskStore {
     create: (input) => {
       const createdAt = Date.now();
       const task: ScheduledTask = {
+        ...createTask({}),
         ...input,
         id: `task-${tasks.size + 1}`,
         lastRunAt: null,

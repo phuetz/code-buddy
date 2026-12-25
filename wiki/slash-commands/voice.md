@@ -24,7 +24,6 @@ Configurer la saisie vocale.
 
 Attendu : Statut de l'entree vocale
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/voice/terminal.txt)
 
 ## Invocation prévue
 

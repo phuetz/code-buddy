@@ -1,3 +1,4 @@
+import { VISION_SUGGESTIONS } from '../../../shared/model-data';
 import { useTranslation } from "react-i18next";
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Zap, CheckCircle, XCircle, Loader2, RefreshCw, Globe, Server } from 'lucide-react';
@@ -296,11 +297,10 @@ export function SettingsCodeBuddy() {
     ? [config.model, ...availableModels]
     : availableModels;
 
-  const recommendedVisionModels = ['gemini-2.5-flash', 'gpt-4o-mini', 'gemini-1.5-flash', 'gpt-4o'];
   const visionModelChoices = Array.from(new Set([
     ...(config.visionGroundingModel ? [config.visionGroundingModel] : []),
     ...availableModels,
-    ...recommendedVisionModels
+    ...VISION_SUGGESTIONS
   ]));
 
   return (
@@ -536,7 +536,7 @@ export function SettingsCodeBuddy() {
                   <option value="">{t('settings.useServerDefault', `Use server default`)}</option>
                   {visionModelChoices.map(model => (
                     <option key={model} value={model}>
-                      {model} {recommendedVisionModels.includes(model) ? '(Recommended)' : ''}
+                      {model} {VISION_SUGGESTIONS.includes(model) ? '(Recommended)' : ''}
                     </option>
                   ))}
                 </select>

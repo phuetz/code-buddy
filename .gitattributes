@@ -1,6 +1,14 @@
 # Force LF line endings everywhere for cross-platform consistency
 * text=auto eol=lf
 
+# The vendored snapshot ships upstream LFS pointers without their objects.
+# Preserve their bytes without activating a smudge filter at checkout.
+[attr]lfs -text
+
+# These private patches must match their original source bytes.
+/livrables/lisamaison.patch export-ignore
+/livrables/recepteur.patch export-ignore
+
 # Ensure shell scripts always use LF
 *.sh text eol=lf
 

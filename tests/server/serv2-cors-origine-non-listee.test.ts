@@ -15,6 +15,11 @@ import { removeTmpDirStrict } from '../helpers/tmp.js';
  * Corollaire à ne pas oublier : CORS n'est PAS un contrôle d'accès. Le corps est
  * réellement écrit sur le socket ; seul un navigateur le cache à la page
  * appelante. Le contrôle d'accès, c'est le JWT et le réseau.
+ *
+ * Ce contrat vaut pour le serveur AUTHENTIFIÉ. Sans authentification
+ * (`buddy daemon`, `--no-auth`), toute requête du bouclage est un admin
+ * anonyme : depuis l'audit du 21/10/2026 (n° 6), une origine non listée y
+ * reçoit 403 (tests/security/audit-2026-10-21/n06-no-auth-browser-guard.test.ts).
  */
 import fs from 'fs';
 import os from 'os';
@@ -42,7 +47,8 @@ describe('SERV2 CORS — origine HTTP non listée', () => {
     started = await startServer({
       port: 0,
       host: '127.0.0.1',
-      authEnabled: false,
+      authEnabled: true,
+      jwtSecret: 'secret-jwt-factice-serv2',
       websocketEnabled: false,
       logging: false,
       rateLimit: false,

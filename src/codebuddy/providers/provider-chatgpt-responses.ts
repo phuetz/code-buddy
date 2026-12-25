@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * ChatGPT Codex Responses provider — Phase d.23.
  *
@@ -24,6 +25,8 @@
  * stays unchanged.
  */
 
+import { createHash } from 'node:crypto';
+import path from 'node:path';
 import type { ChatCompletionChunk } from 'openai/resources/chat';
 import type {
   CodeBuddyMessage,
@@ -39,6 +42,7 @@ import {
   CHATGPT_OAUTH_SAFE_FALLBACK_MODEL,
   getChatGptOAuthFallbackModels,
   isChatGptModelCompatibilityError,
+  findChatGptModel,
   isChatGptSubscriptionModel,
   modelUsesResponsesLite,
   normalizeChatGptOAuthModel,
@@ -47,6 +51,8 @@ import {
   type ChatGptCodexModelCatalog,
   type ChatGptModelCatalogProvider,
 } from '../../providers/chatgpt-models.js';
+import { isNamedModel } from '../../config/named-models.js';
+import { mayBeChatGptModel } from '../../providers/model-provider-compat.js';
 import { logger } from '../../utils/logger.js';
 import { preserveProviderErrorMetadata } from '../provider-error-classifier.js';
 import {
@@ -83,6 +89,12 @@ export interface ChatGptResponsesProviderOptions {
    * do not need to multiplex `/models` and `/responses` fetch mocks. */
   modelCatalogProvider?: ChatGptModelCatalogProvider;
   model: string;
+  /**
+   * True when `model` was explicitly requested by the user (e.g. CLI `-m` /
+   * `--model`). An explicit model is sent as requested instead of being
+   * silently replaced by the default or substituted from the catalog.
+   */
+  explicitModel?: boolean;
   defaultMaxTokens: number;
   /** Provider-specific default; accepts Sol's `max` and `ultra` levels. */
   defaultReasoningEffort?: string;
@@ -93,25 +105,22 @@ export interface ChatGptResponsesProviderOptions {
    * for tests, or when the user genuinely wants to see the raw error.
    */
   disableModelFallback?: boolean;
+  /**
+   * Directory hashed into `prompt_cache_key`. The same project keeps the
+   * same key across processes; a different directory does not. Defaults
+   * to `process.cwd()` at construction.
+   */
+  projectDir?: string;
 }
 
-/** Models served only by the classic OpenAI API — the ChatGPT/Codex backend
- *  never exposes them. (smoke-test finding F7, 2026-05-29) */
-const CODEX_UNSUPPORTED_MODELS = new Set([
-  'gpt-4o',
-  'gpt-4o-mini',
-  'gpt-4-turbo',
-  'gpt-4',
-  'gpt-3.5-turbo',
-]);
-
-/** True when the ChatGPT/Codex backend can actually serve `model`: the gpt-5
- *  family, the o-series reasoning models, and codex-suffixed slugs. Classic
- *  gpt-4* (CODEX_UNSUPPORTED_MODELS) and other vendors' models (grok-*,
- *  claude-*, gemini-*, …) are NOT served and would 400. */
-function isCodexServableModel(model: string): boolean {
-  if (CODEX_UNSUPPORTED_MODELS.has(model)) return false;
-  return isChatGptSubscriptionModel(model);
+/**
+ * Cache key stable for one project directory. Not random: a new process
+ * in the same folder can reuse the backend prompt cache.
+ */
+export function stableProjectPromptCacheKey(projectDir: string): string {
+  const normalized = path.normalize(path.resolve(projectDir));
+  const digest = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+  return `cb-project-${digest}`;
 }
 
 /** When a model the Codex backend cannot serve reaches this provider WITHOUT an
@@ -121,16 +130,20 @@ function isCodexServableModel(model: string): boolean {
  *  this: a secondary call inheriting a classic `gpt-4o` default (F7), and the
  *  agent's task-router handing back a `grok-*` coding model on a ChatGPT session
  *  (which otherwise 400s, then falls back to gpt-5.2 and 400s again → crash).
- *  An explicit `--model` is always respected. (cross-vendor fix, 2026-06-21) */
-function resolveCodexModel(
+ *  An explicit `--model` is always respected, and so is a name that someone chose,
+ *  that the account lists, or that may have come out since this version: only the
+ *  service refuses it. (cross-vendor fix, 2026-06-21) */
+export function resolveCodexModel(
   model: string,
   hasExplicitModel: boolean,
   configuredModel?: string,
+  catalog?: ChatGptCodexModelCatalog | null,
 ): string {
   const normalized = normalizeChatGptOAuthModel(model);
-  if (hasExplicitModel || isCodexServableModel(normalized)) return normalized;
+  if (hasExplicitModel || isNamedModel(normalized) || mayBeChatGptModel(normalized)
+    || findChatGptModel(catalog, normalized)) return normalized;
   const target =
-    configuredModel && isCodexServableModel(configuredModel)
+    configuredModel && isChatGptSubscriptionModel(configuredModel)
       ? normalizeChatGptOAuthModel(configuredModel)
       : CHATGPT_OAUTH_DEFAULT_MODEL;
   const warningMessage = `[chatgpt-responses] "${normalized}" is not served by the Codex backend; using "${target}". Set --model to override.`;
@@ -151,8 +164,12 @@ function resolveCodexModel(
 interface ResponsesInputMessage {
   type: 'message';
   role: 'user' | 'assistant' | 'system' | 'developer';
-  content: Array<{ type: 'input_text' | 'output_text'; text: string }>;
+  content: ResponsesContentPart[];
 }
+
+type ResponsesContentPart =
+  | { type: 'input_text' | 'output_text'; text: string }
+  | { type: 'input_image'; image_url: string };
 
 interface ResponsesAdditionalTools {
   type: 'additional_tools';
@@ -270,7 +287,7 @@ interface ChatGptRequestControl {
 /**
  * One transport controller spans auth retries, model fallbacks and SSE body
  * consumption. Keeping the parent listener past response headers is essential:
- * a Responses request can stream for minutes after `fetch()` itself resolves.
+ * a Responses request can stream for minutes after `modelFetch()` itself resolves.
  */
 function createChatGptRequestControl(parent?: AbortSignal): ChatGptRequestControl {
   const controller = new AbortController();
@@ -339,7 +356,9 @@ export class ChatGptResponsesProvider implements Provider {
   /** The model this provider was constructed with (the user's configured
    *  session model). Never mutated by per-call overrides or fallback, so it is
    *  the safe remap target when a mis-routed / non-Codex model arrives. */
-  private readonly configuredModel: string;
+  private configuredModel: string;
+  /** True when `configuredModel` came from an explicit user choice (`-m`/`--model`). */
+  private explicitModel: boolean;
   /** The model actually sent to the Codex backend on the last request (after
    *  the non-servable → servable remap and catalog selection). Read by the
    *  client so headless output reports the EFFECTIVE model (MODELLABEL1). */
@@ -351,13 +370,18 @@ export class ChatGptResponsesProvider implements Provider {
     this.modelCatalogProvider = opts.modelCatalogProvider;
     this.currentModel = normalizeChatGptOAuthModel(opts.model);
     this.configuredModel = normalizeChatGptOAuthModel(opts.model);
-    this.promptCacheKey = `cb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    this.explicitModel = opts.explicitModel ?? false;
+    this.promptCacheKey = stableProjectPromptCacheKey(opts.projectDir ?? process.cwd());
     this.disableModelFallback = opts.disableModelFallback ?? false;
     this.defaultReasoningEffort = opts.defaultReasoningEffort;
   }
 
-  setModel(model: string): void {
+  setModel(model: string, explicit = true): void {
     this.currentModel = normalizeChatGptOAuthModel(model);
+    if (explicit) {
+      this.configuredModel = this.currentModel;
+      this.explicitModel = true;
+    }
   }
 
   /** Model actually served on the last request, if any request was made. */
@@ -471,12 +495,31 @@ export class ChatGptResponsesProvider implements Provider {
         throwIfAborted(requestControl.signal);
       }
 
+      const hasExplicitModel =
+        opts.model != null ||
+        (this.explicitModel && this.currentModel === this.configuredModel);
       let model = resolveCodexModel(
         opts.model ?? this.currentModel,
-        opts.model != null,
+        hasExplicitModel,
         this.configuredModel,
+        catalog,
       );
-      if (!opts.model) model = selectChatGptOAuthModel(model, catalog);
+      if (!hasExplicitModel && !isNamedModel(model) && (isChatGptSubscriptionModel(model) || findChatGptModel(catalog, model))) {
+        const selected = selectChatGptOAuthModel(model, catalog);
+        if (selected !== model) {
+          logger.warn(`[chatgpt-responses] "${model}" absent du catalogue ChatGPT ; repli sur "${selected}".`);
+        }
+        model = selected;
+      } else if (
+        catalog &&
+        catalog.models.length > 0 &&
+        !catalog.models.some((entry) => entry.slug.toLowerCase() === model.toLowerCase())
+      ) {
+        const available = catalog.models.map((entry) => entry.slug).join(', ');
+        logger.warn(
+          `[chatgpt-responses] Modèle ${hasExplicitModel ? 'explicite ' : ''}"${model}" absent du catalogue ChatGPT (${available}) ; envoyé tel quel au backend.`,
+        );
+      }
       this.lastEffectiveModel = model;
 
     // If this is a brand-new conversational turn (last user message has
@@ -518,7 +561,7 @@ export class ChatGptResponsesProvider implements Provider {
     // Only 400/404 model compatibility failures may advance to another
     // account-supported model. Quota (429), auth (401/403), and transient
     // errors stop immediately.
-      if (!response.ok && !this.disableModelFallback && !opts.model) {
+      if (!response.ok && !this.disableModelFallback && !hasExplicitModel) {
         const errorText = await response.clone().text().catch(() => '');
         throwIfAborted(requestControl.signal);
         if (isChatGptModelCompatibilityError(response.status, errorText)) {
@@ -561,7 +604,9 @@ export class ChatGptResponsesProvider implements Provider {
         );
       }
 
-      this.currentModel = request.body.model;
+      if (opts.model == null && !hasExplicitModel) this.currentModel = request.body.model;
+      // The fallback loop may have switched models: record the one that served.
+      this.lastEffectiveModel = request.body.model;
 
       if (!response.body) {
         throw new Error('ChatGPT Responses backend returned empty body');
@@ -574,9 +619,13 @@ export class ChatGptResponsesProvider implements Provider {
     // with the model that actually served the response.
       const capturedReasoning: ResponsesReasoningItem[] = [];
       try {
-        yield* parseSseStream(response.body, request.body.model, (item) => {
+        for await (const chunk of parseSseStream(response.body, request.body.model, (item) => {
           capturedReasoning.push(item);
-        });
+        })) {
+          // The client prefers getEffectiveModel(): keep it on the model the backend announces.
+          this.lastEffectiveModel = chunk.model;
+          yield chunk;
+        }
       } finally {
         // Whatever we captured (even partially on error) replaces the
         // previous turn's blobs — fresher data is always more correct.
@@ -661,7 +710,7 @@ export class ChatGptResponsesProvider implements Provider {
     connectTimer.unref?.();
     try {
       throwIfAborted(requestControl.signal);
-      return await fetch(RESPONSES_URL, {
+      return await modelFetch(RESPONSES_URL, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -729,6 +778,40 @@ export function isFreshUserTurn(messages: CodeBuddyMessage[]): boolean {
  * (Codex expects reasoning items to appear before the function_calls
  * they belong to).
  */
+/**
+ * Contenu d'un message utilisateur au format Responses.
+ *
+ * Un contenu multimodal (parties `text` + `image_url` au format Chat Completions)
+ * était sérialisé en JSON dans une seule partie `input_text` : le modèle recevait
+ * l'image comme une longue chaîne base64 et ne la voyait jamais. Mesuré le
+ * 28/09/2026 : l'ancrage visuel de `computer_control` rendait (849, 850) sur 1000
+ * pour un bouton situé en (172, 198) — une réponse à l'aveugle.
+ */
+export function convertUserContent(content: unknown): ResponsesContentPart[] {
+  if (typeof content === 'string') return [{ type: 'input_text', text: content }];
+  if (!Array.isArray(content)) {
+    return [{ type: 'input_text', text: JSON.stringify(content ?? '') }];
+  }
+  const parts: ResponsesContentPart[] = [];
+  for (const part of content as Array<Record<string, unknown>>) {
+    if (part?.type === 'text' && typeof part.text === 'string') {
+      parts.push({ type: 'input_text', text: part.text });
+      continue;
+    }
+    if (part?.type === 'image_url') {
+      const raw = part.image_url as unknown;
+      const url = typeof raw === 'string' ? raw : (raw as { url?: unknown } | undefined)?.url;
+      if (typeof url === 'string' && url.length > 0) {
+        parts.push({ type: 'input_image', image_url: url });
+        continue;
+      }
+    }
+    // Partie inconnue : conservée en texte plutôt que perdue silencieusement.
+    parts.push({ type: 'input_text', text: JSON.stringify(part) });
+  }
+  return parts.length > 0 ? parts : [{ type: 'input_text', text: '' }];
+}
+
 export function convertMessages(
   messages: CodeBuddyMessage[],
   priorReasoningItems: ResponsesReasoningItem[] = [],
@@ -831,14 +914,10 @@ export function convertMessages(
     }
 
     // Default: user message.
-    const text =
-      typeof msg.content === 'string'
-        ? msg.content
-        : JSON.stringify(msg.content ?? '');
     input.push({
       type: 'message',
       role: 'user',
-      content: [{ type: 'input_text', text }],
+      content: convertUserContent(msg.content),
     });
   }
 
@@ -1018,6 +1097,9 @@ export async function* parseSseStream(
   // 100+ char call_id the Responses backend rejects (max 64) on the next turn.
   let functionCallIndex = 0;
   const customCalls = new Map<string, { callId?: string; name?: string; input: string }>();
+  // The backend reports the model it actually serves on response.* events.
+  let servedModel = model;
+  let servedModelReported = false;
 
   const makeChunk = (
     delta: DeltaWithReasoning,
@@ -1028,7 +1110,7 @@ export async function* parseSseStream(
     id: `chatcmpl-codex-${chunkIndex++}`,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
-    model,
+    model: servedModel,
     choices: [{
       index: 0,
       delta: delta as ChatCompletionChunk['choices'][0]['delta'],
@@ -1114,6 +1196,7 @@ export async function* parseSseStream(
             summary?: unknown;
           };
           response?: {
+            model?: unknown;
             error?: { code?: string; message?: string };
             incomplete_details?: { reason?: string };
             usage?: {
@@ -1131,6 +1214,15 @@ export async function* parseSseStream(
         }
 
         const type = parsed.type;
+        const reportedModel = parsed.response?.model;
+        if (typeof reportedModel === 'string' && reportedModel.trim()) {
+          const reported = reportedModel.trim();
+          if (!servedModelReported || reported !== servedModel) {
+            logger.debug(`[chatgpt-responses] served model=${reported} (requested ${model})`);
+          }
+          servedModel = reported;
+          servedModelReported = true;
+        }
 
         if (type === 'error') {
           throw new Error(

@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Gemma 4 Provider Plugin (Bundled)
  *
@@ -8,23 +9,22 @@
  * Supports the 5-phase onboarding lifecycle.
  */
 
+import { fallbackData } from '../../config/model-fallbacks.js';
+import { UNKNOWN_MODEL_LIMITS } from '../../config/model-limits.js';
+import { getModelToolConfig } from '../../config/model-tools.js';
 import { logger } from '../../utils/logger.js';
 import type { PluginProvider, DiscoveredModel, ProviderOnboardingHooks } from '../types.js';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { findRuntimeProvider } from '../../providers/provider-catalog.js';
 
 export const GEMMA_PROVIDER_ID = 'bundled-gemma4';
 
-/**
- * Known Gemma 4 models with context window sizes.
- * (Assuming typical variants like 2B, 9B, 27B based on previous generations)
- */
-const KNOWN_MODELS: Record<string, { name: string; contextWindow: number }> = {
-  'gemma-4-9b-it': { name: 'Gemma 4 9B Instruct', contextWindow: 8192 },
-  'gemma-4-27b-it': { name: 'Gemma 4 27B Instruct', contextWindow: 8192 },
-  'gemma-4-2b-it': { name: 'Gemma 4 2B Instruct', contextWindow: 8192 },
-};
+const { defaultModel, models } = fallbackData.gemmaPlugin;
 
-const DEFAULT_CONTEXT_WINDOW = 8192;
+/** GROK_MODEL is the global override: here it only counts when it names a Gemma model. */
+function selectedGemmaModel(): string {
+  const override = process.env.GROK_MODEL?.trim();
+  return override?.startsWith('gemma') ? override : defaultModel;
+}
 
 /**
  * Build onboarding hooks for Gemma 4 provider.
@@ -36,14 +36,7 @@ function buildOnboardingHooks(apiKey: string): ProviderOnboardingHooks {
         if (!apiKey) {
           return { valid: false, error: 'GEMINI_API_KEY environment variable is not set.' };
         }
-        // Minimal ping to check key validity using Google Generative AI SDK
-        const genAI = new GoogleGenerativeAI(apiKey);
-        const model = genAI.getGenerativeModel({ model: 'gemma-4-9b-it' }); 
-        // Just verify client instantiates; a real API call might fail if the specific model isn't active for the user
-        if (model) {
-           return { valid: true };
-        }
-        return { valid: false, error: 'Invalid API Key or Gemma 4 access denied.' };
+        return { valid: true };
       } catch (err: any) {
         return { valid: false, error: err.message };
       }
@@ -59,14 +52,14 @@ function buildOnboardingHooks(apiKey: string): ProviderOnboardingHooks {
     },
     'discovery.run': async () => {
       // In a real implementation, we might call the Google AI Studio ListModels API.
-      // For now, we return our hardcoded list of known Gemma 4 models.
+      // For now, we return the list of the data.
       try {
-        const discovered: DiscoveredModel[] = Object.entries(KNOWN_MODELS).map(
-          ([id, info]) => ({
+        const discovered: DiscoveredModel[] = Object.entries(models).map(
+          ([id, name]) => ({
             id,
-            name: info.name,
-            contextWindow: info.contextWindow,
-            description: `Google Gemma 4 model (${info.name})`,
+            name,
+            contextWindow: getModelToolConfig(id).contextWindow ?? UNKNOWN_MODEL_LIMITS.contextWindow,
+            description: `Google Gemma 4 model (${name})`,
             capabilities: ['chat', 'tools'],
           }),
         );
@@ -78,7 +71,7 @@ function buildOnboardingHooks(apiKey: string): ProviderOnboardingHooks {
     },
     'wizard.modelPicker': async (models: DiscoveredModel[]) => {
       const first = models[0];
-      if (!first) return 'gemma-4-9b-it';
+      if (!first) return defaultModel;
       return first.id;
     },
     onModelSelected: async (modelId: string) => {
@@ -97,15 +90,13 @@ export class GemmaProviderPlugin implements PluginProvider {
   priority = 10;
   
   onboarding?: ProviderOnboardingHooks;
-  private genAI: GoogleGenerativeAI | null = null;
+  private readonly apiKey: string;
 
   constructor() {
     // We expect the user to use the same key as Gemini for Google AI Studio
     const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
     this.onboarding = buildOnboardingHooks(apiKey);
-    if (apiKey) {
-      this.genAI = new GoogleGenerativeAI(apiKey);
-    }
+    this.apiKey = apiKey;
   }
 
   async initialize(): Promise<void> {
@@ -113,39 +104,24 @@ export class GemmaProviderPlugin implements PluginProvider {
   }
 
   async chat(messages: any[]): Promise<string> {
-    if (!this.genAI) {
-      throw new Error('Gemma Provider requires GEMINI_API_KEY to be set.');
-    }
-    
-    // Default to the 9b model if none is specified by the router context
-    const modelName = process.env.GROK_MODEL || 'gemma-4-9b-it';
-    const model = this.genAI.getGenerativeModel({ model: modelName });
-
-    // Format messages for the Gemini SDK (Gemma 4 uses the same interface via AI Studio)
-    const formattedHistory = messages.map(msg => ({
-      role: msg.role === 'user' ? 'user' : 'model',
-      parts: [{ text: msg.content || '' }]
-    }));
-
-    // The last message is the prompt
-    const lastMessage = formattedHistory.pop();
-    if (!lastMessage) throw new Error("No messages provided");
-
-    const chatSession = model.startChat({ history: formattedHistory });
-    const lastPart = lastMessage.parts[0];
-    if (!lastPart) throw new Error('No messages provided');
-    const result = await chatSession.sendMessage(lastPart.text);
-    return result.response.text();
+    if (!this.apiKey) throw new Error('Gemma Provider requires GEMINI_API_KEY to be set.');
+    if (!messages.length) throw new Error('No messages provided');
+    const base = findRuntimeProvider('gemini')!.defaultBaseURL;
+    const url = `${base}/models/${encodeURIComponent(selectedGemmaModel())}:generateContent`;
+    const response = await modelFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
+      body: JSON.stringify({ contents: messages.map(msg => ({
+        role: msg.role === 'user' ? 'user' : 'model', parts: [{ text: msg.content || '' }],
+      })) }),
+    });
+    if (!response.ok) throw new Error(`Gemma API error: ${response.status}`);
+    const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    return data.candidates?.[0]?.content?.parts?.map(part => part.text).join('') ?? '';
   }
 
   async complete(prompt: string): Promise<string> {
-    if (!this.genAI) {
-      throw new Error('Gemma Provider requires GEMINI_API_KEY to be set.');
-    }
-    const modelName = process.env.GROK_MODEL || 'gemma-4-9b-it';
-    const model = this.genAI.getGenerativeModel({ model: modelName });
-    const result = await model.generateContent(prompt);
-    return result.response.text();
+    return this.chat([{ role: 'user', content: prompt }]);
   }
 }
 

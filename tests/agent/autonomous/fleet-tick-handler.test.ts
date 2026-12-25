@@ -40,6 +40,8 @@ vi.mock('fs/promises');
 vi.mock('../../../src/utils/atomic-write.js', async () => {
   const mockedFs = await import('fs/promises');
   return {
+    // No login file on this virtual disk: the provider comes from the environment.
+    readJsonAtomicSyncReadOnly: () => ({ status: 'missing', value: null }),
     readJsonAtomic: async <T>(filePath: string, fallback: T): Promise<T> => {
       try {
         return JSON.parse(await mockedFs.readFile(filePath, 'utf8')) as T;

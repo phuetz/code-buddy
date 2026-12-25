@@ -1,3 +1,5 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
+import { checkModelAddress } from './model-address';
 /**
  * @module main/config/api-diagnostics
  *
@@ -12,7 +14,7 @@ import OpenAI from 'openai';
 import { Anthropic } from '@anthropic-ai/sdk';
 import { PROVIDER_PRESETS, configStore } from './config-store';
 import { DEFAULT_OLLAMA_BASE_URL } from '../../shared/ollama-base-url';
-import { isLoopbackBaseUrl } from '../../shared/network/loopback';
+import { isLoopbackBaseUrl, isLoopbackHostname as isLoopback } from '../../shared/network/loopback';
 import {
   normalizeLmStudioBaseUrl,
   normalizeAnthropicBaseUrl,
@@ -56,11 +58,6 @@ function normalizeNetworkHostname(hostname: string): string {
     return hostname.slice(1, -1);
   }
   return hostname;
-}
-
-function isLoopback(hostname: string): boolean {
-  const normalized = normalizeNetworkHostname(hostname);
-  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
 function resolveEffectiveUrl(input: DiagnosticInput): URL {
@@ -157,7 +154,7 @@ function makeAnthropicClient(opts: {
   useAuthToken: boolean;
   baseUrl: string | undefined;
 }): Anthropic {
-  const base = { baseURL: opts.baseUrl, timeout: 15000 };
+  const base = { fetch: modelFetch, baseURL: opts.baseUrl, timeout: 15000 };
   return opts.useAuthToken
     ? new Anthropic({ ...base, authToken: opts.effectiveKey })
     : new Anthropic({ ...base, apiKey: opts.effectiveKey });
@@ -359,6 +356,7 @@ async function stepAuth(input: DiagnosticInput, step: DiagnosticStep): Promise<v
       }
 
       const client = new OpenAI({
+        fetch: modelFetch,
         apiKey: resolved.apiKey,
         baseURL: resolved.baseUrl || clientBaseUrl,
         timeout: 15000,
@@ -539,6 +537,7 @@ async function runDiagnosticsImpl(input: DiagnosticInput): Promise<DiagnosticRes
 
   // Parse URL for network checks
   const url = resolveEffectiveUrl(input);
+  checkModelAddress(input, url.href);
   const hostname = normalizeNetworkHostname(url.hostname);
   const isHttps = url.protocol === 'https:';
   const port = url.port ? Number(url.port) : defaultPort(url.protocol, input.provider, hostname);
@@ -643,6 +642,7 @@ export async function discoverLocalOllama(input?: {
       : DEFAULT_OLLAMA_BASE_URL;
 
   try {
+    checkModelAddress({ provider: 'ollama', baseUrl });
     const result = await fetchOllamaModelIndex({ baseUrl });
     const models = result.models.map((item) => item.id);
 
@@ -671,6 +671,7 @@ export async function discoverLocalLmStudio(input?: {
       : 'http://localhost:1234/v1';
 
   try {
+    checkModelAddress({ provider: 'lmstudio', baseUrl });
     const models = await listLmStudioModels({ baseUrl });
     const modelIds = models.map((item) => item.id);
 

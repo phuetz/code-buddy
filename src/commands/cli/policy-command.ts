@@ -55,8 +55,8 @@ export function registerPolicyCommand(program: Command): void {
 
   policy
     .command('check')
-    .description('Liste les écarts entre la configuration et la politique')
-    .option('--json', 'Rapport JSON')
+    .description('List differences between configuration and policy')
+    .option('--json', 'JSON report')
     .action(async (opts: { json?: boolean }) => {
       const report = assessPolicy(paths());
       emit(report, opts.json === true);
@@ -65,9 +65,9 @@ export function registerPolicyCommand(program: Command): void {
 
   policy
     .command('repair')
-    .description('Restreint la configuration utilisateur. N\'élargit rien et n\'écrit pas la politique.')
-    .option('--dry-run', 'Montrer les restrictions sans écrire')
-    .option('--json', 'Rapport JSON')
+    .description('Restrict user configuration without expanding it or writing policy')
+    .option('--dry-run', 'Show restrictions without writing')
+    .option('--json', 'JSON report')
     .action(async (opts: { dryRun?: boolean; json?: boolean }) => {
       const report = await repairPolicy({ ...paths(), dryRun: opts.dryRun === true });
       emit(report, opts.json === true);

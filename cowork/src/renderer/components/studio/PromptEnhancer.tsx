@@ -1,4 +1,5 @@
 import { Sparkles, Wand2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 /**
  * bolt.new-style "enhance prompt": shows suggestions to enrich a terse app
@@ -15,12 +16,13 @@ export function PromptEnhancer({
   onApply: (enriched: string) => void;
   busy?: boolean;
 }) {
+  const { t } = useTranslation();
   if (suggestions.length === 0) return null;
   return (
-    <section className="rounded-lg border border-border bg-surface p-2.5" aria-label="Enhance the prompt" data-testid="prompt-enhancer">
+    <section className="rounded-lg border border-border bg-surface p-2.5" aria-label={t('studio.promptEnhancer.enhance', 'Enhance the prompt')} data-testid="prompt-enhancer">
       <header className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-foreground">
         <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
-        Suggestions
+        {t('studio.promptEnhancer.title', 'Suggestions')}
       </header>
       <ul className="mb-2 space-y-1">
         {suggestions.map((s, i) => (
@@ -37,7 +39,7 @@ export function PromptEnhancer({
         className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-        Enhance the prompt
+        {t('studio.promptEnhancer.enhance', 'Enhance the prompt')}
       </button>
     </section>
   );

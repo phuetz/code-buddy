@@ -16,6 +16,7 @@ const { computeDistDigest } = require('../../../scripts/runtime-manifest-utils.c
 };
 const {
   COWORK_REQUIRED_OPTIONAL_DEPENDENCIES,
+  COWORK_REQUIRED_PEER_DEPENDENCIES,
   collectInstalledRuntimePackagePaths,
   copyTreeWithHardlinks,
   detectHostLibcFamily,
@@ -36,6 +37,7 @@ const {
     dependencyName: string,
   ) => string | null;
   COWORK_REQUIRED_OPTIONAL_DEPENDENCIES: readonly string[];
+  COWORK_REQUIRED_PEER_DEPENDENCIES: readonly string[];
   collectInstalledRuntimePackagePaths: (
     coreRoot: string,
     options?: {
@@ -44,6 +46,7 @@ const {
       libc?: string | null;
       includeRootOptional?: boolean;
       requiredOptionalDependencies?: readonly string[];
+      requiredPeerDependencies?: readonly string[];
     },
   ) => string[];
   copyTreeWithHardlinks: (
@@ -63,6 +66,7 @@ const {
     arch?: string;
     includeRootOptional?: boolean;
     requiredOptionalDependencies?: readonly string[];
+    requiredPeerDependencies?: readonly string[];
     useCoworkNativeOverrides?: boolean;
     env?: Record<string, string | undefined>;
     spawnSync?: (...args: unknown[]) => {
@@ -93,6 +97,7 @@ const {
         entrypoint: string;
       };
       requiredOptionalDependencies: string[];
+      requiredPeerDependencies: string[];
       nativeOverrides: string[];
     };
   };
@@ -138,7 +143,25 @@ const COWORK_REQUIRED_OPTIONAL = {
   'string-width': '^7.2.0',
 };
 
+/** Root optional peers Cowork keeps shipping (browser operator, PPTX). */
+const COWORK_REQUIRED_PEER = {
+  '@browserbasehq/stagehand': '^3.6.0',
+  pptxgenjs: '^4.0.1',
+};
+
 function installCoworkRequiredOptional(coreRoot: string): void {
+  writePackage(
+    coreRoot,
+    'node_modules/@browserbasehq/stagehand',
+    { name: '@browserbasehq/stagehand', main: 'index.js' },
+    'exports.Stagehand = class Stagehand {};',
+  );
+  writePackage(
+    coreRoot,
+    'node_modules/pptxgenjs',
+    { name: 'pptxgenjs', main: 'index.js' },
+    'module.exports = class PptxGenJS {};',
+  );
   writePackage(
     coreRoot,
     'node_modules/@google/generative-ai',
@@ -321,6 +344,81 @@ describe('collectInstalledRuntimePackagePaths', () => {
       ).toThrow(
         'Cowork-required optional dependency does not support linux/x64: node_modules/@google/generative-ai',
       );
+    });
+  });
+
+  describe('Cowork-required peer dependencies', () => {
+    function requiredPeerFixture(): string {
+      const root = temporaryRoot();
+      writeFile(
+        path.join(root, 'package.json'),
+        JSON.stringify({
+          dependencies: { 'fixture-a': '1.0.0' },
+          peerDependencies: { ...COWORK_REQUIRED_PEER, 'fixture-other-peer': '1.0.0' },
+          peerDependenciesMeta: {
+            '@browserbasehq/stagehand': { optional: true },
+            pptxgenjs: { optional: true },
+            'fixture-other-peer': { optional: true },
+          },
+        }),
+      );
+      writePackage(root, 'node_modules/fixture-a', {});
+      writePackage(root, 'node_modules/fixture-other-peer', {});
+      writePackage(root, 'node_modules/@browserbasehq/stagehand', {
+        dependencies: { ai: '^5.0.0' },
+        optionalDependencies: { '@ai-sdk/openai': '^2.0.0' },
+      });
+      writePackage(root, 'node_modules/ai', {});
+      writePackage(root, 'node_modules/@ai-sdk/openai', {});
+      writePackage(root, 'node_modules/pptxgenjs', { dependencies: { jszip: '^3.10.1' } });
+      writePackage(root, 'node_modules/jszip', {});
+      return root;
+    }
+
+    it('stages exactly the Cowork peer list with its installed closure, not every root peer', () => {
+      expect(COWORK_REQUIRED_PEER_DEPENDENCIES).toEqual(Object.keys(COWORK_REQUIRED_PEER));
+      expect(
+        collectInstalledRuntimePackagePaths(requiredPeerFixture(), {
+          platform: 'linux',
+          arch: 'x64',
+          requiredPeerDependencies: COWORK_REQUIRED_PEER_DEPENDENCIES,
+        }),
+      ).toEqual([
+        'node_modules/@ai-sdk/openai',
+        'node_modules/@browserbasehq/stagehand',
+        'node_modules/ai',
+        'node_modules/fixture-a',
+        'node_modules/jszip',
+        'node_modules/pptxgenjs',
+      ]);
+    });
+
+    it('does not stage root peers without the Cowork list', () => {
+      expect(
+        collectInstalledRuntimePackagePaths(requiredPeerFixture(), { platform: 'linux', arch: 'x64' }),
+      ).toEqual(['node_modules/fixture-a']);
+    });
+
+    it('names a required peer missing from the source install', () => {
+      const root = requiredPeerFixture();
+      fs.rmSync(path.join(root, 'node_modules', 'pptxgenjs'), { recursive: true });
+
+      expect(() =>
+        collectInstalledRuntimePackagePaths(root, {
+          requiredPeerDependencies: COWORK_REQUIRED_PEER_DEPENDENCIES,
+        }),
+      ).toThrow(
+        'Cowork-required peer dependency is not installed: pptxgenjs ' +
+          '(Cowork ships it with the core runtime; run npm install with development dependencies)',
+      );
+    });
+
+    it('refuses a required peer the core package does not declare as a peer', () => {
+      expect(() =>
+        collectInstalledRuntimePackagePaths(requiredPeerFixture(), {
+          requiredPeerDependencies: ['fixture-a'],
+        }),
+      ).toThrow(/Cowork-required peer dependency fixture-a is not declared as a peer by the core package/);
     });
   });
 });
@@ -530,6 +628,7 @@ describe('target filtering of dependency edges', () => {
         ...linuxX64,
         useCoworkNativeOverrides: false,
         requiredOptionalDependencies: [],
+        requiredPeerDependencies: [],
       }),
     ).toThrow(/native-helper required by node_modules\/app does not support linux\/x64/);
     expect(fs.readFileSync(path.join(runtimeRoot, 'previous-runtime.marker'), 'utf8')).toBe('kept');
@@ -797,7 +896,11 @@ describe('prepareCoreRuntime', () => {
     };
     writeFile(
       path.join(coreRoot, 'package.json'),
-      JSON.stringify({ ...corePackage, optionalDependencies: COWORK_REQUIRED_OPTIONAL }),
+      JSON.stringify({
+        ...corePackage,
+        optionalDependencies: COWORK_REQUIRED_OPTIONAL,
+        peerDependencies: COWORK_REQUIRED_PEER,
+      }),
     );
     writeFile(
       path.join(coreRoot, 'dist', 'desktop', 'codebuddy-engine-adapter.js'),
@@ -827,6 +930,7 @@ describe('prepareCoreRuntime', () => {
         description: 'Compiled Code Buddy fixture',
         dependencies: { 'fixture-a': '1.0.0' },
         optionalDependencies: COWORK_REQUIRED_OPTIONAL,
+        peerDependencies: COWORK_REQUIRED_PEER,
       }),
     );
     installCoworkRequiredOptional(coreRoot);
@@ -864,9 +968,11 @@ describe('prepareCoreRuntime', () => {
     });
 
     expect(result.packagePaths).toEqual([
+      'node_modules/@browserbasehq/stagehand',
       'node_modules/@google/generative-ai',
       'node_modules/fixture-a',
       'node_modules/fixture-b',
+      'node_modules/pptxgenjs',
       'node_modules/string-width',
     ]);
     expect(
@@ -890,6 +996,7 @@ describe('prepareCoreRuntime', () => {
         entrypoint: 'dist/desktop/codebuddy-engine-adapter.js',
       },
       requiredOptionalDependencies: ['@google/generative-ai', 'string-width'],
+      requiredPeerDependencies: ['@browserbasehq/stagehand', 'pptxgenjs'],
     });
     expect(
       JSON.parse(fs.readFileSync(path.join(runtimeRoot, 'codebuddy-runtime.json'), 'utf8')),
@@ -916,6 +1023,7 @@ describe('prepareCoreRuntime', () => {
         description: 'SQLite runtime fixture',
         dependencies: { 'better-sqlite3': '1.0.0' },
         optionalDependencies: COWORK_REQUIRED_OPTIONAL,
+        peerDependencies: COWORK_REQUIRED_PEER,
       }),
     );
     installCoworkRequiredOptional(coreRoot);
@@ -983,6 +1091,7 @@ describe('prepareCoreRuntime', () => {
         version: '1.0.0',
         description: 'Optional SQLite runtime fixture',
         optionalDependencies: { 'better-sqlite3': '1.0.0', ...COWORK_REQUIRED_OPTIONAL },
+        peerDependencies: COWORK_REQUIRED_PEER,
       }),
     );
     installCoworkRequiredOptional(coreRoot);

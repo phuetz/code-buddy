@@ -1,3 +1,5 @@
+import * as latency from '../../src/sensory/voice-latency.js';
+import { getAvatarEventBus } from '../../src/avatar/avatar-event-bus.js';
 import { describe, it, expect, vi } from 'vitest';
 import { access, mkdir, mkdtemp, readFile, writeFile } from 'fs/promises';
 import os from 'os';
@@ -32,6 +34,9 @@ const voiceLoopHarness = vi.hoisted(() => ({
 }));
 
 vi.mock('../../src/sensory/voice-loop.js', () => voiceLoopHarness);
+import { registerVoiceSayNow } from '../../src/sensory/voice-say-port.js';
+
+registerVoiceSayNow((text, options) => voiceLoopHarness.sayNow(text, options));
 
 function speechEnd(wav?: string, payload: Record<string, unknown> = {}): void {
   getGlobalEventBus().emit('sensory:perception', {
@@ -537,6 +542,41 @@ describe('speech reaction — speech_end → STT → percept', () => {
     }
   });
 
+  it('publishes a silent listening cue synchronously on a local start', () => {
+    const events: string[] = [];
+    const unsubscribe = getAvatarEventBus().subscribe(event => events.push(event.type));
+    const unwire = wireSpeechReaction({ env: { CODEBUDDY_VOICE_LOCAL_PRESENCE: 'true' } });
+    try { speechStart(); expect(events).toEqual(['avatar.listening']); }
+    finally { unwire(); unsubscribe(); }
+  });
+
+  it('ducks a trusted candidate then restores a false alarm without interrupting', async () => {
+    _resetVoiceActivityForTests();
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'voice-candidate-'));
+    const candidate = vi.fn(), cancel = vi.fn(), interrupt = vi.fn();
+    const trace = vi.spyOn(latency, 'traceVoiceLatency');
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    const heard = vi.fn(async () => { await held; });
+    const unwire = wireSpeechReaction({ cwd: tmp, debounceMs: 0, onHeard: heard,
+      env: { CODEBUDDY_VOICE_BARGE_STAGED: 'true', CODEBUDDY_SENSORY_BARGE_IN: 'true', CODEBUDDY_SENSORY_AEC_TRUST: 'true' },
+      onBargeInCandidate: candidate, onBargeInCancel: cancel, onBargeIn: interrupt,
+    });
+    try {
+      transcriptFinal('Lisa, raconte une histoire.');
+      await waitFor(() => expect(heard).toHaveBeenCalled());
+      beginSpeaking(); speechStart({ aecActive: true });
+      expect(candidate).toHaveBeenCalledTimes(1);
+      const activeTurnId = candidate.mock.calls[0]?.[0];
+      expect(activeTurnId).toMatch(/^voice_/);
+      expect(trace).toHaveBeenCalledWith('human_during_playback', { turnId: activeTurnId });
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1), { timeout: 1000 });
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(trace.mock.calls.filter(([phase]) => phase.startsWith('barge_')).map(([phase]) => phase))
+        .toEqual(['barge_candidate', 'barge_cancel']);
+    } finally { release(); unwire(); trace.mockRestore(); _resetVoiceActivityForTests(); }
+  });
+
   it('interrupts an in-flight turn on sustained AEC speech without a wake word', async () => {
     const previousTrust = process.env.CODEBUDDY_SENSORY_AEC_TRUST;
     process.env.CODEBUDDY_SENSORY_AEC_TRUST = 'true';
@@ -631,6 +671,161 @@ describe('speech reaction — speech_end → STT → percept', () => {
       await waitFor(() => expect(heard).toEqual(['Lisa, je voulais te dire que le test est terminé.']));
     } finally {
       unwire();
+    }
+  });
+
+  it.each(['short noise', 'empty sherpa', 'Smart Turn merge'])('does not carry orphan starts into complete turns: %s', async () => {
+    const heard: string[] = [];
+    let clock = 1000;
+    const unwire = wireSpeechReaction({ cwd: await mkdtemp(path.join(os.tmpdir(), 'voice-orphan-')),
+      now: () => clock, debounceMs: 0, env: { CODEBUDDY_VOICE_SINGLE_ENDPOINT: 'true' },
+      onHeard: async text => { heard.push(text); },
+    });
+    try {
+      speechStart(); clock = 2000; speechStart(); clock = 4000;
+      transcriptFinal('Bonjour Lisa, quelle heure est-il ?', { endpointWaitMs: 420, decodeMs: 100 });
+      await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 300 });
+      clock = 5000; speechStart(); clock = 7000;
+      transcriptFinal('Lisa, merci beaucoup.', { endpointWaitMs: 420, decodeMs: 100 });
+      await vi.waitFor(() => expect(heard).toHaveLength(2), { timeout: 300 });
+    } finally { unwire(); }
+  });
+
+  it('releases a held clause after an empty continuation final', async () => {
+    const heard: string[] = [];
+    let clock = 1000;
+    const unwire = wireSpeechReaction({ cwd: await mkdtemp(path.join(os.tmpdir(), 'voice-empty-')),
+      debounceMs: 0, now: () => clock, env: { CODEBUDDY_VOICE_SINGLE_ENDPOINT: 'true' },
+      onHeard: async text => { heard.push(text); },
+    });
+    try {
+      speechStart(); clock = 2000; transcriptFinal('Je pensais que', { endpointWaitMs: 420 });
+      clock = 2100; speechStart(); clock = 3100; transcriptFinal('', { endpointWaitMs: 420, decodeMs: 500 });
+      await vi.waitFor(() => expect(heard).toEqual(['Je pensais que']), { timeout: 300 });
+    } finally { unwire(); }
+  });
+
+  it('routes delegated WAV decoding through the same pending-start endpoint', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'voice-wav-endpoint-'));
+    const heard: string[] = [];
+    let finish!: (text: string) => void;
+    const transcriber = vi.fn().mockImplementationOnce(() => new Promise<string>(r => { finish = r; }))
+      .mockResolvedValueOnce('nous pourrions discuter.');
+    const unwire = wireSpeechReaction({ cwd: tmp, debounceMs: 0, transcriber,
+      env: { CODEBUDDY_VOICE_SINGLE_ENDPOINT: 'true' },
+      onHeard: async text => { heard.push(text); },
+    });
+    try {
+      speechStart(); speechEnd('/synthetic-first.wav', { endpointWaitMs: 420 });
+      await waitFor(() => expect(transcriber).toHaveBeenCalledTimes(1));
+      await new Promise(resolve => setTimeout(resolve, 5));
+      speechStart(); finish('Je pensais que');
+      await new Promise(resolve => setTimeout(resolve, 1050));
+      expect(heard).toEqual([]);
+      speechEnd('/synthetic-second.wav', { endpointWaitMs: 420 });
+      await waitFor(() => expect(heard).toEqual(['Je pensais que nous pourrions discuter.']));
+    } finally { unwire(); }
+  });
+
+  it.each(['Je pensais que', 'Je pensais que.', 'Euh,'])('holds a late final after the continuation already started: %s', async (prefix) => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'voice-late-final-'));
+    const heard: string[] = [];
+    let clock = 1000;
+    const unwire = wireSpeechReaction({ cwd: tmp, debounceMs: 0, now: () => clock,
+      env: { CODEBUDDY_VOICE_SINGLE_ENDPOINT: 'true' },
+      onHeard: async text => { heard.push(text); },
+    });
+    try {
+      speechStart();
+      clock = 3000; speechStart(); // Next segment starts before the first STT completes.
+      clock = 3500; transcriptFinal(prefix, { endpointWaitMs: 420, decodeMs: 800 });
+      await new Promise(resolve => setTimeout(resolve, 1050));
+      expect(heard).toEqual([]);
+      clock = 5000; transcriptFinal('nous pourrions discuter.', { endpointWaitMs: 420 });
+      await waitFor(() => expect(heard).toEqual([`${prefix} nous pourrions discuter.`]));
+    } finally { unwire(); }
+  });
+
+  it('counts the STT time in the single endpoint silence budget', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'voice-endpoint-budget-'));
+    const heard: string[] = [];
+    let clock = 1000;
+    const unwire = wireSpeechReaction({ cwd: tmp, debounceMs: 0, now: () => clock,
+      env: { CODEBUDDY_VOICE_SINGLE_ENDPOINT: 'true' },
+      onHeard: async text => { heard.push(text); },
+    });
+    try {
+      speechStart();
+      clock = 3000; transcriptFinal('Je pensais que', { endpointWaitMs: 420, decodeMs: 500 });
+      await vi.waitFor(() => expect(heard).toEqual(['Je pensais que']), { timeout: 300, interval: 5 });
+    } finally { unwire(); }
+  });
+
+  it.each(['speech_start', 'transcript_partial'] as const)(
+    'keeps a held fragment while a continuation is being spoken (%s)', async (kind) => {
+      const tmp = await mkdtemp(path.join(os.tmpdir(), 'speech-continuation-'));
+      const heard: string[] = [];
+      const unwire = wireSpeechReaction({
+        debounceMs: 0,
+        cwd: tmp,
+        env: { CODEBUDDY_SENSORY_TURN_HEURISTIC: 'true', CODEBUDDY_SENSORY_HOLD_CONTINUATION: 'true' },
+        onHeard: async (text) => { heard.push(text); },
+      });
+      try {
+        transcriptFinal('Lisa, je pensais que', { endpointWaitMs: 420 });
+        await new Promise(resolve => setTimeout(resolve, 80));
+        if (kind === 'speech_start') speechStart();
+        else transcriptPartial('nous pourrions');
+        // The second utterance can take >1 s, followed by VAD and STT.
+        await new Promise(resolve => setTimeout(resolve, 1_700));
+        expect(heard).toEqual([]);
+        transcriptFinal('nous pourrions discuter.', { endpointWaitMs: 420 });
+        await waitFor(() => expect(heard).toEqual(['Lisa, je pensais que nous pourrions discuter.']));
+      } finally {
+        unwire();
+      }
+    },
+  );
+
+  it('keeps the previous timing when continuation protection is disabled', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'speech-continuation-off-'));
+    const heard: string[] = [];
+    const unwire = wireSpeechReaction({
+      debounceMs: 0,
+      cwd: tmp,
+      env: { CODEBUDDY_SENSORY_TURN_HEURISTIC: 'true' },
+      onHeard: async (text) => { heard.push(text); },
+    });
+    try {
+      transcriptFinal('Lisa, je pensais que', { endpointWaitMs: 420 });
+      speechStart();
+      await waitFor(() => expect(heard).toEqual(['Lisa, je pensais que']));
+    } finally {
+      unwire();
+    }
+  });
+
+  it('releases a protected fragment when the continuation final never arrives', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'speech-continuation-timeout-'));
+    const heard: string[] = [];
+    vi.useFakeTimers();
+    const unwire = wireSpeechReaction({
+      debounceMs: 0,
+      cwd: tmp,
+      env: { CODEBUDDY_SENSORY_TURN_HEURISTIC: 'true', CODEBUDDY_SENSORY_HOLD_CONTINUATION: 'true' },
+      onHeard: async (text) => { heard.push(text); },
+    });
+    try {
+      transcriptFinal('Lisa, je pensais que', { endpointWaitMs: 420 });
+      speechStart();
+      await vi.advanceTimersByTimeAsync(19_000);
+      transcriptPartial('une suite');
+      await vi.advanceTimersByTimeAsync(1_001);
+      vi.useRealTimers();
+      await waitFor(() => expect(heard).toEqual(['Lisa, je pensais que']));
+    } finally {
+      unwire();
+      vi.useRealTimers();
     }
   });
 

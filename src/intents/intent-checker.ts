@@ -4,6 +4,7 @@ import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
 import { logger } from '../utils/logger.js';
+import { getShellConfiguration } from '../utils/shell-configuration.js';
 import type { Intent, IntentCriterion, IntentStore } from './intent-store.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -84,7 +85,12 @@ async function runCriterion(
     };
     let child: ReturnType<typeof nodeSpawn>;
     try {
-      child = spawnProcess('sh', ['-c', criterion.cmd], options);
+      const shellConfiguration = getShellConfiguration();
+      child = spawnProcess(
+        shellConfiguration.executable,
+        [...shellConfiguration.argsPrefix, criterion.cmd],
+        options,
+      );
     } catch (error) {
       resolve({
         criterion,

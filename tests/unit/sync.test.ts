@@ -9,6 +9,7 @@
  * - SyncManager operations
  */
 
+import { vi } from 'vitest';
 import {
   SyncManager,
   getSyncManager,
@@ -1046,22 +1047,20 @@ describe('SyncManager', () => {
       autoManager.dispose();
     });
 
-    it('should emit auto-sync-tick events', async () => {
+    it('should emit auto-sync-tick events', () => {
+      vi.useFakeTimers();
       const autoManager = new SyncManager({ syncInterval: 50 });
-
-      await new Promise<void>((resolve, reject) => {
-        autoManager.once('auto-sync-tick', () => {
-          try {
-            autoManager.dispose();
-            resolve();
-          } catch (error) {
-            reject(error);
-          }
-        });
-
+      const tick = vi.fn();
+      try {
+        autoManager.once('auto-sync-tick', tick);
         autoManager.startAutoSync();
-      });
-    }, 1000);
+        vi.advanceTimersByTime(50);
+        expect(tick).toHaveBeenCalledTimes(1);
+      } finally {
+        autoManager.dispose();
+        vi.useRealTimers();
+      }
+    });
 
     it('should stop auto-sync on dispose', () => {
       const autoManager = new SyncManager({ autoSync: true, syncInterval: 100 });

@@ -5,6 +5,7 @@
  * Supports read operations and controlled write operations.
  */
 
+import { resolveSessionPath, sessionWorkspaceRoot, sessionWritePath } from '../workspace/workspace-isolation.js';
 import * as path from 'path';
 import * as os from 'os';
 import type { ToolResult } from '../types/index.js';
@@ -106,11 +107,10 @@ export class SQLTool {
   /**
    * Validate that the database path is safe (no path traversal attacks)
    */
-  private validateDatabasePath(dbPath: string): { valid: boolean; error?: string } {
-    const resolvedPath = path.resolve(dbPath);
+  private validateDatabasePath(resolvedPath: string): { valid: boolean; error?: string } {
     const secret = checkSecretFileAccess(resolvedPath, 'read');
     if (secret.secret) return { valid: false, error: formatSecretRefusal(resolvedPath, secret) };
-    const cwd = process.cwd();
+    const cwd = sessionWorkspaceRoot();
     const homeDir = os.homedir();
 
     // Check for path traversal (resolved path should be within cwd or explicitly allowed)
@@ -155,8 +155,10 @@ export class SQLTool {
       const { action, database } = params;
 
       // Validate database path for path traversal attacks
-      const dbPath = path.resolve(database);
-      const pathValidation = this.validateDatabasePath(database);
+      const dbPath = action === 'execute'
+        ? path.resolve(sessionWritePath(database, 'sql'))
+        : resolveSessionPath(database, 'sql');
+      const pathValidation = this.validateDatabasePath(dbPath);
       if (!pathValidation.valid) {
         return { success: false, error: pathValidation.error };
       }

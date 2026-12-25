@@ -23,7 +23,8 @@ describe('GK21 computer_control without a display', () => {
   it('does not list session windows when DISPLAY is unset', async () => {
     const tool = new ComputerControlTool();
     const result = await tool.execute({ action: 'snapshot_with_screenshot' });
-    expect(result.success, result.error).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.error).toBeTruthy();
     expect(result.output ?? '').not.toMatch(/Chromium Web Browser|Brave|Hide Panel/i);
     expect(result.output ?? '').toMatch(/no-op|DISPLAY|no display/i);
     const data = result.data as { elementCount?: number; screenshot?: string | null };

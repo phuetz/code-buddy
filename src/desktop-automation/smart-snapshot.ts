@@ -21,6 +21,14 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { logger } from '../utils/logger.js';
 import { Point, Rect } from './types.js';
+import {
+  parseVisualRegions,
+  regionSignature,
+  type IconBox,
+  type RawImage,
+  type VisualRegion,
+} from './visual-regions.js';
+import { isVisualRegionsEnabled } from './grounding-prompts.js';
 
 const execAsync = promisify(exec);
 const __filename = fileURLToPath(import.meta.url);
@@ -92,6 +100,8 @@ export interface UIElement {
 }
 
 export interface Snapshot {
+  /** True only for a complete, real accessibility enumeration. */
+  accessibilityComplete?: boolean;
   /** Snapshot ID */
   id: string;
   /** Timestamp */
@@ -111,6 +121,10 @@ export interface Snapshot {
 }
 
 export interface SnapshotOptions {
+  /** Evidence mode excludes synthetic fallback controls and scopes AT-SPI. */
+  evidence?: boolean;
+  processId?: number;
+  evidenceWindow?: { title: string; bounds: UIElement['bounds'] };
   /** Window title to capture (default: focused window) */
   window?: string;
   /** Only include interactive elements */
@@ -177,11 +191,131 @@ const DEFAULT_CONFIG: SmartSnapshotConfig = {
   },
 };
 
+/**
+ * Profondeur par défaut du parcours AT-SPI sous Linux.
+ *
+ * L'ancienne limite (5, comptée depuis le nœud application) coupait les arbres
+ * profonds : mesuré le 28/09/2026 sous Xvfb, une fenêtre Avalonia 12 place son
+ * bouton « Valider » à la profondeur 6 (application → frame → Panel →
+ * VisualLayerManager → ContentPresenter → StackPanel → bouton). Le snapshot
+ * rendait les conteneurs et aucun contrôle, donc `click_button` échouait alors
+ * que l'arbre d'accessibilité était complet.
+ */
+export const LINUX_ATSPI_DEFAULT_MAX_DEPTH = 16;
+
+/**
+ * Script Python (PyGObject/Atspi) qui énumère l'arbre d'accessibilité.
+ * Le parcours s'arrête dès `maxElements` nœuds collectés : l'ancienne tranche
+ * `[:100]` appliquée après coup laissait parcourir tout le bureau.
+ */
+export function buildLinuxAtspiScript(maxDepth: number, maxElements: number, options: Pick<SnapshotOptions, 'evidence' | 'processId' | 'evidenceWindow'> = {}): string {
+  const depth = Number.isFinite(maxDepth) && maxDepth > 0 ? Math.floor(maxDepth) : LINUX_ATSPI_DEFAULT_MAX_DEPTH;
+  const limit = Number.isFinite(maxElements) && maxElements > 0 ? Math.floor(maxElements) : 500;
+  return `
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+import json
+
+MAX_DEPTH = ${depth}
+MAX_ELEMENTS = ${limit}
+TARGET_PID = ${Number.isSafeInteger(options.processId) ? options.processId : 0}
+TARGET_WINDOW = json.loads(${JSON.stringify(JSON.stringify(options.evidenceWindow ?? null))})
+all_elements = []
+complete = True
+
+def get_elements(obj, depth=0):
+    global complete
+    if depth > MAX_DEPTH or len(all_elements) >= MAX_ELEMENTS:
+        complete = False
+        return
+
+    try:
+        role = Atspi.Accessible.get_role_name(obj)
+        name = Atspi.Accessible.get_name(obj) or ""
+
+        try:
+            component = obj.get_component()
+            if component:
+                rect = component.get_extents(Atspi.CoordType.SCREEN)
+                bounds = {"x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height}
+            else:
+                bounds = {"x": 0, "y": 0, "width": 0, "height": 0}
+        except:
+            complete = False
+            bounds = {"x": 0, "y": 0, "width": 0, "height": 0}
+
+        state = {}
+        value = None
+        try:
+            states = obj.get_state_set()
+            state = {key: states.contains(getattr(Atspi.StateType, key.upper())) for key in ["enabled", "visible", "showing", "focused", "checked"]}
+            if role in ["entry", "text", "password text"] and role != "password text":
+                value = Atspi.Text.get_text(obj, 0, -1)
+            elif role in ["combo box", "list box"]:
+                selection = obj.get_selection_iface()
+                if selection and selection.get_n_selected_children() == 1:
+                    value = selection.get_selected_child(0).get_name()
+        except:
+            pass
+        all_elements.append({
+            "role": role,
+            "name": name,
+            "bounds": bounds,
+            "state": state,
+            "value": value
+        })
+
+        for i in range(obj.get_child_count()):
+            if len(all_elements) >= MAX_ELEMENTS:
+                break
+            get_elements(obj.get_child_at_index(i), depth + 1)
+    except:
+        complete = False
+        pass
+
+desktop = Atspi.get_desktop(0)
+window_roots = []
+for i in range(desktop.get_child_count()):
+    if len(all_elements) >= MAX_ELEMENTS:
+        break
+    app = desktop.get_child_at_index(i)
+    if TARGET_PID:
+        try:
+            if app.get_process_id() != TARGET_PID: continue
+        except:
+            complete = False
+            continue
+    if TARGET_WINDOW:
+        try:
+            for j in range(app.get_child_count()):
+                root = app.get_child_at_index(j)
+                if Atspi.Accessible.get_name(root) != TARGET_WINDOW["title"]: continue
+                if Atspi.Accessible.get_role_name(root) not in ["frame", "window", "dialog"]: continue
+                rect = root.get_component().get_extents(Atspi.CoordType.SCREEN)
+                bounds = {"x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height}
+                if bounds == TARGET_WINDOW["bounds"]: window_roots.append(root)
+        except:
+            complete = False
+    else:
+        get_elements(app)
+
+if TARGET_WINDOW:
+    if len(window_roots) == 1:
+        get_elements(window_roots[0])
+    else:
+        complete = False
+
+print(json.dumps({"elements": all_elements, "complete": complete and 0 < len(all_elements) < MAX_ELEMENTS} if ${options.evidence ? 'True' : 'False'} else all_elements))
+`;
+}
+
 // ============================================================================
 // Smart Snapshot Manager
 // ============================================================================
 
 export class SmartSnapshotManager extends EventEmitter {
+  private accessibilityComplete = false;
   private config: SmartSnapshotConfig;
   private currentSnapshot: Snapshot | null = null;
   private snapshotCache: Map<string, Snapshot> = new Map();
@@ -189,6 +323,20 @@ export class SmartSnapshotManager extends EventEmitter {
   private nextRef: number = 1;
   /** Cached python interpreter that has the Atspi GI binding (`''` = none found, `null` = not yet probed). */
   private atspiPython: string | null = null;
+  /**
+   * Dernières régions visuelles numérotées et la capture qui les a produites.
+   * Elles survivent au TTL du snapshot (5 s, plus court qu'un appel au modèle)
+   * pendant `VISUAL_REGION_TTL_MS` : c'est le garde de signature, au moment du
+   * clic, qui vérifie que l'écran n'a pas changé à cet endroit.
+   */
+  private visualRegionCache: {
+    captureId: string;
+    expiresAt: number;
+    width: number;
+    height: number;
+    elements: Map<number, UIElement>;
+  } | null = null;
+  static readonly VISUAL_REGION_TTL_MS = 60_000;
 
   constructor(config: Partial<SmartSnapshotConfig> = {}) {
     super();
@@ -216,6 +364,7 @@ export class SmartSnapshotManager extends EventEmitter {
    * Take a snapshot of the current screen/window
    */
   async takeSnapshot(options: SnapshotOptions = {}): Promise<Snapshot> {
+    this.accessibilityComplete = false;
     // Don't reset nextRef — continuous counter for globally unique refs
 
     const elements: UIElement[] = [];
@@ -236,8 +385,25 @@ export class SmartSnapshotManager extends EventEmitter {
           break;
       }
 
+      if (options.evidence) {
+        for (let i = elements.length - 1; i >= 0; i--) {
+          if (elements[i]?.attributes?.source === 'mock') elements.splice(i, 1);
+        }
+      }
+
+      // Arbre d'accessibilité vide (Avalonia 11, Canvas, Skia…) : découper la
+      // capture en régions numérotées plutôt que de laisser le modèle deviner des
+      // pixels. Inactif sans drapeau (voir isVisualRegionsEnabled).
+      if (
+        this.config.method !== 'ocr' &&
+        isVisualRegionsEnabled() &&
+        !elements.some((e) => e.interactive && e.visible && e.bounds.width > 0 && e.bounds.height > 0)
+      ) {
+        elements.push(...await this.detectVisualRegionElements());
+      }
+
       // Filter elements
-      const filtered = this.filterElements(elements, options);
+      const filtered = this.filterElements(options.evidence ? elements.filter(e => e.attributes?.source !== 'mock') : elements, options);
 
       // Build element map
       const elementMap = new Map<number, UIElement>();
@@ -250,6 +416,7 @@ export class SmartSnapshotManager extends EventEmitter {
 
       // Create snapshot
       const snapshot: Snapshot = {
+        accessibilityComplete: this.accessibilityComplete,
         id: `snap-${Date.now()}`,
         timestamp: new Date(),
         source: options.window || 'focused',
@@ -328,11 +495,149 @@ export class SmartSnapshotManager extends EventEmitter {
    * Get element by reference number
    */
   getElement(ref: number): UIElement | undefined {
+    const region = this.getVisualRegionElement(ref);
     if (!this.currentSnapshot?.valid) {
+      if (region) return region;
       logger.warn('Snapshot expired or not available');
       return undefined;
     }
-    return this.currentSnapshot.elementMap.get(ref);
+    return this.currentSnapshot.elementMap.get(ref) ?? region;
+  }
+
+  // ============================================================================
+  // Régions visuelles numérotées (arbre d'accessibilité vide)
+  // ============================================================================
+
+  /** Région visuelle encore valide pour ce numéro, sinon undefined. */
+  getVisualRegionElement(ref: number): UIElement | undefined {
+    const cache = this.visualRegionCache;
+    if (!cache || Date.now() > cache.expiresAt) return undefined;
+    return cache.elements.get(ref);
+  }
+
+  /** Taille de la capture qui a produit les régions en cours. */
+  getVisualRegionCapture(): { captureId: string; width: number; height: number } | null {
+    const cache = this.visualRegionCache;
+    if (!cache || Date.now() > cache.expiresAt) return null;
+    return { captureId: cache.captureId, width: cache.width, height: cache.height };
+  }
+
+  /**
+   * Ajoute les régions visuelles au snapshot courant (ou en crée un) quand elles
+   * n'y sont pas déjà. Rend les éléments ajoutés.
+   */
+  async addVisualRegionsToSnapshot(): Promise<UIElement[]> {
+    const current = this.currentSnapshot?.valid ? this.currentSnapshot : null;
+    if (current?.elements.some((e) => e.attributes?.source === 'visual-region')) return [];
+    const added = await this.detectVisualRegionElements();
+    if (added.length === 0) return [];
+    if (current) {
+      for (const e of added) {
+        current.elements.push(e);
+        current.elementMap.set(e.ref, e);
+      }
+      return added;
+    }
+    const screenSize = await this.getScreenSize();
+    const snapshot: Snapshot = {
+      id: `snap-${Date.now()}`,
+      timestamp: new Date(),
+      source: 'visual-regions',
+      elements: added,
+      elementMap: new Map(added.map((e) => [e.ref, e])),
+      screenSize,
+      valid: true,
+      ttl: this.config.defaultTtl,
+    };
+    setTimeout(() => {
+      snapshot.valid = false;
+    }, snapshot.ttl);
+    this.currentSnapshot = snapshot;
+    return added;
+  }
+
+  /**
+   * Capture l'écran et le découpe en régions numérotées (OCR ×3 + contours, et
+   * OmniParser seulement si `OMNIPARSER_API_URL` est configuré — client HTTP
+   * d'un serveur séparé, jamais embarqué : licence AGPL-3.0).
+   */
+  async detectVisualRegionElements(): Promise<UIElement[]> {
+    try {
+      const { ScreenshotTool } = await import('../tools/screenshot-tool.js');
+      const screenshotTool = new ScreenshotTool();
+      const capture = await screenshotTool.capture({ fullscreen: true, format: 'png' });
+      const capturePath = (capture.data as { path?: string } | undefined)?.path;
+      if (!capture.success || !capturePath) {
+        logger.debug('Visual regions skipped: screenshot capture failed');
+        return [];
+      }
+
+      let omniParserElements: IconBox[] | undefined;
+      if (process.env.OMNIPARSER_API_URL) {
+        try {
+          const sharp = (await import('sharp')).default;
+          const meta = await sharp(capturePath).metadata();
+          const { OmniParserRunner } = await import('./omniparser-runner.js');
+          const b64 = fs.readFileSync(capturePath).toString('base64');
+          const parsed = await new OmniParserRunner().parseScreen(b64, { width: meta.width, height: meta.height });
+          omniParserElements = parsed.elements
+            .filter((e) => !e.normalized && e.interactable)
+            .map((e) => ({
+              x: e.bbox[0],
+              y: e.bbox[1],
+              width: Math.max(1, e.bbox[2] - e.bbox[0]),
+              height: Math.max(1, e.bbox[3] - e.bbox[1]),
+              label: e.content,
+              source: 'omniparser' as const,
+            }));
+        } catch (err) {
+          logger.debug('Visual regions: OmniParser unavailable', { error: String(err) });
+        }
+      }
+
+      const parsed = await parseVisualRegions(capturePath, { omniParserElements });
+      const captureId = `capture-${Date.now()}`;
+      const elements = parsed.regions.map((r) => this.visualRegionToElement(r, parsed.raw, captureId, parsed.detectors));
+      this.visualRegionCache = {
+        captureId,
+        expiresAt: Date.now() + SmartSnapshotManager.VISUAL_REGION_TTL_MS,
+        width: parsed.width,
+        height: parsed.height,
+        elements: new Map(elements.map((e) => [e.ref, e])),
+      };
+      logger.info('Visual regions detected', { count: elements.length, detectors: parsed.detectors });
+      return elements;
+    } catch (err) {
+      logger.debug('Visual regions detection failed', { error: String(err) });
+      return [];
+    }
+  }
+
+  private visualRegionToElement(r: VisualRegion, raw: RawImage, captureId: string, detectors: string[]): UIElement {
+    const role: ElementRole = r.kind === 'text' ? 'text' : 'button';
+    return {
+      ref: this.nextRef++,
+      role,
+      name: r.label,
+      bounds: { ...r.bounds },
+      center: { ...r.center },
+      interactive: true,
+      focused: false,
+      enabled: true,
+      visible: true,
+      attributes: {
+        source: 'visual-region',
+        regionId: r.id,
+        regionKind: r.kind,
+        detector: r.source,
+        detectors,
+        captureId,
+        captureWidth: raw.width,
+        captureHeight: raw.height,
+        signature: regionSignature(raw, r.bounds),
+        ...(r.confidence !== undefined ? { confidence: r.confidence } : {}),
+      },
+    };
   }
 
   /**
@@ -421,9 +726,20 @@ export class SmartSnapshotManager extends EventEmitter {
         const valueStr = elem.value ? ` = "${elem.value}"` : '';
         const focusStr = elem.focused ? ' (focused)' : '';
         const disabledStr = !elem.enabled ? ' (disabled)' : '';
-        lines.push(`  [${elem.ref}] ${elem.name}${valueStr}${focusStr}${disabledStr}`);
+        const regionStr = elem.attributes?.source === 'visual-region'
+          ? `${elem.name ? '' : '(no text)'} center=(${elem.center.x},${elem.center.y})`
+          : '';
+        lines.push(`  [${elem.ref}] ${elem.name}${regionStr}${valueStr}${focusStr}${disabledStr}`);
       }
       lines.push('');
+    }
+
+    if (snap.elements.some((e) => e.attributes?.source === 'visual-region')) {
+      lines.push(
+        'Note: the accessibility tree is empty, so these are numbered regions cut from a screenshot ' +
+          '(OCR text boxes + detected controls). Pick a number and use click with that ref: it targets ' +
+          'the region center, only if the screen has not changed there since the capture.',
+      );
     }
 
     return lines.join('\n');
@@ -992,53 +1308,8 @@ if ($focused) {
     try {
       // Use AT-SPI via python-atspi or accerciser
       // This requires libatspi and python3-atspi2 to be installed
-      const script = `
-import gi
-gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi
-import json
-
-def get_elements(obj, depth=0, max_depth=5):
-    elements = []
-    if depth > max_depth:
-        return elements
-
-    try:
-        role = Atspi.Accessible.get_role_name(obj)
-        name = Atspi.Accessible.get_name(obj) or ""
-
-        try:
-            component = obj.get_component()
-            if component:
-                rect = component.get_extents(Atspi.CoordType.SCREEN)
-                bounds = {"x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height}
-            else:
-                bounds = {"x": 0, "y": 0, "width": 0, "height": 0}
-        except:
-            bounds = {"x": 0, "y": 0, "width": 0, "height": 0}
-
-        elements.append({
-            "role": role,
-            "name": name,
-            "bounds": bounds
-        })
-
-        for i in range(obj.get_child_count()):
-            child = obj.get_child_at_index(i)
-            elements.extend(get_elements(child, depth + 1, max_depth))
-    except:
-        pass
-
-    return elements
-
-desktop = Atspi.get_desktop(0)
-all_elements = []
-for i in range(desktop.get_child_count()):
-    app = desktop.get_child_at_index(i)
-    all_elements.extend(get_elements(app))
-
-print(json.dumps(all_elements[:100]))
-      `;
+      const maxDepth = _options.maxDepth ?? LINUX_ATSPI_DEFAULT_MAX_DEPTH;
+      const script = buildLinuxAtspiScript(maxDepth, this.config.maxElements, _options);
 
       // Try to run the Python script. Pass it base64-encoded and decode inside the
       // interpreter — embedding a multi-line script (which itself contains quotes)
@@ -1052,7 +1323,8 @@ print(json.dumps(all_elements[:100]))
         });
 
         const parsed = JSON.parse(stdout);
-        for (const item of parsed) {
+        this.accessibilityComplete = _options.evidence === true && parsed.complete === true && parsed.elements?.length > 0;
+        for (const item of (Array.isArray(parsed) ? parsed : parsed.elements)) {
           const role = this.mapRole(item.role);
           elements.push({
             ref: this.nextRef++,
@@ -1064,9 +1336,11 @@ print(json.dumps(all_elements[:100]))
               y: item.bounds.y + item.bounds.height / 2,
             },
             interactive: this.isInteractiveRole(role),
-            focused: false,
-            enabled: true,
-            visible: item.bounds.width > 0 && item.bounds.height > 0,
+            focused: item.state?.focused === true,
+            enabled: item.state?.enabled !== false,
+            visible: item.state?.showing !== false && item.state?.visible !== false && item.bounds.width > 0 && item.bounds.height > 0,
+            value: typeof item.value === 'string' ? item.value : undefined,
+            attributes: { source: 'accessibility', stateKnown: typeof item.state?.focused === 'boolean', ...(typeof item.state?.checked === 'boolean' ? { checked: item.state.checked } : {}) },
           });
         }
       } catch (_err) {
@@ -1341,6 +1615,8 @@ if ($focused) {
       'tree item': 'tree-item',
       'image': 'image',
       'label': 'text',
+      'static': 'text',
+      'heading': 'text',
       'panel': 'container',
       'frame': 'window',
     };
@@ -1502,7 +1778,7 @@ if ($focused) {
 
   private getMockElements(): UIElement[] {
     // Return sample mock elements for testing
-    return [
+    const elements: UIElement[] = [
       {
         ref: this.nextRef++,
         role: 'button',
@@ -1561,6 +1837,7 @@ if ($focused) {
         visible: true,
       },
     ];
+    return elements.map(element => ({ ...element, attributes: { source: 'mock' } }));
   }
 }
 

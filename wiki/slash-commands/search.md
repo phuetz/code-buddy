@@ -24,7 +24,6 @@ Rechercher du texte dans le code avec ripgrep.
 
 Attendu : Recherche du marqueur QA\_CHANGE dans la fixture, sans correspondance inventée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/search/terminal.txt)
 
 ## Invocation prévue
 

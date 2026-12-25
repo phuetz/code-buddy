@@ -39,7 +39,7 @@ describe('camera-share scoped Ollama endpoint', () => {
     });
 
     expect(clientArguments).toHaveBeenCalledWith(
-      'ollama', 'moondream', 'http://127.0.0.1:11435/v1',
+      'ollama', 'moondream', 'http://127.0.0.1:11435/v1', { enableFallbacks: false },
     );
     expect(result?.spokenReply).toContain('Un bureau.');
   });

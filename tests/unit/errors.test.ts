@@ -8,7 +8,26 @@ import {
   getErrorMessage,
   isCodeBuddyError,
   wrapError,
+  mapProviderError,
 } from '../../src/errors/index';
+
+import { getEnvDef } from '../../src/config/env-schema.js';
+
+describe('network error guidance', () => {
+  it.each([
+    ['qwen', 'CODEBUDDY_BASE_URL'],
+    ['ollama', 'OLLAMA_HOST'],
+    ['lmstudio', 'LMSTUDIO_HOST'],
+    ['openai', 'OPENAI_BASE_URL'],
+    ['grok', 'GROK_BASE_URL'],
+    [undefined, 'CODEBUDDY_BASE_URL'],
+  ])('suggests a registered config key for %s', (provider, expected) => {
+    const hint = mapProviderError('ECONNREFUSED', provider);
+    const key = hint.match(/buddy config get ([^)]+)\)/)?.[1];
+    expect(key).toBe(expected);
+    expect(getEnvDef(key!)).toBeDefined();
+  });
+});
 
 describe('Error Handling', () => {
   describe('CodeBuddyError', () => {

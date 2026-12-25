@@ -12,6 +12,7 @@
 import { logger } from '../utils/logger.js';
 import { toLegacyName } from '../tools/registry/tool-aliases.js';
 import { RunStore } from '../observability/run-store.js';
+import { bashDenyCandidates } from './declarative-rules.js';
 
 // ──────────────────────────────────────────────────────────────────
 // Types
@@ -45,15 +46,34 @@ export interface GateResult {
 export function isShellWriteCommand(command: string): boolean {
   const c = command.trim();
   if (!c) return false;
+  // Substitutions execute even inside double quotes. Reuse the shell-aware
+  // command analysis before ignoring quoted data in the outer command.
+  if (bashDenyCandidates(c).some(part => part.length < c.length && isShellWriteCommand(part))) return true;
   if (/(?:^|\s)(?:tee|install|cp|mv|rm|touch|mkdir|dd|truncate)\b/.test(c)) return true;
-  if (/(?:^|&&|\|\||;)\s*(?:cat|printf|echo)\b[\s\S]*[>\u003e]/.test(c)) return true;
-  if (/[>\u003e]{1,2}\s*\/|[>\u003e]{1,2}\s*\S/.test(c) && !/\b2>\s*\/dev\/null\b/.test(c.split('>')[0] ?? '')) {
-    if (/(?:^|\s)(?:grep|rg|find|ls|head|tail|wc|git|npm|node|python)\b/.test(c) && !/[>\u003e]/.test(c)) {
-      return false;
+  // Only unquoted, unescaped shell operators redirect files. Symbols in
+  // inline programs and descriptor duplication are not workspace writes.
+  let quote: "'" | '"' | undefined;
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i];
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
+      continue;
     }
-    if (/[>\u003e]/.test(c) && !/2>\s*\/dev\/null/.test(c)) return true;
+    if (ch === '\\') { i++; continue; }
+    if (ch === '"') { quote = quote === '"' ? undefined : '"'; continue; }
+    if (quote) continue;
+    if (ch === "'") { quote = ch; continue; }
+    if (ch === '<' && c[i + 1] === '<') return true;
+    if (ch !== '>') continue;
+    const after = c.slice(i + (c[i + 1] === '>' ? 2 : 1));
+    if (/^&(?:\d+|-)(?=$|\s|[;&|])/.test(after)) continue;
+    if (c[i - 1] === '2' && (i === 1 || /\s/.test(c[i - 2] ?? '')) &&
+        /^\s*\/dev\/null(?=$|\s|[;&|])/.test(after)) {
+      if (c[i + 1] === '>') i++;
+      continue;
+    }
+    if (after.trim()) return true;
   }
-  if (/<<['"]?\w+/.test(c)) return true;
   return false;
 }
 
@@ -66,6 +86,7 @@ export const WRITE_TOOL_NAMES = new Set([
   'write_file',
   'extension_forge',
   'meeting_notes', // ToolHandler gates this only when output_prefix is present.
+  'video',         // ToolHandler gates only the writing operations (frames, thumbnail, audio).
 ]);
 
 // ──────────────────────────────────────────────────────────────────

@@ -60,7 +60,7 @@ describe('Hermes discord real HTTP integration', () => {
           content: 'real Discord payload',
           author: {
             id: 'user-1',
-            username: 'patrice',
+            username: 'Auteur',
           },
         },
       ],
@@ -89,7 +89,7 @@ describe('Hermes discord real HTTP integration', () => {
         members: [
           {
             user_id: 'user-1',
-            username: 'patrice',
+            username: 'Auteur',
             roles: ['role-1'],
           },
         ],
@@ -235,8 +235,8 @@ async function handleDiscordRequest(req: IncomingMessage, res: ServerResponse): 
         content: 'real Discord payload',
         author: {
           id: 'user-1',
-          username: 'patrice',
-          global_name: 'Patrice',
+          username: 'Auteur',
+          global_name: 'Auteur',
           bot: false,
         },
         timestamp: '2026-05-30T19:45:00.000Z',
@@ -253,11 +253,11 @@ async function handleDiscordRequest(req: IncomingMessage, res: ServerResponse): 
       {
         user: {
           id: 'user-1',
-          username: 'patrice',
-          global_name: 'Patrice',
+          username: 'Auteur',
+          global_name: 'Auteur',
           bot: false,
         },
-        nick: 'Patrice',
+        nick: 'Auteur',
         roles: ['role-1'],
       },
     ]);

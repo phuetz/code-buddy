@@ -87,7 +87,7 @@ describe('buddy spec', () => {
     expect(logText(consoleSpy)).toMatch(/draft 1/);
 
     consoleSpy.mockClear();
-    await program.parseAsync(['node', 'buddy', 'spec', 'story', 'approve', id, '--by', 'Patrice']);
+    await program.parseAsync(['node', 'buddy', 'spec', 'story', 'approve', id, '--by', 'Auteur']);
     expect(logText(consoleSpy)).toMatch(/APPROVED/);
 
     consoleSpy.mockClear();

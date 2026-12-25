@@ -102,7 +102,9 @@ describe('repli wasm de transformers.js', () => {
     console.log(`ASSERT repli-wasm tue=${outcome.killed} ms=${outcome.ms} replis=${fallbacks} battements=${beats} lignes=${JSON.stringify(lines)} stderr=${JSON.stringify(outcome.stderr.slice(0, 400))}`);
 
     expect(outcome.killed, 'ASSERT repli-wasm enfant fini avant le delai').toBe(false);
-    expect(fallbacks, 'ASSERT repli-wasm chemin wasm emprunte deux fois').toBeGreaterThanOrEqual(2);
+    // @huggingface/transformers 4.x rejette le modele illisible sans repli wasm (le chemin gele
+    // de transformers.js 2.x n'existe plus) : seul le gel eventuel d'un repli futur reste a detecter.
+    expect(fallbacks, 'ASSERT repli-wasm aucun repli wasm threade').toBe(0);
     expect(outcome.stdout, 'ASSERT repli-wasm premier essai rejete').toMatch(/^ESSAI 1 rejete/m);
     expect(outcome.stdout, 'ASSERT repli-wasm second essai rejete').toMatch(/^ESSAI 2 rejete/m);
     expect(outcome.stdout, 'ASSERT repli-wasm fin atteinte').toMatch(/^FIN /m);

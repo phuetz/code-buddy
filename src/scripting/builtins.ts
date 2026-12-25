@@ -1,3 +1,4 @@
+import { runDetached, sessionResource } from '../providers/session-llm-route.js';
 /**
  * Unified Script Built-in Functions
  *
@@ -18,8 +19,10 @@ type PrintFn = (msg: string) => void;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type BuiltinFunctions = Record<string, any>;
 
-// Lazy-loaded agent instance for AI operations
-let cachedAgent: ScriptAgentInterface | null = null;
+interface ScriptSession {
+  current?: { target: string; agent: ScriptAgentInterface; dispose: () => void };
+}
+const scriptSession = sessionResource<ScriptSession>(() => ({}), state => state.current?.dispose());
 
 /**
  * Get or create the AI agent for script execution
@@ -29,24 +32,29 @@ async function getOrCreateAgent(config: CodeBuddyScriptConfig): Promise<ScriptAg
     return config.agent;
   }
 
-  if (cachedAgent) {
-    return cachedAgent;
-  }
-
-  const apiKey = process.env.GROK_API_KEY;
-  if (!apiKey) {
-    logger.warn('GROK_API_KEY not set, AI operations will not be available');
-    return null;
-  }
-
   try {
+    const { endpointIdentity, requireAuxiliaryEndpoint } = await import('../providers/auxiliary-llm.js');
+    const endpoint = requireAuxiliaryEndpoint('script', {
+      purpose: 'the AI functions of the script', ownRoleOnly: true,
+    });
+    // The session may have moved to another provider or model since the last script.
+    const target = endpointIdentity(endpoint);
+    const { apiKey, baseURL, model } = endpoint;
     const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
-    cachedAgent = new CodeBuddyAgent(
-      apiKey,
-      process.env.GROK_BASE_URL,
-      process.env.GROK_MODEL || 'grok-3-latest'
-    ) as unknown as ScriptAgentInterface;
-    return cachedAgent;
+    const state = scriptSession();
+    if (state.current?.target === target) return state.current.agent;
+    state.current?.dispose();
+    const agent = runDetached(() => new CodeBuddyAgent(apiKey, baseURL, model));
+    const scriptAgent: ScriptAgentInterface = {
+      async processUserInput(prompt) {
+        const entries = await agent.processUserMessage(prompt);
+        const failed = entries.find(entry => entry.turnError !== undefined);
+        if (failed?.turnError !== undefined) throw new Error(failed.turnError);
+        return { content: entries.filter(entry => entry.type === 'assistant').map(entry => entry.content).join('\n') };
+      },
+    };
+    state.current = { target, agent: scriptAgent, dispose: () => agent.dispose({ skipSessionLearning: true }) };
+    return scriptAgent;
   } catch (error) {
     logger.error('Failed to create AI agent for scripting', {
       error: error instanceof Error ? error.message : String(error)
@@ -596,21 +604,21 @@ export function createBuiltins(config: CodeBuddyScriptConfig, print: PrintFn): B
       ask: async (prompt: CodeBuddyValue) => {
         if (config.dryRun) { print(`[DRY RUN] ai.ask: ${prompt}`); return '[AI Response Placeholder]'; }
         const agent = await getOrCreateAgent(config);
-        if (!agent) throw new Error('AI agent not available. Ensure GROK_API_KEY is set.');
+        if (!agent) throw new Error('AI agent not available. Configure a provider (`buddy onboard`, `buddy login`) or set an API key such as GROK_API_KEY.');
         const result = await agent.processUserInput(String(prompt));
         return result.content || '';
       },
       chat: async (message: CodeBuddyValue) => {
         if (config.dryRun) { print(`[DRY RUN] ai.chat: ${message}`); return '[AI Response Placeholder]'; }
         const agent = await getOrCreateAgent(config);
-        if (!agent) throw new Error('AI agent not available. Ensure GROK_API_KEY is set.');
+        if (!agent) throw new Error('AI agent not available. Configure a provider (`buddy onboard`, `buddy login`) or set an API key such as GROK_API_KEY.');
         const result = await agent.processUserInput(String(message));
         return result.content || '';
       },
       complete: async (prompt: CodeBuddyValue, options?: CodeBuddyValue) => {
         if (config.dryRun) { print(`[DRY RUN] ai.complete: ${prompt}`); return '[AI Response Placeholder]'; }
         const agent = await getOrCreateAgent(config);
-        if (!agent) throw new Error('AI agent not available. Ensure GROK_API_KEY is set.');
+        if (!agent) throw new Error('AI agent not available. Configure a provider (`buddy onboard`, `buddy login`) or set an API key such as GROK_API_KEY.');
         const opts = typeof options === 'object' && options !== null ? options as Record<string, unknown> : {};
         const result = await agent.processUserInput(String(prompt), opts);
         return result.content || '';

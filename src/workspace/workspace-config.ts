@@ -1,3 +1,6 @@
+import { allowProjectConfig } from '../security/project-trust.js';
+import { readProjectFile } from '../security/project-file.js';
+import { withGitSafety } from '../utils/git-safety.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -60,7 +63,7 @@ function isGitRepositoryRoot(candidate: string): boolean {
   try {
     const topLevel = execFileSync(
       'git',
-      ['-C', candidate, 'rev-parse', '--show-toplevel'],
+      withGitSafety(['-C', candidate, 'rev-parse', '--show-toplevel']),
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     ).trim();
     return canonicalPath(topLevel) === candidate;
@@ -97,14 +100,17 @@ export function resolveWorkspaceConfigPath(
     : null;
   const userConfig = path.join(homeDir, '.codebuddy', 'workspace.json');
 
-  if (projectConfig && fs.existsSync(projectConfig)) return projectConfig;
+  if (repoRoot && projectConfig && fs.existsSync(projectConfig) && allowProjectConfig(repoRoot, '.codebuddy/workspace.json')) return projectConfig;
   if (fs.existsSync(userConfig)) return userConfig;
   if (options.forWrite && projectConfig) return projectConfig;
   return null;
 }
 
-function parseWorkspaceConfig(configPath: string): RawWorkspaceConfig {
-  const parsed = readJsonAtomicSync<unknown | null>(configPath, null, { mode: 0o600 });
+function parseWorkspaceConfig(configPath: string, homeDir = os.homedir()): RawWorkspaceConfig {
+  const root = path.dirname(path.dirname(configPath));
+  const parsed = path.resolve(root) === path.resolve(homeDir)
+    ? readJsonAtomicSync<unknown | null>(configPath, null, { mode: 0o600 })
+    : readProjectFile(root, 'workspace.json');
   if (!isRecord(parsed) || !Array.isArray(parsed.repos)) {
     throw new Error('workspace.json must contain a repos array');
   }
@@ -176,7 +182,7 @@ export function inspectWorkspaceConfig(options: WorkspaceConfigOptions = {}): Wo
   if (!configPath) return { configPath: null, entries: [] };
 
   try {
-    const raw = parseWorkspaceConfig(configPath);
+    const raw = parseWorkspaceConfig(configPath, options.homeDir);
     const entries = raw.repos.map((entry, index) => inspectEntry(entry, index, configPath));
     const seenNames = new Set<string>();
     for (const entry of entries) {

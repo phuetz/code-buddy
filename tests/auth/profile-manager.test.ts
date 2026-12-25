@@ -12,20 +12,14 @@ import {
   resetAuthProfileManager,
 } from '../../src/auth/profile-manager.js';
 import type { AuthProfile, AuthProfileManagerConfig } from '../../src/auth/profile-manager.js';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { removeTestDir } from '../helpers/tmp.js';
 
 // ---------------------------------------------------------------------------
 // Mocks
 // ---------------------------------------------------------------------------
-
-jest.mock('fs', () => {
-  const impl = {
-  existsSync: jest.fn().mockReturnValue(false),
-  readFileSync: jest.fn().mockReturnValue('{}'),
-  writeFileSync: jest.fn(),
-  mkdirSync: jest.fn(),
-};
-  return { ...impl, default: impl };
-});
 
 jest.mock('../../src/utils/logger.js', () => ({
   logger: {
@@ -39,6 +33,12 @@ jest.mock('../../src/utils/logger.js', () => ({
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const storeDir = mkdtempSync(join(tmpdir(), 'auth-profiles-test-'));
+let storeNumber = 0;
+afterAll(() => {
+  if (process.env.CODEBUDDY_KEEP_QA_ARTIFACTS !== 'true') removeTestDir(storeDir);
+});
 
 function createProfile(overrides: Partial<AuthProfile> & { id: string }): AuthProfile {
   return {
@@ -60,7 +60,7 @@ function createManager(
     cooldownMs: 1000,           // 1 second for faster tests
     billingCooldownMs: 5000,    // 5 seconds for faster tests
     maxCooldownMs: 20000,       // 20 seconds cap
-    persistPath: '/tmp/test-auth-profiles.json',
+    persistPath: join(storeDir, `profiles-${++storeNumber}.json`),
     ...configOverrides,
   });
 }
@@ -662,6 +662,43 @@ describe('AuthProfileManager', () => {
 
       expect(manager.getAllProfiles().length).toBe(2);
     });
+
+    it('reopens the private store and merges changes from an older manager', () => {
+      const persistPath = join(storeDir, 'round-trip.json');
+      const profile = createProfile({ id: 'profile-a' });
+      manager = createManager([], { persistPath });
+      const other = createManager([], { persistPath });
+      manager.addProfile(profile);
+      other.addProfile(createProfile({ id: 'profile-b' }));
+      manager.markFailed(profile.id, 'Fixture failure');
+      const reloaded = createManager([], { persistPath });
+      try {
+        expect(reloaded.getProfile(profile.id)).toEqual(profile);
+        expect(reloaded.getAllProfiles()).toHaveLength(2);
+        expect(reloaded.getStatus().find(p => p.profileId === profile.id)?.inCooldown).toBe(true);
+        if (process.platform !== 'win32') expect(statSync(persistPath).mode & 0o777).toBe(0o600);
+        expect(reloaded.removeProfile(profile.id)).toBe(true);
+        const afterRemove = createManager([], { persistPath });
+        expect(afterRemove.getAllProfiles().map(p => p.id)).toEqual(['profile-b']);
+        afterRemove.shutdown();
+      } finally {
+        other.shutdown();
+        reloaded.shutdown();
+      }
+    });
+
+    it('reads cooldowns from a store written before profile persistence', () => {
+      const persistPath = join(storeDir, 'legacy.json');
+      writeFileSync(persistPath, JSON.stringify({
+        cooldowns: { legacy: { cooldownUntil: Date.now() + 60_000, failureCount: 1, lastFailureWasBilling: false } },
+        savedAt: Date.now(),
+      }), { mode: 0o600 });
+      manager = createManager([createProfile({ id: 'legacy' })], { persistPath });
+
+      expect(manager.getStatus()[0]?.inCooldown).toBe(true);
+      manager.clearCooldowns();
+      expect(manager.getStatus()[0]?.inCooldown).toBe(false);
+    });
   });
 
   // =========================================================================
@@ -703,7 +740,7 @@ describe('AuthProfileManager', () => {
   describe('singleton', () => {
     it('should return the same instance from getAuthProfileManager', () => {
       const instance1 = getAuthProfileManager({
-        persistPath: '/tmp/test-singleton.json',
+        persistPath: join(storeDir, 'test-singleton.json'),
       });
       const instance2 = getAuthProfileManager();
 
@@ -714,12 +751,12 @@ describe('AuthProfileManager', () => {
 
     it('should create a new instance after resetAuthProfileManager', () => {
       const instance1 = getAuthProfileManager({
-        persistPath: '/tmp/test-singleton-reset.json',
+        persistPath: join(storeDir, 'test-singleton-reset.json'),
       });
       resetAuthProfileManager();
 
       const instance2 = getAuthProfileManager({
-        persistPath: '/tmp/test-singleton-reset.json',
+        persistPath: join(storeDir, 'test-singleton-reset.json'),
       });
 
       expect(instance1).not.toBe(instance2);

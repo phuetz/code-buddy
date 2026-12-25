@@ -11,6 +11,10 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 // ============================================================================
 // Mocks

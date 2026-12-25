@@ -21,6 +21,7 @@ describe('ConfirmationService', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (service) {
       service.dispose();
     }
@@ -36,6 +37,113 @@ describe('ConfirmationService', () => {
 
       expect(instance1).toBe(instance2);
     });
+  });
+
+  it('refuses a generic keyed tool with only the broad headless allOperations flag', async () => {
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    service.setSessionFlag('allOperations', true);
+    const result = await service.requestConfirmation({
+      operation: 'Execute tool: create_file',
+      filename: 'create_file @ /workspace',
+      toolName: 'create_file',
+      toolArgs: { path: 'example.txt', content: 'hello' },
+      approvalKey: 'tool-action:example',
+    }, 'tool');
+    expect(result.confirmed).toBe(false);
+    expect(result.feedback).toContain('Approval is unavailable in headless mode');
+  });
+
+  it.each([
+    { forcePrompt: true },
+    { linesChanged: 101 },
+  ])('keeps explicit generic approval requirements in headless mode: %o', async (extra) => {
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    service.setSessionFlag('allOperations', true);
+    const result = await service.requestConfirmation({
+      operation: 'Execute tool: create_file', filename: 'example.txt',
+      toolName: 'create_file', approvalKey: 'tool-action:example', ...extra,
+    }, 'tool');
+    expect(result.confirmed).toBe(false);
+  });
+
+  it('keeps plan mode denial for keyed tools in headless mode', async () => {
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    const { getPermissionModeManager, resetPermissionModeManager } = await import('../../src/security/permission-modes.js');
+    getPermissionModeManager().setMode('plan');
+    try {
+      service.setSessionFlag('allOperations', true);
+      const result = await service.requestConfirmation({
+        operation: 'Execute tool: create_file', filename: 'example.txt',
+        toolName: 'create_file', approvalKey: 'tool-action:example',
+      }, 'tool');
+      expect(result.confirmed).toBe(false);
+    } finally {
+      resetPermissionModeManager();
+    }
+  });
+
+  it('does not approve a keyed sandbox boundary in headless mode', async () => {
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    service.setSessionFlag('allOperations', true);
+    const result = await service.requestConfirmation({
+      operation: 'Run command outside sandbox', filename: 'npm publish',
+      approvalKey: 'shell:example', riskLevel: 'high',
+    }, 'bash');
+    expect(result.confirmed).toBe(false);
+  });
+
+  it('rejects a forced approval in headless mode even when launched in a terminal', async () => {
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    service.setSessionFlag('allOperations', true);
+    let settled = false;
+    const pending = service.requestConfirmation({
+      operation: 'Execute command',
+      filename: 'npm install',
+      forcePrompt: true,
+    }, 'bash').then(result => { settled = true; return result; });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(settled).toBe(true);
+      const result = await pending;
+      expect(result.confirmed).toBe(false);
+      expect(result.feedback).toContain('headless');
+      expect(service.isPending()).toBe(false);
+    } finally {
+      service.rejectOperation('test cleanup');
+      await pending;
+      Object.defineProperty(process.stdin, 'isTTY', { value: originalStdinIsTTY, configurable: true });
+    }
+  });
+
+  // Relecture « première heure » (16/10/2026) : un modèle local a redemandé
+  // quatre fois `git checkout HEAD -- liste.mjs` après le même refus headless.
+  // Le refus dit maintenant au modèle de ne pas réessayer, et la même opération
+  // redemandée reçoit un refus explicite « déjà refusé ».
+  it('tells the model not to retry a headless refusal and escalates an identical request', async () => {
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    const request = () => service.requestConfirmation({
+      operation: 'Execute command',
+      filename: 'git checkout HEAD -- liste.mjs',
+      forcePrompt: true,
+    }, 'bash');
+
+    const first = await request();
+    expect(first.confirmed).toBe(false);
+    expect(first.feedback).toContain('headless');
+    expect(first.feedback).toMatch(/do not request this same operation again/i);
+
+    const second = await request();
+    expect(second.confirmed).toBe(false);
+    expect(second.feedback).toMatch(/already refused/i);
+    expect(second.feedback).toContain('git checkout HEAD -- liste.mjs');
+
+    const other = await service.requestConfirmation({
+      operation: 'Execute command',
+      filename: 'npm install',
+      forcePrompt: true,
+    }, 'bash');
+    expect(other.feedback).not.toMatch(/already refused/i);
   });
 
   describe('Dry-Run Mode', () => {
@@ -81,6 +189,34 @@ describe('ConfirmationService', () => {
   });
 
   describe('Session Management', () => {
+    it('invalidates approval when a bridge changes the action preview', async () => {
+      service.setInteractiveBridge(async options => {
+        options.content = 'different preview';
+        return { confirmed: true };
+      });
+      const result = await service.requestConfirmation({ operation: 'Publish', filename: 'probe',
+        content: 'original preview', diffPreview: 'diff of the original action', forcePrompt: true }, 'tool');
+      expect(result).toMatchObject({ confirmed: false, actionDecision: { outcome: 'invalidated' } });
+    });
+
+    it('invalidates a reused caller key when arguments change', async () => {
+      const bridge = vi.fn().mockResolvedValueOnce({ confirmed: true, dontAskAgain: true })
+        .mockResolvedValue({ confirmed: false });
+      service.setInteractiveBridge(bridge);
+      const request = { operation: 'Publish', toolName: 'probe', filename: 'probe', riskLevel: 'high' as const,
+        approvalKey: 'caller-key', toolArgs: { target: 'preview' } };
+      expect((await service.requestConfirmation(request, 'tool')).confirmed).toBe(true);
+      expect((await service.requestConfirmation(request, 'tool')).confirmed).toBe(true);
+      expect((await service.requestConfirmation({ ...request, toolArgs: { target: 'delete' } }, 'tool')).confirmed).toBe(false);
+      expect(bridge).toHaveBeenCalledTimes(2);
+    });
+
+    it('fails explicitly when the review channel throws', async () => {
+      service.setInteractiveBridge(async () => { throw new Error('offline'); });
+      const result = await service.requestConfirmation({ operation: 'Publish', filename: 'probe', forcePrompt: true }, 'tool');
+      expect(result).toMatchObject({ confirmed: false, actionDecision: { outcome: 'review_unavailable' } });
+    });
+
     it('should reset session', () => {
       service.resetSession();
       // Should not throw
@@ -285,7 +421,7 @@ describe('ConfirmationService', () => {
 
       const result = await service.requestConfirmation({
         operation: 'self_improvement',
-        filename: 'D:/CascadeProjects/grok-cli-weekend',
+        filename: 'D:/ExampleProjects/grok-cli-weekend',
         riskLevel: 'high' as any,
       }, 'file');
 
@@ -300,7 +436,7 @@ describe('ConfirmationService', () => {
 
       const pending = service.requestConfirmation({
         operation: 'self_improvement',
-        filename: 'D:/CascadeProjects/grok-cli-weekend',
+        filename: 'D:/ExampleProjects/grok-cli-weekend',
         riskLevel: 'high' as any,
       }, 'file');
 
@@ -382,6 +518,27 @@ describe('ConfirmationService', () => {
       const last = auditLogger.getEntries().at(-1)!;
       expect(last.source).toBe('gate:session-flag');
     });
+
+    it.each([
+      { confirmed: true, action: 'confirmation_granted' },
+      { confirmed: false, action: 'confirmation_denied' },
+    ])('records the human terminal answer (confirmed=$confirmed)', async ({ confirmed, action }) => {
+      vi.stubEnv('CODEBUDDY_HEADLESS', '');
+      Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+      const { auditLogger } = await import('../../src/security/audit-logger.js');
+      auditLogger.clear();
+      service.once('confirmation-requested', () => service.confirmOperation(confirmed));
+      const r = await service.requestConfirmation(
+        { operation: 'Run command outside the workspace sandbox', filename: 'make deploy', riskLevel: 'high' as any },
+        'bash',
+      );
+      expect(r.confirmed).toBe(confirmed);
+      const last = auditLogger.getEntries().at(-1)!;
+      expect(last.source).toBe('gate:interactive-terminal');
+      expect(last.action).toBe(action);
+      expect(last.target).toBe('make deploy');
+      expect(JSON.parse(last.details!)).toMatchObject({ provenance: 'interactive-terminal', deterministic: false });
+    });
   });
 
   describe('acceptEdits file posture', () => {
@@ -432,7 +589,7 @@ describe('ConfirmationService', () => {
         forcePrompt: true,
       }, 'file');
 
-      expect(result).toEqual({ confirmed: true });
+      expect(result).toMatchObject({ confirmed: true, actionDecision: { outcome: 'allow' } });
       expect(requestApproval).toHaveBeenCalledTimes(1);
     });
   });

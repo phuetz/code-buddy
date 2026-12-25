@@ -22,7 +22,6 @@ affichage des formats d'export disponibles et de leurs options.
 
 Attendu : Affichage des formats d'export disponibles et de leurs options
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/export-formats/terminal.txt)
 
 ## Invocation prévue
 

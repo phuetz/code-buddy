@@ -1,6 +1,7 @@
+import { isPathWithinRoot } from '../utils/path-containment.js';
 import { dialog } from 'electron';
 import { link, lstat, mkdir, readFile, realpath, unlink, writeFile } from 'fs/promises';
-import { extname, isAbsolute, join, relative, resolve } from 'path';
+import { extname, isAbsolute, join } from 'path';
 import { pathToFileURL } from 'url';
 import { createHash, randomUUID } from 'crypto';
 import type {
@@ -245,8 +246,7 @@ async function ensureConfinedMediaDirectory(root: string, leaf: 'videos' | 'job-
       await mkdir(cursor, { mode: 0o700 });
     }
     const canonical = await realpath(cursor);
-    const child = relative(resolve(canonicalRoot), resolve(canonical));
-    if (child.startsWith('..') || isAbsolute(child)) throw new Error('Le dossier LongCat sort du workspace actif.');
+    if (!isPathWithinRoot(canonicalRoot, canonical)) throw new Error('Le dossier LongCat sort du workspace actif.');
   }
   return realpath(cursor);
 }

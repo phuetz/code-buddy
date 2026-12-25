@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -22,18 +23,21 @@ export function importMCPFile(filename: string, source: 'hermes' | 'openclaw', o
     const target = fs.lstatSync(output);
     if (!target.isFile() || target.isSymbolicLink() || target.size > 1024 * 1024) throw new Error('Invalid existing MCP target');
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(output, 'utf8'));
+      const parsed: unknown = JSON.parse(previewText(output));
       if (!object(parsed) || (parsed.mcpServers !== undefined && !object(parsed.mcpServers))) throw new Error();
       existing = parsed;
     } catch { throw new Error('Existing MCP configuration is invalid; not replaced'); }
   }
-  const servers = object(existing.mcpServers) ? existing.mcpServers : {};
+  // The loaders read `mcpServers || servers`: keep merging into the key they actually read.
+  const key = existing.mcpServers === undefined && object(existing.servers) ? 'servers' : 'mcpServers';
+  const current = existing[key];
+  const servers = object(current) ? current : {};
   for (const server of normalized.servers) {
     if (Object.hasOwn(servers, server.name)) normalized.warnings.push(`${server.name}: existing configuration preserved`);
     else servers[server.name] = server;
   }
   fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
-  writeJsonAtomicSync(output, { ...existing, mcpServers: servers }, { mode: 0o600 });
+  writeJsonAtomicSync(output, { ...existing, [key]: servers }, { mode: 0o600 });
   return { ...normalized, written: true };
 }
 

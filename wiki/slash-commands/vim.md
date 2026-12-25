@@ -24,7 +24,6 @@ Activer ou désactiver les raccourcis Vim.
 
 Attendu : Statut du mode Vim
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/vim/terminal.txt)
 
 ## Invocation prévue
 

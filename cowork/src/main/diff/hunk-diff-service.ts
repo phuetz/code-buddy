@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../../../src/utils/git-safety.js';
 /**
  * HunkDiffService — Phase 3 step 1
  *
@@ -85,7 +86,7 @@ export function parseUnifiedDiff(excerpt: string): ParseHunksResult {
 function isInGitRepo(filePath: string): boolean {
   try {
     const cwd = path.dirname(filePath);
-    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+    execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree']), {
       cwd,
       timeout: 3000,
       stdio: 'pipe',
@@ -111,7 +112,7 @@ function revertViaGit(filePath: string, hunks: ParsedHunk[]): boolean {
   const patchPath = path.join(os.tmpdir(), `cowork-hunk-${randomUUID()}.patch`);
   try {
     fs.writeFileSync(patchPath, buildPatch(filePath, hunks), 'utf-8');
-    execFileSync('git', ['apply', '-R', '--unidiff-zero', patchPath], {
+    execFileSync('git', withGitSafety(['apply', '-R', '--unidiff-zero', patchPath]), {
       cwd,
       timeout: 5000,
       stdio: 'pipe',

@@ -12,11 +12,17 @@
  * "continue", and the turn budget is the backstop.
  */
 
+import { requireKeyForAddress } from '../providers/address-key.js';
 import { CodeBuddyClient } from '../codebuddy/client.js';
 import type { ColabTask } from '../fleet/colab-store.js';
 import { resolveGoalJudgeClient } from '../goals/goal-judge-client.js';
 import { GoalJudgeResult, judgeGoal } from '../goals/goal-judge.js';
 import { resolveGoalsConfig } from '../goals/goal-manager.js';
+import {
+  createEndpointClient,
+  requireAuxiliaryEndpoint,
+  type LlmEndpoint,
+} from '../providers/auxiliary-llm.js';
 import type { AutonomousModelChoice } from '../agent/model-tier.js';
 import { logger } from '../utils/logger.js';
 import type { TaskExecutionResult } from './autonomous-loop.js';
@@ -62,6 +68,16 @@ export function buildColabGoalContinuationPrompt(task: ColabTask): string {
   );
 }
 
+/** Where the judge runs: at the address of the tier, else at the configured provider. */
+function judgeEndpoint(tier: { model: string; baseUrl?: string }): Pick<LlmEndpoint, 'apiKey' | 'baseURL' | 'model'> {
+  const purpose = 'the task judge';
+  if (tier.baseUrl) {
+    const apiKey = requireKeyForAddress(tier.baseUrl, purpose, 'CODEBUDDY_AUXILIARY_GOAL_JUDGE_API_KEY');
+    return { apiKey, baseURL: tier.baseUrl, model: tier.model };
+  }
+  return requireAuxiliaryEndpoint('goal_judge', { purpose, ownRoleOnly: true });
+}
+
 /**
  * Default judge: a one-shot call on the same tier model the worker ran on
  * (local tiers stay free), overridable via `goals.judgeModel`. Task
@@ -71,15 +87,12 @@ export function createColabGoalJudge(): ColabGoalJudge {
   return async (task, result, model) => {
     try {
       const config = resolveGoalsConfig();
-      const apiKey = process.env.GROK_API_KEY || process.env.OPENAI_API_KEY || 'local';
-      const baseClient = new CodeBuddyClient(
-        apiKey,
-        model.model,
-        model.baseUrl
-      );
+      const endpoint = judgeEndpoint(model);
+      const { apiKey, baseURL } = endpoint;
+      const baseClient = createEndpointClient(endpoint);
       const client = await resolveGoalJudgeClient(baseClient, config.judgeModel, {
         apiKey,
-        ...(model.baseUrl ? { baseURL: model.baseUrl } : {}),
+        baseURL,
         providerLabel: model.baseUrl?.includes(':11434') ? 'ollama' : model.tier,
       });
       return await judgeGoal(client, {

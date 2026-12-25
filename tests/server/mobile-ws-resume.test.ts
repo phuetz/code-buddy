@@ -54,7 +54,6 @@ import { SessionStore } from '../../src/persistence/session-store.js';
 import { createUserToken } from '../../src/server/auth/jwt.js';
 import { DEFAULT_SERVER_CONFIG } from '../../src/server/types.js';
 import {
-  closeAllConnections,
   setupWebSocket,
 } from '../../src/server/websocket/handler.js';
 
@@ -66,14 +65,6 @@ type Frame = {
   payload?: Record<string, unknown>;
   error?: { code?: string; message?: string };
 };
-
-async function waitUntil(predicate: () => boolean | Promise<boolean>, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await predicate())) {
-    if (Date.now() >= deadline) throw new Error('timed out waiting for condition');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
 
 async function connect(url: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
@@ -91,12 +82,52 @@ function collect(ws: WebSocket): Frame[] {
   return events;
 }
 
+async function waitForFrame(
+  ws: WebSocket,
+  events: Frame[],
+  predicate: (frame: Frame) => boolean,
+  timeoutMs = 3_000,
+): Promise<Frame> {
+  const existing = events.find(predicate);
+  if (existing) return existing;
+  return new Promise<Frame>((resolve, reject) => {
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      ws.off('message', onMessage);
+      ws.off('close', onClose);
+      ws.off('error', onError);
+    };
+    const onMessage = (data: WebSocket.RawData): void => {
+      const frame = JSON.parse(data.toString()) as Frame;
+      if (!predicate(frame)) return;
+      cleanup();
+      resolve(frame);
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new Error('WebSocket closed before the expected frame'));
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      reject(error);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('timed out waiting for WebSocket frame'));
+    }, timeoutMs);
+    ws.on('message', onMessage);
+    ws.once('close', onClose);
+    ws.once('error', onError);
+  });
+}
+
 describe('Mobile WebSocket resume session handling', () => {
   let server: HttpServer;
   let wss: WebSocketServer;
   let wsBase: string;
   let sessionsDir: string;
   let store: SessionStore;
+  const clients = new Set<WebSocket>();
 
   const previousSecret = process.env.JWT_SECRET;
   const previousSessionsDir = process.env.CODEBUDDY_SESSIONS_DIR;
@@ -138,11 +169,12 @@ describe('Mobile WebSocket resume session handling', () => {
   });
 
   afterEach(async () => {
-    closeAllConnections();
+    await drainSessionTurnQueueForTests();
+    for (const client of clients) client.terminate();
+    clients.clear();
     for (const client of wss.clients) client.terminate();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await drainSessionTurnQueueForTests();
 
     if (previousSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = previousSecret;
@@ -158,12 +190,13 @@ describe('Mobile WebSocket resume session handling', () => {
 
   async function authedClient(userId: string): Promise<{ ws: WebSocket; events: Frame[] }> {
     const ws = await connect(`${wsBase}/ws`);
+    clients.add(ws);
     const events = collect(ws);
     ws.send(JSON.stringify({
       type: 'authenticate',
       payload: { token: createUserToken(userId, ['chat'], SECRET) },
     }));
-    await waitUntil(() => events.some((event) => event.type === 'authenticated'));
+    await waitForFrame(ws, events, (event) => event.type === 'authenticated');
     return { ws, events };
   }
 
@@ -195,7 +228,7 @@ describe('Mobile WebSocket resume session handling', () => {
       },
     }));
 
-    await waitUntil(() => events.some((event) => event.type === 'stream_end'));
+    await waitForFrame(ws, events, (event) => event.type === 'stream_end');
 
     // 4. Verification: agent hydration
     expect(exportStateCalled).toBe(true);
@@ -211,10 +244,7 @@ describe('Mobile WebSocket resume session handling', () => {
     });
 
     // 5. Verification: turn persisted to SessionStore
-    await waitUntil(async () => {
-      const s = await store.loadSession(targetSessionId);
-      return s?.messages.length === 4;
-    });
+    await drainSessionTurnQueueForTests();
     const reloaded = await store.loadSession(targetSessionId);
     expect(reloaded).not.toBeNull();
     expect(reloaded!.messages).toHaveLength(4);
@@ -248,22 +278,17 @@ describe('Mobile WebSocket resume session handling', () => {
       },
     }));
 
-    await waitUntil(() => events.some((event) => event.type === 'chat_response'));
+    await waitForFrame(ws, events, (event) => event.type === 'chat_response');
 
     // The agent history was NOT re-seeded because state.resumeSessionId already matched
     expect(addedHistoryEntries).toHaveLength(0);
 
-    // Wait until persistMobileResumeTurn completes
-    await waitUntil(async () => {
-      const reloaded2 = await store.loadSession(targetSessionId);
-      return reloaded2?.messages.length === 6;
-    });
+    await drainSessionTurnQueueForTests();
 
     const reloaded2 = await store.loadSession(targetSessionId);
     expect(reloaded2!.messages[4]?.content).toBe('Deuxième tour mobile');
     expect(reloaded2!.messages[5]?.content).toBe('Réponse agent à: Deuxième tour mobile');
 
-    ws.close();
   });
 
   it('rejects resume when session belongs to a different owner', async () => {
@@ -291,7 +316,7 @@ describe('Mobile WebSocket resume session handling', () => {
       },
     }));
 
-    await waitUntil(() => events.some((event) => event.type === 'error'));
+    await waitForFrame(ws, events, (event) => event.type === 'error');
 
     const errorEvent = events.find((event) => event.type === 'error');
     expect(errorEvent?.error).toMatchObject({
@@ -303,7 +328,6 @@ describe('Mobile WebSocket resume session handling', () => {
     const reloaded = await store.loadSession(targetSessionId);
     expect(reloaded!.messages).toHaveLength(1);
 
-    ws.close();
   });
 
   it('rejects resume for non-existent session', async () => {
@@ -319,7 +343,7 @@ describe('Mobile WebSocket resume session handling', () => {
       },
     }));
 
-    await waitUntil(() => events.some((event) => event.type === 'error'));
+    await waitForFrame(ws, events, (event) => event.type === 'error');
 
     const errorEvent = events.find((event) => event.type === 'error');
     expect(errorEvent?.error).toMatchObject({
@@ -327,6 +351,5 @@ describe('Mobile WebSocket resume session handling', () => {
       message: 'Session not found',
     });
 
-    ws.close();
   });
 });

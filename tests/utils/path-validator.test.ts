@@ -130,7 +130,7 @@ describe('PathValidator', () => {
     it('should reject symlinks pointing outside base directory', async () => {
       // Create a symlink that points outside
       const linkPath = path.join(tempDir, 'evil-link');
-      const targetPath = '/tmp';
+      const targetPath = os.tmpdir();
 
       await fs.ensureSymlink(targetPath, linkPath);
 
@@ -164,7 +164,7 @@ describe('PathValidator', () => {
 
     it('should skip symlink check when checkSymlinks is false', async () => {
       const linkPath = path.join(tempDir, 'some-link');
-      const targetPath = '/tmp';
+      const targetPath = os.tmpdir();
 
       await fs.ensureSymlink(targetPath, linkPath);
 

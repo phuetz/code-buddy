@@ -29,7 +29,7 @@ Exemple RagChat :
 
 La route `/api/health` est confirmée dans RagChat `0c60df7`, `Program.cs:2473`. Seul ce chemin a été ajouté aux sondes de type `rag` ; aucune inspection des documents ou readiness générale n’est faite par cette sonde.
 
-Après configuration privée de l’origine, du JWT et du profil RagChat, demander : « Consulte mes ressources, sélectionne un service rag pour pdf-search puis retrouve le budget HELIOS avec les pages. » Buddy peut enchaîner `resource_catalog` puis `ragchat_search`. Le connecteur recherche toujours sur son propre `RAGCHAT_BASE_URL` : une sélection portant une autre référence ne le redirige pas. Le catalogue fournit une recommandation, pas une autorisation de transport ni une bascule automatique ; RagChat applique indépendamment les droits de son JWT.
+Après configuration privée de l’origine, du JWT et du profil RagChat, demander : « Consulte mes ressources, sélectionne un service rag pour pdf-search puis retrouve le budget du projet Exemple avec les pages. » Buddy peut enchaîner `resource_catalog` puis `ragchat_search`. Le connecteur recherche toujours sur son propre `RAGCHAT_BASE_URL` : une sélection portant une autre référence ne le redirige pas. Le catalogue fournit une recommandation, pas une autorisation de transport ni une bascule automatique ; RagChat applique indépendamment les droits de son JWT.
 
 ## Recette native
 

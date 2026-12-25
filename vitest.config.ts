@@ -81,6 +81,18 @@ function jestCompatTransform() {
 // (e.g. locally with the services up, or on a real-environment runner).
 const RUN_REAL_TESTS = process.env.RUN_REAL_TESTS === '1' || process.env.RUN_REAL_TESTS === 'true';
 
+// These in-process tests use real implementations but no live services.
+// Keep the default opt-in for other integrations, including new ones.
+const hermeticRealTests = new Set([
+  'tests/desktop/goal-judge-failure-footer.real.test.ts',
+  'tests/prompts/variation-injector.real.test.ts',
+  'tests/agent/middleware/verification-enforcement-wiring.real.test.ts',
+]);
+const liveTests = RUN_REAL_TESTS ? [] : fs.globSync(
+  ['tests/**/*real*.test.ts', 'src/**/*real*.test.ts', 'packages/*/tests/**/*real*.test.ts'],
+  { cwd: configDir },
+).map(file => file.split(path.sep).join('/')).filter(file => !hermeticRealTests.has(file));
+
 export default defineConfig({
   plugins: [jestCompatTransform()],
   test: {
@@ -94,7 +106,12 @@ export default defineConfig({
     // whole run if either changed by the time every worker is done — see the
     // guard file for the two real incidents this catches.
     // home-isolation-global : HOME appelant mémorisé et parent des HOME jetables, supprimé à la fin.
-    globalSetup: ['./tests/setup/home-isolation-global.ts', './tests/hygiene/no-repo-writes-global-setup.ts'],
+    // no-qa-leftovers : la suite ne laisse aucune nouvelle entrée dans les _qa/ et tmp/ du dépôt (C3).
+    globalSetup: [
+      './tests/setup/home-isolation-global.ts',
+      './tests/hygiene/no-repo-writes-global-setup.ts',
+      './tests/hygiene/no-qa-leftovers-global-setup.ts',
+    ],
     // windows-latest runners show I/O stall bursts: on 2026-08-22 three
     // different real-I/O suites (migration-e2e, execute-code RPC, ocr-tool)
     // each crossed 20 s once on a Windows job while finishing in < 5 s on
@@ -141,7 +158,7 @@ export default defineConfig({
       'tests/_archived/**',
       'tests/e2e/**', // Playwright has its own runner.
       // Skip the slow, env-dependent real-integration tests unless opted in.
-      ...(RUN_REAL_TESTS ? [] : ['**/*real*.test.ts']),
+      ...liveTests,
     ],
     pool: 'forks',
     // Vitest 4 uses test.execArgv (formerly poolOptions.forks.execArgv).

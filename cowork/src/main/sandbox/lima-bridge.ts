@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 /**
  * Lima Bridge - Communication bridge between macOS and Lima VM
  *
@@ -65,10 +66,12 @@ const isLimaShellConnectionError = (error: unknown): boolean => {
 const execLimaShellWithRetry = async (
   command: string,
   timeout: number,
+  operation: 'local' | 'install' = 'install',
   retries: number = LIMA_SHELL_RETRY_COUNT
 ): Promise<{ stdout: string; stderr: string }> => {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (operation === 'install') checkAutomaticNetwork('sandbox installation');
     try {
       return await execFileAsync(
         'limactl',
@@ -198,7 +201,7 @@ export class LimaBridge implements SandboxExecutor {
       let nodeAvailable = false;
       let nodeVersion = '';
       try {
-        const { stdout } = await execLimaShellWithRetry('node --version', 10000);
+        const { stdout } = await execLimaShellWithRetry('node --version', 10000, 'local');
         nodeVersion = stdout.trim();
         if (nodeVersion.startsWith('v')) {
           nodeAvailable = true;
@@ -210,7 +213,7 @@ export class LimaBridge implements SandboxExecutor {
           try {
             const { stdout } = await execLimaShellWithRetry(
               'bash -c "source ~/.nvm/nvm.sh 2>/dev/null && node --version"',
-              10000
+              10000, 'local'
             );
             nodeVersion = stdout.trim();
             if (nodeVersion.startsWith('v')) {
@@ -231,7 +234,7 @@ export class LimaBridge implements SandboxExecutor {
       let pipAvailable = false;
       let pythonVersion = '';
       try {
-        const { stdout } = await execLimaShellWithRetry('python3 --version', 10000);
+        const { stdout } = await execLimaShellWithRetry('python3 --version', 10000, 'local');
         pythonVersion = stdout.trim();
         if (pythonVersion.startsWith('Python')) {
           pythonAvailable = true;
@@ -239,7 +242,7 @@ export class LimaBridge implements SandboxExecutor {
 
           // Check pip
           try {
-            await execLimaShellWithRetry('python3 -m pip --version', 10000);
+            await execLimaShellWithRetry('python3 -m pip --version', 10000, 'local');
             pipAvailable = true;
           } catch {
             log('[Lima] pip not available');
@@ -255,7 +258,7 @@ export class LimaBridge implements SandboxExecutor {
         try {
           await execLimaShellWithRetry(
             'bash -c "source ~/.nvm/nvm.sh 2>/dev/null; which claude"',
-            10000
+            10000, 'local'
           );
           claudeCodeAvailable = true;
           log('[Lima] claude-code found');
@@ -288,6 +291,7 @@ export class LimaBridge implements SandboxExecutor {
    * Note: This can take several minutes for initial image download
    */
   static async createLimaInstance(): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     // First check if instance already exists
     try {
       const { stdout } = await execAsync('limactl list', { timeout: 5000 });
@@ -347,6 +351,7 @@ export class LimaBridge implements SandboxExecutor {
    * Start Lima instance
    */
   static async startLimaInstance(): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     log('[Lima] Starting instance:', LIMA_INSTANCE_NAME);
     log('[Lima] This may take several minutes (first start includes image download)...');
 
@@ -453,6 +458,7 @@ export class LimaBridge implements SandboxExecutor {
    * Install Node.js in Lima via nvm
    */
   static async installNodeInLima(): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     log('[Lima] Installing Node.js via nvm...');
     try {
       // Install nvm
@@ -461,16 +467,16 @@ export class LimaBridge implements SandboxExecutor {
         120000
       );
 
-      // Install Node.js 20
+      // Install Node.js 22.23.4
       await execLimaShellWithRetry(
-        'bash -c "source ~/.nvm/nvm.sh && nvm install 20 && nvm alias default 20"',
+        'bash -c "source ~/.nvm/nvm.sh && nvm install 22.23.4 && nvm alias default 22.23.4"',
         180000
       );
 
       // Verify
       const { stdout } = await execLimaShellWithRetry(
         'bash -c "source ~/.nvm/nvm.sh && node --version"',
-        10000
+        10000, 'local'
       );
       log('[Lima] Node.js installed:', stdout.trim());
       return true;
@@ -484,6 +490,7 @@ export class LimaBridge implements SandboxExecutor {
    * Install Python in Lima
    */
   static async installPythonInLima(): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     log('[Lima] Installing Python...');
     try {
       await execLimaShellWithRetry(
@@ -496,14 +503,14 @@ export class LimaBridge implements SandboxExecutor {
       try {
         await execLimaShellWithRetry(
           'sudo ln -sf /usr/bin/python3 /usr/bin/python 2>/dev/null || true',
-          10000
+          10000, 'local'
         );
         log('[Lima] Created python -> python3 symlink');
       } catch {
         log('[Lima] Could not create python symlink (non-critical)');
       }
 
-      const { stdout } = await execLimaShellWithRetry('python3 --version', 10000);
+      const { stdout } = await execLimaShellWithRetry('python3 --version', 10000, 'local');
       log('[Lima] Python installed:', stdout.trim());
 
       // Install commonly needed packages for skills (PDF, PPTX processing)
@@ -520,6 +527,7 @@ export class LimaBridge implements SandboxExecutor {
    * Install Python packages commonly needed by skills (PDF, PPTX, etc.)
    */
   static async installSkillDependencies(): Promise<void> {
+    checkAutomaticNetwork('sandbox installation');
     log('[Lima] Installing skill dependencies (markitdown, pypdf, etc.)...');
 
     // These packages are required by the built-in PDF, PPTX, DOCX and XLSX skills
@@ -557,6 +565,7 @@ export class LimaBridge implements SandboxExecutor {
    * Install claude-code in Lima
    */
   static async installClaudeCodeInLima(): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     log('[Lima] Installing claude-code...');
     try {
       await execLimaShellWithRetry(
@@ -963,6 +972,7 @@ export class LimaBridge implements SandboxExecutor {
       env?: Record<string, string>;
     } = {}
   ): Promise<AsyncIterable<unknown>> {
+    checkAutomaticNetwork('Claude CLI');
     if (!this.isInitialized) {
       throw new Error('Lima bridge not initialized');
     }

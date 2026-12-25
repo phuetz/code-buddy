@@ -39,6 +39,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { useIPC } from '../hooks/useIPC';
+import { useNavigationBlocker } from '../hooks/useNavigationBlocker';
+import { runGuardedNavigation } from '../store/navigation-guards';
 import {
   interruptSpeech,
   isTtsEnabled,
@@ -117,6 +119,8 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
     }
   });
   const [sending, setSending] = useState(false);
+  // E7, reprise 4 : transcription non envoyée, enregistrement ou envoi en cours → confirmation avant navigation.
+  useNavigationBlocker(isOpen && (text.trim() !== '' || rec === 'recording' || rec === 'transcribing' || sending));
   const [dispatchMode, setDispatchMode] = useState<VoiceDispatchMode>('chat');
   const [missionNotice, setMissionNotice] = useState<string | null>(null);
   const [showVoiceMissions, setShowVoiceMissions] = useState(true);
@@ -427,11 +431,15 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
     }
   };
 
+  // Geste confirmé une fois, avant toute mutation : refusé, la session, le volet et sa saisie restent.
   const openVoiceMissionResult = (mission: VoiceMissionListItem) => {
     if (!mission.sessionId) return;
-    setActiveSession(mission.sessionId);
-    setPrimaryView('chat');
-    onClose();
+    const sessionId = mission.sessionId;
+    runGuardedNavigation(() => {
+      setActiveSession(sessionId);
+      setPrimaryView('threads', 'chat');
+      onClose();
+    });
   };
 
   const toggleAutoSpeak = () => {

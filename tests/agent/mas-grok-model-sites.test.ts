@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const clientCtor = vi.fn();
@@ -15,6 +14,7 @@ describe('GROK_MODEL at MAS twin sites', () => {
   afterEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
     delete process.env.GROK_MODEL;
   });
 
@@ -52,18 +52,40 @@ describe('GROK_MODEL at MAS twin sites', () => {
     expect(clientCtor).toHaveBeenCalledWith('test-key', 'qwen3.8:27b', undefined);
   });
 
-  it('code-review and LSP default model prefer GROK_MODEL', () => {
-    const review = readFileSync(new URL('../../src/tools/code-review.ts', import.meta.url), 'utf8');
-    const lsp = readFileSync(new URL('../../src/lsp/server.ts', import.meta.url), 'utf8');
-    expect(review).toContain('process.env.GROK_MODEL');
-    expect(lsp).toContain('process.env.GROK_MODEL');
-  });
-
-  it('CodeReviewTool constructor prefers GROK_MODEL over grok-3-latest', async () => {
+  it('CodeReviewTool prefers GROK_MODEL at the address of GROK_BASE_URL', async () => {
     process.env.GROK_MODEL = 'qwen3.8:27b';
+    vi.stubEnv('GROK_API_KEY', 'test-key');
+    vi.stubEnv('GROK_BASE_URL', 'http://127.0.0.1:9/v1');
     const { CodeReviewTool } = await import('../../src/tools/code-review.js');
     const tool = new CodeReviewTool();
     (tool as unknown as { ensureClient: () => unknown }).ensureClient();
     expect(clientCtor.mock.calls.some((call) => call[1] === 'qwen3.8:27b')).toBe(true);
   });
+});
+
+it('initializes the LSP server with the configured model and follows editor changes', async () => {
+  const initialized = vi.fn();
+  const changed = vi.fn();
+  const connection = new Proxy({ onInitialized: initialized, onDidChangeConfiguration: changed }, {
+    get: (target, key) => Reflect.get(target, key) ?? vi.fn(),
+  });
+  vi.doMock('vscode-languageserver/node', async () => ({
+    ...await vi.importActual<object>('vscode-languageserver/node'),
+    createConnection: () => connection,
+    TextDocuments: class { listen() {} onDidChangeContent() {} all() { return []; } },
+  }));
+  vi.stubEnv('GROK_MODEL', 'spring');
+  vi.stubEnv('GROK_API_KEY', 'fixture');
+  vi.stubEnv('GROK_BASE_URL', 'http://127.0.0.1:9/v1');
+  try {
+    await import('../../src/lsp/server.js');
+    initialized.mock.calls[0]![0]();
+    expect(clientCtor).toHaveBeenLastCalledWith('fixture', 'spring', 'http://127.0.0.1:9/v1');
+    changed.mock.calls[0]![0]({ settings: { grok: { model: 'winter' } } });
+    expect(clientCtor).toHaveBeenLastCalledWith('fixture', 'winter', 'http://127.0.0.1:9/v1');
+  } finally {
+    vi.doUnmock('vscode-languageserver/node');
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  }
 });

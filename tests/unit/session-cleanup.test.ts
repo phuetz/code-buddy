@@ -16,9 +16,25 @@ const mockReadFileSync = vi.fn();
 const mockUnlinkSync = vi.fn();
 const mockRmdirSync = vi.fn();
 
+/** The cleanup checks its log directory with lstat; the tests declare it through existsSync. */
+function lstatSync(path: string): { isDirectory: () => boolean } | undefined {
+  return mockExistsSync(path) ? { isDirectory: () => true } : undefined;
+}
+
+/** The cleanup lists entries with their types; the tests describe names and directories through statSync. */
+function readdirSync(dir: string, options?: { withFileTypes?: boolean }): unknown[] {
+  const names = mockReaddirSync(dir, options) as string[];
+  if (!options?.withFileTypes) return names;
+  return names.map((name) => {
+    const directory = (mockStatSync(join(dir, name)) as { isDirectory?: () => boolean }).isDirectory?.() === true;
+    return { name, isDirectory: () => directory, isFile: () => !directory };
+  });
+}
+
 vi.mock('fs', () => ({
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
-  readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
+  lstatSync,
+  readdirSync,
   statSync: (...args: unknown[]) => mockStatSync(...args),
   readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
   unlinkSync: (...args: unknown[]) => mockUnlinkSync(...args),
@@ -27,7 +43,8 @@ vi.mock('fs', () => ({
   writeFileSync: vi.fn(),
   default: {
     existsSync: (...args: unknown[]) => mockExistsSync(...args),
-    readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
+    lstatSync,
+    readdirSync,
     statSync: (...args: unknown[]) => mockStatSync(...args),
     readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
     unlinkSync: (...args: unknown[]) => mockUnlinkSync(...args),
@@ -60,7 +77,9 @@ vi.mock('../../src/agent/codebuddy-agent.js', () => ({}));
 
 import { cleanupSessions, handleSessions } from '../../src/commands/handlers/session-handlers.js';
 
-const LOG_DIR = join('/home/testuser', '.codebuddy', 'logs');
+// The cleanup follows the working profile selected by CODEBUDDY_HOME, not the HOME.
+const PROFILE = join('/profiles', 'travail');
+const LOG_DIR = join(PROFILE, 'logs');
 
 /**
  * Helper to create a session JSON string
@@ -88,9 +107,11 @@ function makeSession(shortId: string, startedAt: string, size = 1024): string {
 describe('Session Cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('CODEBUDDY_HOME', PROFILE);
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 

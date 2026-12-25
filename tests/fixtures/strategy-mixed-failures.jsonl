@@ -1,0 +1,11 @@
+{"id": "mixed-rounds-1", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "mixed-rounds-2", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "mixed-rounds-3", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "mixed-rounds-4", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "mixed-rounds-5", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "mixed-rounds-6", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "mixed-unverified-1", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 cost=0.3 outcome=failure failure=unverified"}
+{"id": "mixed-unverified-2", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 cost=0.3 outcome=failure failure=unverified"}
+{"id": "mixed-unverified-3", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 cost=0.3 outcome=failure failure=unverified"}
+{"id": "mixed-unverified-4", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 cost=0.3 outcome=failure failure=unverified"}
+{"id": "mixed-unverified-5", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 cost=0.3 outcome=failure failure=unverified"}

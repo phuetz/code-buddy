@@ -1,3 +1,5 @@
+import { guardedModelFetch, keyForAddress } from '../providers/address-key.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import type { ToolResult } from '../types/index.js';
 
 export interface MixtureOfAgentsOptions {
@@ -83,12 +85,7 @@ interface MixtureProfile {
  */
 const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
   balanced: {
-    referenceModels: [
-      'openai/gpt-oss-20b:free',
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'google/gemma-4-26b-a4b-it:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.balanced,
     roles: [
       'Analyste — résous le problème indépendamment, explicite les hypothèses et vérifie les faits.',
       'Critique — cherche les erreurs, contre-exemples, ambiguïtés et risques cachés.',
@@ -99,10 +96,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 30_000,
   },
   fast: {
-    referenceModels: [
-      'cohere/north-mini-code:free',
-      'openai/gpt-oss-20b:free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.fast,
     roles: [
       'Répondant rapide — donne la réponse utile la plus courte possible.',
       'Vérificateur — contrôle le calcul, les faits et les conditions importantes.',
@@ -111,12 +105,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 10_000,
   },
   code: {
-    referenceModels: [
-      'qwen/qwen3-coder:free',
-      'cohere/north-mini-code:free',
-      'poolside/laguna-xs-2.1:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.code,
     roles: [
       'Architecte logiciel — identifie les composants, invariants et interfaces à préserver.',
       'Implémenteur — propose le changement minimal, idiomatique et testable.',
@@ -127,12 +116,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 30_000,
   },
   architecture: {
-    referenceModels: [
-      'openai/gpt-oss-120b:free',
-      'nvidia/nemotron-3-super-120b-a12b:free',
-      'google/gemma-4-26b-a4b-it:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.architecture,
     roles: [
       'Architecte système — dessine les frontières, flux, contrats et modes de panne.',
       'Spécialiste performance — analyse latence, débit, mémoire, capacité et observabilité.',
@@ -143,12 +127,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 45_000,
   },
   decision: {
-    referenceModels: [
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'meta-llama/llama-3.3-70b-instruct:free',
-      'tencent/hy3:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.decision,
     roles: [
       'Avocat — construit le meilleur argument en faveur de l’option principale.',
       'Sceptique — construit le meilleur argument contre et expose les coûts cachés.',
@@ -159,12 +138,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 30_000,
   },
   research: {
-    referenceModels: [
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
-      'google/gemma-4-31b-it:free',
-      'openai/gpt-oss-120b:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.research,
     roles: [
       'Cartographe — structure les concepts, acteurs, chronologie et questions ouvertes.',
       'Chercheur — produit les explications et hypothèses les plus fortes.',
@@ -175,12 +149,7 @@ const FREE_MIXTURE_PROFILES: Record<MixtureOfAgentsUseCase, MixtureProfile> = {
     timeoutMs: 45_000,
   },
   security: {
-    referenceModels: [
-      'nvidia/nemotron-3-super-120b-a12b:free',
-      'openai/gpt-oss-120b:free',
-      'qwen/qwen3-next-80b-a3b-instruct:free',
-      'openrouter/free',
-    ],
+    referenceModels: fallbackData.mixtureReferences.security,
     roles: [
       'Threat modeler — identifie actifs, frontières de confiance, attaquants et scénarios.',
       'Défenseur — propose contrôles préventifs, détection, réponse et récupération.',
@@ -329,8 +298,13 @@ function resolveRuntimeConfig(
   input: Record<string, unknown>,
   options: MixtureOfAgentsOptions,
 ): RuntimeConfig {
-  const apiKey =
-    options.apiKey ?? process.env.OPENROUTER_API_KEY ?? process.env.CODEBUDDY_MOA_API_KEY;
+  const configured = normalizeBaseUrl(process.env.CODEBUDDY_MOA_BASE_URL
+    ?? process.env.OPENROUTER_BASE_URL ?? DEFAULT_BASE_URL);
+  const baseUrl = normalizeBaseUrl(options.baseUrl ?? configured);
+  const apiKey = keyForAddress(baseUrl, {
+    explicit: options.apiKey,
+    found: { baseURL: configured, apiKey: process.env.CODEBUDDY_MOA_API_KEY },
+  });
   if (!apiKey) {
     throw new Error('mixture_of_agents requires OPENROUTER_API_KEY or CODEBUDDY_MOA_API_KEY.');
   }
@@ -352,12 +326,7 @@ function resolveRuntimeConfig(
 
   return {
     apiKey,
-    baseUrl: normalizeBaseUrl(
-      options.baseUrl
-      ?? process.env.CODEBUDDY_MOA_BASE_URL
-      ?? process.env.OPENROUTER_BASE_URL
-      ?? DEFAULT_BASE_URL,
-    ),
+    baseUrl,
     useCase,
     referenceModels,
     aggregatorModel,
@@ -478,12 +447,12 @@ async function postChatCompletion(input: {
       body.temperature = input.temperature;
     }
 
-    const response = await fetch(`${input.config.baseUrl}/chat/completions`, {
+    const response = await guardedModelFetch()(`${input.config.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${input.config.apiKey}`,
         'content-type': 'application/json',
-        'http-referer': 'https://codebuddy.dev',
+        'http-referer': 'https://github.com/phuetz/code-buddy',
         'x-title': 'Code Buddy Multi-LLM Council',
       },
       body: JSON.stringify(body),

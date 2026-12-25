@@ -10,7 +10,7 @@
  * @module agent/self-improvement/session-skill-generator
  */
 
-import { LiveSkillMutator, safetyGateSkill, toAuthoredSkillName } from './skill-mutator.js';
+import { LiveSkillMutator, safetyGateAuthoredSkill, toAuthoredSkillName } from './skill-mutator.js';
 import { EvolutionaryArchive } from './evolutionary-archive.js';
 import { logger } from '../../utils/logger.js';
 
@@ -148,7 +148,7 @@ export async function generateSkillFromSession(
   }
 
   const skill = buildSkillDraft(session);
-  const gate = safetyGateSkill(skill.content);
+  const gate = safetyGateAuthoredSkill(skill.content);
   if (!gate.ok) {
     logger.warn('Auto-generated skill rejected by safety gate', {
       name: skill.name,

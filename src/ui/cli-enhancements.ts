@@ -196,7 +196,7 @@ export interface AttributionConfig {
 }
 
 const DEFAULT_ATTRIBUTION: AttributionConfig = {
-  commitFooter: 'Co-Authored-By: Code Buddy <noreply@codebuddy.dev>',
+  commitFooter: 'Co-Authored-By: Code Buddy <noreply@example.com>',
   prFooter: 'Generated with Code Buddy',
   enabled: true,
 };

@@ -1,9 +1,9 @@
 /**
- * Assistant-mode P1: manage reminders BY VOICE (list / remove / disable) — so Patrice can say
+ * Assistant-mode P1: manage reminders BY VOICE (list / remove / disable) — so Auteur can say
  * "supprime le rappel du train" instead of needing the CLI. Parse + fuzzy match + spoken summary are
  * pure; handleReminderVoiceCommand is proven end-to-end with injected store seams (no real store).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   parseReminderCommand,
   isReminderVoiceCommand,
@@ -12,6 +12,15 @@ import {
   handleReminderVoiceCommand,
   type Reminder,
 } from '../../src/companion/reminders.js';
+
+beforeEach(() => {
+  // Horloge fixe : ces essais citent une date lointaine, qui devient « demain » le moment venu.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 6, 2, 12, 0, 0) });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function rem(id: string, label: string, over: Partial<Reminder> = {}): Reminder {
   return { id, label, time: '09:00', enabled: true, createdAt: '2026-07-02T00:00:00Z', ...over };
@@ -54,12 +63,12 @@ describe('matchReminderByLabel', () => {
 describe('describeRemindersForSpeech', () => {
   it('handles none / one / many', () => {
     expect(describeRemindersForSpeech([])).toMatch(/aucun rappel/i);
-    expect(describeRemindersForSpeech([rem('a', 'médicaments')])).toMatch(/un rappel.*médicaments.*09:00.*tous les jours/i);
+    expect(describeRemindersForSpeech([rem('a', 'médicaments')])).toMatch(/un rappel.*médicaments.*neuf heures.*tous les jours/i);
     // Far date → deterministic absolute cadence ("le …") regardless of when the suite runs
     // (a near date would read back relatively, e.g. "demain").
     const many = describeRemindersForSpeech([rem('a', 'x'), rem('b', 'y', { date: '2026-12-25' })]);
-    expect(many).toMatch(/2 rappels/);
-    expect(many).toContain('le 2026-12-25');
+    expect(many).toMatch(/deux rappels/);
+    expect(many).toContain('vingt-cinq décembre');
   });
   it('skips disabled reminders', () => {
     expect(describeRemindersForSpeech([rem('a', 'off', { enabled: false })])).toMatch(/aucun rappel/i);

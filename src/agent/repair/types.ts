@@ -113,6 +113,8 @@ export interface RepairPatch {
   confidence: number;
   explanation: string;
   generatedBy: "template" | "search" | "llm" | "hybrid";
+  /** Id of the repair template that produced this patch (template patches only) */
+  templateId?: string;
   validated: boolean;
   testResults?: TestValidationResult;
 }

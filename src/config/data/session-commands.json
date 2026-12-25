@@ -1,0 +1,91 @@
+{
+  "locations": {
+    "homeEnv": [
+      "CODEBUDDY_HOME",
+      "HOME"
+    ],
+    "directory": [
+      ".codebuddy"
+    ],
+    "filename": "session-commands.json"
+  },
+  "resume": {
+    "pickerLimit": 10,
+    "scanLimit": 200,
+    "projectOnly": true,
+    "titleMaxChars": 72,
+    "shortIdChars": 8,
+    "idPrefixes": [
+      "session_"
+    ],
+    "defaultNamePattern": "^Session \\S+$"
+  },
+  "doctor": {
+    "ollamaTimeoutMs": 2500,
+    "ollamaModelsShown": 4,
+    "messageGutterColumns": 5,
+    "wrapMinDetailColumns": 24,
+    "localProviders": [
+      "ollama"
+    ],
+    "ollamaPorts": [
+      11434
+    ],
+    "loopbackHosts": [
+      "127.0.0.1",
+      "localhost",
+      "[::1]",
+      "::1"
+    ],
+    "providers": [
+      {
+        "label": "xAI (Grok)",
+        "ids": [
+          "grok",
+          "xai"
+        ],
+        "env": [
+          "GROK_API_KEY",
+          "XAI_API_KEY"
+        ]
+      },
+      {
+        "label": "OpenAI",
+        "ids": [
+          "openai"
+        ],
+        "env": [
+          "OPENAI_API_KEY"
+        ]
+      },
+      {
+        "label": "Anthropic",
+        "ids": [
+          "anthropic"
+        ],
+        "env": [
+          "ANTHROPIC_API_KEY"
+        ]
+      },
+      {
+        "label": "Google Gemini",
+        "ids": [
+          "gemini"
+        ],
+        "env": [
+          "GEMINI_API_KEY",
+          "GOOGLE_API_KEY"
+        ]
+      },
+      {
+        "label": "OpenRouter",
+        "ids": [
+          "openrouter"
+        ],
+        "env": [
+          "OPENROUTER_API_KEY"
+        ]
+      }
+    ]
+  }
+}

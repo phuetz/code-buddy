@@ -262,14 +262,18 @@ async function execFileResult(
   timeoutMs: number,
 ): Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }> {
   return new Promise(resolve => {
-    runtime.execFile(command, args, { timeout: timeoutMs }, (error, stdout, stderr) => {
-      resolve({
-        ok: !error,
-        stdout: toText(stdout),
-        stderr: toText(stderr),
-        error: error?.message,
+    try {
+      runtime.execFile(command, args, { timeout: timeoutMs }, (error, stdout, stderr) => {
+        resolve({
+          ok: !error,
+          stdout: toText(stdout),
+          stderr: toText(stderr),
+          error: error?.message,
+        });
       });
-    });
+    } catch (error) {
+      resolve({ ok: false, stdout: '', stderr: '', error: error instanceof Error ? error.message : String(error) });
+    }
   });
 }
 

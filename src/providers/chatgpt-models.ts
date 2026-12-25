@@ -1,3 +1,6 @@
+import { guardedModelFetch } from './model-egress.js';
+import { isLocalOnly } from './address-key.js';
+import { isModelIdentifier, MAX_CATALOGUE_MODELS, readCatalogueBody } from './model-discovery.js';
 /**
  * ChatGPT/Codex OAuth model discovery and routing policy.
  *
@@ -7,25 +10,79 @@
  * safety net used when discovery is temporarily unavailable.
  */
 
+import type { ModelFacts } from '../config/model-facts.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
+import { fallbackData } from '../config/model-fallbacks.js';
+import { spawnSync } from 'node:child_process';
+import { SettingsHierarchy } from '../config/settings-hierarchy.js';
+import { getConfigManager } from '../config/toml-config.js';
 import type { ChatGptAuth } from './codex-oauth.js';
 import { logger } from '../utils/logger.js';
 import { getInstallationId } from '../utils/installation-id.js';
+import { isChatGptSubscriptionModel } from './chatgpt-subscription-model.js';
+
+export { isChatGptSubscriptionModel } from './chatgpt-subscription-model.js';
 
 // Codex CLI presents gpt-6-sol as the "workhorse model for coding and everyday
 // work" and files gpt-5.6-sol under "older" models (model picker, 2026-09-23).
 // `CHATGPT_MODEL=gpt-5.6-sol` restores the previous default.
-export const CHATGPT_OAUTH_DEFAULT_MODEL = 'gpt-6-sol';
-export const CHATGPT_OAUTH_API_ALIAS = 'gpt-5.6';
+export const CHATGPT_OAUTH_DEFAULT_MODEL = getStartupProviderModels().chatgpt.defaultModel;
+export const CHATGPT_OAUTH_API_ALIAS = fallbackData.chatgptOAuth.apiAlias;
 /** The public `gpt-5.6` alias names Sol 5.6, whatever the current default is. */
-const CHATGPT_OAUTH_API_ALIAS_TARGET = 'gpt-5.6-sol';
-export const CHATGPT_OAUTH_SAFE_FALLBACK_MODEL = 'gpt-5.5';
+const CHATGPT_OAUTH_API_ALIAS_TARGET = fallbackData.chatgptOAuth.aliasTarget;
+export const CHATGPT_OAUTH_SAFE_FALLBACK_MODEL = fallbackData.chatgptOAuth.safeFallback;
 
-// The backend filters `/models` by this version. Measured on 2026-09-23: the
-// same account got no GPT-6 model with `0.144.1`, and gpt-6-astra, gpt-6-sol and
-// gpt-6-luna with `0.155.1` (Codex CLI of the day). Keep it close to the
-// current Codex CLI, or the newest models stay invisible to Code Buddy.
-export const CHATGPT_CODEX_CLIENT_VERSION =
-  process.env.CODEBUDDY_CODEX_CLIENT_VERSION?.trim() || '0.155.1';
+// The backend filters `/models` by client version. Resolve overrides first,
+// then the installed Codex CLI (once, with a short timeout and a minimum); 0.164.0 is the
+// offline fallback observed to expose GPT-6.1 on 2026-10-27.
+export const CHATGPT_CODEX_CLIENT_VERSION = '0.164.0';
+let detectedCodexVersion: string | null | undefined;
+
+function detectCodexVersion(): string | undefined {
+  if (detectedCodexVersion === undefined) {
+    const result = spawnSync('codex', ['--version'], { encoding: 'utf8', timeout: 500, windowsHide: true });
+    detectedCodexVersion = result.status === 0
+      ? result.stdout.match(/^codex-cli\s+(\d+\.\d+\.\d+)(?:\s|$)/)?.[1] ?? null
+      : null;
+  }
+  return detectedCodexVersion ?? undefined;
+}
+
+export function resolveCodexClientVersion(options: {
+  envVersion?: string;
+  settingsVersion?: unknown;
+  detect?: () => string | undefined;
+} = {}): string {
+  const envVersion = options.envVersion ?? process.env.CODEBUDDY_CODEX_CLIENT_VERSION;
+  if (envVersion?.trim()) return envVersion.trim();
+  let settingsVersion = options.settingsVersion;
+  if (settingsVersion === undefined) {
+    const settings = new SettingsHierarchy();
+    settings.loadAllLevels();
+    settingsVersion = settings.get('codexClientVersion');
+  }
+  if (typeof settingsVersion === 'string' && settingsVersion.trim()) return settingsVersion.trim();
+  try {
+    const configured = getConfigManager().getConfig().codexClientVersion;
+    if (typeof configured === 'string' && configured.trim()) return configured.trim();
+  } catch {
+    // Invalid or unavailable TOML configuration must not block discovery.
+  }
+  try {
+    const detected = (options.detect ?? detectCodexVersion)();
+    const version = detected?.match(/^(?:codex-cli\s+)?(\d+\.\d+\.\d+)(?:\s|$)/)?.[1];
+    if (!version) return CHATGPT_CODEX_CLIENT_VERSION;
+    const parts = version.split('.').map(Number);
+    const minimum = CHATGPT_CODEX_CLIENT_VERSION.split('.').map(Number);
+    for (let i = 0; i < 3; i++) {
+      if (parts[i]! > minimum[i]!) return version;
+      if (parts[i]! < minimum[i]!) return CHATGPT_CODEX_CLIENT_VERSION;
+    }
+    return version;
+  } catch {
+    return CHATGPT_CODEX_CLIENT_VERSION;
+  }
+}
 
 const MODELS_URL = 'https://chatgpt.com/backend-api/codex/models';
 const ORIGINATOR = 'codex_cli_rs';
@@ -61,6 +118,9 @@ export interface ChatGptCodexModel {
   priority: number;
   contextWindow?: number;
   maxContextWindow?: number;
+  /** Share of `contextWindow` the service keeps usable for the conversation. */
+  effectiveContextPercent?: number;
+  supportsVision?: boolean;
   defaultReasoningEffort?: ChatGptReasoningEffort;
   supportedReasoningEfforts: ChatGptReasoningEffort[];
   useResponsesLite: boolean;
@@ -80,6 +140,8 @@ interface RawModel {
   supported_in_api?: unknown;
   context_window?: unknown;
   max_context_window?: unknown;
+  effective_context_window_percent?: unknown;
+  input_modalities?: unknown;
   default_reasoning_level?: unknown;
   supported_reasoning_levels?: unknown;
   use_responses_lite?: unknown;
@@ -95,18 +157,9 @@ export type ChatGptModelCatalogProvider = (
 
 export function normalizeChatGptOAuthModel(model: string): string {
   const trimmed = model.trim();
-  return trimmed.toLowerCase() === CHATGPT_OAUTH_API_ALIAS
+  return trimmed.toLowerCase() === CHATGPT_OAUTH_API_ALIAS.toLowerCase()
     ? CHATGPT_OAUTH_API_ALIAS_TARGET
     : trimmed;
-}
-
-export function isChatGptSubscriptionModel(model: string): boolean {
-  const normalized = normalizeChatGptOAuthModel(model).toLowerCase();
-  return (
-    /^gpt-[56](?:[.-]|$)/.test(normalized) ||
-    /^o[1-9](?:[.-]|$)/.test(normalized) ||
-    normalized.includes('codex')
-  );
 }
 
 export function findChatGptModel(
@@ -199,8 +252,8 @@ export function resolveChatGptReasoningEffort(
   )
     ? normalizedRequested as ChatGptReasoningEffort
     : modelInfo?.defaultReasoningEffort ??
-      (/^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna))$/i.test(normalizeChatGptOAuthModel(model))
-        ? 'medium'
+      (hasOfflineReasoningProfile(model)
+        ? offlineDefaultReasoningEffort(model)
         : undefined);
 
   if (!requestedEffort) return undefined;
@@ -222,14 +275,29 @@ export function resolveChatGptReasoningEffort(
     ?? supported[0];
 }
 
+// Offline data applies only when account discovery has no answer.
+const ultraEffortModels = new Set(fallbackData.chatgptOAuth.ultraEffortModels.map(id => id.toLowerCase()));
+const maxEffortModels = new Set(fallbackData.chatgptOAuth.maxEffortModels.map(id => id.toLowerCase()));
+const lowDefaultModels = new Set(fallbackData.chatgptOAuth.lowDefaultModels.map(id => id.toLowerCase()));
+
+function offlineDefaultReasoningEffort(model: string): ChatGptReasoningEffort {
+  return process.env.CODEBUDDY_CHATGPT_LOW_OFFLINE_DEFAULTS === '1' &&
+    lowDefaultModels.has(normalizeChatGptOAuthModel(model).toLowerCase())
+    ? 'low'
+    : 'medium';
+}
+
+function hasOfflineReasoningProfile(model: string): boolean {
+  const id = normalizeChatGptOAuthModel(model).toLowerCase();
+  return ultraEffortModels.has(id) || maxEffortModels.has(id);
+}
+
 function inferReasoningEfforts(model: string): ChatGptReasoningEffort[] {
   const normalized = normalizeChatGptOAuthModel(model).toLowerCase();
-  // Offline fallback only: mirrors the catalogue's supported_reasoning_levels
-  // (2026-09-23). GPT-6 has no `minimal`; luna stops at `max`.
-  if (['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-sol'].includes(normalized)) {
+  if (ultraEffortModels.has(normalized)) {
     return ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   }
-  if (normalized === 'gpt-5.6-luna' || normalized === 'gpt-6-luna') {
+  if (maxEffortModels.has(normalized)) {
     return ['low', 'medium', 'high', 'xhigh', 'max'];
   }
   return ['minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -241,7 +309,7 @@ export function modelUsesResponsesLite(
 ): boolean {
   const info = findChatGptModel(catalog, model);
   if (info) return info.useResponsesLite;
-  return /^gpt-(?:5\.6-(?:sol|terra|luna)|6-(?:astra|sol|luna))$/i.test(normalizeChatGptOAuthModel(model));
+  return hasOfflineReasoningProfile(model);
 }
 
 export function parseChatGptModelCatalog(
@@ -252,7 +320,7 @@ export function parseChatGptModelCatalog(
   const rawModels = (payload as RawModelsResponse | null)?.models;
   if (!Array.isArray(rawModels)) return null;
 
-  const models = rawModels
+  const models = rawModels.slice(0, MAX_CATALOGUE_MODELS)
     .map(parseModel)
     .filter((model): model is ChatGptCodexModel => model !== null)
     .sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
@@ -264,8 +332,7 @@ export function parseChatGptModelCatalog(
 function parseModel(raw: unknown): ChatGptCodexModel | null {
   const model = raw as RawModel;
   if (
-    typeof model?.slug !== 'string' ||
-    model.slug.trim().length === 0 ||
+    !isModelIdentifier(model?.slug) ||
     model.visibility !== 'list' ||
     model.supported_in_api !== true
   ) {
@@ -296,6 +363,8 @@ function parseModel(raw: unknown): ChatGptCodexModel | null {
       : Number.MAX_SAFE_INTEGER,
     contextWindow: positiveInteger(model.context_window),
     maxContextWindow: positiveInteger(model.max_context_window),
+    effectiveContextPercent: positiveInteger(model.effective_context_window_percent),
+    ...(Array.isArray(model.input_modalities) ? { supportsVision: model.input_modalities.includes('image') } : {}),
     defaultReasoningEffort: defaultEffort,
     supportedReasoningEfforts: efforts,
     useResponsesLite: model.use_responses_lite === true,
@@ -330,13 +399,14 @@ export class ChatGptModelCatalogClient {
 
   constructor(opts: ChatGptModelCatalogClientOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    this.clientVersion = opts.clientVersion?.trim() || CHATGPT_CODEX_CLIENT_VERSION;
+    this.clientVersion = opts.clientVersion?.trim() || resolveCodexClientVersion();
     this.timeoutMs = opts.timeoutMs ?? MODEL_CATALOG_TIMEOUT_MS;
     this.cacheTtlMs = opts.cacheTtlMs ?? MODEL_CATALOG_TTL_MS;
     this.retryBackoffMs = opts.retryBackoffMs ?? MODEL_CATALOG_RETRY_BACKOFF_MS;
   }
 
   async discover(auth: ChatGptAuth): Promise<ChatGptCodexModelCatalog | null> {
+    if (isLocalOnly()) return null;
     // Without an account id, avoid sharing an in-flight result across two
     // anonymous auth bundles. The bearer token is deliberately never used as
     // a cache key or retained in memory beyond the request closure.
@@ -379,7 +449,8 @@ export class ChatGptModelCatalogClient {
     url.searchParams.set('client_version', this.clientVersion);
 
     try {
-      const response = await this.fetchImpl(url, {
+      const response = await guardedModelFetch(this.fetchImpl)(url, {
+        redirect: 'error',
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -394,13 +465,8 @@ export class ChatGptModelCatalogClient {
         return canReuseCache ? this.cached : null;
       }
 
-      const text = await response.text();
-      if (Buffer.byteLength(text, 'utf8') > MAX_MODEL_CATALOG_BYTES) {
-        logger.warn('[chatgpt-models] Ignoring oversized model catalog response');
-        return canReuseCache ? this.cached : null;
-      }
       const parsed = parseChatGptModelCatalog(
-        JSON.parse(text),
+        await readCatalogueBody(response, MAX_MODEL_CATALOG_BYTES),
         response.headers.get('etag') ?? undefined,
       );
       if (!parsed) {
@@ -421,6 +487,19 @@ export class ChatGptModelCatalogClient {
 }
 
 let defaultCatalogClient: ChatGptModelCatalogClient | null = null;
+
+/** Limits of this account, as the subscription backend announces them. */
+export function chatGptModelFacts(model: ChatGptCodexModel): ModelFacts {
+  const percent = model.effectiveContextPercent;
+  return {
+    // `context_window`, not `max_context_window`: the larger one is an option of the service.
+    ...(model.contextWindow ? {
+      contextWindow: Math.floor(model.contextWindow * (percent && percent <= 100 ? percent : 100) / 100),
+    } : {}),
+    ...(model.supportsVision !== undefined ? { supportsVision: model.supportsVision } : {}),
+    ...(model.supportedReasoningEfforts.length > 0 ? { supportsReasoning: true } : {}),
+  };
+}
 
 export function discoverChatGptModels(
   auth: ChatGptAuth,

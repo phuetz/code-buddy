@@ -14,7 +14,7 @@
 
 import { EventEmitter } from 'events';
 import { vi } from 'vitest';
-import { WhatsAppChannel } from '../../src/channels/whatsapp/index.js';
+import { WhatsAppChannel, whatsAppConnectorInstallCommand, whatsAppConnectorMissingMessage } from '../../src/channels/whatsapp/index.js';
 import type { WhatsAppConfig } from '../../src/channels/whatsapp/index.js';
 
 jest.mock('../../src/utils/logger.js', () => ({
@@ -40,6 +40,8 @@ jest.mock('fs', () => {
 // Mock dm-pairing dynamic import
 jest.mock('../../src/channels/dm-pairing.js', () => ({
   getDMPairing: () => ({
+    isApproved: () => true, // This fixture represents an already paired sender.
+    isBlocked: () => false,
     requiresPairing: () => false,
     getPairingMessage: () => '',
   }),
@@ -276,6 +278,46 @@ describe('WhatsAppChannel', () => {
   // ==========================================================================
 
   describe('connect', () => {
+    it('explains how to enable WhatsApp when the separate connector is absent', async () => {
+      WhatsAppChannel.setBaileysLoaderForTesting(async () => {
+        throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' });
+      });
+      // beforeEach makes existsSync return true, so the named directory is a source checkout.
+      await expect(channel.connect()).rejects.toThrow(
+        'Install it there with: npm install --no-save --ignore-scripts @whiskeysockets/baileys@6.7.23',
+      );
+      await expect(channel.connect()).rejects.toThrow('do not add --omit=dev');
+      await expect(channel.connect()).rejects.toThrow('Code Buddy installation directory:');
+      expect(mockMakeWASocket).not.toHaveBeenCalled();
+      expect(channel.getStatus().connected).toBe(false);
+    });
+
+    it('keeps --omit=dev when the installation directory is not a source checkout', async () => {
+      mockExistsSync.mockReturnValue(false);
+      WhatsAppChannel.setBaileysLoaderForTesting(async () => {
+        throw Object.assign(new Error('Cannot find package'), { code: 'ERR_MODULE_NOT_FOUND' });
+      });
+      await expect(channel.connect()).rejects.toThrow(
+        'Install it there with: npm install --no-save --omit=dev --ignore-scripts @whiskeysockets/baileys@6.7.23',
+      );
+      await expect(channel.connect()).rejects.toThrow('packaged install');
+    });
+
+    it('builds the two install commands without reading the filesystem', () => {
+      expect(whatsAppConnectorInstallCommand(true)).toBe(
+        'npm install --no-save --ignore-scripts @whiskeysockets/baileys@6.7.23',
+      );
+      expect(whatsAppConnectorInstallCommand(false)).toBe(
+        'npm install --no-save --omit=dev --ignore-scripts @whiskeysockets/baileys@6.7.23',
+      );
+      expect(whatsAppConnectorMissingMessage('/opt/code-buddy/', false)).toContain(
+        'Code Buddy installation directory: /opt/code-buddy/',
+      );
+      expect(whatsAppConnectorMissingMessage('/src/checkout/', true)).not.toContain(
+        'Install it there with: npm install --no-save --omit=dev',
+      );
+    });
+
     it('should connect successfully and set status', async () => {
       await connectChannel(channel);
 

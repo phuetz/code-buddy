@@ -13,6 +13,7 @@ jest.mock('fs-extra', () => {
   pathExists: jest.fn().mockResolvedValue(false),
   readJSON: jest.fn().mockResolvedValue({ checkpoints: [], currentIndex: -1 }),
   writeJSON: jest.fn().mockResolvedValue(undefined),
+  writeJSONSync: jest.fn(),
   writeFile: jest.fn().mockResolvedValue(undefined),
   readFile: jest.fn().mockResolvedValue('file content'),
   copy: jest.fn().mockResolvedValue(undefined),

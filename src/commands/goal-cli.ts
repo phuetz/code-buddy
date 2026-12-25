@@ -264,8 +264,8 @@ export function applyGoalCliWorkingDirectory(command?: Command): string {
 }
 
 async function loadGoalCliEnv(directory: string): Promise<void> {
-  const dotenv = await import('dotenv');
-  dotenv.config({ path: path.join(directory, '.env') });
+  const { loadProjectEnv } = await import('../security/project-env.js');
+  loadProjectEnv(directory);
 }
 
 export async function prepareGoalCliWorkspace(command?: Command): Promise<string> {
@@ -281,11 +281,34 @@ export async function prepareGoalCliWorkspace(command?: Command): Promise<string
     allowOutside?: boolean;
     addDir?: string[];
   } | undefined;
+  const { resolveAdditionalWritableRoots, setNativeSandboxAdditionalPaths } = await import('../security/native-sandbox.js');
+  let validatedAddDirs: string[] | undefined;
+  if (opts?.addDir?.length) {
+    const resolvedDirs = resolveAdditionalWritableRoots(cwd, {}, opts.addDir);
+    if (!Array.isArray(resolvedDirs)) {
+      throw new Error(`Unsafe --add-dir root refused: ${resolvedDirs.error}`);
+    }
+    validatedAddDirs = resolvedDirs;
+    setNativeSandboxAdditionalPaths(validatedAddDirs);
+    const { getTrustFolderManager } = await import('../security/trust-folders.js');
+    for (const dir of validatedAddDirs) {
+      if (!getTrustFolderManager().trustSessionFolder(dir)) {
+        throw new Error(`Unsafe --add-dir root refused: ${dir}`);
+      }
+    }
+    const { getSandboxManager } = await import('../security/sandbox.js');
+    const sandboxManager = getSandboxManager();
+    for (const dir of validatedAddDirs) {
+      sandboxManager.allowPath(dir);
+    }
+  } else {
+    setNativeSandboxAdditionalPaths([]);
+  }
   const { initializeWorkspaceIsolation } = await import('../workspace/workspace-isolation.js');
   initializeWorkspaceIsolation({
     allowOutside: opts?.allowOutside,
     directory: cwd,
-    additionalPaths: opts?.addDir,
+    additionalPaths: validatedAddDirs ?? opts?.addDir,
   });
   return cwd;
 }

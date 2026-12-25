@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-groups",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.113091+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/06-reponse-absente.txt",
+  "sourceDigest": "1b9c3c45d45d46f7e927b914e65e52d101ef95a129d3560951619121c9703a61",
+  "summary": "Le client répond « GROUPE-LU-841 ».",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques",
+  "artifactSha256": "664306d093e6afd551223db95abe755394a9cdf00faf898354fd5115e5bc96da",
+  "observed": [
+    "GROUPE-LU-841"
+  ]
+}

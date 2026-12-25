@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckSquare, Clapperboard, Copy, Download, FolderOpen, Image as ImageIcon, Loader2, MessageCircle, MessageSquarePlus, Music, RefreshCw, Square, Wand2 } from 'lucide-react';
 
 import { useAppStore } from '../../store';
+import { runGuardedNavigation } from '../../store/navigation-guards';
 import { toFileUrl } from '../message/media-attachments-model.js';
 import { filterMedia } from './media-filter-model.js';
 import { clear as clearSel, isAllSelected, selectAll, selectionSummary, toggle as toggleSel } from './media-selection-model.js';
@@ -72,10 +73,13 @@ export function MediaLibraryPanel() {
     setTimeout(() => setNotice(null), 2500);
   };
 
+  // Gestes confirmés une fois, avant toute mutation : refusés, ni la session ni l'invite ne changent.
   const handleUseInChat = (item: MediaItem) => {
-    setChatComposerSeed(`En te servant du média ${item.path}, `);
-    setActiveSession(null);
-    setPrimaryView('chat');
+    runGuardedNavigation(() => {
+      setChatComposerSeed(`En te servant du média ${item.path}, `);
+      setActiveSession(null);
+      setPrimaryView('threads', 'chat');
+    });
   };
 
   const handleUseInStudio = (item: MediaItem) => {
@@ -88,8 +92,11 @@ export function MediaLibraryPanel() {
 
   const openConversation = (item: MediaItem) => {
     if (!item.sessionId) return;
-    setActiveSession(item.sessionId);
-    setPrimaryView('chat');
+    const sessionId = item.sessionId;
+    runGuardedNavigation(() => {
+      setActiveSession(sessionId);
+      setPrimaryView('threads', 'chat');
+    });
   };
 
   const exportSelection = () => {

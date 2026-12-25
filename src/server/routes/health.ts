@@ -1,3 +1,5 @@
+import { modelFetch } from '../../providers/model-egress.js';
+import { catalogueHeaders, normalizeDiscoveryURL } from '../../providers/model-discovery.js';
 /**
  * Health Routes
  *
@@ -5,14 +7,20 @@
  * Provides comprehensive health monitoring for Kubernetes, Docker, and other orchestrators.
  */
 
+import { isLocalOnly, isOnThisComputer } from '../../providers/address-key.js';
 import { Router, Request, Response } from 'express';
 import { createRequire } from 'module';
 import { asyncHandler } from '../middleware/index.js';
+import { requireDirectLoopback } from '../middleware/local-only.js';
+import { requireMonitoringMutationAuth } from '../middleware/monitoring-auth.js';
 import { getRequestStats } from '../middleware/logging.js';
 import { getDatabaseManager } from '../../database/database-manager.js';
 import { getConnectionStats } from '../websocket/handler.js';
+import { findRuntimeProviderByBaseURL } from '../../providers/provider-catalog.js';
+import { DEFAULT_BASE_URL, isSameDestination } from '../../utils/base-url.js';
 import { detectProviderFromEnv } from '../../utils/provider-detector.js';
-import { getServerRuntimeStatus, type RuntimeStatus } from '../../runtime/runtime-status.js';
+import { resolveServerAgentConfig } from '../agent-adapter.js';
+import { runtimeStatusForRequest } from '../middleware/health-runtime.js';
 import type { ServerStats } from '../types.js';
 
 const require = createRequire(import.meta.url);
@@ -101,10 +109,6 @@ function getConfiguredProviderStatus(): { ready: boolean; message: string } {
   };
 }
 
-function getGrokModelsUrl(baseURL: string): string {
-  return `${baseURL.replace(/\/+$/, '')}/models`;
-}
-
 function isLocalRuntimeProvider(provider: string | undefined): boolean {
   return provider === 'ollama'
     || provider === 'lmstudio'
@@ -115,9 +119,13 @@ function isLocalRuntimeProvider(provider: string | undefined): boolean {
 
 async function probeProviderApi(): Promise<{ ready: boolean; message: string; latencyMs: number } | undefined> {
   const provider = detectProviderFromEnv();
-  const apiKey = process.env.GROK_API_KEY?.trim()
-    || provider?.apiKey?.trim()
-    || undefined;
+  // ChatGPT OAuth talks to the Codex Responses backend with an access token that is not an
+  // API key: GET /models answers 401 while chat works. No cheap probe exists, so skip it.
+  if (provider?.apiMode === 'chatgpt-responses') {
+    return undefined;
+  }
+  // The key and the address of the same provider, never one of each.
+  const apiKey = provider?.apiKey.trim();
   if (!apiKey) {
     const configured = process.env.CODEBUDDY_PROVIDER?.trim() || provider?.provider;
     if (!configured || isLocalRuntimeProvider(configured)) {
@@ -129,17 +137,14 @@ async function probeProviderApi(): Promise<{ ready: boolean; message: string; la
       latencyMs: 0,
     };
   }
-  const baseURL = process.env.GROK_BASE_URL?.trim()
-    || provider?.baseURL
-    || 'https://api.x.ai/v1';
+  // In local-only mode, nothing is asked to a service outside this computer.
+  if (!provider || (isLocalOnly() && !isOnThisComputer(provider.provider, provider.baseURL))) return undefined;
+  const { baseURL, provider: label } = provider;
   const apiStart = Date.now();
-  const label = provider?.provider ?? 'provider';
   try {
-    const response = await fetch(getGrokModelsUrl(baseURL), {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
+    const response = await modelFetch(`${normalizeDiscoveryURL(baseURL)}/models`, {
+      method: 'GET', redirect: 'manual',
+      headers: catalogueHeaders(label, apiKey),
       signal: AbortSignal.timeout(3000),
     });
     const apiLatency = Date.now() - apiStart;
@@ -166,7 +171,7 @@ async function probeProviderApi(): Promise<{ ready: boolean; message: string; la
 interface HealthCheckResponse {
   status: 'ok' | 'degraded' | 'error';
   version: string;
-  runtime: RuntimeStatus;
+  runtime: ReturnType<typeof runtimeStatusForRequest>;
   uptime: number;
   uptimeFormatted: string;
   timestamp: string;
@@ -234,7 +239,7 @@ function getApiHeartbeatStatus(): 'ok' | 'stale' | 'unknown' {
  */
 router.get(
   '/',
-  asyncHandler(async (_req: Request, res: Response) => {
+  asyncHandler(async (req: Request, res: Response) => {
     const checks: HealthCheckResponse['checks'] = {
       database: checkDatabase(),
       api: checkApi(),
@@ -266,7 +271,7 @@ router.get(
     const response: HealthCheckResponse = {
       status,
       version: VERSION,
-      runtime: getServerRuntimeStatus(),
+      runtime: runtimeStatusForRequest(req),
       uptime: uptimeSeconds,
       uptimeFormatted: formatUptime(uptimeSeconds),
       timestamp: new Date().toISOString(),
@@ -499,6 +504,29 @@ router.get(
   })
 );
 
+/** Autonomy and secret-presence flags kept off the public health config. */
+export const HEALTH_CONFIG_WITHHELD_FIELDS = ['yoloMode', 'maxCost', 'morphEnabled'] as const;
+
+/** Drop withheld keys, including a nested `features` object left empty. */
+export function stripHealthConfigFields(body: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...body };
+  for (const field of HEALTH_CONFIG_WITHHELD_FIELDS) delete copy[field];
+  if (copy.features && typeof copy.features === 'object' && !Array.isArray(copy.features)) {
+    const features = { ...(copy.features as Record<string, unknown>) };
+    for (const field of HEALTH_CONFIG_WITHHELD_FIELDS) delete features[field];
+    if (Object.keys(features).length === 0) delete copy.features;
+    else copy.features = features;
+  }
+  return copy;
+}
+
+/** Official address of a known provider. A server of the user is only « (custom) ». */
+function publicProviderAddress(baseURL: string | undefined): string {
+  const address = baseURL ?? DEFAULT_BASE_URL;
+  const official = findRuntimeProviderByBaseURL(address, {})?.defaultBaseURL;
+  return official && isSameDestination(official, address) ? official.replace(/\/v1$/, '') : '(custom)';
+}
+
 /**
  * GET /api/health/config
  * Non-sensitive configuration info
@@ -506,15 +534,16 @@ router.get(
 router.get(
   '/config',
   asyncHandler(async (_req: Request, res: Response) => {
-    res.json({
-      model: process.env.GROK_MODEL || 'grok-3-latest',
-      baseUrl: process.env.GROK_BASE_URL ? '(custom)' : 'https://api.x.ai',
+    const active = resolveServerAgentConfig();
+    res.json(stripHealthConfigFields({
+      model: active.model,
+      baseUrl: publicProviderAddress(active.baseURL),
       features: {
         yoloMode: process.env.YOLO_MODE === 'true',
         maxCost: process.env.MAX_COST ? parseFloat(process.env.MAX_COST) : 10,
         morphEnabled: !!process.env.MORPH_API_KEY,
       },
-    });
+    }));
   })
 );
 
@@ -524,6 +553,8 @@ router.get(
  */
 router.post(
   '/gc',
+  requireDirectLoopback,
+  requireMonitoringMutationAuth,
   asyncHandler(async (_req: Request, res: Response) => {
     const beforeMem = process.memoryUsage();
 

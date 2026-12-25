@@ -261,16 +261,6 @@ code-buddy/
 
 ---
 
-## 💬 加入社群
-
-欢迎扫码加入微信群交流：
-
-<p align="center">
-  <img src="resources/WeChat.jpg" alt="微信交流群" width="200" />
-</p>
-
----
-
 ## 📄 许可证
 
 MIT © Cowork Team

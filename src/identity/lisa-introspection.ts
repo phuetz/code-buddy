@@ -428,8 +428,9 @@ export function renderLisaOperationalSelfResponse(
 export function classifyLisaIntrospection(raw: string): LisaIntrospectionIntent | null {
   // Using tools to do a task does not make the tools the inspection target.
   // Keep any explicit target that follows (e.g. 'inspect your own code').
+  // "avec ton outil bash" names the instrument of the task, singular or plural.
   const text = normalizeIntrospectionText(raw).replace(
-    /\b(?:(?:utilise|utilisez|utiliser) (?:tes|vos)|use your) (?:outils|tools)\b/g,
+    /\b(?:(?:utilise|utilisez|utiliser|avec|via) (?:ton|tes|votre|vos)|(?:use|using|with|via) your) (?:outils?|tools?)\b/g,
     '',
   );
   if (!text) return null;

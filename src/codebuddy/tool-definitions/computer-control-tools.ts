@@ -4,7 +4,7 @@
  * Enterprise-grade unified computer control for AI agents.
  */
 
-import { CodeBuddyTool } from './types.js';
+import type { CodeBuddyTool, JsonSchemaProperty } from './types.js';
 
 /**
  * Computer Control Tool
@@ -15,13 +15,23 @@ import { CodeBuddyTool } from './types.js';
  * - System control (volume, brightness, notifications)
  * - Screen recording
  */
-export const COMPUTER_CONTROL_TOOL: CodeBuddyTool = {
+const LEGACY_COMPUTER_CONTROL_TOOL: CodeBuddyTool = {
   type: 'function',
   function: {
     name: 'computer_control',
     description: `Control the computer with mouse, keyboard, and system actions.
 
 WORKFLOW:
+On Linux X11, use the verified path for every desktop transition:
+1. observe returns the focused window identity, screenshot, observationId and accessible controls.
+2. act performs ONE operation bound to that observationId. Prefer an exact role/name or ref. Inert text and ambiguous names are rejected. Coordinates are a fallback only when no accessible control exists there.
+3. Supply expect: {kind: visible|absent|value|checked|focused, role, name, value?, checked?}. Names are exact. For visual-only targets use {kind: visual, description: expected effect}; this is explicitly UNVERIFIED until you examine the returned image.
+4. Every act returns a new observationId and screenshot, inputExecuted, changeObserved and objective (verified/failed/unknown). A successful input or changed image does not prove the objective. Inspect after each transition before continuing. Never repeat a failed action blindly.
+Operations: click, double_click, right_click, fill_text_field (clears then types), type (current focus), key, hotkey, scroll (target the relevant container with role/name/ref or x/y).
+Example call: {"action":"act","operation":"click","observationId":"COPY THE ENTIRE ID FROM OBSERVE","role":"button","name":"Settings","expect":{"kind":"visible","name":"Preferences"}}. The expect object is mandatory; copy observationId exactly, including its prefix.
+Use observe again if the window/ref changed. Do not click an inert label when an actionable control is available. Read-only requests use observe only.
+
+Legacy interface (other platforms):
 1. First call 'snapshot' action to detect UI elements
 2. Elements are assigned numeric references [1], [2], [3], etc.
 3. Use these refs in click/type actions instead of coordinates
@@ -119,9 +129,24 @@ ACTIONS:
     parameters: {
       type: 'object',
       properties: {
+        operation: { type: 'string', enum: ['click', 'double_click', 'right_click', 'fill_text_field', 'type', 'key', 'hotkey', 'scroll'], description: 'Primitive for act; one action followed by observation.' },
+        observationId: { type: 'string', description: 'Required for act, from the latest observe/act result.' },
+        expect: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['visible', 'absent', 'value', 'checked', 'focused', 'visual'] },
+            role: { type: 'string' }, name: { type: 'string', description: 'Exact accessible name.' },
+            value: { type: 'string' }, checked: { type: 'boolean' },
+            description: { type: 'string', description: 'Expected visual effect; visual expectations remain unknown until image review.' },
+          },
+          required: ['kind'],
+          additionalProperties: false,
+        },
         action: {
           type: 'string',
           enum: [
+            'observe',
+            'act',
             'snapshot',
             'snapshot_with_screenshot',
             'get_element',
@@ -497,9 +522,79 @@ ACTIONS:
   },
 };
 
-/**
- * All computer control tools
- */
+/** Keep the enforced contract small enough that legacy coordinate actions do
+ * not compete with it in the model's tool list. The runtime enforces it too. */
+export function observedComputerControlDefinition(): CodeBuddyTool {
+  const properties = LEGACY_COMPUTER_CONTROL_TOOL.function.parameters.properties;
+  const names = ['operation', 'observationId', 'expect', 'ref', 'role', 'name', 'x', 'y', 'text', 'key', 'modifiers', 'deltaX', 'deltaY', 'timeoutMs', 'simulateOnly', 'confirmDangerous'];
+  const expectationProperties = properties.expect!.properties!;
+  const targetedExpectation = (kinds: string[], required: string[] = []): JsonSchemaProperty[] =>
+    ['role', 'name'].map(target => ({
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: kinds },
+        role: { type: 'string' },
+        name: { type: 'string' },
+        [target]: { type: 'string', minLength: 1 },
+        ...Object.fromEntries(required.map(name => [name, expectationProperties[name]!])),
+      },
+      required: ['kind', target, ...required],
+      additionalProperties: false,
+    }));
+  const actProperties: Record<string, JsonSchemaProperty> = {
+    ...Object.fromEntries(names.map(name => [name, properties[name]!])),
+    action: { type: 'string', enum: ['act'] },
+    observationId: { ...properties.observationId, type: 'string', minLength: 1 },
+    expect: {
+      type: 'object',
+      // Each alternative is self-contained: grammar-based providers may ignore
+      // sibling properties/required when converting an anyOf to a grammar.
+      anyOf: [
+        ...targetedExpectation(['visible', 'absent', 'focused']),
+        ...targetedExpectation(['value'], ['value']),
+        ...targetedExpectation(['checked'], ['checked']),
+        {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['visual'] },
+            description: { type: 'string', minLength: 1 },
+          },
+          required: ['kind', 'description'],
+          additionalProperties: false,
+        },
+      ],
+    },
+  };
+  return {
+    type: 'function',
+    function: {
+      name: 'computer_control',
+      description: LEGACY_COMPUTER_CONTROL_TOOL.function.description.split('Legacy interface')[0]!,
+      parameters: {
+        type: 'object',
+        properties: { ...actProperties, action: { type: 'string', enum: ['observe', 'act'] } },
+        required: ['action'], additionalProperties: false,
+        // Keep properties at the root for XML-style tool parsers. A root
+        // anyOf makes llama.cpp's MiniCPM parser emit empty arguments.
+        allOf: [{ type: 'object', anyOf: [
+          {
+            type: 'object', properties: { action: { type: 'string', enum: ['observe'] } },
+            required: ['action'], additionalProperties: false,
+          },
+          {
+            type: 'object', properties: actProperties,
+            required: ['action', 'operation', 'observationId', 'expect'],
+            additionalProperties: false,
+          },
+        ] }],
+      },
+    },
+  };
+}
+
+export const COMPUTER_CONTROL_TOOL = process.env.CODEBUDDY_COMPUTER_OBSERVED === 'true'
+  ? observedComputerControlDefinition() : LEGACY_COMPUTER_CONTROL_TOOL;
+
 export const COMPUTER_CONTROL_TOOLS: CodeBuddyTool[] = [
   COMPUTER_CONTROL_TOOL,
 ];

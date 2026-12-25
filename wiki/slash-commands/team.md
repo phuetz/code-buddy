@@ -24,7 +24,6 @@ Gérer une équipe d’agents.
 
 Attendu : Statut de la coordination des equipes d'agents
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/team/terminal.txt)
 
 ## Invocation prévue
 

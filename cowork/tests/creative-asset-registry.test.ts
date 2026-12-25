@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { createHash } from 'crypto';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -12,6 +13,14 @@ afterEach(async () => {
 });
 
 describe('CreativeAssetRegistry', () => {
+  it('leaves an unconfigured external catalog disabled', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'creative-disabled-'));
+    roots.push(root);
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({ assets: [] }));
+    const registry = new CreativeAssetRegistry({ roots: () => [], activeRoot: () => root, environment: {} });
+    expect(await registry.list()).toMatchObject({ ok: true, assets: [] });
+  });
+
   it('exposes approved safe MySoulmate assets by default and materializes them for Vite', async () => {
     const root = await mkdtemp(join(tmpdir(), 'creative-workspace-'));
     const catalog = await mkdtemp(join(tmpdir(), 'mysoulmate-catalog-'));
@@ -27,7 +36,7 @@ describe('CreativeAssetRegistry', () => {
       { id: 'adult-lisa', profileId: 'lisa', contentTier: 'explicit', style: 'private', qaStatus: 'approved', sha256: safeSha256, path: 'explicit/lisa.png' },
       { id: 'rejected', profileId: 'lisa', contentTier: 'safe', style: 'bad', qaStatus: 'rejected', sha256: safeSha256, path: 'safe/lisa.png' },
     ] }));
-    const registry = new CreativeAssetRegistry({ roots: () => [root], activeRoot: () => root, mySoulmateRoot: catalog, environment: {} });
+    const registry = new CreativeAssetRegistry({ roots: () => [root], activeRoot: () => root, environment: { MYSOULMATE_IMAGE_CATALOG_ROOT: catalog } });
     const listed = await registry.list({ contentTier: 'all' });
     expect(listed.allowedTiers).toEqual(['safe']);
     expect(listed.assets.map((asset) => asset.id)).toEqual(['mysoulmate:safe-lisa']);
@@ -66,6 +75,17 @@ describe('CreativeAssetRegistry', () => {
       targetRoot: linkedProject,
       stack: 'react-vite',
     })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('lien symbolique') });
+  });
+
+  it('does not create missing project folders through an escaping symlink', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'creative-workspace-'));
+    const outside = await mkdtemp(join(tmpdir(), 'creative-outside-'));
+    roots.push(root, outside);
+    await symlink(outside, join(root, 'linked-project'));
+    const registry = new CreativeAssetRegistry({ roots: () => [root], activeRoot: () => root, environment: {} });
+    const result = await registry.materialize({ ids: ['missing'], targetRoot: join(root, 'linked-project', 'new-project'), stack: 'react-vite' });
+    expect(result.ok).toBe(false);
+    expect(existsSync(join(outside, 'new-project'))).toBe(false);
   });
 
   it('refuses an import destination that traverses a workspace symlink', async () => {

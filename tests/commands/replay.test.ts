@@ -108,6 +108,27 @@ describe('buddy replay', () => {
     expect(rewindTo).toHaveBeenCalledWith('cp-turn-1');
   });
 
+  it('--restore-mode instant passes the explicit mode and says so in the prompt', async () => {
+    const rewindTo = vi.fn().mockReturnValue({ success: true, restored: [], errors: [] });
+    const confirm = vi.fn().mockResolvedValue(true);
+
+    await createReplayCommand({ timeline, checkpointManager: { rewindTo }, confirm })
+      .exitOverride()
+      .parseAsync(['node', 'replay', source.id, '--at', '1', '--restore-mode', 'instant']);
+
+    expect(rewindTo).toHaveBeenCalledWith('cp-turn-1', { mode: 'instant' });
+    expect(confirm.mock.calls[0]?.[0]).toContain('instant');
+  });
+
+  it('rejects an unknown --restore-mode without touching files', async () => {
+    const rewindTo = vi.fn();
+    await expect(createReplayCommand({ timeline, checkpointManager: { rewindTo }, confirm: vi.fn() })
+      .exitOverride()
+      .configureOutput({ writeErr: () => undefined })
+      .parseAsync(['node', 'replay', source.id, '--at', '1', '--restore-mode', 'nope'])).rejects.toThrow();
+    expect(rewindTo).not.toHaveBeenCalled();
+  });
+
   it('supports --yes while never restoring a declined checkpoint', async () => {
     const rewindTo = vi.fn().mockReturnValue({ success: true, restored: [], errors: [] });
     const confirm = vi.fn().mockResolvedValue(false);

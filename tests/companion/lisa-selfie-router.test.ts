@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs/promises';
 import path from 'path';
-import { fileURLToPath } from 'node:url';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 
 import { isLisaSelfieRequest } from '../../src/companion/lisa-selfie.js';
 import { tryServeCompanionSelfie } from '../../src/companion/lisa-selfie-router.js';
@@ -16,7 +16,6 @@ import {
 } from '../../src/companion/lisa-selfie-ingest.js';
 import { runLisaSelfieRefillPass } from '../../src/companion/lisa-selfie-refill.js';
 
-const QA = fileURLToPath(new URL('../../_qa/selfie', import.meta.url));
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
@@ -73,8 +72,7 @@ const AGY_TRAPS = [
 const roots: string[] = [];
 
 async function makeRoot(prefix: string): Promise<string> {
-  await fs.mkdir(QA, { recursive: true });
-  const root = await fs.mkdtemp(path.join(QA, `${prefix}-`));
+  const root = makeTmpDir(`selfie-${prefix}-`);
   roots.push(root);
   return root;
 }
@@ -96,7 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
+  for (const root of roots.splice(0)) removeTestDir(root);
 });
 
 describe('Lisa selfie request routing', () => {
@@ -224,10 +222,10 @@ describe('tryServeCompanionSelfie cache-first', () => {
 });
 
 describe('Lisa selfie cache directory', () => {
-  it('defaults under the isolated HOME companion dir, never process.cwd()', () => {
+  it('defaults under the isolated HOME companion dir, never process.cwd()', async () => {
     const previousHome = process.env.HOME;
     const previousProfile = process.env.USERPROFILE;
-    const isolatedHome = path.join(QA, 'isolated-companion-home');
+    const isolatedHome = path.join(await makeRoot('home'), 'isolated-companion-home');
     process.env.HOME = isolatedHome;
     process.env.USERPROFILE = isolatedHome;
     try {
@@ -243,8 +241,8 @@ describe('Lisa selfie cache directory', () => {
     }
   });
 
-  it('lets CODEBUDDY_LISA_SELFIE_CACHE_DIR override the default', () => {
-    const configured = path.join(QA, 'explicit-cache');
+  it('lets CODEBUDDY_LISA_SELFIE_CACHE_DIR override the default', async () => {
+    const configured = path.join(await makeRoot('explicit'), 'explicit-cache');
     expect(resolveSelfieCacheDir({
       CODEBUDDY_LISA_SELFIE_CACHE_DIR: configured,
     } as NodeJS.ProcessEnv)).toBe(configured);

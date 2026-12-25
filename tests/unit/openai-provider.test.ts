@@ -47,7 +47,7 @@ describe('OpenAIProvider', () => {
     });
 
     it('should have correct default model', () => {
-      expect(provider.defaultModel).toBe('gpt-4o');
+      expect(provider.defaultModel).toBe('gpt-6.1-terra');
     });
   });
 
@@ -140,40 +140,63 @@ describe('OpenAIProvider', () => {
       );
     });
 
-    it('should handle custom temperature', async () => {
+    it('should handle custom temperature for legacy gpt-4o model', async () => {
+      const legacyProvider = new OpenAIProvider();
+      await legacyProvider.initialize({ apiKey: 'test-api-key', model: 'gpt-4o' });
       const options: CompletionOptions = {
         messages: [{ role: 'user', content: 'Hello' }],
         temperature: 0.5,
       };
 
-      await provider.complete(options);
+      await legacyProvider.complete(options);
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           temperature: 0.5,
         })
       );
+      legacyProvider.dispose();
     });
 
-    it('should handle custom max tokens', async () => {
+    it('should omit temperature and send max_completion_tokens for default gpt-6.1-terra', async () => {
+      const options: CompletionOptions = {
+        messages: [{ role: 'user', content: 'Hello' }],
+        temperature: 0.5,
+        maxTokens: 2048,
+      };
+
+      await provider.complete(options);
+
+      const payload = mockCreate.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(payload.model).toBe('gpt-6.1-terra');
+      expect(payload.max_completion_tokens).toBe(2048);
+      expect(payload).not.toHaveProperty('max_tokens');
+      expect(payload).not.toHaveProperty('temperature');
+    });
+
+    it('should handle custom max tokens for legacy gpt-4o model', async () => {
+      const legacyProvider = new OpenAIProvider();
+      await legacyProvider.initialize({ apiKey: 'test-api-key', model: 'gpt-4o' });
       const options: CompletionOptions = {
         messages: [{ role: 'user', content: 'Hello' }],
         maxTokens: 2048,
       };
 
-      await provider.complete(options);
+      await legacyProvider.complete(options);
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           max_tokens: 2048,
         })
       );
+      legacyProvider.dispose();
     });
 
-    it('should use config temperature when not specified in options', async () => {
+    it('should use config temperature when not specified in options for legacy gpt-4o model', async () => {
       const configuredProvider = new OpenAIProvider();
       await configuredProvider.initialize({
         apiKey: 'test-key',
+        model: 'gpt-4o',
         temperature: 0.9,
       });
 
@@ -582,11 +605,11 @@ describe('OpenAIProvider', () => {
       expect(pricing).toHaveProperty('output');
     });
 
-    it('should return GPT-4o pricing', () => {
+    it('should return GPT-6.1 Terra default pricing', () => {
       const pricing = provider.getPricing();
 
-      expect(pricing.input).toBe(2.5);
-      expect(pricing.output).toBe(10);
+      expect(pricing.input).toBe(1);
+      expect(pricing.output).toBe(5);
     });
 
     it('should return positive pricing values', () => {
@@ -739,19 +762,18 @@ describe('OpenAIProvider', () => {
         id: 'chatcmpl-123',
         choices: [{ message: { content: 'Hi', tool_calls: [] }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
-        model: 'gpt-4o',
+        model: 'gpt-6.1-terra',
       });
 
       await provider.complete({
         messages: [{ role: 'user', content: 'Hi' }],
       });
 
-      expect(mockCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          temperature: 0.7,
-          max_tokens: 4096,
-        })
-      );
+      const payload = mockCreate.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(payload.model).toBe('gpt-6.1-terra');
+      expect(payload.max_completion_tokens).toBe(4096);
+      expect(payload).not.toHaveProperty('max_tokens');
+      expect(payload).not.toHaveProperty('temperature');
     });
   });
 });

@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Ollama Provider Plugin (Bundled)
  *
@@ -8,6 +9,8 @@
  * Native Engine v2026.3.19 — Provider Plugin Onboarding Architecture.
  */
 
+import { fallbackData } from '../../config/model-fallbacks.js';
+import { getStartupProviderModels } from '../../config/provider-model-data.js';
 import { logger } from '../../utils/logger.js';
 import type { PluginProvider, DiscoveredModel, ProviderOnboardingHooks } from '../types.js';
 import { getOllamaBaseUrl } from '../../utils/ollama-url.js';
@@ -28,22 +31,7 @@ function getOllamaHost(): string {
  * Known context-window sizes for popular Ollama models.
  * Falls back to 4096 for unknown models.
  */
-const KNOWN_CONTEXT_WINDOWS: Record<string, number> = {
-  'llama3': 8192,
-  'llama3:70b': 8192,
-  'llama3.1': 131072,
-  'llama3.2': 131072,
-  'mistral': 32768,
-  'mixtral': 32768,
-  'codellama': 16384,
-  'phi3': 128000,
-  'gemma': 8192,
-  'gemma2': 8192,
-  'qwen2': 32768,
-  'deepseek-coder': 16384,
-  'deepseek-coder-v2': 131072,
-  'command-r': 131072,
-};
+const knownContextWindows = new Map(Object.entries(getStartupProviderModels().ollama.contextWindows));
 
 const DEFAULT_CONTEXT_WINDOW = 4096;
 
@@ -68,16 +56,8 @@ interface OllamaTagsResponse {
  * Infer context window for an Ollama model name.
  */
 function inferContextWindow(modelName: string): number {
-  // Try exact match first
-  if (KNOWN_CONTEXT_WINDOWS[modelName]) {
-    return KNOWN_CONTEXT_WINDOWS[modelName];
-  }
-  // Try base name (strip tag)
-  const baseName = modelName.split(':')[0];
-  if (baseName !== undefined && KNOWN_CONTEXT_WINDOWS[baseName]) {
-    return KNOWN_CONTEXT_WINDOWS[baseName];
-  }
-  return DEFAULT_CONTEXT_WINDOW;
+  const [baseName = modelName] = modelName.split(':');
+  return knownContextWindows.get(modelName) ?? knownContextWindows.get(baseName) ?? DEFAULT_CONTEXT_WINDOW;
 }
 
 /**
@@ -89,7 +69,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
   return {
     async auth() {
       try {
-        const response = await fetch(host, { signal: AbortSignal.timeout(5000) });
+        const response = await modelFetch(host, { signal: AbortSignal.timeout(5000) });
         if (response.ok) {
           return { valid: true };
         }
@@ -102,7 +82,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
 
     async 'discovery.run'() {
       const url = `${host}/api/tags`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      const response = await modelFetch(url, { signal: AbortSignal.timeout(10000) });
       if (!response.ok) {
         throw new Error(`Ollama /api/tags returned HTTP ${response.status}`);
       }
@@ -171,11 +151,11 @@ export function createOllamaProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      const response = await fetch(`${host}/api/chat`, {
+      const response = await modelFetch(`${host}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: 'llama3',
+          model: fallbackData.ollamaPluginDefault,
           messages,
           stream: false,
         }),

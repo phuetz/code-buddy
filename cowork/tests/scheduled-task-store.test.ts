@@ -31,7 +31,7 @@ describe('scheduled task store', () => {
     const created = store.create({
       title: 'Fleet dispatch',
       prompt: 'dispatch goal',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       runAt: now,
       metadata: {
         source: 'fleet-command-center',

@@ -1,3 +1,4 @@
+import { renderOutput } from '../../../../src/conversation/output-presentation.js';
 /**
  * TTSBridge — Cowork text-to-speech via the shared Code Buddy renderers.
  *
@@ -28,7 +29,6 @@ function voiceStackRoots(): string[] {
   const explicit = process.env.COWORK_VOICE_ROOT;
   return [
     explicit,
-    path.join(os.homedir(), 'DEV', 'ai-stack', 'voice'),
     path.join(os.homedir(), 'ai-stack', 'voice'),
     path.join(os.homedir(), '.codebuddy', 'voice'),
   ].filter((item): item is string => Boolean(item));
@@ -89,6 +89,7 @@ export interface TTSOptions {
   model?: string;
   /** Cap synth time. Default 30 s. */
   timeoutMs?: number;
+  signal?: AbortSignal;
   /** Speed multiplier (Piper `--length_scale`). 1.0 = default, >1 slower, <1 faster. */
   lengthScale?: number;
 }
@@ -143,6 +144,10 @@ export class TTSBridge {
     this.voiceboxSynthesizer = opts.voiceboxSynthesizer ?? synthesizeVoiceboxWav;
     this.resolvedBinary = opts.binary ?? resolvePiperBinary();
     this.resolvedVoice = opts.voice ?? resolvePiperVoice();
+    if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+      log('[TTSBridge] local speech contract enabled; effective engine published per request');
+      return;
+    }
     if (this.engine === 'piper' && !existsSync(this.resolvedBinary)) {
       this.bootError = missingPiperMessage('binary', this.resolvedBinary);
       logWarn('[TTSBridge]', this.bootError);
@@ -184,6 +189,12 @@ export class TTSBridge {
    * The caller (renderer) is expected to play the returned bytes.
    */
   async synthesize(text: string, options: TTSOptions = {}): Promise<TTSResult> {
+    if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+      const { getSpeechService } = await import('../../../../src/voice/speech-service.js');
+      const result = await getSpeechService().synthesize(sanitizeForSpeech(text), { voice: options.model, timeoutMs: options.timeoutMs, signal: options.signal });
+      const audio = Uint8Array.from(result.audio).buffer;
+      return { audio, synthesisDurationMs: result.elapsedMs, sampleRate: result.audio.readUInt32LE(24), provider: result.engine as LocalTtsEngine };
+    }
     if (!text || text.trim().length === 0) {
       throw new Error('TTSBridge: text is empty');
     }
@@ -382,14 +393,8 @@ function readWavSampleRate(buf: Buffer): number | null {
  * speaking 100 lines of bash).
  */
 function sanitizeForSpeech(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' (bloc de code) ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/[*_~]/g, '')
-    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return renderOutput(text.replace(/```[\s\S]*?```/g, ' (bloc de code) ')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' '), 'spoken');
 }
 
 export const __test = {

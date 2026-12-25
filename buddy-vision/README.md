@@ -74,6 +74,28 @@ Each inference batch emits at most one human-facing arrival or total-loss event;
 additional arrivals are ordinary observations and partial losses remain internal
 `person_track_lost` uncertainty updates, avoiding duplicate companion messages.
 
+## RT-DETRv2 presence backend (optional, CPU or NVIDIA GPU)
+
+`BUDDY_VISION_PERSON_BACKEND=rtdetr` détecte les corps entiers avec
+RT-DETRv2 R18vd en ONNX (Apache-2.0, 81 Mo, révision et empreinte épinglées
+dans `../src/config/data/vision-rtdetr.json`). Rien n'est installé ni chargé
+sans ce choix.
+
+```bash
+./setup-rtdetr.sh                            # CPU
+CODEBUDDY_VISION_GPU=true ./setup-rtdetr.sh  # GPU NVIDIA, environ 3,5 Go de paquets
+CODEBUDDY_VISION_GPU=true BUDDY_VISION_PERSON_BACKEND=rtdetr .venv/bin/python watch.py
+```
+
+Sans carte NVIDIA, sans bibliothèques CUDA, avec moins de `minFreeVramMb` de
+mémoire libre ou après une erreur CUDA, le même modèle tourne sur CPU et la
+raison est écrite sur la sortie d'erreur. Le repli CPU est lent (quelques images
+par seconde, tous les cœurs occupés). Le tout premier démarrage GPU d'un compte
+compile les noyaux CUDA (environ 50 s mesurées sur RTX 5070 Ti, environ 360 Mo
+dans `~/.nv/ComputeCache`), puis 2 à 3 s. Surcharge des réglages :
+`$CODEBUDDY_HOME/vision-rtdetr.json` (`~/.codebuddy` par défaut) ; chemin du
+modèle : `BUDDY_VISION_RTDETR_MODEL`.
+
 ## YOLOv8 presence backend
 
 The latest companion path can use the YOLOv8 test setup from `~/vision_tests`
@@ -160,19 +182,19 @@ Enrôler une personne depuis un dossier contenant plusieurs vues nettes de son
 visage :
 
 ```bash
-.venv/bin/python enroll.py --name Patrice --images ./photos-enrollement
+.venv/bin/python enroll.py --name Auteur --images ./photos-enrollement
 ```
 
 Ou capturer localement 20 images depuis une caméra :
 
 ```bash
-.venv/bin/python enroll.py --name Patrice --camera 0 --frames 20
+.venv/bin/python enroll.py --name Auteur --camera 0 --frames 20
 ```
 
 Le CLI accepte uniquement les images où InsightFace trouve exactement un
 visage, affiche le nombre d’images acceptées/rejetées, puis fusionne les nouveaux
 vecteurs dans `~/.codebuddy/vision-identities/embeddings.json`, au format
-`{"Patrice": [[...512 valeurs...], [...]]}`. Plusieurs embeddings par personne
+`{"Auteur": [[...512 valeurs...], [...]]}`. Plusieurs embeddings par personne
 sont conservés pour couvrir angles et éclairages différents.
 
 Pour lancer la reconnaissance :

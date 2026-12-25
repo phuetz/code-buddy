@@ -1,3 +1,5 @@
+import { guardedModelFetch } from '../providers/address-key.js';
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 /**
  * Voicebox HTTP adapter for expressive, local text-to-speech.
  *
@@ -301,7 +303,7 @@ export async function listVoiceboxProfiles(
   options: VoiceboxRequestOptions = {}
 ): Promise<VoiceboxProfile[]> {
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(options.fetchImpl);
   const response = await fetchImpl(new URL('/profiles', config.baseUrl), {
     headers: { 'X-Voicebox-Client-Id': config.clientId },
     signal: requestSignal(Math.min(config.timeoutMs, 15_000), options.signal),
@@ -320,7 +322,7 @@ export async function listVoiceboxProfileSamples(
   const cleanId = profileId.trim();
   if (!cleanId) throw new Error('Voicebox profile id is required');
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const response = await (options.fetchImpl ?? fetch)(
+  const response = await guardedModelFetch(options.fetchImpl)(
     new URL(`/profiles/${encodeURIComponent(cleanId)}/samples`, config.baseUrl),
     {
       headers: voiceboxHeaders(config),
@@ -368,7 +370,7 @@ export async function createVoiceboxClone(
   }
 
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(options.fetchImpl);
   const signal = requestSignal(config.timeoutMs, options.signal);
   const createResponse = await fetchImpl(new URL('/profiles', config.baseUrl), {
     method: 'POST',
@@ -453,7 +455,7 @@ export async function createVoiceboxPresetProfile(
   }
 
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const response = await (options.fetchImpl ?? fetch)(new URL('/profiles', config.baseUrl), {
+  const response = await guardedModelFetch(options.fetchImpl)(new URL('/profiles', config.baseUrl), {
     method: 'POST',
     headers: {
       ...voiceboxHeaders(config),
@@ -486,7 +488,7 @@ export async function listVoiceboxPresetVoices(
   options: VoiceboxRequestOptions = {}
 ): Promise<VoiceboxPresetVoice[]> {
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const response = await (options.fetchImpl ?? fetch)(
+  const response = await guardedModelFetch(options.fetchImpl)(
     new URL(`/profiles/presets/${engine}`, config.baseUrl),
     {
       headers: voiceboxHeaders(config),
@@ -519,7 +521,7 @@ export async function manageVoiceboxModel(
     throw new Error('Model deletion requires explicit confirmation');
   }
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(options.fetchImpl);
   const jsonAction = action === 'download' || action === 'cancel';
   const path = action === 'download'
     ? '/models/download'
@@ -556,7 +558,7 @@ export async function deleteVoiceboxProfile(
   if (!confirmed) throw new Error('Voice profile deletion requires explicit confirmation');
   if (!cleanId) throw new Error('Voicebox profile id is required');
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const response = await (options.fetchImpl ?? fetch)(
+  const response = await guardedModelFetch(options.fetchImpl)(
     new URL(`/profiles/${encodeURIComponent(cleanId)}`, config.baseUrl),
     {
       method: 'DELETE',
@@ -574,7 +576,7 @@ export async function probeVoiceboxStudio(
   options: VoiceboxRequestOptions = {}
 ): Promise<VoiceboxStudioProbe> {
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(options.fetchImpl);
   try {
     const [profilesResponse, healthResponse, modelsResponse, kokoroResponse, qwenPresetResponse] = await Promise.all([
       fetchImpl(new URL('/profiles', config.baseUrl), {
@@ -707,7 +709,7 @@ export async function openVoiceboxAudioStream(
   env: NodeJS.ProcessEnv = process.env,
   options: VoiceboxRequestOptions = {}
 ): Promise<ReadableStream<Uint8Array> | null> {
-  const clean = text.trim().slice(0, 50_000);
+  const clean = (prepareSpeech(text, { env }) ?? '').slice(0, 50_000);
   if (!clean) return null;
   const config = resolveVoiceboxConfig(env, options.timeoutMs);
   if (!config.profile) return null;
@@ -736,7 +738,7 @@ export async function openVoiceboxAudioStream(
       crossfade_ms: 50,
       normalize: true,
     };
-    const fetchImpl = options.fetchImpl ?? fetch;
+    const fetchImpl = guardedModelFetch(options.fetchImpl);
     const response = await fetchImpl(new URL('/generate/stream', config.baseUrl), {
       method: 'POST',
       headers: {

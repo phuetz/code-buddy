@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/model-egress.js';
 /** Polling-only headless ComfyUI client for exported API workflows. */
 
 import { promises as fs } from 'fs';
@@ -164,7 +165,7 @@ async function fetchWithin(
   });
   try {
     return await Promise.race([
-      fetchImpl(input, { ...init, signal: controller.signal }),
+      guardedModelFetch(fetchImpl)(input, { ...init, signal: controller.signal }),
       timeout,
     ]);
   } finally {

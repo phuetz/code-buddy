@@ -15,8 +15,8 @@ describe('resolvePathAgainstWorkspace', () => {
   });
 
   it('resolves relative path against POSIX workspace', () => {
-    expect(resolvePathAgainstWorkspace('src/main.ts', '/Users/haoqing/project')).toBe(
-      '/Users/haoqing/project/src/main.ts'
+    expect(resolvePathAgainstWorkspace('src/main.ts', '/Users/example/project')).toBe(
+      '/Users/example/project/src/main.ts'
     );
   });
 
@@ -27,20 +27,20 @@ describe('resolvePathAgainstWorkspace', () => {
   });
 
   it('normalizes .. segments in relative path', () => {
-    expect(resolvePathAgainstWorkspace('../other/file.ts', '/Users/haoqing/project/src')).toBe(
-      '/Users/haoqing/project/other/file.ts'
+    expect(resolvePathAgainstWorkspace('../other/file.ts', '/Users/example/project/src')).toBe(
+      '/Users/example/project/other/file.ts'
     );
   });
 
   it('normalizes . segments', () => {
-    expect(resolvePathAgainstWorkspace('./file.ts', '/Users/haoqing/project')).toBe(
-      '/Users/haoqing/project/file.ts'
+    expect(resolvePathAgainstWorkspace('./file.ts', '/Users/example/project')).toBe(
+      '/Users/example/project/file.ts'
     );
   });
 
   it('remaps /workspace/ prefix to workspace path', () => {
-    expect(resolvePathAgainstWorkspace('/workspace/src/index.ts', '/Users/haoqing/project')).toBe(
-      '/Users/haoqing/project/src/index.ts'
+    expect(resolvePathAgainstWorkspace('/workspace/src/index.ts', '/Users/example/project')).toBe(
+      '/Users/example/project/src/index.ts'
     );
   });
 

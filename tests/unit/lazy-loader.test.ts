@@ -703,11 +703,16 @@ describe('LazyLoader', () => {
       testLoader.clear();
     });
 
-    it('should register alasql module', () => {
+    it('should load the portable SQLite engine on demand', async () => {
       const testLoader = new LazyLoader();
       registerCommonModules(testLoader);
 
-      expect(testLoader.isLoaded('alasql')).toBe(false);
+      expect(testLoader.isLoaded('sql.js')).toBe(false);
+      const sql = await testLoader.get<import('sql.js').SqlJsStatic>('sql.js');
+      const db = new sql.Database();
+      expect(db.exec('SELECT 42 AS answer')[0]?.values).toEqual([[42]]);
+      db.close();
+      expect(testLoader.isLoaded('sql.js')).toBe(true);
       testLoader.clear();
     });
   });

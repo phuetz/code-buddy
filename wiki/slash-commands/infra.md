@@ -24,7 +24,6 @@ Aucun tableau de bord ni réponse après /infra status, malgré 60 secondes d’
 
 Attendu : Tableau de bord de sante des infrastructures d'inference
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays-async/cases/infra/terminal.txt)
 
 ## Invocation prévue
 

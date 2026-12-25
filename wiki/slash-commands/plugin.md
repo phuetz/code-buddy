@@ -24,7 +24,6 @@ Gérer un plugin avec contrôle du propriétaire.
 
 Attendu : Statut de gestion des plugins
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/plugin/terminal.txt)
 
 ## Invocation prévue
 

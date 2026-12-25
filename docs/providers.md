@@ -14,7 +14,7 @@ auth headers or request transports.
 
 | Provider | Runtime path | Env / credential | Models (examples) |
 |:---------|:-------------|:-----------------|:------------------|
-| **ChatGPT OAuth** | direct Responses Lite | `buddy login chatgpt` | gpt-5.6-sol (default), gpt-5.6-terra, gpt-5.6-luna |
+| **ChatGPT OAuth** | direct Responses Lite | `buddy login chatgpt` | gpt-6-sol (CLI catalog default), gpt-5.6-terra, gpt-5.6-luna |
 | **Ollama** | direct OpenAI-compatible | `OLLAMA_HOST` | qwen2.5-coder, llama3, devstral |
 | **LM Studio** | direct OpenAI-compatible | `LMSTUDIO_HOST` / `LM_STUDIO_HOST` | Any local served model |
 | **Grok** (xAI) | direct OpenAI-compatible | `GROK_API_KEY` / `XAI_API_KEY` | grok-4, grok-code-fast-1 |
@@ -61,7 +61,7 @@ Code Buddy keeps subscription authentication separate from metered API keys:
 
 - `buddy login xai` stores and refreshes the Grok/xAI subscription OAuth token;
 - ChatGPT OAuth discovers the account's live Codex model catalog and uses
-  `gpt-5.6-sol` by default. The catalog is cached with its ETag, so newly
+  a CLI catalog default of `gpt-6-sol`; Fleet defaults to `gpt-5.5` and Cowork to `gpt-5.6-sol`. The catalog is cached with its ETag, so newly
   available models do not require another hard-coded registry update;
 - ChatGPT OAuth and Gemini CLI use their existing subscription transports;
 - Antigravity is opt-in with `CODEBUDDY_PEER_PROVIDER=agy-cli`. The provider
@@ -71,9 +71,8 @@ Code Buddy keeps subscription authentication separate from metered API keys:
 - OpenRouter defaults to `openrouter/free` and advertises the curated `:free`
   pool from the runtime provider catalog. It remains cloud egress even when the
   selected model costs zero;
-- Lemonade model discovery probes `http://127.0.0.1:13305/v1/models`. It is
-  selected for chat only when `LEMONADE_HOST` is configured or when the operator
-  explicitly sets `CODEBUDDY_PEER_PROVIDER=lemonade`.
+- The local Lemonade catalog defaults to `http://127.0.0.1:13305/api/v1/models`.
+  Use `LEMONADE_HOST` to specify another API base URL.
 
 Examples:
 
@@ -131,7 +130,7 @@ For local providers the catalog normalizes host-only values to OpenAI-compatible
 
 Three things decide whether a free local model can actually *drive the
 agent* (edit files, call tools) instead of just chatting. All three were
-validated end-to-end in the [1.0.0 QA campaign](qa/v1.0.0-validation.md):
+validated end-to-end in the Internal validation record (not included in the public tree):
 
 1. **Force the provider.** Auto-detection prefers an active ChatGPT
    login over `OLLAMA_HOST` — set `CODEBUDDY_PROVIDER=ollama`
@@ -139,7 +138,7 @@ validated end-to-end in the [1.0.0 QA campaign](qa/v1.0.0-validation.md):
 
    ```bash
    CODEBUDDY_PROVIDER=ollama OLLAMA_HOST=http://localhost:11434 \
-     GROK_MODEL=qwen3.5:35b buddy -p "..." --output-format json
+     OLLAMA_MODEL=qwen3.5:35b buddy -p "..." --output-format json
    ```
 
 2. **Pick a tool-capable family.** `src/config/model-tools.ts`
@@ -158,7 +157,7 @@ validated end-to-end in the [1.0.0 QA campaign](qa/v1.0.0-validation.md):
    ```bash
    printf 'FROM qwen3.5:35b\nPARAMETER num_ctx 32768\n' > Modelfile
    ollama create qwen3.5-ctx32k -f Modelfile
-   GROK_MODEL=qwen3.5-ctx32k ...
+   OLLAMA_MODEL=qwen3.5-ctx32k ...
    ```
 
 ## Connection Profiles
@@ -270,7 +269,16 @@ When `CODEBUDDY_PROVIDER_FALLBACK=true`, every `CodeBuddyClient.chat` /
 
 Chain: `CODEBUDDY_FALLBACK_CHAIN="chatgpt-oauth>xai>gemini>ollama:qwen3.8-ctx32k:latest"`.
 Unset → current provider, then every authenticated catalog login, then local
-Ollama if reachable. Cloud backups are skipped when `CODEBUDDY_LOCAL_ONLY=true`.
+Ollama if reachable. `CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY=true` skips cloud
+backups. To keep Code Buddy's own network requests on this computer, set
+[`CODEBUDDY_LOCAL_ONLY=true`](#local-only-mode) before starting it.
+
+A key is only sent to the address it was resolved for. With `--base-url`,
+`--profile` or an alias `base_url`, a local server receives a placeholder; for a
+remote proxy, pass `--api-key` or set the environment variable of the provider at
+that address. Otherwise the command stops with a message. The commands that start no
+session (`goal`, `loop`, `dev`, `research`, `flow`, `papers`, `acp`…) follow the same
+rule; write these options before the name of the command.
 
 On switch the backup model receives the same system prompt retruncated to its
 budget, a compacted history if its window is smaller, a resume note, and a
@@ -365,8 +373,94 @@ OPENROUTER_PROVIDER_ALLOW_FALLBACKS=false
 
 `CODEBUDDY_OPENROUTER_PROVIDER_*` aliases are also accepted. These options only
 affect OpenRouter; direct Anthropic, Gemini, OpenAI, local, and custom endpoints
-ignore them.
+ignore them. All of them are opt-in: unset, the request is unchanged.
+
+OpenRouter may serve the same model from a different sub-provider on the next
+request. That hop drops the prompt cache even when the prompt is identical.
+`OPENROUTER_PROVIDER_ORDER` (for example `Together`) pins the sub-provider so
+the cache can hit. Leave it unset unless you want that pin.
 
 ## Provider Onboarding
 
 New providers go through a 5-phase lifecycle: auth validation, wizard onboarding, model discovery, model picker, and configuration. Bundled providers (OpenRouter, GitHub Copilot, Ollama, vLLM) are loaded automatically via `loadBundledProviders()`.
+
+## Choosing a local model
+
+Start the server and install a chat model, then run `buddy provider use ollama`,
+`buddy provider use lmstudio`, `buddy provider use lemonade` or `buddy provider use vllm`.
+The command checks that server without sending a key. It keeps a saved choice
+that the server still lists. Ollama uses the same tool support, size and memory
+checks as `buddy doctor --fix`. The other servers list models already served
+through their OpenAI-compatible API and may omit weight sizes.
+
+If the server does not answer, has no models or offers no suitable automatic
+choice, the command exits with status 1 and leaves the previous selection intact.
+To choose a specific name, use `buddy provider use ollama --model <name>` or
+`buddy provider model <name>` on the active server. Both commands keep the
+exact name and warn if the server does not list it or cannot be checked within
+1.5 seconds. An authenticated catalog may need an explicit choice.
+
+`buddy models list` and `buddy models roles` show the startup choice and its
+source. A saved name still needs to pass the Ollama check on the first request.
+If it is missing, choose one of the displayed names with `buddy provider model <name>`.
+If `OLLAMA_MODEL` is set, change or unset it first. To inspect limits, run
+`buddy models show <name>`. The CLI defaults to English. Set `CODEBUDDY_LOCALE=fr`
+for French model views and the missing-model message.
+
+A request rejected before dispatch costs zero. An error after dispatch can
+still carry an estimated charge.
+
+## Local-only mode
+
+Set `CODEBUDDY_LOCAL_ONLY=true` before starting the CLI, server, daemon, MCP or
+Cowork. Restart to change the policy. The main model, discovery, fallbacks,
+HTTP hooks, remote MCP transports, integrations, updates and telemetry share the
+same restriction. Install the models and tools you need beforehand.
+
+The Node processes check outgoing TCP (including TLS), UDP and DNS before
+sending anything. This covers Node's built-in fetch as well as clients using
+Node sockets. They accept `localhost`, `127.0.0.0/8` and `::1`. Unix sockets,
+named pipes and listening on a configured interface remain available. LAN and
+Tailscale peers are remote. The configured proxy is skipped. OmniRoute forwards
+requests off the machine, so its default port and any configured local port are
+excluded. Cowork also filters web requests in its default Chromium session.
+
+Code Buddy refuses built-in operations such as `buddy login xai`,
+`buddy install-gui`, automatic npm installation in project templates,
+Cowork marketplace installation, Browserbase sessions and public tunnels.
+The internal Git helpers block push, pull, fetch, clone and ls-remote.
+Docker registry push and pull, Kubernetes cluster operations and yt-dlp
+storyboard downloads are also blocked. The dependency vulnerability scanner,
+Lima image setup and audio or video downloads refuse to launch. The SSH sandbox
+checks the configured destination and accepts only loopback with client
+configuration disabled. A command chosen by you or the agent
+can still run. **External programs have their own network access.** This includes shell hooks, scheduled
+scripts, user-configured stdio MCP servers, Git, npm and build scripts, Python
+and notebooks, local voice workers, SSH, Docker, Kubernetes, ADB, browsers and
+their extensions. Native modules and local services can also make their own
+connections. A local service can forward data elsewhere. Use operating system
+network isolation if those programs must stay offline too. Configure listening
+addresses and authentication separately to control incoming connections.
+
+For connected UDP sends, wait for the socket's `connect` event before sending
+a buffer slice. The local guard uses Node's argument validation and discards
+custom TCP and UDP lookup functions.
+
+## Request models on retained connections
+
+A temporary model selection applies to one request. The server verifies the
+selection before starting a response or a stream. Direct WebSocket tool calls
+also wait for the connection default to be restored. If restoring the original
+model fails, a request without a model retries that selection and fails if the
+original model is still unavailable. An explicit request for another available model can proceed on
+the same connection. It does not change the default. The server retries
+restoration after that turn.
+
+## Model limits
+
+For model limits, an explicit user setting takes precedence over the runtime's
+measurement or provider data, followed by the public catalogue, a named model
+profile, a generic pattern and finally a conservative default. Refreshing a
+model list keeps the measured window for that address and model until a newer
+measurement replaces it. Unknown Messages models use adaptive thinking or
+mid-conversation system instructions only when explicitly supported.

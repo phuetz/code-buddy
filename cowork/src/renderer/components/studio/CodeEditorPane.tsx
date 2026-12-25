@@ -7,6 +7,7 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import type { Extension } from '@codemirror/state';
 import { Save } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { languageForPath, type EditorLanguage } from './utils/editor-language.js';
 
 export interface CodeEditorPaneProps {
@@ -33,6 +34,7 @@ function extensionFor(language: EditorLanguage): Extension[] {
 }
 
 export function CodeEditorPane({ path, value, onChange, onSave, readOnly = false }: CodeEditorPaneProps) {
+  const { t } = useTranslation();
   const [dirty, setDirty] = useState(false);
   const [saved, setSaved] = useState(false);
   const extensions = useMemo(() => extensionFor(languageForPath(path)), [path]);
@@ -61,17 +63,17 @@ export function CodeEditorPane({ path, value, onChange, onSave, readOnly = false
     <section className="flex h-full min-h-0 flex-col overflow-hidden border border-border bg-surface">
       <header className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-muted px-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-mono text-xs text-foreground">{path || 'No file'}</span>
-          {dirty && <span className="h-2 w-2 shrink-0 rounded-full bg-primary" aria-label="Modified" />}
-          {saved && <span className="text-xs text-muted-foreground">saved</span>}
+          <span className="truncate font-mono text-xs text-foreground">{path || t('studio.codeEditor.noFile', 'No file')}</span>
+          {dirty && <span className="h-2 w-2 shrink-0 rounded-full bg-primary" aria-label={t('studio.codeEditor.modified', 'Modified')} />}
+          {saved && <span className="text-xs text-muted-foreground">{t('studio.codeEditor.saved', 'saved')}</span>}
         </div>
         <button
           type="button"
           onClick={handleSave}
           disabled={readOnly}
           className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-background hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-          title="Save"
-          aria-label="Save"
+          title={t('studio.codeEditor.save', 'Save')}
+          aria-label={t('studio.codeEditor.save', 'Save')}
         >
           <Save className="h-4 w-4" aria-hidden="true" />
         </button>

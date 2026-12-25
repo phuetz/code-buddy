@@ -18,9 +18,11 @@
  *
  * @module tools/markdown-convert
  */
+import { currentTurnSignal, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { scopedSessionDirectory, resolveSessionPath, sessionOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 import { logger } from '../utils/logger.js';
 import type { ToolResult } from '../types/index.js';
@@ -85,10 +87,20 @@ export class MarkdownConvertTool {
   }
 
   async convert(opts: MarkdownConvertOptions): Promise<ToolResult> {
-    const source = opts.source?.trim();
-    if (!source) {
+    const requested = opts.source?.trim();
+    if (!requested) {
       return { success: false, error: 'source manquante : chemin de fichier ou URL attendu.' };
     }
+
+    let source: string;
+    try {
+      source = isRemote(requested) || !scopedSessionDirectory()
+        ? requested
+        : resolveSessionPath(requested, 'markdown_convert');
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (opts.outputPath) opts = { ...opts, outputPath: sessionOutputPath(opts.outputPath) };
 
     // A local path that does not exist must be refused BEFORE spawning: letting
     // the sidecar fail would surface a Python traceback instead of a clear cause.
@@ -108,6 +120,10 @@ export class MarkdownConvertTool {
       const destination = path.resolve(opts.outputPath);
       const verdict = checkSecretFileAccess(destination, 'write');
       if (verdict.secret) return { success: false, error: formatSecretRefusal(destination, verdict) };
+      const checked = validateWorkspacePath(destination, 'markdown_convert', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Markdown output refused: ${checked.error ?? 'invalid output path'}` };
+      }
     }
 
     const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
@@ -119,6 +135,9 @@ export class MarkdownConvertTool {
       if (verdict.secret) return { success: false, error: formatSecretRefusal(source, verdict) };
     }
 
+    const signal = currentTurnSignal();
+    if (signal?.aborted) return { success: false, error: TURN_CANCELLED_FEEDBACK };
+
     return new Promise<ToolResult>((resolve) => {
       let stdout = '';
       let stderr = '';
@@ -128,10 +147,17 @@ export class MarkdownConvertTool {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
         resolve(result);
       };
 
       const child = this.spawnFn(this.bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+
+      const cancel = (): void => {
+        child.kill('SIGKILL');
+        finish({ success: false, error: TURN_CANCELLED_FEEDBACK });
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
 
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
@@ -160,6 +186,10 @@ export class MarkdownConvertTool {
 
       child.on('close', (code: number | null) => {
         if (code !== 0) {
+          if (/ModuleNotFoundError: No module named ['"]markitdown['"]/.test(stderr)) {
+            finish({ success: false, error: `Le binaire MarkItDown (${this.bin}) est présent, mais son interpréteur Python ne trouve pas le paquet markitdown. Installez-le dans cet environnement ou indiquez un binaire utilisable via CODEBUDDY_MARKITDOWN_BIN.` });
+            return;
+          }
           finish({
             success: false,
             error: `MarkItDown a échoué (code ${code}) sur ${source}${

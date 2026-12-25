@@ -1,3 +1,4 @@
+import supportedModels from '../config/data/supported-models.json' with { type: 'json' };
 /**
  * Adaptive auto-compact threshold helper.
  *
@@ -33,31 +34,7 @@
  * Lookup is by case-insensitive substring (so `claude-sonnet-4-6`
  * matches `claude-sonnet`).
  */
-const DEFAULT_BUFFER_TABLE: Record<string, number> = {
-  // Claude family
-  'claude-opus': 16_000,
-  'claude-sonnet': 13_000,
-  'claude-haiku': 8_000,
-  // Gemini family
-  'gemini-2.5-pro': 13_000,
-  'gemini-2.5-flash': 10_000,
-  'gemini-2.0-flash': 8_000,
-  'gemini-1.5-pro': 13_000,
-  // Grok family
-  'grok-4': 14_000,
-  'grok-3': 12_000,
-  'grok-2': 10_000,
-  // GPT family
-  'gpt-4o': 12_000,
-  'gpt-4-turbo': 12_000,
-  // Local Ollama (smaller default — local models often have tight contexts)
-  'qwen2.5-coder': 8_000,
-  'qwen3': 8_000,
-  'llama3': 8_000,
-  'gemma': 8_000,
-  // Last-resort fallback
-  default: 13_000,
-};
+const DEFAULT_BUFFER_TABLE: Record<string, number> = supportedModels.autoCompactBuffers;
 
 export interface AutoCompactThresholdOptions {
   /** Per-model buffer override (case-insensitive substring match on model name). */
@@ -107,9 +84,7 @@ export function pickBufferTokens(
       if (lcModel.includes(pattern)) return value;
     }
   }
-  // DEFAULT_BUFFER_TABLE.default is statically defined above (13_000); the
-  // `?? 13_000` keeps the same literal in the impossible-undefined case.
-  return DEFAULT_BUFFER_TABLE.default ?? 13_000;
+  return supportedModels.autoCompactBuffers.default;
 }
 
 /**

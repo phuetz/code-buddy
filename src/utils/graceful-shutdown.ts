@@ -27,6 +27,23 @@ export function signalExitCode(signal: string, env: NodeJS.ProcessEnv = process.
   return signal === 'SIGINT' ? EXIT_CODES.USER_CANCELLED : 0;
 }
 
+/** Name of the supervised service that currently owns the stop sequence, if any. */
+let signalOwner: string | null = null;
+
+/**
+ * Let a supervised service (CODEBUDDY_SERVICE_RELIABILITY) own the stop
+ * sequence. While claimed, a signal no longer starts this manager's shutdown,
+ * whose `process.exit` would otherwise cut the service's bounded drain,
+ * STOPPING=1, persisted final state and exit code short. The service handles
+ * the signal itself and the caller exits with its code. Returns the release.
+ */
+export function claimSignalHandling(owner: string): () => void {
+  signalOwner = owner;
+  return () => {
+    if (signalOwner === owner) signalOwner = null;
+  };
+}
+
 function shutdownProgressStream(): NodeJS.WriteStream {
   return process.stdout.isTTY ? process.stdout : process.stderr;
 }
@@ -113,6 +130,10 @@ export class GracefulShutdownManager implements Disposable {
    * Handle incoming signal
    */
   private async handleSignal(signal: string): Promise<void> {
+    if (signalOwner) {
+      logger.debug(`Received ${signal}: stop sequence owned by ${signalOwner}`);
+      return;
+    }
     logger.info(`Received ${signal}, initiating graceful shutdown...`);
 
     // Show user-friendly message

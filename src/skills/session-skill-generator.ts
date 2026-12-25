@@ -1,24 +1,25 @@
 /**
  * Session Skill Generator
  *
- * Automatically turns a complex session into a reusable authored skill.
+ * Proposes a reusable authored skill from a complex session.
  * Triggered at session end when the session was hard enough:
  * many tool calls, recovered errors, several files touched.
  *
  * - Passes through the security scanner (scanSkillFile) before install.
- * - Installs under .codebuddy/skills/authored-<slug>/SKILL.md
- * - Registers into the SkillRegistry as tier 'workspace'.
+ * - Stages under .codebuddy/skill-proposals (outside skill discovery).
+ * - Only an explicit acceptance installs into .codebuddy/skills.
  *
  * @module skills/session-skill-generator
  */
 
 import fs from 'fs';
 import path from 'path';
+import { createHash } from 'node:crypto';
 import { logger } from '../utils/logger.js';
 import { scanDeniesInstall, scanFile as scanSkillFile } from '../security/skill-scanner.js';
 import { getSkillRegistry } from './registry.js';
 
-const SKILLS_DIR = '.codebuddy/skills';
+const SKILLS_DIR = '.codebuddy/skill-proposals';
 const AUTHORED_PREFIX = 'authored-';
 
 export interface SessionMetrics {
@@ -69,41 +70,41 @@ function buildSkillMarkdown(skill: {
   errors: number;
   toolCalls: number;
 }): string {
-  const triggers = skill.triggers.map((t) => `"${t}"`).join(', ');
+  const triggers = skill.triggers.map(t => JSON.stringify(t)).join(', ');
   const files = skill.files.length
     ? skill.files.map((f) => `- \`${f}\``).join('\n')
-    : '- (none recorded)';
+    : '- (aucun chemin d’écriture enregistré ; les lectures ne sont pas comptées)';
   return `---
 name: ${skill.name}
-description: ${skill.description}
+description: ${JSON.stringify(skill.description)}
 triggers: [${triggers}]
 tools: ["view_file", "search", "str_replace_editor", "bash"]
 priority: 6
-autoActivate: true
+autoActivate: false
 tags: ["authored", "session-generated", "auto"]
 ---
 
 # ${skill.name}
 
-Skill auto-generated from a complex session.
+Brouillon proposé à partir du transcript : il ne constitue pas une procédure vérifiée.
 
-## When to use
-This skill captures a hard-won approach. Reach for it when you face a
-similar mix of tool calls, recovered errors, and multi-file edits.
+## Quand l’utiliser
+Relire ce résumé, vérifier les résultats et compléter la méthode avant d’accepter
+ce brouillon pour une tâche similaire.
 
-## Session snapshot
+## Mesures de la session
 - Tool calls: ${skill.toolCalls}
-- Errors recovered: ${skill.errors}
-- Files touched:
+- Erreurs récupérées : ${skill.errors}
+- Fichiers ciblés par les outils d’écriture :
 ${files}
 
-## Approach
+## Résumé de session à relire
 ${skill.summary}
 
-## Reuse checklist
-1. Re-read the files listed above before editing.
-2. Reproduce the error path first, then apply the fix.
-3. Keep edits small and verify with the project's test suite.
+## Vérifications avant réutilisation
+1. Relire les chemins enregistrés et compléter la liste des fichiers utiles.
+2. Reproduire le problème et vérifier les étapes proposées.
+3. Garder les modifications petites et lancer les tests du projet.
 `;
 }
 
@@ -111,11 +112,12 @@ export interface GenerateOptions {
   workDir?: string;
   metrics: SessionMetrics;
   topic?: string;
+  /** @deprecated Proposals are never registered until explicit acceptance. */
   register?: boolean;
 }
 
 /**
- * Generate (and optionally register) an authored skill from a complex session.
+ * Stage a skill proposal, without installing or registering it.
  * Returns null when the session is not complex enough.
  */
 export function generateSessionSkill(options: GenerateOptions): GeneratedSkill | null {
@@ -128,7 +130,8 @@ export function generateSessionSkill(options: GenerateOptions): GeneratedSkill |
   const cwd = options.workDir ?? process.cwd();
   const topic = options.topic?.trim() || metrics.summary?.split(/[.!?]/)[0]?.trim() || 'complex-task';
   const slug = slugify(topic);
-  const name = `${AUTHORED_PREFIX}${slug}`;
+  const fingerprint = createHash('sha256').update(JSON.stringify({ topic, metrics })).digest('hex').slice(0, 8);
+  const name = `${AUTHORED_PREFIX}${slug}-${fingerprint}`;
   const triggers = Array.from(
     new Set([
       slug,
@@ -137,7 +140,7 @@ export function generateSessionSkill(options: GenerateOptions): GeneratedSkill |
     ]),
   );
 
-  const description = `Reusable guide distilled from a complex session about ${topic}.`;
+  const description = `Résumé de session proposé à relire sur ${topic}.`;
   const markdown = buildSkillMarkdown({
     name,
     description,
@@ -150,8 +153,8 @@ export function generateSessionSkill(options: GenerateOptions): GeneratedSkill |
 
   const skillDir = path.join(cwd, SKILLS_DIR, name);
   const filePath = path.join(skillDir, 'SKILL.md');
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(filePath, markdown, { mode: 0o600 });
+  fs.mkdirSync(skillDir, { recursive: true, mode: 0o700 });
+  if (!fs.existsSync(filePath)) fs.writeFileSync(filePath, markdown, { mode: 0o600, flag: 'wx' });
 
   // Security scan before registration. An unread file is not a clean skill.
   try {
@@ -177,19 +180,8 @@ export function generateSessionSkill(options: GenerateOptions): GeneratedSkill |
     return null;
   }
 
-  if (options.register !== false) {
-    try {
-      getSkillRegistry().registerSkillFileSync(filePath, 'workspace');
-    } catch (err) {
-      logger.warn('Failed to register authored skill', {
-        name,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
   const result: GeneratedSkill = { name, slug, filePath, triggers, description };
-  logger.info('Session skill generated', { ...result });
+  logger.debug('Session skill proposed', { ...result });
   return result;
 }
 
@@ -200,4 +192,37 @@ export function maybeGenerateFromSessionEnd(
   workDir?: string,
 ): GeneratedSkill | null {
   return generateSessionSkill({ metrics, topic, workDir });
+}
+
+/** Pending drafts are deliberately kept outside every registry discovery path. */
+export function listSessionSkillProposals(workDir = process.cwd()): Array<{ name: string; filePath: string }> {
+  const root = path.join(workDir, SKILLS_DIR);
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && /^authored-[a-z0-9-]+$/.test(entry.name))
+    .map(entry => ({ name: entry.name, filePath: path.join(root, entry.name, 'SKILL.md') }))
+    .filter(entry => fs.existsSync(entry.filePath) && fs.lstatSync(entry.filePath).isFile());
+}
+
+/** Called only by the user's explicit `buddy skills accept <name> --yes`. */
+export function acceptSessionSkillProposal(name: string, workDir = process.cwd()): string {
+  const proposal = listSessionSkillProposals(workDir).find(item => item.name === name);
+  if (!proposal) throw new Error('Proposition introuvable. buddy skills proposals');
+  if (scanDeniesInstall(scanSkillFile(proposal.filePath))) {
+    throw new Error('Proposition bloquée par le scanner de sécurité.');
+  }
+  const targetDir = path.join(workDir, '.codebuddy', 'skills', name);
+  // Never overwrite an existing skill, including one authored by the user.
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  const target = path.join(targetDir, 'SKILL.md');
+  fs.copyFileSync(proposal.filePath, target, fs.constants.COPYFILE_EXCL);
+  fs.chmodSync(target, 0o600);
+  try {
+    getSkillRegistry().registerSkillFileSync(target, 'workspace');
+  } catch (error) {
+    fs.unlinkSync(target);
+    throw error;
+  }
+  fs.rmSync(path.dirname(proposal.filePath), { recursive: true });
+  return target;
 }

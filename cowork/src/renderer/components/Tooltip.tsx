@@ -90,6 +90,7 @@ export function GuidedTooltip({
   kicker = 'À savoir',
   side = 'bottom',
   shortcut,
+  block = false,
   children,
 }: {
   title: string;
@@ -97,6 +98,8 @@ export function GuidedTooltip({
   kicker?: string;
   side?: Side;
   shortcut?: string;
+  /** Occupe toute la largeur de son parent (entrées du rail) au lieu d'épouser son contenu. */
+  block?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -134,7 +137,7 @@ export function GuidedTooltip({
   return (
     <span
       ref={ref}
-      className="relative inline-flex"
+      className={block ? 'relative flex w-full' : 'relative inline-flex'}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}

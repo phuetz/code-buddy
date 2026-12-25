@@ -70,6 +70,7 @@ export interface LoopNodeConfig {
 }
 
 export type WorkflowNodeConfig =
+  | SetVariableNodeConfig
   | ToolNodeConfig
   | ConditionNodeConfig
   | ApprovalNodeConfig

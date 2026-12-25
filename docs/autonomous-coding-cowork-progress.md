@@ -152,7 +152,7 @@ For autonomous runs, the row shows:
 
 Public-safe capture:
 
-![Cowork autonomous progress card](qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png)
+Internal validation record (not included in the public tree)
 
 If the run metadata says `autonomous-code` or `agentic-coding` but the progress
 artifact is not available yet, Cowork shows a pending progress snapshot message

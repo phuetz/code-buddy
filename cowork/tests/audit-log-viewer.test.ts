@@ -107,7 +107,7 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'cowork' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'cowork' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(listRuns).toHaveBeenLastCalledWith({
@@ -117,7 +117,7 @@ describe('AuditLogViewer run recall', () => {
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'candidate queue' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'candidate queue' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -853,7 +853,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -881,13 +881,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'cowork' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'cowork' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'architect lead discovery' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'architect lead discovery' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -903,7 +903,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildRecallPack).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -953,7 +953,7 @@ describe('AuditLogViewer run recall', () => {
       sessions: [],
       promptContext: '# Run recall pack\n\n- Query: mobile supervision gateway',
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -981,13 +981,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'fleet' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'fleet' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1003,7 +1003,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildRecallPack).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -1062,7 +1062,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1090,13 +1090,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1112,7 +1112,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildMobileSnapshot).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -1169,7 +1169,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1197,13 +1197,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1219,7 +1219,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildMobileGatewayContract).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -1276,7 +1276,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1304,13 +1304,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1327,7 +1327,7 @@ describe('AuditLogViewer run recall', () => {
 
     expect(buildMobileGatewayReviewDraft).toHaveBeenCalledWith({
       action: 'draft_followup_prompt',
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -1401,7 +1401,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1429,13 +1429,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1451,7 +1451,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildMobileGatewayListenerShell).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -1517,7 +1517,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1545,13 +1545,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1567,7 +1567,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildMobilePairingState).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       deviceLabel: 'Cowork mobile supervisor',
       includeLessons: true,
       includeMemories: true,
@@ -1656,7 +1656,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1684,13 +1684,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile supervision gateway' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile supervision gateway' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1723,7 +1723,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildMobilePairingAcceptancePlan).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       deviceLabel: 'Cowork mobile supervisor',
       includeLessons: true,
       includeMemories: true,
@@ -1827,7 +1827,7 @@ describe('AuditLogViewer run recall', () => {
       configurable: true,
       value: { writeText },
     });
-    useAppStore.setState({ workingDir: 'D:\\CascadeProjects\\grok-cli-weekend' });
+    useAppStore.setState({ workingDir: 'D:\\ExampleProjects\\grok-cli-weekend' });
     (window as unknown as {
       electronAPI?: {
         audit?: {
@@ -1855,13 +1855,13 @@ describe('AuditLogViewer run recall', () => {
 
     const sourceSelect = target.querySelectorAll('select')[1] as HTMLSelectElement;
     await act(async () => {
-      Simulate.change(sourceSelect, { target: { value: 'mobile' } } as unknown as Event);
+      Simulate.change(sourceSelect, { target: Object.assign(sourceSelect, { value: 'mobile' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     const searchInput = target.querySelector('input[placeholder="Search runs, events, artifacts"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(searchInput, { target: { value: 'mobile approval queue' } } as unknown as Event);
+      Simulate.change(searchInput, { target: Object.assign(searchInput, { value: 'mobile approval queue' }) });
       await new Promise((resolve) => setTimeout(resolve, 0));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -1909,7 +1909,7 @@ describe('AuditLogViewer run recall', () => {
     });
 
     expect(buildMobileApprovalQueue).toHaveBeenCalledWith({
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       deviceLabel: 'Cowork mobile supervisor',
       includeLessons: true,
       includeMemories: true,

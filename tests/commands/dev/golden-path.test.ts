@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isolateGitFixtureConfig } from '../../helpers/git-fixture.js';
 import {
   attemptPullRequest,
   buildConventionalCommitMessage,
@@ -23,6 +24,9 @@ import {
 } from '../../../src/commands/dev/golden-path.js';
 
 const temps: string[] = [];
+let restoreGitConfig: () => void;
+
+beforeEach(() => { restoreGitConfig = isolateGitFixtureConfig(); });
 
 function tmpDir(): string {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gk18-golden-')));
@@ -31,6 +35,7 @@ function tmpDir(): string {
 }
 
 afterEach(() => {
+  restoreGitConfig();
   for (const dir of temps.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
@@ -53,6 +58,21 @@ describe('stripGuardNoise / isMeaningfulPlan', () => {
       '1. Edit src/add.js — return a + b instead of a - b',
       '2. Re-run npm test',
       '3. Leave ciGate red until fix-ci',
+    ].join('\n');
+    expect(isMeaningfulPlan(plan)).toBe(true);
+  });
+
+  it('rejects a provider failure diagnostic at the start of the response', () => {
+    const diagnostic =
+      'Empty provider response: the model returned no text or tool calls after retrying. ' +
+      'Try again, or choose another model with /model. Diagnostic log: C:\\tmp\\codebuddy.log';
+    expect(isMeaningfulPlan(diagnostic)).toBe(false);
+  });
+
+  it('accepts a valid plan that quotes the provider failure diagnostic', () => {
+    const plan = [
+      '1. Add a regression in tests/dev-plan.test.ts for the diagnostic.',
+      '2. Assert that "Empty provider response" is rejected only when it starts the response.',
     ].join('\n');
     expect(isMeaningfulPlan(plan)).toBe(true);
   });

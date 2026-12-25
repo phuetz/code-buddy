@@ -11,6 +11,7 @@ import { verifyToken } from '../auth/jwt.js';
 import { isDeviceAccessTokenActive } from '../auth/device-token.js';
 import type { ApiScope, AuthenticatedRequest, ServerConfig } from '../types.js';
 import { API_ERRORS } from '../types.js';
+import { browserRequestRefusal } from './anonymous-browser-guard.js';
 
 // Re-export for external use
 export const hasScope = _hasScope;
@@ -28,7 +29,7 @@ declare global {
 /**
  * Extract token from request
  */
-function extractToken(req: Request): string | null {
+export function extractToken(req: Request): string | null {
   // Check Authorization header
   const authHeader = req.headers.authorization;
   if (authHeader) {
@@ -64,7 +65,7 @@ function extractToken(req: Request): string | null {
 /**
  * Create authentication middleware
  */
-export function createAuthMiddleware(config: ServerConfig) {
+export function createAuthMiddleware(config: ServerConfig, dashboardSession?: (req: Request) => boolean) {
   return async (req: Request, res: Response, next: NextFunction) => {
     // AgentCard discovery is public (Google A2A well-known). Tasks still require auth.
     if (req.method === 'GET' && req.path === '/api/a2a/.well-known/agent.json') {
@@ -77,6 +78,17 @@ export function createAuthMiddleware(config: ServerConfig) {
         scopes: ['admin'] as ApiScope[],
         type: 'api_key',
         anonymous: true,
+      };
+      return next();
+    }
+
+    if (dashboardSession?.(req) && !req.headers.authorization && !req.headers['x-api-key']) {
+      // Local dashboard authentication is not an ownership bypass. Only the
+      // explicitly configured machine owner can act as a session subject.
+      req.auth = {
+        userId: process.env.CODEBUDDY_OWNER_USER_ID?.trim() || undefined,
+        scopes: ['admin'],
+        type: 'user',
       };
       return next();
     }
@@ -123,6 +135,7 @@ export function createAuthMiddleware(config: ServerConfig) {
       userId: payload.sub,
       scopes: payload.scopes || ['chat'],
       type: payload.type || 'user',
+      ...(payload.identity === 'owner' ? { identity: payload.identity } : {}),
     };
 
     return next();
@@ -162,8 +175,16 @@ export function hasProxyForwardingHeaders(headers: IncomingHttpHeaders): boolean
 export function isDirectLoopbackRequest(
   remoteAddress: string | undefined,
   headers: IncomingHttpHeaders,
+  localOrigins: string[] = [],
 ): boolean {
-  return isLoopbackRemoteAddress(remoteAddress) && !hasProxyForwardingHeaders(headers);
+  return isLoopbackRemoteAddress(remoteAddress)
+    && !hasProxyForwardingHeaders(headers)
+    && browserRequestRefusal(headers, { corsOrigins: localOrigins }) === null;
+}
+
+/** The same for an HTTP request, with the local pages that the operator named (`namedLocalOrigins`). */
+export function isLocalOperatorRequest(req: Request): boolean {
+  return isDirectLoopbackRequest(req.socket?.remoteAddress, req.headers ?? {}, req.app?.get?.('localOrigins'));
 }
 
 /**
@@ -177,7 +198,7 @@ export function requireLocalAnonymousAccess(req: Request, res: Response, next: N
   // In anonymous-admin mode, do not trust *any* proxy assertion. A public
   // client can spoof a loopback X-Forwarded-For when a proxy appends/preserves
   // headers. Operators behind a reverse proxy must enable authentication.
-  if (!isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)) {
+  if (!isLocalOperatorRequest(req)) {
     return res.status(403).json({
       ...API_ERRORS.FORBIDDEN,
       message:
@@ -247,6 +268,7 @@ export function optionalAuth(config: ServerConfig) {
         userId: payload.sub,
         scopes: payload.scopes || ['chat'],
         type: payload.type || 'user',
+        ...(payload.identity === 'owner' ? { identity: payload.identity } : {}),
       };
     }
 

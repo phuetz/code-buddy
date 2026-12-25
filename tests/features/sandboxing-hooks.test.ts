@@ -12,6 +12,8 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { EventEmitter } from 'events';
+import { afterEach, beforeEach, vi } from 'vitest';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 // ============================================================================
 // Mocks
@@ -28,11 +30,35 @@ jest.mock('../../src/utils/logger.js', () => ({
 
 // Mock child_process for sandbox and hook tests
 const mockSpawn = jest.fn();
+const mockProbeSpawn = jest.fn();
+const pendingProbes = new Set<Promise<void>>();
 jest.mock('child_process', () => ({
-  spawn: (...args: any[]) => mockSpawn(...args),
+  spawn: (command: string, args: string[], options?: { detached?: boolean }) => {
+    if (typeof options?.detached === 'boolean' && ['bwrap', 'sandbox-exec', 'docker'].includes(command)) {
+      return mockProbeSpawn();
+    }
+    return mockSpawn(command, args, options);
+  },
   execSync: jest.fn(),
   spawnSync: jest.fn(),
 }));
+
+beforeEach(() => {
+  stubAllProviderApiKeys();
+  mockProbeSpawn.mockReset().mockImplementation(() => {
+    const child = createMockChildProcess({ exitCode: 1, stderr: 'not found' });
+    const completed = new Promise<void>((resolve) => child.once('close', resolve));
+    pendingProbes.add(completed);
+    void completed.then(() => pendingProbes.delete(completed));
+    return child;
+  });
+});
+
+afterEach(async () => {
+  // A failed version check can start a second probe after the first closes.
+  while (pendingProbes.size) await Promise.all(pendingProbes);
+  vi.unstubAllEnvs();
+});
 
 // ============================================================================
 // Helpers
@@ -59,14 +85,16 @@ function createMockChildProcess(opts: {
   exitCode?: number;
   error?: Error;
   delay?: number;
-}): any {
+}) {
   const stdoutEmitter = new EventEmitter();
   const stderrEmitter = new EventEmitter();
-  const childEmitter = new EventEmitter();
-
-  (childEmitter as any).stdout = stdoutEmitter;
-  (childEmitter as any).stderr = stderrEmitter;
-  (childEmitter as any).kill = jest.fn();
+  const childEmitter = Object.assign(new EventEmitter(), {
+    stdout: stdoutEmitter,
+    stderr: stderrEmitter,
+    pid: undefined,
+    kill: jest.fn(),
+    unref: jest.fn(),
+  });
 
   // Schedule events
   setTimeout(() => {
@@ -124,7 +152,8 @@ describe('OSSandbox', () => {
       expect(config.timeout).toBe(60000);
       expect(config.allowedDomains).toEqual([]);
       expect(config.excludedCommands).toEqual([]);
-      expect(config.allowUnsandboxed).toBe(true);
+      // Unavailable sandbox backends now require an explicit escalation grant.
+      expect(config.allowUnsandboxed).toBe(false);
     });
 
     it('should merge partial config with defaults', () => {
@@ -284,12 +313,20 @@ describe('OSSandbox', () => {
 
   describe('backend detection', () => {
     it('should return none when no backends available', async () => {
-      mockSpawn.mockImplementation(() => createMockChildProcess({ exitCode: 1, stderr: 'not found' }));
-      clearCapabilitiesCache();
       const caps = await detectCapabilities();
-      // On non-linux/darwin or when tools missing, recommended could be 'none' or something else
-      expect(caps).toBeDefined();
-      expect(typeof caps.recommended).toBe('string');
+      expect(mockProbeSpawn).toHaveBeenCalled();
+      expect(caps.recommended).toBe('none');
+    });
+
+    it('does not leave a timeout when the child process cannot be initialized', async () => {
+      vi.useFakeTimers();
+      try {
+        mockProbeSpawn.mockReturnValue(undefined);
+        expect((await detectCapabilities()).recommended).toBe('none');
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

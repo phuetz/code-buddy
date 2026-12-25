@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * AI Code Review Module
  *
@@ -183,7 +184,7 @@ export class CodeReviewManager extends EventEmitter {
   private async getStagedDiff(): Promise<string> {
     return new Promise((resolve, reject) => {
       let stdout = "";
-      const proc = spawn("git", ["diff", "--staged", "--unified=3"], {
+      const proc = spawn("git", withGitSafety(["diff", "--staged", "--unified=3"], this.workingDirectory), {
         cwd: this.workingDirectory,
       });
 

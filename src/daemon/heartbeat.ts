@@ -23,6 +23,8 @@ export interface HeartbeatConfig {
   maxConsecutiveSuppressions: number;
   enabled: boolean;
   agentReviewFn?: (checklistContent: string) => Promise<string>;
+  /** The standalone CLI owns the process-wide skill watchers. */
+  disposeSkillsAfterReview?: boolean;
 }
 
 export interface HeartbeatStatus {
@@ -42,6 +44,7 @@ export interface HeartbeatTickResult {
   skipReason?: 'outside_active_hours' | 'disabled' | 'file_not_found' | 'nothing_due';
   suppressed: boolean;
   agentResponse?: string;
+  error?: string;
   checklistContent?: string;
   duration: number;
 }
@@ -85,6 +88,7 @@ export class HeartbeatEngine extends EventEmitter {
   private totalTicks = 0;
   private totalSuppressions = 0;
   private lastResult: string | null = null;
+  private activeTick?: { controller: AbortController; result: Promise<HeartbeatTickResult> };
 
   constructor(config: Partial<HeartbeatConfig> = {}) {
     super();
@@ -119,6 +123,7 @@ export class HeartbeatEngine extends EventEmitter {
     }
     this.running = false;
     this.nextRunTime = null;
+    this.activeTick?.controller.abort(new Error('Heartbeat stopped.'));
     disarmCompanionLoops();
     logger.info('Heartbeat engine stopped');
     this.emit('stopped');
@@ -139,7 +144,15 @@ export class HeartbeatEngine extends EventEmitter {
     }, this.config.intervalMs);
   }
 
-  async tick(): Promise<HeartbeatTickResult> {
+  tick(): Promise<HeartbeatTickResult> {
+    if (this.activeTick) return this.activeTick.result;
+    const controller = new AbortController();
+    const result = this.runTick(controller.signal).finally(() => { this.activeTick = undefined; });
+    this.activeTick = { controller, result };
+    return result;
+  }
+
+  private async runTick(signal: AbortSignal): Promise<HeartbeatTickResult> {
     const startTime = Date.now();
     this.totalTicks++;
 
@@ -199,15 +212,19 @@ export class HeartbeatEngine extends EventEmitter {
 
     let agentResponse: string;
     try {
-      agentResponse = await this.executeAgentReview(checklistContent);
+      signal.throwIfAborted();
+      agentResponse = await this.executeAgentReview(checklistContent, signal);
+      signal.throwIfAborted();
     } catch (error) {
       logger.error('Heartbeat agent review failed', { error: String(error) });
+      this.emit('heartbeat:error', { error });
       return {
         timestamp: new Date(),
         skipped: false,
         suppressed: false,
         checklistContent,
         agentResponse: `Error: ${String(error)}`,
+        error: error instanceof Error ? error.message : String(error),
         duration: Date.now() - startTime,
       };
     }
@@ -286,14 +303,13 @@ export class HeartbeatEngine extends EventEmitter {
     return hour >= activeHoursStart || hour < activeHoursEnd;
   }
 
-  private async executeAgentReview(checklistContent: string): Promise<string> {
+  private async executeAgentReview(checklistContent: string, signal: AbortSignal): Promise<string> {
     if (this.config.agentReviewFn) {
       return this.config.agentReviewFn(checklistContent);
     }
 
-    const apiKey = process.env.GROK_API_KEY || '';
-    const baseURL = process.env.GROK_BASE_URL;
-    const model = process.env.GROK_MODEL;
+    const { requireAuxiliaryEndpoint } = await import('../providers/auxiliary-llm.js');
+    const { apiKey, baseURL, model } = requireAuxiliaryEndpoint('heartbeat', { purpose: 'the heartbeat review', ownRoleOnly: true });
     const forceReview =
       this.consecutiveSuppressions >= this.config.maxConsecutiveSuppressions - 1;
     const suppressionContext = forceReview
@@ -313,10 +329,20 @@ export class HeartbeatEngine extends EventEmitter {
     ].join('\n');
 
     const { CodeBuddyAgent } = await import('../agent/codebuddy-agent.js');
-    const agent = new CodeBuddyAgent(apiKey, baseURL, model, 10, false);
-    const entries = await agent.processUserMessage(prompt);
-    const assistantEntries = entries.filter((e) => e.type === 'assistant');
-    return assistantEntries.map((e) => e.content).join('\n') || 'No response';
+    const agent = new CodeBuddyAgent(apiKey, baseURL, model, 10);
+    try {
+      const entries = await agent.processUserMessage(prompt, { signal });
+      const failed = entries.find(entry => entry.turnError !== undefined);
+      if (failed?.turnError !== undefined) throw new Error(failed.turnError);
+      return entries.filter(entry => entry.type === 'assistant').map(entry => entry.content).join('\n') || 'No response';
+    } finally {
+      agent.releaseInstanceResources();
+      if (this.config.disposeSkillsAfterReview) {
+        await agent.getSkillsReady();
+        const { resetSkillRegistry } = await import('../skills/registry.js');
+        resetSkillRegistry();
+      }
+    }
   }
 
   getStatus(): HeartbeatStatus {
@@ -337,7 +363,9 @@ export class HeartbeatEngine extends EventEmitter {
   }
 
   updateConfig(updates: Partial<HeartbeatConfig>): void {
+    const previousInterval = this.config.intervalMs;
     this.config = { ...this.config, ...updates };
+    if (this.running && this.config.intervalMs !== previousInterval) this.scheduleNext();
   }
 
   isRunning(): boolean {

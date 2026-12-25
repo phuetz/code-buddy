@@ -8,7 +8,7 @@ import { basenameOf, buildMediaSessionIndex } from './media-session-index.js';
 describe('buildMediaSessionIndex', () => {
   it('maps each media basename to the session whose text mentions it', () => {
     const index = buildMediaSessionIndex([
-      { sessionId: 's1', text: 'Vidéo créée : MEDIA:/home/pat/.codebuddy/media-generation/videos/video-123-abc.mp4' },
+      { sessionId: 's1', text: 'Vidéo créée : MEDIA:/home/user/.codebuddy/media-generation/videos/video-123-abc.mp4' },
       { sessionId: 's2', text: 'Voici image-456-def.jpg dans le refuge' },
       { sessionId: 's3', text: 'aucun média ici' },
     ]);
@@ -33,7 +33,7 @@ describe('buildMediaSessionIndex', () => {
 
 describe('basenameOf', () => {
   it('extracts the file name from a path', () => {
-    expect(basenameOf('/home/pat/.codebuddy/media-generation/images/a.jpg')).toBe('a.jpg');
+    expect(basenameOf('/home/user/.codebuddy/media-generation/images/a.jpg')).toBe('a.jpg');
     expect(basenameOf('a.jpg')).toBe('a.jpg');
   });
 });

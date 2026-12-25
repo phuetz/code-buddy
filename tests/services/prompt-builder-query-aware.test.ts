@@ -82,6 +82,15 @@ function buildBuilder() {
 // ---- tests ----------------------------------------------------------
 
 describe('PromptBuilder.buildForQuery() — Phase d.22 gating', () => {
+  it('native simple queries gate optional context too', async () => {
+    const { builder } = buildBuilder();
+    const build = vi.spyOn(builder, 'buildSystemPrompt').mockResolvedValue('SYSTEM');
+    await builder.buildForQuery('3 boîtes de 4 vis et 2 boîtes de 6', undefined, 'claude-haiku-5-5', null);
+    const expectedGates = build.mock.calls[0]![3];
+    await builder.buildNativeForQuery('3 boîtes de 4 vis et 2 boîtes de 6', undefined, 'claude-haiku-5-5', null);
+    expect(build.mock.calls[1]![3]).toEqual(expectedGates);
+  });
+
   it('lite profile: trivial gates regardless of query complexity', async () => {
     modelToolsMock.getModelToolConfigMock.mockReturnValue({
       contextWindow: 32768,
@@ -190,6 +199,18 @@ describe('PromptBuilder.buildForQuery() — headless local compact', () => {
     expect(sp).not.toContain('## Execution discipline');
     expect(sp).toContain('<writing_rules>');
     expect(Math.ceil(sp.length / 4)).toBeLessThanOrEqual(1500);
+  });
+
+  it('keeps complete persistent facts under compact budget pressure', async () => {
+    process.env.CODEBUDDY_HEADLESS = 'true'; process.env.CODEBUDDY_PROVIDER = 'ollama';
+    const cache = { cacheSystemPrompt: vi.fn() } as unknown as ConstructorParameters<typeof PromptBuilder>[1];
+    const pm = { getContextForPrompt: () => 'short: blue lamp\n§\nlong: ' + 'x'.repeat(2000), listMemories: (scope: string) => scope === 'project' ? [{ key: 'short', value: 'blue lamp' }, { key: 'long', value: 'x'.repeat(2000) }] : [], formatMemoryForPrompt: (m: { key: string; value: string }) => `${m.key}: ${m.value}` } as unknown as ConstructorParameters<typeof PromptBuilder>[4];
+    promptMocks.getSystemPromptForModeMock.mockReturnValueOnce('S'.repeat(5500));
+    const builder = new PromptBuilder({ yoloMode: false, memoryEnabled: true, morphEditorEnabled: false, cwd: '/tmp/test' }, cache, undefined, undefined, pm);
+    const prompt = await builder.buildForQuery('hello', undefined, 'qwen3.6:27b', null);
+    expect(prompt).toContain('short: blue lamp');
+    expect(prompt).not.toContain('long: ' + 'x'.repeat(100));
+    expect(prompt.length).toBeLessThanOrEqual(6000);
   });
 
   it('keeps the rich prompt when CODEBUDDY_PROMPT_COMPACT=false', async () => {

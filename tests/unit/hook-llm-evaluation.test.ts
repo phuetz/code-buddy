@@ -6,6 +6,7 @@
  */
 
 import { SmartHookRunner, SmartHookConfig } from '../../src/hooks/smart-hooks.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 import {
   AdvancedHookRunner,
@@ -56,19 +57,13 @@ function makeChatResponse(content: string, tool_calls?: any[]) {
 // Environment save / restore
 // ---------------------------------------------------------------------------
 
-let savedApiKey: string | undefined;
-
 beforeEach(() => {
-  savedApiKey = process.env.GROK_API_KEY;
+  stubAllProviderApiKeys();
   mockChat.mockReset();
 });
 
 afterEach(() => {
-  if (savedApiKey !== undefined) {
-    process.env.GROK_API_KEY = savedApiKey;
-  } else {
-    delete process.env.GROK_API_KEY;
-  }
+  vi.unstubAllEnvs();
 });
 
 // ===========================================================================

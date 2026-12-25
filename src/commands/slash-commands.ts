@@ -9,6 +9,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { logger } from '../utils/logger.js';
 
 // Re-export types for backwards compatibility
 export type {
@@ -95,7 +96,8 @@ export class SlashCommandManager {
               arguments: args
             });
           } catch {
-            // Silently skip invalid command files, logging would be too noisy
+            // Never include the raw exception or any of the command text.
+            logger.warn(`Cannot read or parse custom command: ${filePath}`);
           }
         }
       } catch (_error) {
@@ -170,6 +172,9 @@ export class SlashCommandManager {
       }
     }
 
+    if (!prompt || (inFrontmatter && lines[0]?.trim() === '---')) {
+      throw new Error('Empty prompt or unclosed command frontmatter');
+    }
     return { description, prompt, arguments: args.length > 0 ? args : undefined };
   }
 

@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 /**
  * LiveLauncherBridge — runs `buddy research` / `buddy flow` as a child
  * process: args/env construction, line streaming, success/failure/cancel/
@@ -100,9 +101,9 @@ describe('buildLiveLauncherArgs', () => {
       '/tmp/reports',
     );
     expect(direct.args).toEqual([
-      'research', 'topic', '--model', 'qwen3.6:27b', '--timeout-ms', '300000', '--report', '/tmp/reports/cowork-r1.md',
+      'research', 'topic', '--model', 'qwen3.6:27b', '--timeout-ms', '300000', '--report', join('/tmp/reports', 'cowork-r1.md'),
     ]);
-    expect(direct.reportPath).toBe('/tmp/reports/cowork-r1.md');
+    expect(direct.reportPath).toBe(join('/tmp/reports', 'cowork-r1.md'));
 
     const wide = buildLiveLauncherArgs(
       { kind: 'research', prompt: 'topic', wide: true, workers: 8, timeoutMs: 60_000 },
@@ -132,7 +133,7 @@ describe('buildLiveLauncherArgs', () => {
       ]),
     );
     expect(deep.args).not.toContain('--wide');
-    expect(deep.reportPath).toBe('/tmp/reports/cowork-r3.md');
+    expect(deep.reportPath).toBe(join('/tmp/reports', 'cowork-r3.md'));
 
     // deep takes precedence over wide (the CLI's --deep short-circuits --wide).
     const both = buildLiveLauncherArgs(
@@ -238,7 +239,7 @@ describe('LiveLauncherBridge lifecycle', () => {
     ).toContain('finite');
 
     expect(bridge.start({ kind: 'research', prompt: 'safe topic' }).ok).toBe(true);
-    expect(spawnCalls[0]).toMatchObject({ detached: true, shell: false, windowsHide: true });
+    expect(spawnCalls[0]).toMatchObject({ detached: process.platform !== 'win32', shell: false, windowsHide: true });
   });
 
   it('kills the POSIX process group created for the launcher', () => {
@@ -317,7 +318,7 @@ describe('LiveLauncherBridge lifecycle', () => {
       expect(status && status.kind === 'status' && status.run.status).toBe('succeeded');
     });
 
-    expect(readReport).toHaveBeenCalledWith('/tmp/reports/cowork-' + started.runId + '.md');
+    expect(readReport).toHaveBeenCalledWith(join('/tmp/reports', 'cowork-' + started.runId + '.md'));
     const run = bridge.status(started.runId!);
     expect(run?.result).toBe('# Rapport final');
     expect(run?.exitCode).toBe(0);

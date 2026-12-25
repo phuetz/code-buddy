@@ -297,6 +297,28 @@ describe('developer tool-use requests', () => {
   });
 });
 
+// Live Ink capture 2026-11-21: "avec ton outil bash … sans la modifier" was read
+// as a read-only self-inspection, so the turn offered only self_describe and
+// refused the shell command. The tool is the instrument, not the target.
+describe('singular or instrumental tool mentions', () => {
+  it.each([
+    'Exécute avec ton outil bash exactement cette commande, sans la modifier : npm --version . Puis rapporte sa sortie.',
+    'Lance npm --version avec ton outil bash, sans modifier la commande.',
+    'Utilise ton outil bash pour lancer npm test sans modifier les fichiers.',
+    'Via ton outil search, trouve calculateTotal sans rien modifier.',
+    'Run npm --version with your bash tool, without changing it.',
+  ])('keeps the normal execution path: %s', request => {
+    expect(classifyLisaIntrospection(request)).toBeNull();
+  });
+
+  it.each([
+    'Inspecte ton outil bash sans le modifier.',
+    'Avec ton outil view_file, lis ton propre code sans le modifier.',
+  ])('still inspects an explicit self target: %s', request => {
+    expect(classifyLisaIntrospection(request)).toBe('inspect');
+  });
+});
+
 it('preserves an explicit self-code target after the tool-use preamble', () => {
   expect(classifyLisaIntrospection('Utilise tes outils pour inspecter ton propre code sans le modifier')).toBe('inspect');
 });

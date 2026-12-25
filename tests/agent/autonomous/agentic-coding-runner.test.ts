@@ -517,7 +517,7 @@ describe('runAgenticCodingCell', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Preview reviewed in Cowork.',
     });
 
@@ -531,7 +531,7 @@ describe('runAgenticCodingCell', () => {
 
     expect(report.status).toBe('edited');
     expect(report.approval).toEqual({
-      reason: 'Scoped edit preview approved by patrice: Preview reviewed in Cowork.',
+      reason: 'Scoped edit preview approved by Auteur: Preview reviewed in Cowork.',
       requiredBeforeApply: true,
       state: 'approved',
     });
@@ -539,7 +539,7 @@ describe('runAgenticCodingCell', () => {
       decision: 'approved',
       file: approvalDecisionFile,
       reason: 'Preview reviewed in Cowork.',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
     });
     expect(report.editPreviews).toEqual([
       expect.objectContaining({ path: 'docs/note.md', status: 'previewed' }),

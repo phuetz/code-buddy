@@ -1,3 +1,4 @@
+import { sessionResource } from '../../providers/session-llm-route.js';
 /**
  * Multi-Agent System
  *
@@ -10,6 +11,7 @@
  * - AgentCoder (Huang et al., 2023)
  */
 
+import { sessionDirectory } from '../../workspace/workspace-isolation.js';
 import { EventEmitter } from "events";
 import { CodeBuddyTool, CodeBuddyToolCall } from "../../codebuddy/client.js";
 import { ToolResult, getErrorMessage } from "../../types/index.js";
@@ -31,6 +33,7 @@ import {
   ToolExecutor,
 } from "./types.js";
 import { BaseAgent, createId } from "./base-agent.js";
+import { endpointIdentity, resolveModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import { OrchestratorAgent, createOrchestratorAgent } from "./agents/orchestrator-agent.js";
 import { CoderAgent, createCoderAgent } from "./agents/coder-agent.js";
 import { ReviewerAgent, createReviewerAgent } from "./agents/reviewer-agent.js";
@@ -182,6 +185,11 @@ export class MultiAgentSystem extends EventEmitter {
     }
   }
 
+  /** True while a workflow runs. */
+  isBusy(): boolean {
+    return this.isRunning;
+  }
+
   /**
    * Handle messages between agents
    */
@@ -228,7 +236,7 @@ export class MultiAgentSystem extends EventEmitter {
       toolCall.function.name,
       args,
       {
-        cwd: process.cwd(),
+        cwd: sessionDirectory(),
         extra: {
           ...(executionExtra ?? {}),
           source: "multi-agent-system",
@@ -1259,23 +1267,33 @@ export function createMultiAgentSystem(
   return new MultiAgentSystem(apiKey, baseURL, toolExecutor);
 }
 
-// Singleton instance
-let multiAgentSystemInstance: MultiAgentSystem | null = null;
+const systems = sessionResource<{ current?: { target: string; system: MultiAgentSystem } }>(
+  () => ({}), state => state.current?.system.dispose(),
+);
 
+/** One system per session. A running workflow owns its original route to completion. */
 export function getMultiAgentSystem(
   apiKey: string,
   baseURL?: string,
-  toolExecutor?: ToolExecutor
+  toolExecutor?: ToolExecutor,
+  chosenModel?: string,
 ): MultiAgentSystem {
-  if (!multiAgentSystemInstance) {
-    multiAgentSystemInstance = createMultiAgentSystem(apiKey, baseURL, toolExecutor);
-  }
-  return multiAgentSystemInstance;
+  const model = chosenModel ?? resolveModelForEndpoint(baseURL);
+  const target = endpointIdentity({ apiKey, baseURL, model });
+  const state = systems();
+  const previous = state.current;
+  if (previous?.target === target) return previous.system;
+  if (previous && !previous.system.isBusy()) previous.system.dispose();
+  const agent = model ? { model } : {};
+  const system = new MultiAgentSystem(apiKey, baseURL, toolExecutor, {
+    orchestrator: agent, coder: agent, reviewer: agent, tester: agent,
+  });
+  state.current = { target, system };
+  return system;
 }
 
 export function resetMultiAgentSystem(): void {
-  if (multiAgentSystemInstance) {
-    multiAgentSystemInstance.dispose();
-  }
-  multiAgentSystemInstance = null;
+  const state = systems();
+  state.current?.system.dispose();
+  delete state.current;
 }

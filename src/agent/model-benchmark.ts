@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Live model benchmarking for Tailnet Ollama peers.
  *
@@ -282,7 +283,7 @@ async function runSinglePrompt(
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
   try {
-    const response = await fetchImpl(endpoint, {
+    const response = await guardedModelFetch(fetchImpl)(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify({

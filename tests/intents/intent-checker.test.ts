@@ -4,6 +4,16 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { checkIntent, drift } from '../../src/intents/intent-checker.js';
 import { IntentStore, type Intent } from '../../src/intents/intent-store.js';
+import {
+  getShellConfiguration,
+  quoteShellArgument,
+} from '../../src/utils/shell-configuration.js';
+
+const shellConfiguration = getShellConfiguration();
+
+function nodeCommand(script: string): string {
+  return `node -e ${quoteShellArgument(script, shellConfiguration)}`;
+}
 
 function intent(criteria: Intent['criteria']): Intent {
   return {
@@ -18,11 +28,11 @@ function intent(criteria: Intent['criteria']): Intent {
 }
 
 describe('checkIntent', () => {
-  it('runs injected sh criteria and ANDs every expected exit code', async () => {
+  it('runs criteria in the host shell and ANDs every expected exit code', async () => {
     const result = await checkIntent(intent([
-      { desc: 'zero', cmd: 'sh -c "exit 0"', expectExit: 0 },
-      { desc: 'one expected', cmd: 'sh -c "exit 1"', expectExit: 1 },
-      { desc: 'one unexpected', cmd: 'sh -c "exit 1"', expectExit: 0 },
+      { desc: 'zero', cmd: nodeCommand('process.exit(0)'), expectExit: 0 },
+      { desc: 'one expected', cmd: nodeCommand('process.exit(1)'), expectExit: 1 },
+      { desc: 'one unexpected', cmd: nodeCommand('process.exit(1)'), expectExit: 0 },
     ]));
 
     expect(result.results.map((entry) => entry.ok)).toEqual([true, true, false]);
@@ -32,7 +42,7 @@ describe('checkIntent', () => {
 
   it('enforces a mandatory timeout and reports it as a failed gate', async () => {
     const result = await checkIntent(
-      intent([{ desc: 'too slow', cmd: 'sh -c "sleep 1"', expectExit: 0 }]),
+      intent([{ desc: 'too slow', cmd: nodeCommand('setTimeout(() => {}, 1000)'), expectExit: 0 }]),
       { timeoutMs: 20 },
     );
 
@@ -77,13 +87,13 @@ describe('drift', () => {
       title: 'File must remain',
       status: 'done',
       files: ['removed.txt'],
-      criteria: [{ desc: 'Independent oracle passes', cmd: 'sh -c "exit 0"', expectExit: 0 }],
+      criteria: [{ desc: 'Independent oracle passes', cmd: nodeCommand('process.exit(0)'), expectExit: 0 }],
     });
     const failingCriterionIntent = await store.create({
       title: 'Oracle must remain green',
       status: 'done',
       files: ['present.txt'],
-      criteria: [{ desc: 'Now red', cmd: 'sh -c "exit 1"', expectExit: 0 }],
+      criteria: [{ desc: 'Now red', cmd: nodeCommand('process.exit(1)'), expectExit: 0 }],
     });
     await unlink(removedPath);
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import {
   extractJson,
   generateEditProposal,
@@ -39,55 +40,56 @@ describe('extractJson', () => {
 });
 
 describe('generateEditProposal', () => {
-  const repoPath = path.resolve('D:/CascadeProjects/grok-cli-weekend');
+  let repoPath: string;
+  let dispatch: AgenticCodingEditProposalProducerDispatch;
   const allowedPaths = ['docs/example.md', 'src/hello.ts'];
 
   beforeEach(async () => {
-    await fs.mkdir(repoPath, { recursive: true });
+    repoPath = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-edit-proposal-'));
     await fs.writeFile(
       path.join(repoPath, 'task.json'),
       JSON.stringify({ allowedPaths }),
       'utf8'
     );
+
+    dispatch = {
+      kind: 'agentic-coding-edit-proposal-producer-dispatch',
+      generatedAt: new Date().toISOString(),
+      allowedTools: ['file_read', 'rg', 'git_status'],
+      disallowedActions: [],
+      input: {
+        repo: repoPath,
+        taskFile: path.join(repoPath, 'task.json'),
+        proposalPromptFile: path.join(repoPath, 'prompt.md'),
+      },
+      output: {
+        editProposalFile: path.join(repoPath, 'edit-proposal.json'),
+        reviewCommand: { executable: 'buddy', args: [] },
+        schema: {},
+      },
+      currentState: {
+        approvalState: 'draft',
+        workflow: {
+          nodeErrors: [],
+          blockedNodeIds: [],
+          nodes: [],
+          edges: [],
+        },
+      },
+      runPolicy: {
+        cwd: repoPath,
+        maxToolRounds: 5,
+        mode: 'data_only_edit_proposal',
+      },
+      messages: [
+        { role: 'user', content: 'Generate edits.' }
+      ],
+    };
   });
 
   afterEach(async () => {
-    await fs.rm(path.join(repoPath, 'task.json'), { force: true });
+    await fs.rm(repoPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-
-  const dispatch: AgenticCodingEditProposalProducerDispatch = {
-    kind: 'agentic-coding-edit-proposal-producer-dispatch',
-    generatedAt: new Date().toISOString(),
-    allowedTools: ['file_read', 'rg', 'git_status'],
-    disallowedActions: [],
-    input: {
-      repo: repoPath,
-      taskFile: path.join(repoPath, 'task.json'),
-      proposalPromptFile: path.join(repoPath, 'prompt.md'),
-    },
-    output: {
-      editProposalFile: path.join(repoPath, 'edit-proposal.json'),
-      reviewCommand: { executable: 'buddy', args: [] },
-      schema: {},
-    },
-    currentState: {
-      approvalState: 'draft',
-      workflow: {
-        nodeErrors: [],
-        blockedNodeIds: [],
-        nodes: [],
-        edges: [],
-      },
-    },
-    runPolicy: {
-      cwd: repoPath,
-      maxToolRounds: 5,
-      mode: 'data_only_edit_proposal',
-    },
-    messages: [
-      { role: 'user', content: 'Generate edits.' }
-    ],
-  };
 
   it('runs a tool loop and returns a valid edit proposal', async () => {
     // We will simulate 2 chat calls:

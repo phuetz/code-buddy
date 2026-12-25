@@ -21,6 +21,7 @@ import type {
   ErrorPayload,
 } from './types.js';
 import { DEFAULT_GATEWAY_CONFIG } from './types.js';
+import { secretsEqual } from './secret-compare.js';
 import {
   negotiateGatewayProtocol,
   buildHelloOkPayload,
@@ -299,7 +300,13 @@ export class GatewayServer extends EventEmitter {
       if (!this.config.authEnabled || this.config.authMode === 'none') {
         // Auth disabled — auto-approve
       } else if (this.config.authMode === 'password') {
-        if (!payload.password || payload.password !== this.config.authPassword) {
+        const expected = this.config.authPassword;
+        if (
+          typeof payload.password !== 'string'
+          || typeof expected !== 'string'
+          || expected.length === 0
+          || !secretsEqual(payload.password, expected)
+        ) {
           send(createErrorMessage('AUTH_FAILED', 'Invalid password'));
           return;
         }
@@ -394,13 +401,15 @@ export class GatewayServer extends EventEmitter {
    * Validate authentication token
    * Override this method for custom authentication
    */
-  protected async validateToken(_token: string): Promise<boolean> {
-    // Default: accept all tokens when auth is disabled
-    if (!this.config.authEnabled) {
+  protected async validateToken(token: string): Promise<boolean> {
+    if (!this.config.authEnabled || this.config.authMode === 'none') {
       return true;
     }
-    // Implement your own validation logic
-    return true;
+    const expected = this.config.authToken;
+    if (typeof expected !== 'string' || expected.length === 0) {
+      return false;
+    }
+    return secretsEqual(token, expected);
   }
 
   /**

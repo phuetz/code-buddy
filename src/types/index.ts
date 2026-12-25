@@ -4,11 +4,14 @@
 export interface ToolResult {
   success: boolean;
   output?: string;
+  /** Optional speech-specific version; output remains the canonical written result. */
+  spokenOutput?: string;
   error?: string;
   data?: unknown;
   // Alternative property names used by some tools
   content?: string;
   metadata?: Record<string, unknown>;
+  actionDecision?: import('../security/action-decision.js').ActionDecision;
 }
 
 /**
@@ -93,6 +96,8 @@ export type UnknownRecord = Record<string, unknown>;
 export interface EditorCommand {
   command: 'view' | 'str_replace' | 'create' | 'insert' | 'undo_edit';
   path?: string;
+  /** Absolute path the edit was applied to (undo must not depend on the caller's cwd/baseDirectory) */
+  resolvedPath?: string;
   old_str?: string;
   new_str?: string;
   content?: string;
@@ -101,6 +106,8 @@ export interface EditorCommand {
   replace_all?: boolean;
   /** SHA-256 hash of file content AFTER the edit (for undo verification) */
   fileHash?: string;
+  /** Content BEFORE editing/replacing; absent for create only when the file was new. */
+  previousContent?: string;
 }
 
 export interface AgentState {

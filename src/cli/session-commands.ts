@@ -53,6 +53,16 @@ function sessionLastAccessed(session: CliSessionSummary): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+/**
+ * Identifier shown to the user. SessionStore ids are `session_<time>_<rand>`
+ * (about 23 characters): their first 8 characters are the constant prefix,
+ * so `id.slice(0, 8)` printed `session_` for every session. Other ids
+ * (UUIDs from other surfaces) keep a short prefix.
+ */
+export function displaySessionId(id: string): string {
+  return id.startsWith('session_') ? id : id.slice(0, 8);
+}
+
 function printSessionSummary(session: CliSessionSummary, origin?: string): void {
   const lastAccessed = sessionLastAccessed(session);
   const date = lastAccessed?.toLocaleDateString() ?? '(no date)';
@@ -70,13 +80,13 @@ function printSessionSummary(session: CliSessionSummary, origin?: string): void 
     ?? (typeof metadata?.origin === 'string' ? metadata.origin : undefined)
     ?? (typeof metadata?.surface === 'string' ? metadata.surface : undefined);
 
-  console.log(`  ${sessionId(session).slice(0, 8)} - ${sessionName(session)}`);
+  console.log(`  ${displaySessionId(sessionId(session))} - ${sessionName(session)}`);
   console.log(`    ${messageCount(session)} messages | ${date} ${time}`.trimEnd());
   if (surface) {
     console.log(`    origin: ${surface}`);
   }
   if (parent) {
-    console.log(`    parent: ${parent.slice(0, 8)}`);
+    console.log(`    parent: ${displaySessionId(parent)}`);
   }
   if (snippet) {
     const roleText = role ? ` (${role})` : '';
@@ -130,32 +140,34 @@ export function registerSessionCommands(program: Command): void {
 
   session
     .command('resume')
-    .description('Resume a saved session by ID or partial ID; without an ID, pick among recent sessions')
+    .description('Open a saved session in the interactive chat by ID or partial ID; without an ID, pick a recent session')
     .argument('[sessionId]', 'session ID or unique prefix (omit to pick interactively)')
     .option('--limit <count>', 'recent sessions offered by the picker', parsePositiveInteger, 20)
     .action(async (sessionId: string | undefined, options: { limit: number }) => {
       if (sessionId) {
-        await resumeSessionById(sessionId);
+        const resolvedId = await resumeSessionById(sessionId);
+        await program.parseAsync(['--resume', resolvedId], { from: 'user' });
         return;
       }
       const picked = await pickRecentSession(options.limit);
       if (!picked) return;
-      await resumeSessionById(picked);
-      console.log(`Continue it in the terminal with: buddy --resume ${picked.slice(0, 8)}`);
+      const resolvedId = await resumeSessionById(picked);
+      await program.parseAsync(['--resume', resolvedId], { from: 'user' });
     });
 
   session
     .command('last')
-    .description('Resume the most recently used session')
+    .description('Open the most recently used session in the interactive chat')
     .action(async () => {
-      await resumeLastSession();
+      const resolvedId = await resumeLastSession();
+      await program.parseAsync(['--resume', resolvedId], { from: 'user' });
     });
 }
 
 /**
  * Resume the last session (--continue flag)
  */
-export async function resumeLastSession(): Promise<void> {
+export async function resumeLastSession(): Promise<string> {
   const { getSessionStore } = await import('../persistence/session-store.js');
   const sessionStore = getSessionStore();
   const lastSession = await sessionStore.getLastSession();
@@ -166,10 +178,11 @@ export async function resumeLastSession(): Promise<void> {
   }
 
   await sessionStore.resumeSession(lastSession.id);
-  console.log(`Resuming session: ${lastSession.name} (${lastSession.id.slice(0, 8)})`);
+  console.log(`Resuming session: ${lastSession.name} (${displaySessionId(lastSession.id)})`);
   console.log(
-    `   ${lastSession.messages.length} messages, last accessed: ${lastSession.lastAccessedAt.toLocaleString()}\n`
+    `   ${lastSession.messages.length} messages, last accessed: ${lastSession.lastAccessedAt.toLocaleString()}`
   );
+  return lastSession.id;
 }
 
 export type SessionIdMatch<T extends { id: string }> =
@@ -207,7 +220,7 @@ export function reportAmbiguousSessionId(
 /**
  * Resume a specific session by ID (--resume flag)
  */
-export async function resumeSessionById(sessionId: string): Promise<void> {
+export async function resumeSessionById(sessionId: string): Promise<string> {
   const { getSessionStore } = await import('../persistence/session-store.js');
   const sessionStore = getSessionStore();
   let resolvedId = sessionId;
@@ -232,18 +245,19 @@ export async function resumeSessionById(sessionId: string): Promise<void> {
     console.log('\nRecent sessions:');
     const recent = await sessionStore.getRecentSessions(5);
     recent.forEach((s) => {
-      console.log(`   ${s.id.slice(0, 8)} - ${s.name} (${s.messages.length} messages)`);
+      console.log(`   ${displaySessionId(s.id)} - ${s.name} (${s.messages.length} messages)`);
     });
     process.exit(1);
   }
 
   await sessionStore.resumeSession(session.id);
-  console.log(`Resuming session: ${session.name} (${session.id.slice(0, 8)})`);
+  console.log(`Resuming session: ${session.name} (${displaySessionId(session.id)})`);
   console.log(
     `   ${session.messages.length} messages, last accessed: ${session.lastAccessedAt.toLocaleString()}`
   );
   const { buildSessionRecap, formatSessionRecap } = await import('./session-picker.js');
   console.log(`${formatSessionRecap(buildSessionRecap(session)).join('\n')}\n`);
+  return session.id;
 }
 
 /**
@@ -289,7 +303,7 @@ export async function listSessions(count: number = 10): Promise<void> {
     if (unified.length > 0) {
       console.log(`Recent sessions (${unified.length}):\n`);
       for (const row of unified) {
-        console.log(`  ${row.id.slice(0, 8)} - ${row.title}`);
+        console.log(`  ${displaySessionId(row.id)} - ${row.title}`);
         console.log(`    ${row.messageCount} messages | ${new Date(row.updatedAt).toLocaleDateString()} ${new Date(row.updatedAt).toLocaleTimeString()}`.trimEnd());
         console.log(`    origin: ${row.origin}`);
       }

@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 /**
  * Gemini CLI subprocess provider — wraps the official `gemini` binary.
  *
@@ -168,6 +169,7 @@ export class GeminiCliProvider implements Provider {
     _tools?: CodeBuddyTool[],
     opts?: ChatOptions,
   ): Promise<CodeBuddyResponse> {
+    checkAutomaticNetwork('gemini CLI');
     throwIfAborted(opts?.signal);
     const model = opts?.model ?? this.model;
     const prompt = formatMessagesForCli(messages);
@@ -222,6 +224,7 @@ export class GeminiCliProvider implements Provider {
     _tools?: CodeBuddyTool[],
     opts?: ChatOptions,
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
+    checkAutomaticNetwork('gemini CLI');
     throwIfAborted(opts?.signal);
     const model = opts?.model ?? this.model;
     const prompt = formatMessagesForCli(messages);
@@ -478,6 +481,7 @@ function spawnAndCollect(
   } catch (error) {
     return Promise.reject(error);
   }
+  checkAutomaticNetwork('gemini CLI');
   return new Promise<SpawnResult>((resolve, reject) => {
     const child = spawn(binary, args, {
       shell: false,

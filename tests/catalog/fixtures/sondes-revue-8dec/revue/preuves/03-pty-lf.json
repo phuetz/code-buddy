@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-token",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.110624+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/03-pty-lf.txt",
+  "sourceDigest": "6ce87c38f3368a67f7e10ec895fce5798e17663cb47127e6c2a6a05c8486db71",
+  "summary": "La commande répond « REVUE-ATTENDUE-LF-841 ». ",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques",
+  "artifactSha256": "4b3ed165cfe9dfb11e27e8a25cf6bac2f670be394c7d195779d54ce2c5282332",
+  "observed": [
+    "REVUE-ATTENDUE-LF-841"
+  ]
+}

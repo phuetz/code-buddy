@@ -31,7 +31,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20.x'
+          node-version: '22.x'
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
@@ -43,7 +43,8 @@ jobs:
         run: npm ci
 
       - name: Compile core
-        run: npx tsc -p .
+        # Native TypeScript 7 (`npx tsc` resolves the TypeScript 6 API package's tsc).
+        run: node node_modules/typescript7/bin/tsc -p .
 
       - name: Build Cowork (renderer + main + preload)
         working-directory: cowork

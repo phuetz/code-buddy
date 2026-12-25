@@ -1,0 +1,16 @@
+{
+  "catalogueMaximum": { "contextWindow": 16777216, "maxOutputTokens": 1048576 },
+  "unknownModel": {
+    "contextWindow": 32768,
+    "maxOutputTokens": 4096,
+    "supportsReasoning": false,
+    "supportsToolCalls": true,
+    "supportsVision": false
+  },
+  "smallModel": {
+    "contextWindow": 8192,
+    "maxOutputTokens": 8192
+  },
+  "handoffOutputTokens": 2048,
+  "conversationWindow": 128000
+}

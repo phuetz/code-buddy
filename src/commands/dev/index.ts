@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * buddy dev — golden-path developer workflows
  *
@@ -15,8 +16,8 @@ import { logger } from '../../utils/logger.js';
 
 /** Create an agent through the shared OAuth/local/API provider resolver. */
 async function createAgent() {
-  const dotenv = await import('dotenv');
-  dotenv.config();
+  const { loadProjectEnv } = await import('../../security/project-env.js');
+  loadProjectEnv(process.cwd());
 
   const { CodeBuddyAgent } = await import('../../agent/codebuddy-agent.js');
   const { resolveCommandProvider } = await import('../llm-provider-resolution.js');
@@ -287,11 +288,11 @@ Do NOT implement yet. Plan only.`;
           try {
             const { BashTool } = await import('../../tools/bash/index.js');
             const bash = new BashTool();
-            const branchResult = await bash.execute('git rev-parse --abbrev-ref HEAD');
+            const branchResult = await bash.execute(safeGitCommand('git rev-parse --abbrev-ref HEAD'));
             if (branchResult.success && branchResult.output) {
               failure.branch = branchResult.output.trim();
             }
-            const shaResult = await bash.execute('git rev-parse HEAD');
+            const shaResult = await bash.execute(safeGitCommand('git rev-parse HEAD'));
             if (shaResult.success && shaResult.output) {
               failure.commitSha = shaResult.output.trim();
             }
@@ -449,12 +450,17 @@ Analyse the current repository and provide:
 
 Be concise — this is a quick orientation for a developer.`;
 
+      const historyStart = agent.getChatHistory().length;
       for await (const chunk of agent.processUserMessageStream(prompt)) {
         if (chunk.type === 'content' && chunk.content) {
           process.stdout.write(chunk.content);
         }
       }
       console.log('');
+      // A failed model turn is reported as assistant text; it must not exit 0.
+      if (agent.getChatHistory().slice(historyStart).some((entry) => entry.turnError !== undefined)) {
+        process.exitCode = 1;
+      }
       await disposePlanResources(agent);
     });
 }

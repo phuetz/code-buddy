@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { registerConfigCommand } from '../../src/commands/cli/config-command.js';
 import { registerPolicyCommand } from '../../src/commands/cli/policy-command.js';
-import { sessionLaunchFromDecision } from '../../src/config/alias-session.js';
+import { launchFromAlias } from '../helpers/alias-launch.js';
 import { runConfigPatch, runConfigSet } from '../../src/config/config-cli.js';
 import { setConfigValue } from '../../src/config/config-mutator.js';
 import { resolveStartupModel } from '../../src/config/model-catalogue.js';
@@ -75,7 +75,7 @@ function readTree(directory: string): string {
 describe('lectures héritées refusées', () => {
   it.each(INHERITED)('analyse : %s n\'est pas un modèle', (name) => {
     const problem = assessUserConfigText(aliasText(name));
-    expect(problem ?? '', name).toMatch(/inconnu/);
+    expect(problem ?? '', name).toMatch(/unknown model/i);
   });
 
   it.each(INHERITED)('écriture : %s n\'est pas enregistré comme alias', async (name) => {
@@ -83,7 +83,7 @@ describe('lectures héritées refusées', () => {
     const before = readFileSync(configFile, 'utf8');
     const result = await setConfigValue('model_aliases.court', name);
     expect(result.success, result.error).toBe(false);
-    expect(result.error).toMatch(/inconnu/);
+    expect(result.error).toMatch(/unknown model/i);
     expect(readFileSync(configFile, 'utf8')).toBe(before);
   });
 
@@ -93,7 +93,7 @@ describe('lectures héritées refusées', () => {
       cli: 'a',
       readDefaultPath: false,
       env: {},
-    })).toThrow(/inconnu/);
+    })).toThrow(/unknown model/i);
   });
 
   it.each(INHERITED)('démarrage : le profil %s n\'existe pas', (name) => {
@@ -102,7 +102,7 @@ describe('lectures héritées refusées', () => {
       argv: ['node', 'buddy', '--profile', name],
       readDefaultPath: false,
       env: {},
-    })).toThrow(/n'existe pas/);
+    })).toThrow(/does not exist/);
   });
 });
 
@@ -179,12 +179,12 @@ describe('prévisualisation et écriture', () => {
       dryRun: true,
     });
     expect(preview.ok).toBe(false);
-    expect(preview.errors.join('\n')).toMatch(/inconnu/);
+    expect(preview.errors.join('\n')).toMatch(/unknown model/i);
     expect(readFileSync(configFile, 'utf8')).toBe(before);
     expect(readdirSync(path.dirname(configFile)).some((name) => name.includes('rejected') || name.endsWith('.bak'))).toBe(false);
     const real = await runConfigSet({ key: 'model_aliases.court', value: 'pas-un-modele-xyz' });
     expect(real.ok).toBe(false);
-    expect(real.errors.join('\n')).toMatch(/inconnu/);
+    expect(real.errors.join('\n')).toMatch(/unknown model/i);
     expect(readFileSync(configFile, 'utf8')).toBe(before);
   });
 
@@ -197,7 +197,7 @@ describe('prévisualisation et écriture', () => {
       dryRun: true,
     });
     expect(preview.ok).toBe(false);
-    expect(preview.errors.join('\n')).toMatch(/inconnu/);
+    expect(preview.errors.join('\n')).toMatch(/unknown model/i);
     expect(readFileSync(configFile, 'utf8')).toBe(before);
     const real = await runConfigPatch({
       key: 'model_aliases',
@@ -210,7 +210,7 @@ describe('prévisualisation et écriture', () => {
 
 describe('url du fournisseur de l\'alias', () => {
   it('une clé CLI seule prend l\'URL du fournisseur, pas celle détectée', () => {
-    const launched = sessionLaunchFromDecision(
+    const launched = launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detected.example/v1', model: 'ancien' },
       { model: 'gpt-4o', provider: 'openai' },
       {},
@@ -223,7 +223,7 @@ describe('url du fournisseur de l\'alias', () => {
   });
 
   it('base_url de l\'alias et l\'URL CLI restent prioritaires même avec une clé CLI seule', () => {
-    const byAlias = sessionLaunchFromDecision(
+    const byAlias = launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detected.example/v1', model: 'ancien' },
       { model: 'gpt-4o', provider: 'openai', baseUrl: 'https://alias.example/v1' },
       {},
@@ -231,7 +231,7 @@ describe('url du fournisseur de l\'alias', () => {
     );
     expect(byAlias.apiKey).toBe('cle-ligne');
     expect(byAlias.baseURL).toBe('https://alias.example/v1');
-    const byCli = sessionLaunchFromDecision(
+    const byCli = launchFromAlias(
       { apiKey: 'cle-detectee', baseURL: 'https://detected.example/v1', model: 'ancien' },
       { model: 'gpt-4o', provider: 'openai' },
       {},
@@ -269,7 +269,7 @@ describe('politiques affichées comme diagnostic', () => {
     }
   });
 
-  it('doctor annonce le même diagnostic, sans le mot effective', () => {
+  it('doctor annonce le diagnostic en anglais, sans le mot effective', () => {
     const { home } = isolate();
     const missing = path.join(home, 'absent.json');
     const check = checkDomainPolicy({
@@ -277,7 +277,7 @@ describe('politiques affichées comme diagnostic', () => {
       userPath: path.join(home, 'autre-absent.json'),
       configFile: path.join(home, '.codebuddy', 'config.toml'),
     });
-    expect(check.message).toContain('DIAGNOSTIC NON APPLIQUÉ');
+    expect(check.message).toBe('NOT APPLIED — no domain policy');
     expect(check.message.toLowerCase()).not.toContain('effective');
   });
 });
@@ -303,7 +303,7 @@ describe('buddy config validate', () => {
       else process.env.OPENAI_API_KEY = previousKey;
     }
     const text = logs.join('\n');
-    expect(text).toMatch(/inconnu/);
+    expect(text).toMatch(/unknown model/i);
     expect(text).not.toContain(SENTINEL);
     expect(readFileSync(configFile, 'utf8')).toContain('pas-un-modele-xyz');
     expect(process.exitCode).toBe(1);

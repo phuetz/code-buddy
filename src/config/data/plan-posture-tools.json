@@ -1,0 +1,4 @@
+{
+  "note": "Closed list of tool names allowed in plan mode in addition to effect read. Membership does not grant read-only, fleet, peer, or default-mode approval.",
+  "tools": ["web_search", "web_fetch", "weather", "stock_quote", "git_summary"]
+}

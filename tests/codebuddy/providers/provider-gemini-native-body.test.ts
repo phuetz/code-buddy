@@ -1,3 +1,4 @@
+import fixture from '../../fixtures/gemini-provider-config.json' with { type: 'json' };
 import { describe, expect, it } from 'vitest';
 import type {
   ChatOptions,
@@ -33,15 +34,12 @@ function buildBody(
 function createProvider(): GeminiNativeProvider {
   return new GeminiNativeProvider({
     apiKey: 'test-key',
-    baseURL: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
-    defaultMaxTokens: 8192,
-    geminiRequestTimeoutMs: 60_000,
+    ...fixture.bodyProvider,
   });
 }
 
 describe('GeminiNativeProvider request body', () => {
-  it('preserves every system message as a separate systemInstruction part', () => {
+  it('keeps the initial system prefix and preserves later context in contents', () => {
     const body = buildBody(createProvider(), [
       { role: 'system', content: 'main execution rules' },
       { role: 'system', content: '<context type="lessons">lessons</context>' },
@@ -51,8 +49,11 @@ describe('GeminiNativeProvider request body', () => {
 
     expect(body.systemInstruction?.parts).toEqual([
       { text: 'main execution rules' },
-      { text: '<context type="lessons">lessons</context>' },
-      { text: '<context type="todo">todo</context>' },
+    ]);
+    expect(body.contents?.flatMap(turn => turn.parts)).toEqual([
+      { text: '<context role="system">\n<context type="lessons">lessons</context>\n</context>' },
+      { text: '<context role="system">\n<context type="todo">todo</context>\n</context>' },
+      { text: 'continue' },
     ]);
   });
 

@@ -30,7 +30,7 @@ const defaultRuntime: CommandExistsRuntime = {
   spawn,
 };
 
-function isExecutableFile(candidate: string): boolean {
+export function isExecutableFile(candidate: string): boolean {
   try {
     fs.accessSync(candidate, fs.constants.X_OK);
     return fs.statSync(candidate).isFile();

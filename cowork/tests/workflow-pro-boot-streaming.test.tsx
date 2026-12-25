@@ -22,11 +22,11 @@ describe('WorkflowProPanel boot log streaming', () => {
     (window as unknown as { happyDOM: { settings: { disableIframePageLoading: boolean } } }).happyDOM.settings.disableIframePageLoading = true;
     // Keep actual iframe attributes testable without navigating to any local service.
     const createElement = document.createElement.bind(document);
-    vi.spyOn(document, 'createElement').mockImplementation((tagName: string, options?: ElementCreationOptions) => {
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
       const element = createElement(tagName, options);
       if (tagName.toLowerCase() === 'iframe') element.setAttribute('srcdoc', '<html></html>');
       return element;
-    });
+    }) as typeof document.createElement);
     logLines = [];
     resolveStart = () => {};
     (window as unknown as { electronAPI: unknown }).electronAPI = {

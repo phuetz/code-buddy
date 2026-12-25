@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Project Templates & Scaffolding
  *
@@ -1348,6 +1349,11 @@ export class TemplateEngine extends EventEmitter {
       throw new Error(`Template not found: ${options.template}`);
     }
 
+    if (!options.skipInstall && template.postGenerate?.some(hook =>
+      hook.command === 'npm' && hook.args[0] === 'install')) {
+      checkAutomaticNetwork('dependency installation');
+    }
+
     // Prepare variables
     const variables: Record<string, string | boolean> = {
       projectName: options.projectName,
@@ -1509,6 +1515,7 @@ export class TemplateEngine extends EventEmitter {
    * Run command
    */
   private runCommand(command: string, args: string[], cwd: string): Promise<void> {
+    if (command === 'npm' && args[0] === 'install') checkAutomaticNetwork('dependency installation');
     return new Promise((resolve, reject) => {
       const proc = spawn(command, args, { cwd, stdio: 'pipe' });
 

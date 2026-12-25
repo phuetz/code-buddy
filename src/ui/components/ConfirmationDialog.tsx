@@ -1,3 +1,5 @@
+import { inkControlsEnabled } from '../ink-audit.js';
+import { t } from '../../i18n/index.js';
 import React, { useState, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
 import { DiffRenderer } from "./DiffRenderer.js";
@@ -11,12 +13,18 @@ interface ConfirmationDialogProps {
   content?: string; // Optional content to show (file content or command)
 }
 
+/** A preview is a diff only when it carries unified-diff markers; a shell command is not. */
+const DIFF_LINE = /^(?:@@ |--- |\+\+\+ )/m;
+function isDiffPreview(content: string): boolean {
+  return DIFF_LINE.test(content);
+}
+
 // Memoized options array - stable reference
-const CONFIRMATION_OPTIONS = [
-  "Yes",
-  "Yes, and don't ask again this session",
-  "No",
-  "No, with feedback",
+const CONFIRMATION_OPTION_KEYS = [
+  'common.yes',
+  'confirmation.session',
+  'common.no',
+  'confirmation.feedback_option',
 ] as const;
 
 function ConfirmationDialogInner({
@@ -43,8 +51,13 @@ function ConfirmationDialogInner({
   // Memoized input handler
   const handleInput = useCallback((input: string, key: { return?: boolean; backspace?: boolean; delete?: boolean; ctrl?: boolean; meta?: boolean; upArrow?: boolean; downArrow?: boolean; tab?: boolean; shift?: boolean; escape?: boolean }) => {
     if (feedbackMode) {
+      if (key.escape) {
+        setFeedbackMode(false);
+        setFeedback('');
+        return;
+      }
       if (key.return) {
-        handleReject(feedback.trim());
+        handleReject(feedback.replace(/^\/deny(?:\s+|$)/i, '').trim() || t('confirmation.cancelled'));
         return;
       }
       if (key.backspace || key.delete) {
@@ -57,23 +70,31 @@ function ConfirmationDialogInner({
       return;
     }
 
+    if (input.startsWith('/') && !key.ctrl && !key.meta) {
+      setFeedbackMode(true);
+      setFeedback(input);
+      return;
+    }
+
     if (key.upArrow || (key.shift && key.tab)) {
-      setSelectedOption((prev) => (prev > 0 ? prev - 1 : CONFIRMATION_OPTIONS.length - 1));
+      setSelectedOption((prev) => (prev > 0 ? prev - 1 : CONFIRMATION_OPTION_KEYS.length - 1));
       return;
     }
 
     if (key.downArrow || key.tab) {
-      setSelectedOption((prev) => (prev + 1) % CONFIRMATION_OPTIONS.length);
+      setSelectedOption((prev) => (prev + 1) % CONFIRMATION_OPTION_KEYS.length);
       return;
     }
 
-    if (key.return) {
-      if (selectedOption === 0) {
+    const digit = inkControlsEnabled() && !key.ctrl && !key.meta && /^[1-4]$/.test(input);
+    if (key.return || digit) {
+      const choice = digit ? Number(input) - 1 : selectedOption;
+      if (choice === 0) {
         handleConfirm(false);
-      } else if (selectedOption === 1) {
+      } else if (choice === 1) {
         handleConfirm(true);
-      } else if (selectedOption === 2) {
-        handleReject("Operation cancelled by user");
+      } else if (choice === 2) {
+        handleReject(t('confirmation.cancelled'));
       } else {
         setFeedbackMode(true);
       }
@@ -86,7 +107,7 @@ function ConfirmationDialogInner({
         setFeedback("");
       } else {
         // Cancel the confirmation when escape is pressed from main confirmation
-        handleReject("Operation cancelled by user (pressed Escape)");
+        handleReject(t('confirmation.cancelled_escape'));
       }
       return;
     }
@@ -99,7 +120,7 @@ function ConfirmationDialogInner({
       <Box flexDirection="column" padding={1}>
         <Box flexDirection="column" marginBottom={1}>
           <Text color="gray">
-            Type your feedback and press Enter, or press Escape to go back.
+            {t('confirmation.feedback_prompt')}
           </Text>
         </Box>
 
@@ -110,10 +131,9 @@ function ConfirmationDialogInner({
           marginTop={1}
         >
           <Text color="gray">❯ </Text>
-          <Text>
-            {feedback}
-            <Text color="white">█</Text>
-          </Text>
+          <Box flexGrow={1} flexBasis={0} flexDirection="column">
+            <Text>{feedback}<Text color="white">█</Text></Text>
+          </Box>
         </Box>
       </Box>
     );
@@ -133,7 +153,7 @@ function ConfirmationDialogInner({
       </Box>
 
       <Box marginLeft={2} flexDirection="column">
-        <Text color="gray">⎿ Requesting user confirmation</Text>
+        <Text color="gray">⎿ {t('confirmation.request')}</Text>
 
         {showVSCodeOpen && (
           <Box marginTop={1}>
@@ -145,13 +165,19 @@ function ConfirmationDialogInner({
         {content && (
           <>
             <Text color="gray">⎿ {content.split('\n')[0]}</Text>
-            <Box marginLeft={4} flexDirection="column">
-              <DiffRenderer
-                diffContent={content}
-                filename={filename}
-                terminalWidth={80}
-              />
-            </Box>
+            {isDiffPreview(content) ? (
+              <Box marginLeft={4} flexDirection="column">
+                <DiffRenderer
+                  diffContent={content}
+                  filename={filename}
+                  horizontalInset={10}
+                />
+              </Box>
+            ) : (
+              content.split('\n').slice(1).filter((line) => line.trim() !== '').map((line, index) => (
+                <Text key={index} color="gray">{'  '}{line}</Text>
+              ))
+            )}
           </>
         )}
       </Box>
@@ -159,17 +185,17 @@ function ConfirmationDialogInner({
       {/* Confirmation options */}
       <Box flexDirection="column" marginTop={1}>
         <Box marginBottom={1}>
-          <Text>Do you want to proceed with this operation?</Text>
+          <Text>{t('confirmation.proceed')}</Text>
         </Box>
 
         <Box flexDirection="column">
-          {CONFIRMATION_OPTIONS.map((option, index) => (
+          {CONFIRMATION_OPTION_KEYS.map((key, index) => (
             <Box key={index} paddingLeft={1}>
               <Text
                 color={selectedOption === index ? "black" : "white"}
                 backgroundColor={selectedOption === index ? "cyan" : undefined}
               >
-                {index + 1}. {option}
+                {index + 1}. {t(key)}
               </Text>
             </Box>
           ))}

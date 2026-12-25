@@ -24,7 +24,6 @@ basculement de la session vers la branche de conversation spécifiée.
 
 Attendu : Basculement de la session vers la branche de conversation specifiee
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/checkout/terminal.txt)
 
 ## Invocation prévue
 

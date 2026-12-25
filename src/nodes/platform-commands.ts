@@ -51,7 +51,7 @@ export const LinuxCommands: PlatformCommands = {
     return `ffmpeg -y -f v4l2 -i /dev/video0 -frames:v 1 ${outputPath} 2>/dev/null`;
   },
   screenRecord(outputPath: string, durationSec: number): string {
-    return `ffmpeg -y -f x11grab -t ${durationSec} -i :0.0 ${outputPath} 2>/dev/null`;
+    return `ffmpeg -y -f x11grab -t ${durationSec} -i "$DISPLAY" ${outputPath} 2>/dev/null`;
   },
   getLocation(): string {
     return `echo '{"lat":0,"lon":0}'`;

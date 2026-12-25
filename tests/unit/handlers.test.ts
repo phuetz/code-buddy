@@ -35,6 +35,7 @@ const {
   mockToolFilter, mockInitializeDatabase,
 } = vi.hoisted(() => ({
   mockMemoryManager: {
+    refreshUserMemory: vi.fn().mockResolvedValue(undefined),
     initialize: vi.fn(),
     recall: vi.fn(),
     forget: vi.fn(),
@@ -44,6 +45,8 @@ const {
   mockEnhancedMemory: {
     store: vi.fn().mockResolvedValue({ id: 'test-id' }),
     recall: vi.fn().mockResolvedValue([]),
+    recallCommandKey: vi.fn().mockResolvedValue([]),
+    forgetCommandKey: vi.fn().mockResolvedValue({ removed: 0, legacy: 0 }),
     forget: vi.fn().mockResolvedValue(undefined),
     buildContext: vi.fn().mockResolvedValue('Mock context'),
     formatStatus: vi.fn().mockReturnValue('Memory Status: OK'),
@@ -358,7 +361,7 @@ describe('Memory Handlers', () => {
     });
 
     test('should recall memories matching query', async () => {
-      mockEnhancedMemory.recall.mockResolvedValueOnce([
+      mockEnhancedMemory.recallCommandKey.mockResolvedValueOnce([
         { id: '1', type: 'fact', content: 'stored-value', importance: 0.8, createdAt: new Date() },
       ]);
 
@@ -370,17 +373,22 @@ describe('Memory Handlers', () => {
     });
 
     test('should show message when no memories found', async () => {
-      mockEnhancedMemory.recall.mockResolvedValueOnce([]);
+      mockEnhancedMemory.recallCommandKey.mockResolvedValueOnce([]);
 
       const result = await handleMemory(['recall', 'nonexistent']);
 
       expect(result.entry?.content).toContain('No matching memories found');
     });
 
+    test('shows find usage when its query is missing', async () => {
+      const result = await handleMemory(['find']);
+      expect(result.entry?.content).toBe('Usage: /memory find <query>');
+    });
+
     test('should show usage when recall has no key', async () => {
       const result = await handleMemory(['recall']);
 
-      expect(result.entry?.content).toBe('Usage: /memory recall <query>');
+      expect(result.entry?.content).toBe('Usage: /memory recall <key> [project|user]');
     });
 
     test('should forget a memory', async () => {
@@ -420,6 +428,7 @@ describe('Memory Handlers', () => {
         type: 'fact',
         content: 'apiKey: secret123',
         tags: ['apiKey', 'project'],
+        metadata: { commandMemoryOwner: expect.any(String) },
         importance: 0.8,
       });
     });
@@ -431,6 +440,7 @@ describe('Memory Handlers', () => {
         type: 'fact',
         content: 'note: this is a note',
         tags: ['note', 'project'],
+        metadata: { commandMemoryOwner: expect.any(String) },
         importance: 0.8,
       });
       expect(result.entry?.content).toContain('Remembered');
@@ -1127,7 +1137,7 @@ describe('Security Handlers', () => {
       const result = handleSecurity([]);
 
       expect(result.handled).toBe(true);
-      expect(result.entry?.content).toBe('Security Dashboard');
+      expect(result.entry?.content).toContain('not connected to live approval decisions');
     });
 
     test('should show dashboard with "status" action', () => {
@@ -1136,17 +1146,11 @@ describe('Security Handlers', () => {
       expect(mockSecurityManager.formatDashboard).toHaveBeenCalled();
     });
 
-    test('should set security mode', () => {
-      const result = handleSecurity(['mode', 'read-only']);
-
-      expect(result.entry?.content).toContain('mode set to: READ-ONLY');
-      expect(mockSecurityManager.updateConfig).toHaveBeenCalledWith({ approvalMode: 'read-only' });
-    });
-
-    test('should show usage for invalid mode', () => {
-      const result = handleSecurity(['mode', 'invalid']);
-
-      expect(result.entry?.content).toContain('Usage: /security mode');
+    test('rejects an unknown security mode without touching the dashboard config', () => {
+      const result = handleSecurity(['mode', 'full-access']);
+      expect(result.failed).toBe(true);
+      expect(result.entry?.content).toContain('refused');
+      expect(mockSecurityManager.updateConfig).not.toHaveBeenCalled();
     });
 
     test('should reset stats', () => {

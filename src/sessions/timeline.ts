@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { logger } from '../utils/logger.js';
-import { readJsonLinesAtomic } from '../utils/atomic-write.js';
+import { readJsonLinesAtomic, writeFileAtomic } from '../utils/atomic-write.js';
 
 export interface TimelineToolCall {
   name: string;
@@ -22,6 +22,13 @@ export interface TimelineEntry {
 export interface SessionTimelineOptions {
   sessionId?: string;
   directory?: string;
+}
+
+/** A planned rewrite, with no mutation until the restore transaction commits it. */
+export interface TimelineTruncation {
+  filePath: string;
+  content: string;
+  dropped: number;
 }
 
 const MAX_PREVIEW_LENGTH = 400;
@@ -51,8 +58,8 @@ function isTimelineEntry(value: unknown): value is TimelineEntry {
 /**
  * Append-only, preview-only timeline for one or more persisted sessions.
  *
- * Every public operation is best-effort: timeline storage must never break an
- * agent turn or a replay inspection command.
+ * Recording and inspection are best-effort. Destructive truncation is strict:
+ * an unreadable or malformed timeline must abort the restore.
  */
 export class SessionTimeline {
   private readonly sessionId?: string;
@@ -108,6 +115,33 @@ export class SessionTimeline {
   async get(sessionId: string, turn: number): Promise<TimelineEntry | undefined> {
     const entries = await this.list(sessionId);
     return entries.find((entry) => entry.turn === turn);
+  }
+
+  /** Read strictly and plan a truncation without changing the history. */
+  async prepareTruncateAfter(sessionId: string, turn: number): Promise<TimelineTruncation> {
+    const filePath = this.filePath(sessionId);
+    const lines = (await fs.readFile(filePath, 'utf8')).split('\n').filter(line => line.trim());
+    const kept: string[] = [];
+    let dropped = 0;
+    for (const line of lines) {
+      const entry: unknown = JSON.parse(line);
+      if (!isTimelineEntry(entry)) throw new Error(`Invalid timeline entry in ${filePath}`);
+      if (entry.turn <= turn) kept.push(line);
+      else dropped++;
+    }
+    return { filePath, content: kept.map(line => `${line}\n`).join(''), dropped };
+  }
+
+  /** Standalone truncation; replay includes the prepared rewrite in its file transaction. */
+  async truncateAfter(sessionId: string, turn: number): Promise<number> {
+    const truncation = await this.prepareTruncateAfter(sessionId, turn);
+    if (truncation.dropped === 0) return 0;
+    await writeFileAtomic(
+      truncation.filePath,
+      truncation.content,
+      { mode: 0o600 },
+    );
+    return truncation.dropped;
   }
 
   private filePath(sessionId: string): string {

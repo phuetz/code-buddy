@@ -36,6 +36,9 @@ describe('research script job runner', () => {
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'research-script-runner-'));
+    // These fixture scripts use require; do not inherit the checkout's ESM
+    // package type when TEMP is deliberately kept below the repository.
+    fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
   });
 
   afterEach(() => {
@@ -48,6 +51,7 @@ describe('research script job runner', () => {
       goal: 'Transform a local input fixture',
       title: 'Local fixture transform',
       language: 'javascript',
+      scriptFileName: 'script.cjs',
       inputContract: { INPUT_JSON: 'Input fixture.' },
       outputContract: { OUTPUT_JSON: 'Output fixture.' },
       sandboxPolicy: {

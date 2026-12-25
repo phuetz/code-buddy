@@ -1,13 +1,18 @@
+import { formatLocalPromptActivity } from '../../cli/headless-prompt-progress.js';
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Box, Text, DOMElement } from "ink";
 import type { CodeBuddyAgent, ChatEntry } from "../../agent/codebuddy-agent.js";
 import { useInputHandler } from "../../hooks/use-input-handler.js";
+import { SessionBanner } from './SessionBanner.js';
 import { StatusBlock } from "./StatusBlock.js";
 import { CommandSuggestions } from "./CommandSuggestions.js";
 import { FileAutocomplete } from "./FileAutocomplete.js";
 import { ModelSelection } from "./ModelSelection.js";
+import { SessionResumePicker } from "./SessionResumePicker.js";
+import { onSessionPickerRequest } from "../../commands/session-picker-request.js";
+import { resumeIntoChat, type ResumableSessionRow } from "../../commands/handlers/resume-handler.js";
 import { ChatHistory } from "./ChatHistory.js";
-import { TabbedQuestion } from "./TabbedQuestion.js";
+import { TabbedQuestion, type TabbedQuestionProps } from "./TabbedQuestion.js";
 import { ChatInput } from "./ChatInput.js";
 import { MCPStatus } from "./McpStatus.js";
 import ConfirmationDialog from "./ConfirmationDialog.js";
@@ -22,6 +27,12 @@ import { MiniStatusBar } from "./StatusBar.js";
 import { KeyboardHelp, useKeyboardHelp } from "./KeyboardHelp.js";
 import { ToastProvider } from "./ToastNotifications.js";
 import { getTTSManager } from "../../input/text-to-speech.js";
+import { setExitPlanModeUIProvider, resetExitPlanModeUIProvider } from '../../tools/exit-plan-mode-tool.js';
+import { renderApprovalPrompt } from '../../tools/exit-plan-mode-readline-provider.js';
+import { setAskHumanInkProvider } from '../../tools/ask-human-tool.js';
+import { setInkQuestionUIProvider } from '../../tools/ask-user-question-tool.js';
+import { runInteractiveShell } from '../interactive-shell-handoff.js';
+import type { StreamingChunk } from '../../agent/types.js';
 import {
   announceToScreenReader,
   useAccessibilitySettings,
@@ -34,6 +45,8 @@ interface ChatInterfaceProps {
   /** History of a resumed session, shown before the first new turn. */
   initialHistory?: ChatEntry[];
 }
+
+type QuestionPrompt = Omit<TabbedQuestionProps, 'onAnswer' | 'onCancel'>;
 
 // Main chat component that handles input when agent is available
 function ChatInterfaceWithAgent({
@@ -55,17 +68,72 @@ function ChatInterfaceWithAgent({
   const [currentActivity, setCurrentActivity] = useState<string>('');
   const [confirmationOptions, setConfirmationOptions] =
     useState<ConfirmationOptions | null>(null);
-  const [pendingQuestion, setPendingQuestion] = useState<{
-    question: string;
-    options: string[];
-    resolve: (answer: string) => void;
-  } | null>(null);
+  const [pendingQuestion, setPendingQuestion] = useState<(TabbedQuestionProps & { id: number }) | null>(null);
+  const activeQuestion = useRef<((answer: string | null | undefined) => void) | null>(null);
+  const nextQuestionId = useRef(0);
+  const [resumeRows, setResumeRows] = useState<ResumableSessionRow[] | null>(null);
   const [_sessionStartTime] = useState(new Date());
   const scrollRef = useRef<DOMElement>(null);
   const processingStartTime = useRef<number>(0);
 
   const confirmationService = ConfirmationService.getInstance();
   const keyboardHelp = useKeyboardHelp();
+
+  const requestQuestion = useCallback((prompt: QuestionPrompt, timeout?: number) => {
+    return new Promise<string | null | undefined>((resolve) => {
+      if (activeQuestion.current) { resolve(null); return; }
+      const finish = (answer: string | null | undefined) => {
+        if (activeQuestion.current !== finish) return;
+        clearTimeout(timer);
+        activeQuestion.current = null;
+        setPendingQuestion(null);
+        resolve(answer);
+      };
+      const timer = timeout === undefined ? undefined : setTimeout(() => finish(undefined), timeout * 1000);
+      activeQuestion.current = finish;
+      setPendingQuestion({ ...prompt, id: ++nextQuestionId.current, onAnswer: finish, onCancel: () => finish(null) });
+    });
+  }, []);
+
+  useEffect(() => {
+    setExitPlanModeUIProvider({
+      isAvailable: () => true,
+      requestApproval: async ({ planPath, input }) => {
+        const summary = renderApprovalPrompt(planPath, input);
+        setChatHistory((prev) => [...prev, { type: 'assistant', content: summary, timestamp: new Date() }]);
+        const answer = await requestQuestion({
+          question: 'Approve and exit plan mode?',
+          options: ['Approve', 'Reject'],
+        });
+        return answer === null ? { approved: false, reason: 'Question cancelled' } : { approved: answer === 'Approve' };
+      },
+    });
+    setAskHumanInkProvider(({ question, options }, timeout) => requestQuestion({ question, options: options ?? [] }, timeout));
+    setInkQuestionUIProvider({
+      isAvailable: () => true,
+      ask: async ({ questions }) => {
+        const answers: Record<string, string> = {};
+        for (const [index, item] of questions.entries()) {
+          const answer = await requestQuestion({
+            question: questions.length > 1 ? `[${index + 1}/${questions.length}] ${item.question}` : item.question,
+            options: item.options.map(option => option.label),
+            details: item.options.map(option => [option.description, option.preview].filter(Boolean).join('\n')),
+            multiSelect: item.multiSelect,
+          }, 300);
+          if (answer === null) throw new Error('Question cancelled');
+          if (answer === undefined) throw new Error('Question timed out');
+          answers[item.header] = answer;
+        }
+        return answers;
+      },
+    });
+    return () => {
+      activeQuestion.current?.(null);
+      resetExitPlanModeUIProvider();
+      setAskHumanInkProvider(null);
+      setInkQuestionUIProvider(null);
+    };
+  }, [requestQuestion]);
 
   // Help overlay now triggered via /help command (? removed — it interfered with typing)
 
@@ -136,7 +204,10 @@ function ChatInterfaceWithAgent({
 
   const {
     input,
-    cursorPosition,
+    displayInput,
+    displayCursor,
+    reverseSearchPrompt,
+    expandedTools,
     showCommandSuggestions,
     selectedCommandIndex,
     showModelSelection,
@@ -146,8 +217,11 @@ function ChatInterfaceWithAgent({
     fileSuggestions,
     commandSuggestions,
     availableModels,
+    modelListNotice,
     autoEditEnabled,
     queuedMessageCount,
+    busyMode,
+    inputNotice,
     handleInputSubmit,
   } = useInputHandler({
     agent,
@@ -161,11 +235,29 @@ function ChatInterfaceWithAgent({
     processingStartTime,
     isProcessing,
     isStreaming,
-    isConfirmationActive: !!confirmationOptions || !!pendingQuestion || keyboardHelp.isVisible,
+    isConfirmationActive: !!confirmationOptions || !!pendingQuestion || keyboardHelp.isVisible || !!resumeRows,
     appendStreamingContent,
     finalizeStreamingEntry,
     updateToolCallEntry,
+    onAskUser: handleAgentQuestion,
   });
+
+  async function handleAgentQuestion(question: NonNullable<StreamingChunk['askUser']>): Promise<void> {
+    setChatHistory((prev) => [...prev, { type: 'assistant', content: question.question, timestamp: new Date() }]);
+    const answer = await requestQuestion({ question: question.question, options: question.options });
+    if (answer == null) return;
+    setChatHistory((prev) => [...prev, { type: 'user', content: answer, timestamp: new Date() }]);
+    if (question.interactiveShell) {
+      if (answer === 'Yes, open interactive shell') {
+        const result = await runInteractiveShell(question.interactiveShell.initialCommand);
+        setChatHistory((prev) => [...prev, {
+          type: 'assistant', content: result.output || result.error || '', timestamp: new Date(),
+        }]);
+      }
+    } else {
+      setTimeout(() => handleInputSubmit(answer), 50);
+    }
+  }
 
   useEffect(() => {
     // Announce to screen readers
@@ -185,7 +277,7 @@ function ChatInterfaceWithAgent({
         content: initialMessage,
         timestamp: new Date(),
       };
-      setChatHistory([userEntry]);
+      setChatHistory((prev) => [...prev, userEntry]);
 
       const processInitialMessage = async () => {
         setIsProcessing(true);
@@ -247,6 +339,9 @@ function ChatInterfaceWithAgent({
                     appendStreamingContent(chunk.content);
                   }
                 }
+                break;
+              case 'prompt_progress':
+                setCurrentActivity(formatLocalPromptActivity(chunk.promptProgress?.inputTokens));
                 break;
               case "token_count":
                 if (chunk.tokenCount !== undefined) {
@@ -331,33 +426,9 @@ function ChatInterfaceWithAgent({
                 }
                 break;
               case "ask_user":
-                if (chunk.askUser) {
-                  // Add question entry to chat history
-                  setChatHistory((prev) => [...prev, {
-                    type: 'assistant' as const,
-                    content: chunk.askUser!.question,
-                    timestamp: new Date(),
-                  }]);
-                  // Show tabbed question UI (the streaming loop will wait for resolution)
-                  const answer = await new Promise<string>((resolve) => {
-                    setPendingQuestion({
-                      question: chunk.askUser!.question,
-                      options: chunk.askUser!.options,
-                      resolve,
-                    });
-                  });
-                  // Add user's answer to history
-                  setChatHistory((prev) => [...prev, {
-                    type: 'user' as const,
-                    content: answer,
-                    timestamp: new Date(),
-                  }]);
-                  setPendingQuestion(null);
-
-                  // Auto-submit the answer so the agent continues
-                  setTimeout(() => handleInputSubmit(answer), 50);
-                }
-                break;              case "done":
+                if (chunk.askUser) await handleAgentQuestion(chunk.askUser);
+                break;
+              case "done":
                 setCurrentActivity('');
                 if (streamingEntry) {
                   finalizeStreamingEntry();
@@ -419,6 +490,9 @@ function ChatInterfaceWithAgent({
     }
   }, [initialMessage, agent]);
 
+  // Sélecteur de /resume : le dispatcher demande l'ouverture par ce canal.
+  useEffect(() => onSessionPickerRequest(setResumeRows), []);
+
   useEffect(() => {
     const handleConfirmationRequest = (options: ConfirmationOptions) => {
       setConfirmationOptions(options);
@@ -431,6 +505,7 @@ function ChatInterfaceWithAgent({
         "confirmation-requested",
         handleConfirmationRequest
       );
+      confirmationService.resetSession();
     };
   }, [confirmationService]);
 
@@ -454,7 +529,8 @@ function ChatInterfaceWithAgent({
   }, [isProcessing, isStreaming]);
 
   const handleConfirmation = (dontAskAgain?: boolean) => {
-    confirmationService.confirmOperation(true, dontAskAgain);
+    if (!confirmationOptions) return;
+    confirmationService.confirmOperation(true, dontAskAgain, confirmationOptions.requestId);
     setConfirmationOptions(null);
 
     // Announce to screen readers
@@ -464,7 +540,8 @@ function ChatInterfaceWithAgent({
   };
 
   const handleRejection = (feedback?: string) => {
-    confirmationService.rejectOperation(feedback);
+    if (!confirmationOptions) return;
+    confirmationService.rejectOperation(feedback, confirmationOptions.requestId);
     setConfirmationOptions(null);
 
     // Reset processing states when operation is cancelled
@@ -484,7 +561,7 @@ function ChatInterfaceWithAgent({
     <Box flexDirection="column" paddingX={2}>
       {chatHistory.length === 0 && !confirmationOptions && (
         <Box flexDirection="column" marginBottom={1}>
-          <Text bold color={colors.primary}>Code Buddy</Text>
+          {process.env.CODEBUDDY_SESSION_BANNER === 'true' ? <SessionBanner agent={agent} /> : <Text bold color={colors.primary}>Code Buddy</Text>}
           <Text color={colors.textMuted} wrap="truncate-middle">{process.cwd()}</Text>
           <Text color={colors.textMuted}>Ask a question or describe a change. /help commands · /model choose a model</Text>
         </Box>
@@ -493,19 +570,14 @@ function ChatInterfaceWithAgent({
       <Box flexDirection="column" ref={scrollRef}>
         <ChatHistory
           entries={chatHistory}
+          expandedTools={expandedTools}
           isConfirmationActive={!!confirmationOptions}
         />
       </Box>
 
       {/* Show tabbed question if one is pending */}
-      {pendingQuestion && (
-        <TabbedQuestion
-          question={pendingQuestion.question}
-          options={pendingQuestion.options}
-          onAnswer={(answer) => {
-            pendingQuestion.resolve(answer);
-          }}
-        />
+      {pendingQuestion && !confirmationOptions && (
+        <TabbedQuestion key={pendingQuestion.id} {...pendingQuestion} />
       )}
 
       {/* Show confirmation dialog if one is pending */}
@@ -520,7 +592,18 @@ function ChatInterfaceWithAgent({
         />
       )}
 
-      {!confirmationOptions && !pendingQuestion && !keyboardHelp.isVisible && (
+      {resumeRows && !confirmationOptions && !pendingQuestion && (
+        <SessionResumePicker
+          rows={resumeRows}
+          onSelect={(id) => {
+            setResumeRows(null);
+            void resumeIntoChat(agent, id, setChatHistory).then((outcome) => { if (outcome.kind === 'resumed') setTokenCount(0); });
+          }}
+          onCancel={() => setResumeRows(null)}
+        />
+      )}
+
+      {!confirmationOptions && !pendingQuestion && !keyboardHelp.isVisible && !resumeRows && (
         <>
           <StatusBlock
             isActive={isProcessing || isStreaming}
@@ -529,17 +612,19 @@ function ChatInterfaceWithAgent({
             activity={currentActivity}
           />
 
+          {inputNotice && <Text color={colors.info}>{inputNotice}</Text>}
           {queuedMessageCount > 0 && <Text color={colors.info}>{queuedMessageCount} message(s) queued · sent after the current reply</Text>}
           <ChatInput
-            input={input}
-            cursorPosition={cursorPosition}
+            reverseSearchPrompt={reverseSearchPrompt}
+            input={displayInput}
+            cursorPosition={displayCursor}
             isProcessing={isProcessing}
             isStreaming={isStreaming}
             mode={agent.getMode()}
           />
 
           <Text color={colors.textMuted} dimColor>
-            {isProcessing || isStreaming ? 'Enter queue' : 'Enter send'} · Ctrl+J newline · Esc cancel · Ctrl+C quit
+            {isProcessing || isStreaming ? `Enter ${busyMode ?? 'queue'}` : 'Enter send'} · Ctrl+J newline · Ctrl+V image · Esc cancel · Ctrl+C quit
           </Text>
 
           <Box flexDirection="row" flexWrap="wrap" marginTop={1} justifyContent="space-between">
@@ -557,7 +642,10 @@ function ChatInterfaceWithAgent({
             </Box>
             <Box>
               <MiniStatusBar
+                advisorCosts={agent.getAdvisorCostBreakdown?.()}
                 tokenCount={tokenCount}
+                cost={process.env.CODEBUDDY_FOOTER_COST_CONTEXT === 'true' ? agent.getSessionCost() : undefined}
+                contextPercent={process.env.CODEBUDDY_FOOTER_COST_CONTEXT === 'true' ? agent.getContextStats().usagePercent : undefined}
                 modelName={agent.getCurrentModel()}
                 providerName={agent.getClient().getProviderName()}
                 mode={agent.getMode()}
@@ -585,6 +673,7 @@ function ChatInterfaceWithAgent({
             selectedIndex={selectedModelIndex}
             isVisible={showModelSelection}
             currentModel={agent.getCurrentModel()}
+            {...(modelListNotice ? { notice: modelListNotice } : {})}
           />
         </>
       )}

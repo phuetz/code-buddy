@@ -84,8 +84,8 @@ export function SettingsServer() {
     setSettings((prev) => ({ ...prev, jwtSecret: hex }));
   };
 
-  const handleSave = async () => {
-    if (!window.electronAPI?.config) return;
+  const handleSave = async (): Promise<boolean> => {
+    if (!window.electronAPI?.config) return false;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -100,12 +100,14 @@ export function SettingsServer() {
       });
       if (!result.success) {
         setError('Save failed');
-        return;
+        return false;
       }
       setNotice(t('settingsServer.saved', 'Server settings saved'));
       setTimeout(() => setNotice(null), 2500);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -116,7 +118,7 @@ export function SettingsServer() {
     setRestarting(true);
     setError(null);
     try {
-      await handleSave();
+      if (!(await handleSave())) return;
       // Stop then start so the server picks up the new persisted config.
       await window.electronAPI.server.stop();
       await window.electronAPI.server.start({});
@@ -228,7 +230,7 @@ export function SettingsServer() {
               className="w-full px-2 py-1.5 text-xs font-mono bg-surface border border-border rounded-md text-text-primary focus:outline-none focus:border-accent"
             />
             <div className="text-[10px] text-text-muted mt-1">
-              {t('settingsServer.portHint', 'WebSocket gateway runs on port + 1.')}
+              {t('settingsServer.portHint', 'WebSocket uses /ws on the same port.')}
             </div>
           </div>
 

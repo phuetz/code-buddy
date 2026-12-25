@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
+import { forceLinuxWithoutDisplay } from '../setup/platform-fixtures.js';
 import {
   buildFrameArgs,
   buildRecordArgs,
@@ -7,6 +11,20 @@ import {
   ScreenRecorder,
   type SpawnLike,
 } from '../../src/capture/screen-recorder.js';
+
+const temporaryDirectories: string[] = [];
+
+function temporaryOutput(name: string): string {
+  const directory = mkdtempSync(join(tmpdir(), 'codebuddy-screen-recorder-'));
+  temporaryDirectories.push(directory);
+  return join(directory, name);
+}
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 describe('screen-recorder arg builders', () => {
   it('builds linux x11grab frame args with region offset', () => {
@@ -75,6 +93,27 @@ function mockProc() {
 }
 
 describe('ScreenRecorder', () => {
+  let restorePlatform: () => void;
+
+  beforeEach(() => {
+    restorePlatform = forceLinuxWithoutDisplay();
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    restorePlatform();
+  });
+
+  it('rejects recording and capture in a Wayland session without spawning ffmpeg', async () => {
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+    const spawnImpl = vi.fn<SpawnLike>();
+    const rec = new ScreenRecorder({ spawnImpl });
+    expect(() => rec.start('out.mp4')).toThrow('Wayland session: x11grab cannot record. Use a portal/wf-recorder backend.');
+    await expect(rec.captureFrame('out.png')).rejects.toThrow('Wayland session: x11grab cannot capture. Use a portal/wf-recorder backend.');
+    expect(spawnImpl).not.toHaveBeenCalled();
+  });
+
   it('start() spawns ffmpeg with the record args and tracks state', () => {
     let captured: { cmd: string; args: string[] } | null = null;
     const proc = mockProc();
@@ -84,7 +123,7 @@ describe('ScreenRecorder', () => {
     };
     const rec = new ScreenRecorder({ spawnImpl, platform: 'linux' });
     expect(rec.isRecording()).toBe(false);
-    rec.start('/tmp/x/out.mp4', { display: ':5', fps: 20, screenSize: { width: 640, height: 480 } });
+    rec.start(temporaryOutput(join('x', 'out.mp4')), { display: ':5', fps: 20, screenSize: { width: 640, height: 480 } });
     expect(rec.isRecording()).toBe(true);
     expect(captured!.cmd).toBe('ffmpeg');
     expect(captured!.args).toEqual(expect.arrayContaining(['x11grab', '-framerate', '20', ':5', '640x480']));
@@ -93,7 +132,7 @@ describe('ScreenRecorder', () => {
   it('stop() resolves and clears state', async () => {
     const proc = mockProc();
     const rec = new ScreenRecorder({ spawnImpl: () => proc as never });
-    rec.start('/tmp/x/out.mp4', { display: ':5', screenSize: { width: 10, height: 10 } });
+    rec.start(temporaryOutput(join('x', 'out.mp4')), { display: ':5', screenSize: { width: 10, height: 10 } });
     const done = rec.stop();
     proc.emit('exit', 0); // ffmpeg finished
     await done;
@@ -103,8 +142,9 @@ describe('ScreenRecorder', () => {
   it('captureFrame() resolves to the output path on exit 0', async () => {
     const proc = mockProc();
     const rec = new ScreenRecorder({ spawnImpl: () => proc as never });
-    const p = rec.captureFrame('/tmp/x/f.png', { display: ':5', screenSize: { width: 10, height: 10 } });
+    const outputPath = temporaryOutput(join('x', 'f.png'));
+    const p = rec.captureFrame(outputPath, { display: ':5', screenSize: { width: 10, height: 10 } });
     proc.emit('exit', 0);
-    await expect(p).resolves.toBe('/tmp/x/f.png');
+    await expect(p).resolves.toBe(outputPath);
   });
 });

@@ -32,6 +32,7 @@ import * as os from 'os';
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCliSessionsDir, getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 // ============================================================================
 // Types
@@ -347,7 +348,7 @@ export class WorkspaceManager extends EventEmitter {
    */
   getSessionsDir(workspace?: WorkspaceInfo): string {
     if (!this.config.isolateSessions) {
-      return path.join(os.homedir(), '.codebuddy', 'sessions');
+      return getCliSessionsDir();
     }
 
     const dataDir = this.getWorkspaceDataDir(workspace);
@@ -363,7 +364,7 @@ export class WorkspaceManager extends EventEmitter {
    */
   getCheckpointsDir(workspace?: WorkspaceInfo): string {
     if (!this.config.isolateCheckpoints) {
-      return path.join(os.homedir(), '.codebuddy', 'checkpoints');
+      return getCodeBuddyProfilePath('checkpoints');
     }
 
     const dataDir = this.getWorkspaceDataDir(workspace);

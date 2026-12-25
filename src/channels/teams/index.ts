@@ -483,7 +483,7 @@ export class TeamsChannel extends BaseChannel {
     parsed.sessionKey = getSessionKey(parsed);
 
     // DM pairing check
-    const pairingStatus = await checkDMPairing(parsed);
+    const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
     if (!pairingStatus.approved) {
       const { getDMPairing } = await import('../dm-pairing.js');
       const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);

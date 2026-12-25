@@ -147,8 +147,23 @@ describe('sendTelegramAlert — never drops the notification', () => {
       readFile: async () => { throw new Error('ENOENT'); },
       fetch: async (u) => { urls.push(u); return {}; },
     });
-    // Old behaviour: nothing sent. New: a text message so Patrice is still notified.
+    // Old behaviour: nothing sent. New: a text message so Auteur is still notified.
     expect(urls).toHaveLength(1);
     expect(urls[0]).toContain('/sendMessage');
   });
+});
+
+it('keeps the written caption and fallback while speaking a converted copy', async () => {
+  process.env.CODEBUDDY_SENSORY_ALERT_TOKEN = 'tok';
+  process.env.CODEBUDDY_SENSORY_ALERT_CHAT = '123';
+  const written = '**20:00** https://exemple.invalid 👍';
+  let speech = '', caption = '', fallback = '';
+  await sendTelegramVoice(written, {
+    synthesize: async (text) => { speech = text; return ogg; },
+    post: async (_url, form) => { caption = String(form.get('caption')); return { ok: false }; },
+    fallback: async (text) => { fallback = text; return true; },
+  });
+  expect(speech).toBe('vingt heures');
+  expect(caption).toBe(written);
+  expect(fallback).toBe(written);
 });

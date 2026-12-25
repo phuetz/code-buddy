@@ -1,4 +1,4 @@
-import { CodeBuddyTool } from "../codebuddy/client.js";
+import type { CodeBuddyTool } from "../codebuddy/client.js";
 
 /**
  * Categorization of tools for semantic grouping and selection.

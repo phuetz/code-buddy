@@ -119,7 +119,7 @@ Overnight : `scripts/overnight-lisa.sh` → toujours écrit `.codebuddy/lora/lis
 
 ### GPU node (2×3090) — train + Comfy offline
 
-Voir **[`docs/gpuNode-lora.md`](gpuNode-lora.md)** : SSH `patri@192.0.2.42`, Comfy `http://192.0.2.42:8188`, train local `train-lisa-lora-comfy.py` (sans FAL).
+Voir **[`docs/gpuNode-lora.md`](gpuNode-lora.md)** : SSH `user@192.0.2.42`, Comfy `http://192.0.2.42:8188`, train local `train-lisa-lora-comfy.py` (sans FAL).
 
 ### Recette Comfy versionnée
 

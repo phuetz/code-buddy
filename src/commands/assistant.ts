@@ -8,6 +8,7 @@
  *
  * @module commands/assistant
  */
+import { fallbackData } from '../config/model-fallbacks.js';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, unlinkSync } from 'node:fs';
 import type { Command } from 'commander';
@@ -686,7 +687,7 @@ export function registerAssistantCommand(program: Command): void {
     .command('benchmark')
     .description('Run the reproducible Lisa conversation suite (GPU node/Ollama or current provider)')
     .option('--model <name>', 'Model to evaluate')
-    .option('--base-url <url>', 'Ollama host, for example http://<hôte>:11434')
+    .option('--base-url <url>', 'Ollama host, for example http://<host>:11434')
     .option('--runs <n>', 'Repeat every scenario N times', '1')
     .option('--concurrency <n>', 'Concurrent generations (1-4)', '1')
     .option('--timeout <ms>', 'Timeout for each generation', '120000')
@@ -744,7 +745,7 @@ export function registerAssistantCommand(program: Command): void {
             model ||
             process.env.CODEBUDDY_SENSORY_SPEAK_MODEL?.trim() ||
             process.env.GROK_MODEL?.trim() ||
-            'qwen3.6:35b-a3b-q4_K_M';
+            fallbackData.autonomyDefaults.toolCapableExample;
           provider = 'ollama';
           generate = createOllamaConversationGenerator({
             host: ollamaHost,
@@ -893,7 +894,7 @@ export function registerAssistantCommand(program: Command): void {
     .command('compare')
     .description('Compare 2-12 Lisa models with anonymized responses and a private review packet')
     .requiredOption('--models <csv>', 'Comma-separated model names')
-    .option('--base-url <url>', 'Shared Ollama host, for example http://<hôte>:11434')
+    .option('--base-url <url>', 'Shared Ollama host, for example http://<host>:11434')
     .option('--corpus <file>', 'Private annotated corpus path')
     .option('--runs <n>', 'Repeat every scenario N times', '1')
     .option('--concurrency <n>', 'Global concurrent generations (1-8)', '2')

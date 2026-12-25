@@ -90,10 +90,13 @@ function collectFromArgs(args: Record<string, unknown>, files: Set<string>): voi
 
 /**
  * Scan chat history for editor tool calls and return the distinct file paths
- * they targeted. Never throws (malformed arguments are skipped).
+ * they targeted. A call that only views, or that failed, changed nothing.
+ * Never throws (malformed arguments are skipped).
  */
 export function extractEditedFilesFromHistory(history: ChatEntry[]): string[] {
   const files = new Set<string>();
+  const failed = new Set(history.flatMap((entry) =>
+    entry.type === 'tool_result' && entry.toolResult?.success === false && entry.toolCall ? [entry.toolCall.id] : []));
 
   for (const entry of history) {
     const calls: CodeBuddyToolCall[] = entry.toolCalls?.length
@@ -104,13 +107,14 @@ export function extractEditedFilesFromHistory(history: ChatEntry[]): string[] {
 
     for (const c of calls) {
       const name = c?.function?.name;
-      if (!name || !EDITOR_TOOLS.has(name)) continue;
+      if (!name || !EDITOR_TOOLS.has(name) || failed.has(c.id)) continue;
       let args: Record<string, unknown> = {};
       try {
         args = JSON.parse(c.function.arguments || '{}') as Record<string, unknown>;
       } catch {
         continue; // unparseable arguments — skip this call
       }
+      if (args.command === 'view') continue;
       collectFromArgs(args, files);
     }
   }

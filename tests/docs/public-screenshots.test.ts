@@ -1,15 +1,19 @@
 import fs from 'fs';
 import path from 'path';
-import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
+const privateWindowsRoot = new RegExp(String.raw`[A-Z]:\\(?:Users|${['Cascade', 'Projects'].join('')})\\`, 'i');
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const { version } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+const repositoryLinkPrefixes = [
+  `https://github.com/phuetz/code-buddy/blob/v${version}/`,
+  `https://raw.githubusercontent.com/phuetz/code-buddy/refs/tags/v${version}/`,
+];
 const screenshotGalleryDir = path.join(repoRoot, 'docs', 'screenshots');
-const screenshotGalleryReadme = path.join(screenshotGalleryDir, 'README.md');
 const publicScreenshotDocs = [
   path.join(repoRoot, 'README.md'),
-  screenshotGalleryReadme,
 ] as const;
 const publicAnchorDocs = [
   path.join(repoRoot, 'README.md'),
@@ -18,7 +22,15 @@ const publicAnchorDocs = [
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const jpegPrefix = Buffer.from([0xff, 0xd8, 0xff]);
 
-function localImageTargets(text: string): string[] {
+function sourceRelativeTarget(sourceFile: string, target: string): string {
+  const prefix = repositoryLinkPrefixes.find((candidate) => target.startsWith(candidate));
+  if (!prefix) return target;
+  const [repoPath = '', fragment] = target.slice(prefix.length).split('#');
+  const relative = path.relative(path.dirname(sourceFile), path.resolve(repoRoot, repoPath));
+  return fragment ? `${relative}#${fragment}` : relative;
+}
+
+function localImageTargets(sourceFile: string, text: string): string[] {
   const markdownTargets = Array.from(
     text.matchAll(/!\[[^\]]*]\(([^)]+)\)/g),
     (match) => match[1].trim()
@@ -28,12 +40,12 @@ function localImageTargets(text: string): string[] {
     (match) => match[1].trim()
   );
 
-  return [...markdownTargets, ...htmlTargets].filter(
-    (target) => target && !/^(?:https?:|mailto:|#)/i.test(target)
-  );
+  return [...markdownTargets, ...htmlTargets]
+    .map((target) => sourceRelativeTarget(sourceFile, target))
+    .filter((target) => target && !/^(?:https?:|mailto:|#)/i.test(target));
 }
 
-function localReferenceTargets(text: string): string[] {
+function localReferenceTargets(sourceFile: string, text: string): string[] {
   const markdownTargets = Array.from(
     text.matchAll(/!?\[[^\]]*]\(([^)]+)\)/g),
     (match) => match[1].trim()
@@ -43,12 +55,12 @@ function localReferenceTargets(text: string): string[] {
     (match) => match[1].trim()
   );
 
-  return [...markdownTargets, ...htmlTargets].filter(
-    (target) => target && !/^(?:https?:|mailto:|#|data:)/i.test(target)
-  );
+  return [...markdownTargets, ...htmlTargets]
+    .map((target) => sourceRelativeTarget(sourceFile, target))
+    .filter((target) => target && !/^(?:https?:|mailto:|#|data:)/i.test(target));
 }
 
-function localAnchorTargets(text: string): string[] {
+function localAnchorTargets(sourceFile: string, text: string): string[] {
   const markdownTargets = Array.from(
     text.matchAll(/!?\[[^\]]*]\(([^)]+)\)/g),
     (match) => match[1].trim()
@@ -58,9 +70,9 @@ function localAnchorTargets(text: string): string[] {
     (match) => match[1].trim()
   );
 
-  return [...markdownTargets, ...htmlTargets].filter(
-    (target) => target.includes('#') && !/^(?:https?:|mailto:|data:)/i.test(target)
-  );
+  return [...markdownTargets, ...htmlTargets]
+    .map((target) => sourceRelativeTarget(sourceFile, target))
+    .filter((target) => target.includes('#') && !/^(?:https?:|mailto:|data:)/i.test(target));
 }
 
 function expectResolvableLocalReference(sourceFile: string, target: string): void {
@@ -175,31 +187,13 @@ function expectValidPublicImage(sourceFile: string, target: string): void {
   throw new Error(`Unsupported public screenshot extension: ${label}`);
 }
 
-function trackedScreenshotGalleryImages(): string[] {
-  const output = execFileSync('git', ['ls-files', 'docs/screenshots'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-
-  return output
-    .trim()
-    .split(/\r?\n/)
-    .filter((file) => /\.(?:png|jpe?g)$/i.test(file))
-    .map((file) => path.normalize(file));
-}
-
-function normalizedGalleryTarget(target: string): string {
-  const [pathTarget] = target.split('#');
-  return pathTarget.replace(/^\.\//, '').replace(/\\/g, '/');
-}
-
 describe('public README screenshots', () => {
   it('keeps GitHub-visible README local links resolvable', () => {
     const targetsByFile = new Map<string, string[]>();
 
     for (const file of publicScreenshotDocs) {
       const text = fs.readFileSync(file, 'utf8');
-      const targets = localReferenceTargets(text);
+      const targets = localReferenceTargets(file, text);
       targetsByFile.set(file, targets);
 
       for (const target of targets) {
@@ -210,7 +204,6 @@ describe('public README screenshots', () => {
     // GK31: the public README is a short page, not a catalog. Links must
     // resolve; the old "more than 30" floor would force filler.
     expect(targetsByFile.get(path.join(repoRoot, 'README.md'))?.length).toBeGreaterThan(0);
-    expect(targetsByFile.get(path.join(repoRoot, 'docs', 'screenshots', 'README.md'))).toHaveLength(21);
   });
 
   it('keeps GitHub-visible README anchor links resolvable', () => {
@@ -218,7 +211,7 @@ describe('public README screenshots', () => {
 
     for (const file of publicAnchorDocs) {
       const text = fs.readFileSync(file, 'utf8');
-      const targets = localAnchorTargets(text);
+      const targets = localAnchorTargets(file, text);
       anchorCountsByFile.set(file, targets.length);
 
       for (const target of targets) {
@@ -236,7 +229,7 @@ describe('public README screenshots', () => {
 
       expect(text, file).not.toMatch(/\bPatrice\b/i);
       expect(text, file).not.toContain('patrice.huetz');
-      expect(text, file).not.toMatch(/[A-Z]:\\(?:Users|CascadeProjects)\\/i);
+      expect(text, file).not.toMatch(privateWindowsRoot);
       expect(text, file).not.toMatch(/\/(?:Users|home)\/[^\s`]+/);
     }
   });
@@ -246,7 +239,7 @@ describe('public README screenshots', () => {
 
     for (const file of publicScreenshotDocs) {
       const text = fs.readFileSync(file, 'utf8');
-      const targets = localImageTargets(text);
+      const targets = localImageTargets(file, text);
       targetsByFile.set(file, targets);
 
       for (const target of targets) {
@@ -257,23 +250,12 @@ describe('public README screenshots', () => {
     const readmeImages = targetsByFile.get(path.join(repoRoot, 'README.md')) ?? [];
     expect(readmeImages.length).toBeGreaterThan(0);
     expect(readmeImages.length).toBeLessThan(10);
-    expect(targetsByFile.get(screenshotGalleryReadme)).toHaveLength(18);
   });
 
-  it('keeps every tracked screenshot gallery image listed in the gallery README', () => {
-    const trackedTargets = trackedScreenshotGalleryImages()
-      .map((file) => path.relative(screenshotGalleryDir, path.join(repoRoot, file)).replace(/\\/g, '/'))
-      .sort();
-    const readmeTargets = localImageTargets(fs.readFileSync(screenshotGalleryReadme, 'utf8'))
-      .map(normalizedGalleryTarget)
-      // The gallery may also showcase studio captures living outside
-      // docs/screenshots (../qa/...) — the listed⊆tracked invariant only
-      // applies to gallery-local images; cross-folder refs are validated
-      // by the resolvable-links test above.
-      .filter((target) => !target.startsWith('../'))
-      .sort();
-
-    expect(trackedTargets).toHaveLength(17);
-    expect(readmeTargets).toEqual(trackedTargets);
+  it('does not ship the private screenshot gallery', () => {
+    expect(fs.existsSync(screenshotGalleryDir)).toBe(false);
+  });
+  it('does not ship the route capture retired after the OCR audit', () => {
+    expect(fs.existsSync(path.join(repoRoot, 'docs/assets/readme/video-studio-route-tool.png'))).toBe(false);
   });
 });

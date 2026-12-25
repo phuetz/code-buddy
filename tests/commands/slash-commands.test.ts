@@ -10,6 +10,8 @@
  */
 
 import fs from 'fs';
+import path from 'node:path';
+import { logger } from '../../src/utils/logger.js';
 
 import {
   SlashCommandManager,
@@ -50,6 +52,41 @@ describe('SlashCommandManager', () => {
     fs.writeFileSync.mockImplementation(() => undefined);
 
     manager = new SlashCommandManager(tempDir);
+  });
+
+  test('warns once per unreadable or malformed file without disclosing its contents', () => {
+    const dir = path.join(tempDir, '.codebuddy', 'commands');
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const marker = 'private fixture text';
+    try {
+      fs.existsSync.mockImplementation((p: string) => p === dir);
+      fs.readdirSync.mockReturnValue(['unreadable.md', 'broken.md', 'empty.md', 'valid.md']);
+      fs.readFileSync.mockImplementation((p: string) => {
+        if (p.endsWith('unreadable.md')) throw new Error(marker);
+        if (p.endsWith('broken.md')) return '---\ndescription: ' + marker;
+        return p.endsWith('empty.md') ? '  ' : 'Valid prompt';
+      });
+      const loaded = new SlashCommandManager(tempDir);
+      expect(loaded.getCommand('valid')?.prompt).toBe('Valid prompt');
+      expect(warn).toHaveBeenCalledTimes(3);
+      for (const name of ['unreadable', 'broken', 'empty']) {
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(path.join(dir, name + '.md')));
+        expect(loaded.getCommand(name)).toBeUndefined();
+      }
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(marker);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('lists all operating modes and the code alias in /mode help', () => {
+    const mode = manager.getCommand('mode');
+    for (const help of [mode?.description, mode?.arguments?.[0]?.description]) {
+      for (const name of ['quality', 'balanced', 'fast', 'plan', 'ask', 'custom']) {
+        expect(help).toMatch(new RegExp('\\b' + name + '\\b'));
+      }
+      expect(help).toMatch(/code.*alias.*balanced/i);
+    }
   });
 
   describe('Built-in Commands', () => {

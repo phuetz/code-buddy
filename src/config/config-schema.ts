@@ -7,12 +7,13 @@
  * déjà présent : une clé historique qui n'est plus proposée à l'écriture
  * (model_id répété par un fichier généré) ne bloque pas une autre clé.
  * Les clés retirées du catalogue ne sont pas des clés d'écriture :
- * mode replace, rôles autres que primary, cache de fenêtre, model_id.
+ * mode replace, cache de fenêtre, model_id.
  */
 
 import { z, type ZodTypeAny } from 'zod';
 
 import { ENV_SCHEMA, type EnvVarDef } from './env-schema.js';
+import { MODEL_ROLE_NAMES } from './model-fallbacks.js';
 
 /** Valeur sentinelle : retirer une clé au lieu de l'écrire. */
 export const USER_CONFIG_DELETE = Symbol('user-config-delete');
@@ -336,9 +337,7 @@ function catalogueShape(): Record<string, ZodTypeAny> {
 }
 
 function modelRolesShape(): Record<string, ZodTypeAny> {
-  return {
-    primary: z.string().optional().describe('Modèle principal de la session'),
-  };
+  return Object.fromEntries(MODEL_ROLE_NAMES.map(role => [role, z.string().min(1).optional().describe(`Modèle du rôle ${role}`)]));
 }
 
 function aliasValueSchema(): ZodTypeAny {
@@ -396,7 +395,7 @@ function sectionShape(mode: ObjectMode): Record<string, ZodTypeAny> {
   return {
     active_model: z.string().optional().describe('Modèle du profil, ou modèle actif à la racine'),
     catalogue: asObject(catalogueShape(), mode).optional().describe('Mode du catalogue'),
-    model_roles: asObject(modelRolesShape(), mode).optional().describe('Rôles. Seul primary est lu'),
+    model_roles: asObject(modelRolesShape(), mode).optional().describe('Rôles de modèles ; primary choisit la session'),
     model_aliases: z.record(aliasValueSchema()).optional().describe('Alias résolus avant le catalogue. Chaîne, ou table model, provider et base_url'),
     providers: z.record(asObject(providerShape(), mode)).optional().describe('Fournisseurs'),
     models: z.record(asObject(modelShape(), mode)).optional().describe('Modèles déclarés'),
@@ -428,6 +427,7 @@ function sectionShape(mode: ObjectMode): Record<string, ZodTypeAny> {
 function buildTomlSchema(mode: ObjectMode): ZodTypeAny {
   return asObject({
     ...sectionShape(mode),
+    codexClientVersion: z.string().optional().describe('Version du client Codex annoncée au catalogue ChatGPT'),
     active_model: z.string().default('grok-code-fast').describe('Modèle actif. La valeur du fichier généré ne masque pas le fournisseur détecté'),
     profiles: z.record(asObject(sectionShape(mode), mode)).optional().describe('Profils nommés, activés avec --profile'),
   }, mode);
@@ -762,8 +762,8 @@ export function validateOnDiskDocument(parsed: Record<string, unknown>): string 
   }
   if (isPlainRecord(roles)) {
     for (const key of Object.keys(roles)) {
-      if (key !== 'primary') {
-        return `le rôle « ${key} » n'est pas pris en charge. Seul primary choisit le modèle de la session. Retirez cette clé.`;
+      if (!(MODEL_ROLE_NAMES as readonly string[]).includes(key)) {
+        return `le rôle « ${key} » n'est pas pris en charge. Rôles acceptés : ${MODEL_ROLE_NAMES.join(', ')}. Retirez cette clé.`;
       }
     }
   }
@@ -908,7 +908,7 @@ export function renderTomlExample(): string {
     '# Généré depuis le schéma TOML. Chaque clé d\'écriture a un marqueur « cle: ».',
     '# Le défaut est indiqué en commentaire. Une clé absente du fichier réel n\'est pas inventée à l\'écriture.',
     '# Les adresses d\'exemple ne sont pas des services. Aucune clé secrète n\'est écrite ici.',
-    '# model_id, mode replace, les rôles autres que primary et le cache de fenêtre ne sont pas des clés d\'écriture.',
+    '# model_id, mode replace et le cache de fenêtre ne sont pas des clés d\'écriture.',
     '# Chaque table n\'est ouverte qu\'une fois. Une clé qui est déjà une table n\'est pas aussi une valeur.',
     '',
   ];

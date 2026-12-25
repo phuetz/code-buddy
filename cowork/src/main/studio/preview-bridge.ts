@@ -193,6 +193,9 @@ interface Watch {
 
 const LEVELS: Record<string, ConsoleLevel> = { '0': 'debug', '1': 'info', '2': 'warning', '3': 'error', debug: 'debug', info: 'info', warning: 'warning', error: 'error' };
 
+/** Causes connues d'un refus du mode sélection (voir `PreviewBridge.inspect`). */
+export type InspectFailureCode = 'not-loopback' | 'frame-missing' | 'script-failed';
+
 export class PreviewBridge {
   private readonly watches = new Map<number, Watch>();
   private readonly attached = new WeakSet<object>();
@@ -306,19 +309,23 @@ export class PreviewBridge {
     this.suspended.set(sender.id, timer);
   }
 
-  /** Active/désactive le mode sélection dans la frame de l'aperçu (et elle seule). */
-  async inspect(sender: WebContentsLike, input: unknown): Promise<{ ok: boolean; error?: string }> {
+  /**
+   * Active/désactive le mode sélection dans la frame de l'aperçu (et elle seule).
+   * `error` est le message technique (libre, non traduit) ; `code` est stable : c'est lui que l'écran
+   * traduit, jamais le texte de `error`.
+   */
+  async inspect(sender: WebContentsLike, input: unknown): Promise<{ ok: boolean; error?: string; code?: InspectFailureCode }> {
     const req = input as { url?: unknown; enable?: unknown } | null;
-    if (!req || typeof req.url !== 'string' || !isLoopbackHttpUrl(req.url)) return { ok: false, error: 'aperçu non loopback' };
+    if (!req || typeof req.url !== 'string' || !isLoopbackHttpUrl(req.url)) return { ok: false, error: 'aperçu non loopback', code: 'not-loopback' };
     const origin = originOf(req.url);
     const frames = sender.mainFrame?.framesInSubtree ?? [];
     const frame = frames.find((f) => originOf(f.url) === origin && isLoopbackHttpUrl(f.url));
-    if (!frame) return { ok: false, error: "frame de l'aperçu introuvable" };
+    if (!frame) return { ok: false, error: "frame de l'aperçu introuvable", code: 'frame-missing' };
     try {
       await frame.executeJavaScript(inspectorScript(req.enable === true));
       return { ok: true };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return { ok: false, error: error instanceof Error ? error.message : String(error), code: 'script-failed' };
     }
   }
 }

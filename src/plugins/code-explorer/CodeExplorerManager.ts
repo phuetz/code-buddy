@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * CodeExplorer Manager
  *
@@ -257,7 +258,7 @@ export class CodeExplorerManager {
    */
   getFreshness(
     runGit: (args: string, cwd: string) => string = (args, cwd) =>
-      execFileSync('git', args.split(' '), { cwd, stdio: 'pipe', timeout: 10_000 }).toString().trim(),
+      execFileSync('git', withGitSafety(args.split(' '), cwd), { cwd, stdio: 'pipe', timeout: 10_000 }).toString().trim(),
     options: CodeExplorerFreshnessOptions = {},
   ): CodeExplorerFreshness {
     const meta = this.readMeta();

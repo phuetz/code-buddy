@@ -19,6 +19,7 @@ const {
   mockPathExists,
   mockReadJSON,
   mockWriteJSON,
+  mockWriteJSONSync,
   mockWriteFile,
   mockReadFile,
   mockCopy,
@@ -32,6 +33,7 @@ const {
   mockPathExists: vi.fn().mockResolvedValue(false),
   mockReadJSON: vi.fn().mockResolvedValue({ checkpoints: [], currentIndex: -1 }),
   mockWriteJSON: vi.fn().mockResolvedValue(undefined),
+  mockWriteJSONSync: vi.fn(),
   mockWriteFile: vi.fn().mockResolvedValue(undefined),
   mockReadFile: vi.fn().mockResolvedValue(Buffer.from('file content')),
   mockCopy: vi.fn().mockResolvedValue(undefined),
@@ -60,6 +62,7 @@ jest.mock('fs-extra', () => {
   pathExists: mockPathExists,
   readJSON: mockReadJSON,
   writeJSON: mockWriteJSON,
+  writeJSONSync: mockWriteJSONSync,
   writeFile: mockWriteFile,
   readFile: mockReadFile,
   copy: mockCopy,
@@ -1347,10 +1350,12 @@ describe('CheckpointManager', () => {
     it('should clean up on dispose', async () => {
       await manager.createCheckpoint({ name: 'Test', operation: 'test' });
 
+      mockWriteJSONSync.mockClear();
       manager.dispose();
 
-      // Should save index and remove listeners
-      expect(mockWriteJSON).toHaveBeenCalled();
+      // The flush has to finish inside dispose, not on the async saveIndex path.
+      expect(mockWriteJSONSync).toHaveBeenCalledTimes(1);
+      expect(manager.listenerCount('checkpoint:created')).toBe(0);
     });
 
     it('should remove all event listeners on dispose', () => {

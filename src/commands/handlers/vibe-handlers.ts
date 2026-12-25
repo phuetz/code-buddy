@@ -10,6 +10,7 @@
  * - /config - Validate configuration files
  */
 
+import { fallbackData } from '../../config/model-fallbacks.js';
 import type { CommandHandlerResult } from './branch-handlers.js';
 import { failureFlag } from '../slash-failure.js';
 
@@ -417,9 +418,9 @@ export async function handleConfig(args: string[]): Promise<CommandHandlerResult
         // User settings
         const userSettings = settingsManager.loadUserSettings();
         lines.push('--- User Settings (~/.codebuddy/user-settings.json) ---');
-        lines.push(`  provider: ${userSettings.provider || 'grok'}`);
-        lines.push(`  defaultModel: ${userSettings.defaultModel || 'grok-code-fast-1'}`);
-        lines.push(`  baseURL: ${userSettings.baseURL || 'https://api.x.ai/v1'}`);
+        lines.push(`  provider: ${userSettings.provider || '(detected at startup)'}`);
+        lines.push(`  defaultModel: ${userSettings.defaultModel || '(default of the provider)'}`);
+        lines.push(`  baseURL: ${userSettings.baseURL || '(address of the provider)'}`);
         lines.push(`  apiKey: ${userSettings.apiKey ? '[SET]' : '[NOT SET]'}`);
         lines.push(`  models: ${userSettings.models?.length || 0} configured`);
         lines.push('');
@@ -479,7 +480,7 @@ export async function handleConfig(args: string[]): Promise<CommandHandlerResult
           lines.push('Examples:');
           lines.push('  /config set middleware.max_turns 200');
           lines.push('  /config set ui.streaming false');
-          lines.push('  /config set active_model grok-4');
+          lines.push(`  /config set active_model ${fallbackData.modelExamples.grok}`);
           lines.push('  /config set agent.yolo_mode true');
           lines.push('  /config set --dry-run middleware.max_cost 50');
           lines.push('  /config set --json \'{"middleware.max_turns": 200, "ui.theme": "dark"}\'');

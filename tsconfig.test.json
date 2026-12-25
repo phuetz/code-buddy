@@ -1,8 +1,12 @@
+// Le parent exclut "tests" : cet include ne les type pas.
+// Mesure du 25/10/2026, config jetable qui retire cette exclusion :
+// 13 680 erreurs sur 956 fichiers (7 418 TS2708, jest utilisé comme valeur).
+// Hors périmètre. La commande ne corrige que le TS2688 (types jest absents).
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "rootDir": ".",
-    "types": ["node", "jest"]
+    "types": ["node", "vitest/globals"]
   },
   "include": ["src/**/*", "tests/**/*"]
 }

@@ -51,16 +51,26 @@ export interface RenderSceneDeps {
   noImageMagick?: boolean;
 }
 
-const FB = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
-const FR = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+const FONT_DIR = process.platform === 'win32'
+  ? path.join(process.env.WINDIR ?? 'C:\\Windows', 'Fonts')
+  : '/usr/share/fonts/truetype/dejavu';
+const FB = path.join(FONT_DIR, process.platform === 'win32' ? 'arialbd.ttf' : 'DejaVuSans-Bold.ttf');
+const FR = path.join(FONT_DIR, process.platform === 'win32' ? 'arial.ttf' : 'DejaVuSans.ttf');
+/** Font drawn by the ffmpeg-only fallback card (exported so tests can tell whether this host has it). */
+export const FALLBACK_TITLE_FONT = FB;
 
 // ============================================================================
 // Pure argv builders (unit-tested)
 // ============================================================================
 
+/** Escape a filename embedded in an ffmpeg filter value. */
+export function escapeFilterPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
 /** Escape a filename for the ffmpeg `subtitles=` filter value. */
 export function escapeSubtitlesPath(p: string): string {
-  return p.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'");
+  return escapeFilterPath(p);
 }
 
 /**
@@ -84,7 +94,7 @@ export function buildSceneVideoArgs(opts: {
     `zoompan=z='min(zoom+0.00035,1.06)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${w}x${h}:fps=30`,
     'vignette=PI/4.5',
   ];
-  if (opts.assPath) vfParts.push(`subtitles=${escapeSubtitlesPath(opts.assPath)}`);
+  if (opts.assPath) vfParts.push(`subtitles='${escapeSubtitlesPath(opts.assPath)}'`);
   vfParts.push(`fade=t=in:st=0:d=0.4`, `fade=t=out:st=${round2(D - 0.5)}:d=0.5`, 'format=yuv420p');
   const vf = vfParts.join(',');
 
@@ -180,9 +190,11 @@ export function buildFallbackStillArgs(opts: {
   outPath: string;
 }): string[] {
   const { width: w, height: h } = opts;
+  const gradient =
+    `gradients=s=${w}x${h}:c0=0x${hex(opts.c0)}:c1=0x${hex(opts.c1)}:` +
+    `x0=0:y0=0:x1=${w}:y1=${h}:nb_colors=2:d=1`;
   const vf =
-    `gradients=s=${w}x${h}:c0=0x${hex(opts.c0)}:c1=0x${hex(opts.c1)}:x0=0:y0=0:x1=${w}:y1=${h}:nb_colors=2,` +
-    `drawtext=fontfile=${FB}:textfile=${opts.titleFile}:fontcolor=white:fontsize=76:x=(w-text_w)/2:y=(h-text_h)/2:` +
+    `drawtext=fontfile='${escapeFilterPath(FB)}':textfile='${escapeFilterPath(opts.titleFile)}':fontcolor=white:fontsize=76:x=(w-text_w)/2:y=(h-text_h)/2:` +
     `shadowcolor=black@0.5:shadowx=3:shadowy=3`;
   return [
     '-y',
@@ -192,7 +204,7 @@ export function buildFallbackStillArgs(opts: {
     '-f',
     'lavfi',
     '-i',
-    `color=black:s=${w}x${h}`,
+    gradient,
     '-vf',
     vf,
     '-frames:v',

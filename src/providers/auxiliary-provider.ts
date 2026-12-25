@@ -2,14 +2,18 @@ import {
   CodeBuddyClient,
   type ChatOptions,
 } from '../codebuddy/client.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { hasCodexCredentials } from './codex-oauth.js';
 import {
   findRuntimeProvider,
   resolveProviderFromCatalog,
   type ResolvedRuntimeProvider,
 } from './provider-catalog.js';
-
-type EnvLike = Record<string, string | undefined>;
+import {
+  getSessionLlmRoute,
+} from './session-llm-route.js';
+import { isLocalOnly, isOnThisComputer, keyForAddress, type EnvLike } from './address-key.js';
+import { sessionRouteAsRuntime } from './auxiliary-llm.js';
 
 export type RuntimeAuxiliaryTask =
   | 'vision'
@@ -69,14 +73,22 @@ const DEFAULT_AUXILIARY_TIMEOUT_MS: Record<RuntimeAuxiliaryTask, number> = {
   semantic_review: 30_000,
 };
 
-const OPENROUTER_VISION_MODEL = 'google/gemini-2.5-flash';
-
 export function resolveRuntimeAuxiliaryProvider(
+  options: RuntimeAuxiliaryResolveOptions,
+): ResolvedRuntimeAuxiliaryProvider | null {
+  const resolved = chooseAuxiliaryProvider(options);
+  if (!resolved?.apiKey) return null;
+  return isLocalOnly(options.env) && !isOnThisComputer(resolved.provider, resolved.baseURL) ? null : resolved;
+}
+
+function chooseAuxiliaryProvider(
   options: RuntimeAuxiliaryResolveOptions,
 ): ResolvedRuntimeAuxiliaryProvider | null {
   const env = options.env ?? process.env;
   const config = readAuxiliaryEnvConfig(options.task, env);
   const providerSetting = (config.provider || 'auto').trim().toLowerCase();
+  // A key alone does not say where it goes.
+  if (config.apiKey && !config.baseURL && !config.provider) return null;
   const timeoutMs = config.timeoutMs ?? options.defaultTimeoutMs ?? DEFAULT_AUXILIARY_TIMEOUT_MS[options.task];
   const hasOAuth = options.hasChatGptOAuth ?? hasCodexCredentials();
 
@@ -129,20 +141,33 @@ function resolveAutoAuxiliaryProvider(
   // must never discover a different configured provider behind the caller's
   // back. Callers either supply the exact main route or explicitly opt in to a
   // named auxiliary provider.
+  const env = options.env ?? process.env;
+  const session = getSessionLlmRoute();
+
   if (options.task === 'semantic_review') {
-    return options.mainProvider
-      ? resolveFromMainProvider(options, config, timeoutMs, 'auto')
-      : null;
+    if (options.mainProvider) {
+      return resolveFromMainProvider(options, config, timeoutMs, 'auto');
+    }
+    if (!session) return null;
+    return finalizeAuxiliaryProvider(options.task, sessionRouteAsRuntime(session), config, timeoutMs, 'auto', env);
   }
 
-  if ((options.task === 'vision' || options.task === 'browser_vision') && hasEnvValue(options.env ?? process.env, 'OPENROUTER_API_KEY')) {
+  // Vision keeps its OpenRouter shortcut only when nobody chose a session or
+  // a main route. A connected key must not pull a transcript off the session.
+  if (
+    (options.task === 'vision' || options.task === 'browser_vision')
+    && !options.mainProvider
+    && !session
+    && !isLocalOnly(env)
+    && hasEnvValue(env, 'OPENROUTER_API_KEY')
+  ) {
     return resolveSpecificAuxiliaryProvider(
       options.task,
       'openrouter',
-      options.env ?? process.env,
+      env,
       {
         ...config,
-        model: config.model || OPENROUTER_VISION_MODEL,
+        model: config.model || fallbackData.roleModels.openrouterVision,
       },
       timeoutMs,
       hasOAuth,
@@ -153,13 +178,17 @@ function resolveAutoAuxiliaryProvider(
     return resolveFromMainProvider(options, config, timeoutMs, 'auto');
   }
 
+  if (session) {
+    return finalizeAuxiliaryProvider(options.task, sessionRouteAsRuntime(session), config, timeoutMs, 'auto', env);
+  }
+
   const resolved = resolveProviderFromCatalog({
     env: options.env,
     hasChatGptOAuth: hasOAuth,
     requireConfigured: true,
   });
   if (!resolved) return null;
-  return finalizeAuxiliaryProvider(options.task, resolved, config, timeoutMs, 'auto');
+  return finalizeAuxiliaryProvider(options.task, resolved, config, timeoutMs, 'auto', env);
 }
 
 function resolveFromMainProvider(
@@ -170,7 +199,7 @@ function resolveFromMainProvider(
 ): ResolvedRuntimeAuxiliaryProvider | null {
   const mainProvider = options.mainProvider;
   if (!mainProvider) return null;
-  return finalizeAuxiliaryProvider(options.task, mainProvider, config, timeoutMs, providerSetting);
+  return finalizeAuxiliaryProvider(options.task, mainProvider, config, timeoutMs, providerSetting, options.env);
 }
 
 function resolveSpecificAuxiliaryProvider(
@@ -188,9 +217,6 @@ function resolveSpecificAuxiliaryProvider(
   if (config.apiKey && entry.apiKeyEnvKeys[0]) {
     envOverlay[entry.apiKeyEnvKeys[0]] = config.apiKey;
   }
-  if (config.baseURL && entry.baseUrlEnvKeys[0]) {
-    envOverlay[entry.baseUrlEnvKeys[0]] = config.baseURL;
-  }
   if (config.model && entry.modelEnvKeys[0]) {
     envOverlay[entry.modelEnvKeys[0]] = config.model;
   }
@@ -199,10 +225,10 @@ function resolveSpecificAuxiliaryProvider(
     providerOverride: providerSetting,
     env: envOverlay,
     hasChatGptOAuth: hasOAuth,
-    requireConfigured: true,
+    requireConfigured: !config.baseURL,
   });
   if (!resolved) return null;
-  return finalizeAuxiliaryProvider(task, resolved, config, timeoutMs, providerSetting);
+  return finalizeAuxiliaryProvider(task, resolved, config, timeoutMs, providerSetting, env);
 }
 
 function finalizeAuxiliaryProvider(
@@ -211,11 +237,13 @@ function finalizeAuxiliaryProvider(
   config: AuxiliaryEnvConfig,
   timeoutMs: number,
   providerSetting: string,
+  env: EnvLike = process.env,
 ): ResolvedRuntimeAuxiliaryProvider {
+  const baseURL = (config.baseURL || provider.baseURL).replace(/\/+$/, '');
   return {
     ...provider,
-    apiKey: config.apiKey || provider.apiKey,
-    baseURL: (config.baseURL || provider.baseURL).replace(/\/+$/, ''),
+    apiKey: keyForAddress(baseURL, { explicit: config.apiKey, found: provider, env }) ?? '',
+    baseURL,
     defaultModel: config.model || provider.model || provider.defaultModel,
     task,
     model: config.model || provider.model || provider.defaultModel,

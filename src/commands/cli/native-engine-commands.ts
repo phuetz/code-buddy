@@ -5,10 +5,13 @@
  * and auth-profile subcommands on the given program.
  */
 
+import { registerCampaignCommands } from './campaign-command.js';
 import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 import type { Command } from 'commander';
 import type { ChannelType, ContentType } from '../../channels/core.js';
 import { buildHeartbeatStatusReport } from '../../daemon/status-reports.js';
+import type { DaemonRunSummary } from '../../daemon/autonomous-daemon.js';
 import type {
   CompanionCardKind,
   CompanionCardPriority,
@@ -37,6 +40,15 @@ function splitCsv(value: string | undefined): string[] | undefined {
   return parts.length > 0 ? parts : undefined;
 }
 
+async function heartbeatAction(run: () => Promise<void>): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    console.error(`Heartbeat command failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
+}
+
 export function registerHeartbeatCommands(program: Command): void {
   const heartbeat = program
     .command('heartbeat')
@@ -45,69 +57,88 @@ export function registerHeartbeatCommands(program: Command): void {
   heartbeat
     .command('start')
     .description('Start the heartbeat engine')
-    .option('--interval <ms>', 'interval in milliseconds', '1800000')
-    .action(async (opts: { interval: string }) => {
-      const { getHeartbeatEngine } = await import('../../daemon/heartbeat.js');
-      const engine = getHeartbeatEngine({ intervalMs: parseInt(opts.interval) });
-      engine.start();
-      console.log(`Heartbeat started (interval: ${parseInt(opts.interval) / 1000}s)`);
-    });
+    .option('--interval <ms>', 'interval in milliseconds')
+    .action((opts: { interval?: string }) => heartbeatAction(async () => {
+      const { requestHeartbeat, startHeartbeatControl, validHeartbeatInterval } = await import('../../daemon/heartbeat-control.js');
+      const interval = parsePositiveIntegerCliOption(opts.interval, '--interval');
+      if (interval !== undefined && !validHeartbeatInterval(interval)) throw new Error('--interval is too large.');
+      const remote = await requestHeartbeat('start', interval);
+      if (remote) {
+        console.log(`Heartbeat started (PID: ${remote.daemon.pid}, interval: ${remote.report.config.intervalMs / 1000}s)`);
+        return;
+      }
+      const control = await startHeartbeatControl('standalone', interval);
+      const { GracefulShutdownManager } = await import('../../utils/graceful-shutdown.js');
+      GracefulShutdownManager.getInstance().registerHandler({
+        name: 'standalone-heartbeat', priority: 100, handler: control.close,
+      });
+      console.log(`Heartbeat started (PID: ${process.pid}, interval: ${control.report.config.intervalMs / 1000}s)`);
+    }));
 
   heartbeat
     .command('stop')
     .description('Stop the heartbeat engine')
-    .action(async () => {
-      const { getHeartbeatEngine } = await import('../../daemon/heartbeat.js');
-      const engine = getHeartbeatEngine();
-      engine.stop();
-      console.log('Heartbeat stopped');
-    });
+    .action(() => heartbeatAction(async () => {
+      const { requestHeartbeat } = await import('../../daemon/heartbeat-control.js');
+      const remote = await requestHeartbeat('stop');
+      console.log(remote ? 'Heartbeat stopped' : 'Heartbeat is not running.');
+    }));
 
   heartbeat
     .command('status')
     .description('Show heartbeat status')
     .option('--json', 'output JSON')
-    .action(async (opts: { json?: boolean }) => {
+    .action((opts: { json?: boolean }) => heartbeatAction(async () => {
+      const { requestHeartbeat } = await import('../../daemon/heartbeat-control.js');
       const { getHeartbeatEngine } = await import('../../daemon/heartbeat.js');
-      const engine = getHeartbeatEngine();
-      const status = engine.getStatus();
+      const remote = await requestHeartbeat('status');
+      const engine = remote ? undefined : getHeartbeatEngine();
+      const report = engine ? buildHeartbeatStatusReport(engine.getStatus(), engine.getConfig()) : remote?.report;
+      if (!report) throw new Error('The heartbeat daemon did not return status.');
+      const { status } = report;
       if (opts.json) {
-        console.log(JSON.stringify(buildHeartbeatStatusReport(status, engine.getConfig()), null, 2));
+        console.log(JSON.stringify({ ...report, daemon: remote?.daemon ?? null }, null, 2));
         return;
       }
       console.log(`\nHeartbeat Engine`);
       console.log(`  Running: ${status.running ? 'YES' : 'NO'}`);
       console.log(`  Enabled: ${status.enabled ? 'YES' : 'NO'}`);
+      if (remote) console.log(`  PID: ${remote.daemon.pid}`);
       console.log(`  Total ticks: ${status.totalTicks}`);
       console.log(`  Suppressions: ${status.totalSuppressions} (consecutive: ${status.consecutiveSuppressions})`);
       if (status.lastRunTime) {
-        console.log(`  Last run: ${status.lastRunTime.toISOString()}`);
+        console.log(`  Last run: ${status.lastRunTime}`);
       }
       if (status.nextRunTime) {
-        console.log(`  Next run: ${status.nextRunTime.toISOString()}`);
+        console.log(`  Next run: ${status.nextRunTime}`);
       }
-      if (status.lastResult) {
-        console.log(`  Last result: ${status.lastResult.slice(0, 200)}`);
+      if (status.lastResultPreview) {
+        console.log(`  Last result: ${status.lastResultPreview}`);
       }
       console.log('');
-    });
+    }));
 
   heartbeat
     .command('tick')
     .description('Manually trigger a single heartbeat tick')
-    .action(async () => {
+    .action(() => heartbeatAction(async () => {
+      const { requestHeartbeat } = await import('../../daemon/heartbeat-control.js');
       const { getHeartbeatEngine } = await import('../../daemon/heartbeat.js');
-      const engine = getHeartbeatEngine();
       console.log('Running heartbeat tick...');
-      const result = await engine.tick();
-      if (result.skipped) {
+      const remote = await requestHeartbeat('tick');
+      const result = remote ? remote.tick : await getHeartbeatEngine({ disposeSkillsAfterReview: true }).tick();
+      if (!result) throw new Error('The heartbeat daemon did not return a tick result.');
+      if (result.error !== undefined) {
+        console.error(`Heartbeat tick failed: ${result.error}`);
+        process.exitCode = 1;
+      } else if (result.skipped) {
         console.log(`Skipped: ${result.skipReason}`);
       } else if (result.suppressed) {
         console.log('Suppressed (HEARTBEAT_OK)');
       } else {
         console.log(`Result:\n${result.agentResponse ?? 'No response'}`);
       }
-    });
+    }));
 }
 
 // ============================================================================
@@ -117,7 +148,7 @@ export function registerHeartbeatCommands(program: Command): void {
 export function registerHubCommands(program: Command): void {
   const hub = program
     .command('hub')
-    .description('Skills marketplace (search, install, publish)');
+    .description('Skills marketplace (search, install, prepare for publishing)');
 
   hub
     .command('search <query>')
@@ -295,7 +326,7 @@ export function registerHubCommands(program: Command): void {
 
   hub
     .command('publish <path>')
-    .description('Publish a skill to the hub')
+    .description('Validate and prepare a skill for publishing (nothing is uploaded)')
     .option('--sign <key>', 'sign with a base64 Ed25519 private key, or @file to read it from disk')
     .option('--key-id <id>', 'key id to record in the signature (defaults to the key fingerprint)')
     .option('--json', 'output JSON')
@@ -309,10 +340,15 @@ export function registerHubCommands(program: Command): void {
           ...(opts.keyId ? { keyId: opts.keyId } : {}),
         });
         if (opts.json) {
-          console.log(JSON.stringify({ published }, null, 2));
+          console.log(JSON.stringify({ published, uploaded: false }, null, 2));
           return;
         }
-        console.log(`Published ${published.name} v${published.version}`);
+        console.log(
+          `Prepared ${published.name} v${published.version} for publishing: nothing was uploaded or registered.`
+        );
+        if (published.checksum) {
+          console.log(`  Checksum: ${published.checksum}`);
+        }
         if (published.signature) {
           console.log(`  Signed by key ${published.signature.keyId} (${published.signature.algorithm})`);
         }
@@ -809,6 +845,8 @@ export function registerFleetAutonomyCommands(program: Command): void {
     .alias('colab')
     .description('Autonomous fleet loop — claim and run colab tasks on local-first models');
 
+  if (process.env.CODEBUDDY_AUTONOMY_CAMPAIGN === 'true') registerCampaignCommands(fleet);
+
   fleet
     .command('run')
     .description('Run the autonomous loop (default: one tick; --watch for continuous)')
@@ -825,7 +863,7 @@ export function registerFleetAutonomyCommands(program: Command): void {
       watch?: boolean; interval: string; maxTicks?: string;
       dir?: string; outputDir?: string; json?: boolean;
       executor?: string; workspace?: string; verify?: boolean;
-    }) => {
+    }, command: Command) => {
       const { createDefaultAutonomousLoop, FleetAutonomousDaemon, watchFleetTasks } = await import('../../daemon/autonomous-daemon.js');
       const { AutonomyBriefingJournal } = await import('../../daemon/autonomy-briefing.js');
       const { openAutonomyRun, recordAutonomyTick, closeAutonomyRun } = await import('../../daemon/autonomy-run-journal.js');
@@ -847,60 +885,98 @@ export function registerFleetAutonomyCommands(program: Command): void {
         return;
       }
       const allowVerify = Boolean(opts.verify) || process.env['CODEBUDDY_AUTONOMY_VERIFY_COMMANDS'] === '1';
-      const loop = await createDefaultAutonomousLoop({
-        ...(opts.dir ? { dir: opts.dir } : {}),
-        ...(opts.outputDir ? { outputDir: opts.outputDir } : {}),
-        executorMode,
-        ...(workspaceRoot ? { workspaceRoot } : {}),
-        ...(allowVerify ? { allowVerifyCommand: true } : {}),
-      });
       // Same dir resolution the store uses, so the watcher observes the live queue.
       const colabDir = opts.dir || process.env['CODEBUDDY_FLEET_COLAB_DIR'] || path.join(process.cwd(), '.codebuddy');
-      const briefing = new AutonomyBriefingJournal({ dir: colabDir });
-      let briefingErrorReported = false;
+      const { model: explicitLocalModel } = command.optsWithGlobals<{ model?: string }>();
       const runStore = RunStore.getInstance();
-      const autonomyRunId = openAutonomyRun(runStore, 'autonomy run');
-      const daemon = new FleetAutonomousDaemon({
-        loop,
-        intervalMs: parseInt(opts.interval, 10) || 30000,
-        onTick: (result, n) => {
-          recordAutonomyTick(runStore, autonomyRunId, result, n);
-          const recorded = briefing.recordTick(result, n);
-          if (!recorded.ok && !briefingErrorReported && !opts.json) {
-            briefingErrorReported = true;
-            console.warn(`Morning briefing degraded: ${recorded.error ?? 'unknown write error'}`);
-          }
-          if (!opts.json) {
-            const tier = result.model ? ` [${result.model.tier}${result.model.paid ? ' $' : ''}]` : '';
-            const detail = result.detail && result.detail !== 'self-improve on cooldown'
-              ? ` (${result.detail})`
-              : '';
-            console.log(`tick ${n}: ${result.outcome}${result.taskTitle ? ` — ${result.taskTitle}` : ''}${tier}${detail}`);
-          }
-        },
-        // Event-driven only for continuous runs: a write to the queue wakes the
-        // daemon at once; the interval stays as a fallback heartbeat.
-        ...(opts.watch ? { eventSourceFactory: (wake: () => void) => watchFleetTasks(colabDir, wake) } : {}),
-      });
+      let autonomyRunId = '';
+      const buildDaemon = async (signal?: AbortSignal) => {
+        const loop = await createDefaultAutonomousLoop({
+          ...(opts.dir ? { dir: opts.dir } : {}),
+          ...(opts.outputDir ? { outputDir: opts.outputDir } : {}),
+          explicitLocalModel,
+          executorMode,
+          ...(workspaceRoot ? { workspaceRoot } : {}),
+          ...(allowVerify ? { allowVerifyCommand: true } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        const briefing = new AutonomyBriefingJournal({ dir: colabDir });
+        let briefingErrorReported = false;
+        autonomyRunId = openAutonomyRun(runStore, 'autonomy run');
+        const runId = autonomyRunId;
+        return new FleetAutonomousDaemon({
+          loop,
+          intervalMs: parseInt(opts.interval, 10) || 30000,
+          onTick: (result, n) => {
+            recordAutonomyTick(runStore, runId, result, n);
+            const recorded = briefing.recordTick(result, n);
+            if (!recorded.ok && !briefingErrorReported && !opts.json) {
+              briefingErrorReported = true;
+              console.warn(`Morning briefing degraded: ${recorded.error ?? 'unknown write error'}`);
+            }
+            if (!opts.json) {
+              const tier = result.model ? ` [${result.model.tier}${result.model.paid ? ' $' : ''}]` : '';
+              const detail = result.detail && result.detail !== 'self-improve on cooldown'
+                ? ` (${result.detail})`
+                : '';
+              console.log(`tick ${n}: ${result.outcome}${result.taskTitle ? ` — ${result.taskTitle}` : ''}${tier}${detail}`);
+            }
+          },
+          // Event-driven only for continuous runs: a write to the queue wakes the
+          // daemon at once; the interval stays as a fallback heartbeat.
+          ...(opts.watch ? { eventSourceFactory: (wake: () => void) => watchFleetTasks(colabDir, wake) } : {}),
+        });
+      };
+      const printSummary = (summary: DaemonRunSummary): void => {
+        if (opts.json) {
+          console.log(JSON.stringify({ ...summary, runId: autonomyRunId }, null, 2));
+        } else {
+          console.log(`\nDone: ${summary.ticks} tick(s), ${JSON.stringify(summary.outcomes)} (${summary.stoppedReason}).`);
+          console.log(`Run journal: ${autonomyRunId}  (buddy run show ${autonomyRunId})`);
+        }
+      };
 
+      const maxTicks = opts.watch
+        ? (opts.maxTicks ? parseInt(opts.maxTicks, 10) : undefined)
+        : 1;
+
+      // Supervised service (CODEBUDDY_SERVICE_RELIABILITY): READY once the loop
+      // exists, watchdog heartbeat, a stop cancels the running turn, bounded exit.
+      const { isServiceReliabilityEnabled } = await import('../../daemon/service-reliability.js');
+      if (opts.watch && isServiceReliabilityEnabled()) {
+        const { runAutonomyService } = await import('../../daemon/autonomy-service.js');
+        let finalSummary: DaemonRunSummary | undefined;
+        const code = await runAutonomyService({
+          statePath: path.join(colabDir, 'autonomy-service-state.json'),
+          init: (signal) => buildDaemon(signal),
+          ...(maxTicks !== undefined ? { maxTicks } : {}),
+          onStopRequested: () => { console.log('\nstopping: cancelling the current turn…'); },
+          finish: async (summary) => {
+            finalSummary = summary;
+            if (!autonomyRunId) return;
+            if (summary) {
+              closeAutonomyRun(runStore, autonomyRunId, summary);
+            } else {
+              runStore.endRun(autonomyRunId, 'failed');
+            }
+            await runStore.whenStreamsClosed();
+          },
+        });
+        if (finalSummary) printSummary(finalSummary);
+        process.exit(code);
+        return;
+      }
+
+      const daemon = await buildDaemon();
       if (opts.watch) {
         const onSig = () => { console.log('\nstopping after current tick…'); daemon.stop(); };
         process.once('SIGINT', onSig);
         process.once('SIGTERM', onSig);
       }
 
-      const maxTicks = opts.watch
-        ? (opts.maxTicks ? parseInt(opts.maxTicks, 10) : undefined)
-        : 1;
       const summary = await daemon.run(maxTicks !== undefined ? { maxTicks } : {});
       closeAutonomyRun(runStore, autonomyRunId, summary);
-
-      if (opts.json) {
-        console.log(JSON.stringify({ ...summary, runId: autonomyRunId }, null, 2));
-      } else {
-        console.log(`\nDone: ${summary.ticks} tick(s), ${JSON.stringify(summary.outcomes)} (${summary.stoppedReason}).`);
-        console.log(`Run journal: ${autonomyRunId}  (buddy run show ${autonomyRunId})`);
-      }
+      printSummary(summary);
     });
 
   fleet
@@ -1240,7 +1316,7 @@ export function registerFleetAutonomyCommands(program: Command): void {
     .description('Install the autonomous daemon as an always-on systemd service (survives reboot)')
     .option('--dir <path>', 'colab queue dir (default ~/.codebuddy/fleet)')
     .option('--output-dir <path>', 'artifact dir (default <dir>/out)')
-    .option('--model <model>', 'local model', 'qwen2.5:7b-instruct')
+    .option('--model <model>', 'local model', fallbackData.autonomyDefaults.localModel)
     .option('--ollama-url <url>', 'Ollama OpenAI-compatible base URL', getOllamaV1BaseUrl())
     .option('--interval <ms>', 'fallback heartbeat interval (events drive the rest)', '60000')
     .option('--executor <mode>', 'executor: "artifact" (v0, no repo edits) or "agent" (real edits; needs --workspace)', 'artifact')
@@ -1278,8 +1354,9 @@ export function registerFleetAutonomyCommands(program: Command): void {
         fs.mkdirSync(ws, { recursive: true });
         agentEnv['CODEBUDDY_AUTONOMY_EXECUTOR'] = 'agent';
         agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] = ws;
-        if (opts.model === 'qwen2.5:7b-instruct') {
-          console.warn('⚠️  --executor agent needs a tool-capable model; qwen2.5:7b is chat-only and cannot edit. Pass --model qwen3.6:35b-a3b-q4_K_M (or another qwen3/devstral/mistral).');
+        if (opts.model === fallbackData.autonomyDefaults.localModel) {
+          const { chatOnlyExample, toolCapableExample, toolCapableFamily } = fallbackData.autonomyDefaults;
+          console.warn(`⚠️  --executor agent needs a tool-capable model; ${chatOnlyExample} is chat-only and cannot edit. Pass --model ${toolCapableExample} (or another ${toolCapableFamily}/devstral/mistral).`);
         }
       }
 
@@ -1305,6 +1382,7 @@ export function registerFleetAutonomyCommands(program: Command): void {
       });
       const result = await installer.install();
       if (opts.json) { console.log(JSON.stringify({ result, dir, outputDir, model: opts.model, executor: executorMode, ...(agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] ? { workspace: agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] } : {}) }, null, 2)); return; }
+      for (const warning of result.warnings ?? []) console.warn(`Warning: ${warning}`);
       if (!result.success) {
         console.error(`Failed to install autonomy service: ${result.error}`);
         process.exit(1);
@@ -1358,6 +1436,12 @@ export function registerFleetAutonomyCommands(program: Command): void {
 // Identity commands
 // ============================================================================
 
+function identityFileName(name: string): string | undefined {
+  const stem = name.replace(/\.md$/i, '');
+  if (!/^[\w-][\w.-]*$/.test(stem)) return undefined;
+  return `${stem.toUpperCase()}.md`;
+}
+
 export function registerIdentityCommands(program: Command): void {
   const identity = program
     .command('identity')
@@ -1393,10 +1477,11 @@ export function registerIdentityCommands(program: Command): void {
       const { getIdentityManager } = await import('../../identity/identity-manager.js');
       const mgr = getIdentityManager();
       await mgr.load(process.cwd());
-      // Try with and without .md extension
-      const file = mgr.get(name) ?? mgr.get(`${name}.md`) ?? mgr.get(name.toUpperCase()) ?? mgr.get(`${name.toUpperCase()}.md`);
+      const fileName = identityFileName(name);
+      const file = fileName && mgr.get(fileName);
       if (!file) {
-        console.log(`Identity file not found: ${name}`);
+        console.error(`Identity file not found: ${name}`);
+        process.exitCode = 1;
         return;
       }
       console.log(`\n--- ${file.name} (${file.source}: ${file.path}) ---\n`);
@@ -1408,12 +1493,22 @@ export function registerIdentityCommands(program: Command): void {
     .command('set <name> <content>')
     .description('Set content of an identity file (writes to project .codebuddy/)')
     .action(async (name: string, content: string) => {
+      const fileName = identityFileName(name);
+      if (!fileName) {
+        console.error('Expected an identity file name, such as SOUL.md or USER.md.');
+        process.exitCode = 1;
+        return;
+      }
       const { getIdentityManager } = await import('../../identity/identity-manager.js');
       const mgr = getIdentityManager();
-      await mgr.load(process.cwd());
-      const fileName = name.toUpperCase().endsWith('.md') ? name.toUpperCase() : `${name.toUpperCase()}.md`;
-      await mgr.set(fileName, content);
-      console.log(`Updated ${fileName}`);
+      try {
+        await mgr.load(process.cwd());
+        await mgr.set(fileName, content);
+        console.log(`Updated ${fileName}`);
+      } catch {
+        console.error(`Could not update ${fileName}.`);
+        process.exitCode = 1;
+      }
     });
 
   identity
@@ -2477,18 +2572,27 @@ export function registerAuthProfileCommands(program: Command): void {
     .action(async (id: string, provider: string, opts: { apiKey?: string; priority: string; model?: string; baseUrl?: string }) => {
       const { getAuthProfileManager } = await import('../../auth/profile-manager.js');
       const mgr = getAuthProfileManager();
-      mgr.addProfile({
-        id,
-        provider,
-        type: 'api-key',
-        credentials: { apiKey: opts.apiKey ?? process.env[`${provider.toUpperCase()}_API_KEY`] },
-        priority: parseInt(opts.priority),
-        metadata: {
-          model: opts.model,
-          baseURL: opts.baseUrl,
-        },
-      });
-      console.log(`Added profile: ${id} (${provider})`);
+      try {
+        const priority = Number(opts.priority);
+        if (!/^[+-]?\d+$/.test(opts.priority.trim()) || !Number.isSafeInteger(priority)) {
+          throw new Error('--priority must be an integer.');
+        }
+        mgr.addProfile({
+          id,
+          provider,
+          type: 'api-key',
+          credentials: { apiKey: opts.apiKey ?? process.env[`${provider.toUpperCase()}_API_KEY`] },
+          priority,
+          metadata: {
+            model: opts.model,
+            baseURL: opts.baseUrl,
+          },
+        });
+        console.log(`Added profile: ${id} (${provider})`);
+      } catch (error) {
+        console.error(`Could not add auth profile: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
     });
 
   authCmd
@@ -2497,19 +2601,29 @@ export function registerAuthProfileCommands(program: Command): void {
     .action(async (id: string) => {
       const { getAuthProfileManager } = await import('../../auth/profile-manager.js');
       const mgr = getAuthProfileManager();
-      if (mgr.removeProfile(id)) {
-        console.log(`Removed profile: ${id}`);
-      } else {
-        console.log(`Profile not found: ${id}`);
+      try {
+        if (mgr.removeProfile(id)) {
+          console.log(`Removed profile: ${id}`);
+          return;
+        }
+        console.error(`Profile not found: ${id}`);
+      } catch (error) {
+        console.error(`Could not remove auth profile: ${error instanceof Error ? error.message : String(error)}`);
       }
+      process.exitCode = 1;
     });
 
   authCmd
     .command('reset')
     .description('Reset all profiles (clears cooldowns)')
     .action(async () => {
-      const { resetAuthProfileManager } = await import('../../auth/profile-manager.js');
-      resetAuthProfileManager();
-      console.log('Auth profile manager reset. All cooldowns cleared.');
+      const { getAuthProfileManager } = await import('../../auth/profile-manager.js');
+      try {
+        getAuthProfileManager().clearCooldowns();
+        console.log('Auth profile manager reset. All cooldowns cleared.');
+      } catch (error) {
+        console.error(`Could not reset auth profile cooldowns: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
     });
 }

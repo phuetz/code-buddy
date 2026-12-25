@@ -14,16 +14,39 @@
  * - __RESTORE_CHECKPOINT__ - /restore
  */
 
+import { UNKNOWN_MODEL_LIMITS } from '../../config/model-limits.js';
+import path from 'node:path';
 import type { CommandHandlerResult } from './branch-handlers.js';
+import type { CheckpointManager } from '../../undo/checkpoint-manager.js';
+import type { CheckpointManager as ToolCheckpointManager } from '../../checkpoints/checkpoint-manager.js';
 import { handleColabCommand } from './colab-handler.js';
 import { failureFlag } from '../slash-failure.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 
 // ============================================================================
 // /model - Change Model
 // ============================================================================
 
-export async function handleChangeModel(args: string[], activeModel?: string): Promise<CommandHandlerResult> {
-  const { getSupportedModels, getModelInfo, suggestModel } = await import('../../utils/model-utils.js');
+type SessionClient = Parameters<typeof import('../../config/session-model.js').sessionProvider>[0];
+
+/** Saves the model for the provider in use. Returns why it is not saved, or what to say about its name. */
+async function saveChosenModel(model: string, client: SessionClient): Promise<{ unsaved?: string; warning?: string }> {
+  const { getSettingsManager } = await import('../../utils/settings-manager.js');
+  const { sessionModelWarning, sessionProvider } = await import('../../config/session-model.js');
+  const provider = sessionProvider(client);
+  try {
+    getSettingsManager().setCurrentModel(model, provider);
+  } catch (error) {
+    return { unsaved: `Could not save the preference: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  // It belongs to xAI, and only a saved choice may change it.
+  if (provider === 'grok') process.env.GROK_MODEL = model;
+  const warning = sessionModelWarning(model, client);
+  return warning ? { warning: `\nWarning: ${warning}` } : {};
+}
+
+export async function handleChangeModel(args: string[], activeModel?: string, client?: SessionClient): Promise<CommandHandlerResult> {
+  const { getSupportedModels, getModelInfo } = await import('../../utils/model-utils.js');
   const { getSettingsManager } = await import('../../utils/settings-manager.js');
 
   const modelName = args[0];
@@ -75,9 +98,9 @@ export async function handleChangeModel(args: string[], activeModel?: string): P
     lines.push('Usage: /model <model-name> or /model auto');
     lines.push('');
     lines.push('Examples:');
-    lines.push('  /model grok-beta');
-    lines.push('  /model grok-3-latest');
-    lines.push('  /model llama3.2 (requires GROK_BASE_URL for Ollama)');
+    lines.push(`  /model ${fallbackData.modelExamples.legacy}`);
+    lines.push(`  /model ${fallbackData.modelExamples.grok}`);
+    lines.push(`  /model ${fallbackData.modelExamples.ollama} (requires GROK_BASE_URL for Ollama)`);
     lines.push('  /model auto          (enable automatic routing by task complexity)');
     lines.push('  /model auto off      (disable automatic routing)');
 
@@ -94,7 +117,7 @@ export async function handleChangeModel(args: string[], activeModel?: string): P
 
   // Handle "auto" mode — toggle automatic model routing by task complexity
   if (modelName.toLowerCase() === 'auto') {
-    const { getModelRouter } = await import('../../optimization/model-routing.js');
+    const { getModelRouter, ROUTING_MODELS } = await import('../../optimization/model-routing.js');
     const router = getModelRouter();
     const secondArg = args[1]?.toLowerCase();
 
@@ -118,120 +141,58 @@ All requests will use the current model. Use /model <name> to switch manually.`,
     // Enable auto routing
     router.updateConfig({ enabled: true });
     const config = router.getConfig();
-    return {
-      handled: true,
-...failureFlag(`Auto model routing enabled.
+    const content = `Auto model routing enabled.
 
 Models will be selected automatically based on task complexity:
-  simple          -> grok-3-mini (fast, low cost)
-  moderate        -> grok-3 (balanced)
-  complex         -> grok-3 (standard reasoning)
-  reasoning-heavy -> grok-3-reasoning (extended reasoning)
-  vision tasks    -> grok-2-vision
+  simple          -> ${ROUTING_MODELS.mini} (fast, low cost)
+  moderate        -> ${ROUTING_MODELS.standard} (balanced)
+  complex         -> ${ROUTING_MODELS.standard} (standard reasoning)
+  reasoning-heavy -> ${ROUTING_MODELS.reasoning} (extended reasoning)
+  vision tasks    -> ${ROUTING_MODELS.vision}
 
 Default Model: ${config.defaultModel}
 Cost Sensitivity: ${config.costSensitivity}
 Min Confidence: ${(config.minConfidence * 100).toFixed(0)}%
 
-Use /model auto off to disable, or /model <name> to switch to a specific model.`),
+Use /model auto off to disable, or /model <name> to switch to a specific model.`;
+    return {
+      handled: true,
+      ...failureFlag(content),
       entry: {
         type: 'assistant',
-        content: `Auto model routing enabled.
-
-Models will be selected automatically based on task complexity:
-  simple          -> grok-3-mini (fast, low cost)
-  moderate        -> grok-3 (balanced)
-  complex         -> grok-3 (standard reasoning)
-  reasoning-heavy -> grok-3-reasoning (extended reasoning)
-  vision tasks    -> grok-2-vision
-
-Default Model: ${config.defaultModel}
-Cost Sensitivity: ${config.costSensitivity}
-Min Confidence: ${(config.minConfidence * 100).toFixed(0)}%
-
-Use /model auto off to disable, or /model <name> to switch to a specific model.`,
+        content,
         timestamp: new Date(),
       },
     };
   }
 
-  // Check if the model exists
-  const suggestions = suggestModel(modelName);
-
-  if (suggestions.length === 0) {
-    // Try to set it anyway (might be a custom model)
-    process.env.GROK_MODEL = modelName;
-    settingsManager.updateUserSetting('model', modelName);
-
-    return {
-      handled: true,
-...failureFlag(`Model changed to: ${modelName}
+  // The name is the user's: only a difference of case goes back to the listed one.
+  const listed = getSupportedModels().find(model => model.toLowerCase() === modelName.toLowerCase());
+  const targetModel = listed ?? modelName;
+  const { unsaved, warning = '' } = await saveChosenModel(targetModel, client);
+  let details = `
 
 Note: This model is not in the supported list. It may work if:
 - You have a custom GROK_BASE_URL set
 - The model is available on your provider
 
-Use /model list to see supported models.`),
-      entry: {
-        type: 'assistant',
-        content: `Model changed to: ${modelName}
-
-Note: This model is not in the supported list. It may work if:
-- You have a custom GROK_BASE_URL set
-- The model is available on your provider
-
-Use /model list to see supported models.`,
-        timestamp: new Date(),
-      },
-    };
-  }
-
-  // If exact match or single suggestion, use it
-  const exactMatch = suggestions.find(s => s.toLowerCase() === modelName.toLowerCase());
-  const targetModel = exactMatch || (suggestions.length === 1 ? suggestions[0] : null);
-
-  if (targetModel) {
-    process.env.GROK_MODEL = targetModel;
-    settingsManager.updateUserSetting('model', targetModel);
-
-    const modelInfo = getModelInfo(targetModel);
-
-    return {
-      handled: true,
-...failureFlag(`Model changed to: ${targetModel}
+Use /model list to see supported models.`;
+  if (listed) {
+    const modelInfo = getModelInfo(listed);
+    details = `
 
 Provider: ${modelInfo.provider}
 Max Tokens: ${modelInfo.maxTokens.toLocaleString()}
 
-The new model will be used for subsequent requests.`),
-      entry: {
-        type: 'assistant',
-        content: `Model changed to: ${targetModel}
-
-Provider: ${modelInfo.provider}
-Max Tokens: ${modelInfo.maxTokens.toLocaleString()}
-
-The new model will be used for subsequent requests.`,
-        timestamp: new Date(),
-      },
-    };
+The new model will be used for subsequent requests.`;
   }
 
-  // Multiple suggestions - show them
   return {
     handled: true,
-...failureFlag(`Multiple models match "${modelName}":
-
-${suggestions.map(s => `  - ${s}`).join('\n')}
-
-Please specify the exact model name.`),
+    ...(unsaved ? { failed: true as const } : {}),
     entry: {
       type: 'assistant',
-      content: `Multiple models match "${modelName}":
-
-${suggestions.map(s => `  - ${s}`).join('\n')}
-
-Please specify the exact model name.`,
+      content: unsaved ?? `Model changed to: ${targetModel}${warning}${details}`,
       timestamp: new Date(),
     },
   };
@@ -380,9 +341,10 @@ export async function handleColab(args: string[]): Promise<CommandHandlerResult>
 // ============================================================================
 
 export async function handleDiffCheckpoints(args: string[]): Promise<CommandHandlerResult> {
-  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+  return withCheckpointManager(manager => diffCheckpoints(args, manager));
+}
 
-  const checkpointManager = createCheckpointManager(process.cwd());
+async function diffCheckpoints(args: string[], checkpointManager: CheckpointManager): Promise<CommandHandlerResult> {
   const checkpoints = checkpointManager.getCheckpoints();
 
   if (checkpoints.length < 2) {
@@ -604,11 +566,55 @@ Use /help to see all available commands.
 // /checkpoints - List All Checkpoints
 // ============================================================================
 
-export async function handleListCheckpoints(_args: string[]): Promise<CommandHandlerResult> {
-  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+export async function handleListCheckpoints(args: string[]): Promise<CommandHandlerResult> {
+  return withCheckpointManager((manager, tools) => listCheckpoints(args, manager, tools));
+}
 
-  const checkpointManager = createCheckpointManager(process.cwd());
-  const checkpoints = checkpointManager.getCheckpoints();
+/** These commands own a short-lived manager, not an automatic snapshot service. */
+async function withCheckpointManager(
+  command: (manager: CheckpointManager, tools: ToolCheckpointManager) => Promise<CommandHandlerResult>,
+): Promise<CommandHandlerResult> {
+  const { getCheckpointManager } = await import('../../checkpoints/checkpoint-manager.js');
+  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+  const manager = createCheckpointManager(process.cwd(), { autoCheckpoint: false });
+  try {
+    await manager.waitUntilReady();
+    return await command(manager, getCheckpointManager());
+  } finally {
+    manager.dispose();
+  }
+}
+
+function availableCheckpoints(checkpointManager: CheckpointManager, toolManager: ToolCheckpointManager) {
+  const cwd = path.resolve(process.cwd());
+  const manual = checkpointManager.getCheckpoints().map(checkpoint => ({ ...checkpoint, kind: 'persistent' as const }));
+  const automatic = toolManager.getCheckpoints()
+    .filter(checkpoint => path.resolve(checkpoint.workingDirectory) === cwd)
+    .map(checkpoint => ({
+      ...checkpoint,
+      kind: 'tool' as const,
+      name: checkpoint.description,
+      tags: [],
+      metadata: { automatic: true, operation: 'tool edit' },
+    }));
+  return [...manual, ...automatic].sort((a, b) => +a.timestamp - +b.timestamp);
+}
+
+async function listCheckpoints(
+  args: string[], checkpointManager: CheckpointManager, toolManager: ToolCheckpointManager,
+): Promise<CommandHandlerResult> {
+  if (args[0] === 'create') {
+    const name = args.slice(1).join(' ').trim();
+    if (!name) return { handled: true, ...failureFlag('Usage: /checkpoint create <name>'), entry: { type: 'assistant', content: 'Usage: /checkpoint create <name>', timestamp: new Date() } };
+    try {
+      const checkpoint = await checkpointManager.createCheckpoint({ name, operation: 'manual', automatic: false });
+      return { handled: true, entry: { type: 'assistant', content: `Checkpoint created: ${checkpoint.name} (${checkpoint.id})\nFiles: ${checkpoint.files.length}`, timestamp: new Date() } };
+    } catch (error) {
+      const content = `Failed to create checkpoint: ${error instanceof Error ? error.message : String(error)}`;
+      return { handled: true, ...failureFlag(content), entry: { type: 'assistant', content, timestamp: new Date() } };
+    }
+  }
+  const checkpoints = availableCheckpoints(checkpointManager, toolManager);
   const currentCheckpoint = checkpointManager.getCurrentCheckpoint();
 
   if (checkpoints.length === 0) {
@@ -644,7 +650,8 @@ Use /restore to restore to a previous state.`,
   const lines: string[] = [];
   lines.push('Checkpoints');
   lines.push('='.repeat(60));
-  lines.push(`Total: ${checkpoints.length} | Can Undo: ${checkpointManager.canUndo() ? 'Yes' : 'No'} | Can Redo: ${checkpointManager.canRedo() ? 'Yes' : 'No'}`);
+  const canUndo = checkpoints.some(checkpoint => checkpoint.kind === 'tool') || checkpointManager.canUndo();
+  lines.push(`Total: ${checkpoints.length} | Can Undo: ${canUndo ? 'Yes' : 'No'} | Can Redo: ${checkpointManager.canRedo() ? 'Yes' : 'No'}`);
   lines.push('');
 
   // Show checkpoints in reverse order (most recent first)
@@ -693,10 +700,13 @@ Use /restore to restore to a previous state.`,
 // ============================================================================
 
 export async function handleRestoreCheckpoint(args: string[]): Promise<CommandHandlerResult> {
-  const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
+  return withCheckpointManager((manager, tools) => restoreCheckpoint(args, manager, tools));
+}
 
-  const checkpointManager = createCheckpointManager(process.cwd());
-  const checkpoints = checkpointManager.getCheckpoints();
+async function restoreCheckpoint(
+  args: string[], checkpointManager: CheckpointManager, toolManager: ToolCheckpointManager,
+): Promise<CommandHandlerResult> {
+  const checkpoints = availableCheckpoints(checkpointManager, toolManager);
 
   if (checkpoints.length === 0) {
     return {
@@ -781,14 +791,31 @@ Use /checkpoints to see available checkpoints.`,
   }
 
   try {
-    const result = await checkpointManager.restoreCheckpoint(targetCheckpoint, 'restore');
+    const result = targetCheckpoint.kind === 'tool'
+      ? restoreToolCheckpoint(toolManager, targetCheckpoint.id)
+      : await checkpointManager.restoreCheckpoint(targetCheckpoint, 'restore');
+    const { describeConflictReason } = await import('../../checkpoints/agent-write-ledger.js');
 
     const lines: string[] = [];
-    lines.push('Checkpoint Restored');
+    if (result.conflicts.length > 0) {
+      lines.push('Restore rejected: conflict with external changes');
+    } else if (!result.success) {
+      lines.push('Restore failed: completed with errors');
+    } else {
+      lines.push('Checkpoint Restored');
+    }
     lines.push('='.repeat(50));
     lines.push('');
     lines.push(`Checkpoint: ${targetCheckpoint.name} (${targetCheckpoint.id})`);
+    if (result.safetyCheckpoint) {
+      lines.push(`Safety checkpoint: ${result.safetyCheckpoint.name} (${result.safetyCheckpoint.id})`);
+    } else if (result.safetyCheckpointId) {
+      lines.push(`Safety checkpoint: ${result.safetyCheckpointId}`);
+    }
     lines.push(`Files restored: ${result.restoredFiles.length}`);
+    if (result.conflicts.length > 0) {
+      lines.push(`Conflicts preserved: ${result.conflicts.length}`);
+    }
     lines.push('');
 
     if (result.restoredFiles.length > 0) {
@@ -801,23 +828,41 @@ Use /checkpoints to see available checkpoints.`,
       }
     }
 
+    if (result.conflicts.length > 0) {
+      if (result.restoredFiles.length > 0) lines.push('');
+      lines.push('Conflicting files (preserved untouched):');
+      for (const conflict of result.conflicts) {
+        lines.push(`  - ${conflict.relativePath} (${describeConflictReason(conflict.reason)})`);
+      }
+    }
+
     if (result.errors.length > 0) {
       lines.push('');
       lines.push('Errors:');
       for (const error of result.errors) {
-        lines.push(`  - ${error.path}: ${error.error}`);
+        lines.push(`  - ${typeof error === 'string' ? error : `${error.path}: ${error.error}`}`);
       }
     }
 
     lines.push('');
-    lines.push('Use /redo to undo this restore if needed.');
+    if (result.conflicts.length > 0) {
+      lines.push('External modifications were preserved; inspect the safety checkpoint if needed.');
+    } else if (checkpointManager.canRedo()) {
+      lines.push('Use /redo to undo this restore if needed.');
+    } else if (result.safetyCheckpoint) {
+      lines.push(`Use /restore ${result.safetyCheckpoint.id} to undo this restore if needed.`);
+    } else {
+      lines.push('Use /redo to undo this restore if needed.');
+    }
 
+    const content = lines.join('\n');
     return {
       handled: true,
-...failureFlag(lines.join('\n')),
+      ...failureFlag(content),
+      ...(result.success ? {} : { failed: true }),
       entry: {
         type: 'assistant',
-        content: lines.join('\n'),
+        content,
         timestamp: new Date(),
       },
     };
@@ -1036,7 +1081,7 @@ export async function handleStatus(activeModel?: string): Promise<CommandHandler
   try {
     const { getModelToolConfig } = await import('../../config/model-tools.js');
     const config = getModelToolConfig(currentModel);
-    const contextWindow = config.contextWindow || 131072;
+    const contextWindow = config.contextWindow || UNKNOWN_MODEL_LIMITS.contextWindow;
     lines.push(`  Context Window:  ${contextWindow.toLocaleString()} tokens max`);
   } catch (_err) {
     lines.push('  Context Window:  unknown');
@@ -1052,26 +1097,17 @@ export async function handleStatus(activeModel?: string): Promise<CommandHandler
     lines.push('  Persona:         default');
   }
 
-  // Security mode
-  try {
-    const { getSecurityModeManager } = await import('../../security/security-modes.js');
-    const securityManager = getSecurityModeManager();
-    lines.push(`  Security Mode:   ${securityManager.getMode()}`);
-  } catch (_err) {
-    lines.push('  Security Mode:   suggest');
-  }
-
   // YOLO mode
   const yoloEnv = process.env.YOLO_MODE === 'true';
   try {
     const { getAutonomyManager } = await import('../../utils/autonomy-manager.js');
     const autonomyManager = getAutonomyManager();
     const level = autonomyManager.getLevel();
-    const isYolo = level === 'yolo' || yoloEnv;
-    lines.push(`  YOLO Mode:       ${isYolo ? 'ON' : 'OFF'}`);
+    const isYolo = autonomyManager.isYOLOEnabled();
+    lines.push(`  YOLO Mode:       ${isYolo ? 'ON' : 'OFF'}${!isYolo && yoloEnv ? ' (YOLO_MODE ignored; run /yolo on)' : ''}`);
     lines.push(`  Autonomy:        ${level}`);
   } catch (_err) {
-    lines.push(`  YOLO Mode:       ${yoloEnv ? 'ON' : 'OFF'}`);
+    lines.push(`  YOLO Mode:       ${yoloEnv ? 'OFF (YOLO_MODE ignored; run /yolo on)' : 'OFF'}`);
   }
 
   // Persistent memory (project + user counts + last update)
@@ -1112,29 +1148,18 @@ export async function handleStatus(activeModel?: string): Promise<CommandHandler
 // /new - Clear conversation and optionally switch model
 // ============================================================================
 
-export async function handleNew(args: string[]): Promise<CommandHandlerResult> {
+export async function handleNew(args: string[], client?: SessionClient): Promise<CommandHandlerResult> {
   const modelArg = args[0];
 
   // If a model was specified, attempt to switch to it
   if (modelArg) {
-    try {
-      const { getSettingsManager } = await import('../../utils/settings-manager.js');
-      const settingsManager = getSettingsManager();
-      settingsManager.setCurrentModel(modelArg);
-      process.env.GROK_MODEL = modelArg;
-    } catch (_err) {
-      // Best-effort model switch: at minimum set the env var
-      process.env.GROK_MODEL = modelArg;
-    }
+    const { unsaved, warning = '' } = await saveChosenModel(modelArg, client);
+    const content = `New conversation started with model: ${modelArg}\nChat history cleared.${warning}${unsaved ? `\n${unsaved}` : ''}`;
 
     return {
       handled: true,
-...failureFlag(`New conversation started with model: ${modelArg}\nChat history cleared.`),
-      entry: {
-        type: 'assistant',
-        content: `New conversation started with model: ${modelArg}\nChat history cleared.`,
-        timestamp: new Date(),
-      },
+      ...(unsaved ? { failed: true as const } : {}),
+      entry: { type: 'assistant', content, timestamp: new Date() },
       // Signal the chat interface to clear history
       prompt: '__CLEAR_HISTORY__',
     };
@@ -1150,5 +1175,20 @@ export async function handleNew(args: string[]): Promise<CommandHandlerResult> {
     },
     // Signal the chat interface to clear history
     prompt: '__CLEAR_HISTORY__',
+  };
+}
+
+function restoreToolCheckpoint(toolManager: ToolCheckpointManager, id: string) {
+  const result = toolManager.rewindTo(id, { operationLabel: 'restore' });
+  return {
+    success: result.success,
+    restoredFiles: result.restored.map(file => path.relative(process.cwd(), file)),
+    errors: result.errors,
+    conflicts: result.conflicts ?? [],
+    safetyCheckpointId: result.safetyCheckpointId,
+    safetyCheckpoint: result.safetyCheckpoint && {
+      name: result.safetyCheckpoint.description,
+      id: result.safetyCheckpoint.id,
+    },
   };
 }

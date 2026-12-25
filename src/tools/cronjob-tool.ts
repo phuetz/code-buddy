@@ -1,4 +1,6 @@
-import { buildCronJobSpec, type CronAddOptions } from '../commands/cron-cli/index.js';
+import { runInWorkspaceScope } from '../workspace/session-scope.js';
+import { scopedSessionDirectory, sessionReplacesHost } from '../workspace/workspace-isolation.js';
+import { buildCronJobSpec, type CronAddOptions } from '../commands/cron-cli/cron-job-spec.js';
 import { getErrorMessage, type ToolResult } from '../types/index.js';
 import type { CronJob, CronScheduler } from '../scheduler/cron-scheduler.js';
 
@@ -33,6 +35,17 @@ const CRONJOB_ACTIONS = new Set<CronjobAction>([
   'remove',
 ]);
 
+/** What the user can type instead, when the session may not manage the jobs. */
+const CLI_COMMANDS: Readonly<Record<CronjobAction, string>> = {
+  list: 'buddy cron list',
+  show: 'buddy cron show <id>',
+  create: 'buddy cron add <name> --cron "<expression>" --message "<text>"',
+  pause: 'buddy cron pause <id>',
+  resume: 'buddy cron resume <id>',
+  run: 'buddy cron run <id>',
+  remove: 'buddy cron remove <id>',
+};
+
 async function getLoadedCronScheduler(): Promise<CronScheduler> {
   const { getCronScheduler } = await import('../scheduler/cron-scheduler.js');
   const scheduler = getCronScheduler();
@@ -63,22 +76,64 @@ function normalizeDeliver(value: unknown): string[] | undefined {
   return value.filter((item): item is string => typeof item === 'string');
 }
 
+/**
+ * A job runs later, outside any session: its commands must name the directory
+ * they were asked for, or they would start in the one of the scheduler.
+ */
+function withSessionDirectory(value: unknown): unknown {
+  const directory = scopedSessionDirectory();
+  if (!directory) return value;
+  if (Array.isArray(value)) return value.map(withSessionDirectory);
+  if (typeof value !== 'object' || value === null) return value;
+  const spec = { ...value } as Record<string, unknown>;
+  const setDirectory = (key: string): void => {
+    const given = spec[key];
+    if (typeof given !== 'string' || !given.trim()) spec[key] = directory;
+  };
+  if (typeof spec.executable === 'string') setDirectory('cwd');
+  if (spec.type === 'repo') setDirectory('repoDir');
+  if (spec.type === 'disk') setDirectory('path');
+  for (const key of ['command', 'checks']) if (key in spec) spec[key] = withSessionDirectory(spec[key]);
+  return spec;
+}
+
+/**
+ * A specification is an object, or its JSON text: read once, and only when the
+ * text is an object. A text inside a text would skip the checks made before.
+ */
+function jobSpecification(value: unknown): string | undefined {
+  let spec = value;
+  if (typeof value === 'string' && /^\s*[[{]/.test(value)) {
+    try { spec = JSON.parse(value) as unknown; } catch { /* reported by the builder */ }
+  }
+  return normalizeJsonOption(withSessionDirectory(spec));
+}
+
 function buildCreateOptions(input: CronjobToolInput): CronAddOptions {
   return {
     every: normalizeNumberishString(input.every),
     cron: normalizeString(input.cron),
     at: normalizeString(input.at),
     message: normalizeString(input.message),
-    watchdog: normalizeJsonOption(input.watchdog),
-    script: normalizeJsonOption(input.command),
+    watchdog: jobSpecification(input.watchdog),
+    script: jobSpecification(input.command),
     skill: normalizeString(input.skill),
     skillRequest: normalizeString(input.skillRequest),
     then: normalizeString(input.then),
-    preCheck: normalizeJsonOption(input.preCheck),
+    preCheck: jobSpecification(input.preCheck),
     continuity: normalizeJsonOption(input.continuity),
     deliver: normalizeDeliver(input.deliver),
     format: normalizeString(input.format),
   };
+}
+
+/** `@file` is a shortcut of the command line: here it would read a file without any check. */
+function fileShortcutRefusal(input: CronjobToolInput): string | undefined {
+  const key = (['command', 'watchdog', 'preCheck', 'continuity'] as const).find((name) => {
+    const value = input[name];
+    return typeof value === 'string' && value.trim().startsWith('@');
+  });
+  return key && `cronjob: ${key} must be a JSON object, not the name of a file`;
 }
 
 function serializePayload(payload: Record<string, unknown>): ToolResult {
@@ -101,13 +156,17 @@ function requireId(input: CronjobToolInput, action: CronjobAction): string | Too
   return input.id.trim();
 }
 
+function jobGone(id: string): ToolResult {
+  return { success: false, error: `cronjob: job not found: ${id}` };
+}
+
 function findCronJob(jobs: CronJob[], idOrPrefix: string): CronJob | ToolResult {
   const exact = jobs.find((job) => job.id === idOrPrefix);
   if (exact) return exact;
 
   const prefixMatches = jobs.filter((job) => job.id.startsWith(idOrPrefix));
   if (prefixMatches.length === 0) {
-    return { success: false, error: `cronjob: job not found: ${idOrPrefix}` };
+    return jobGone(idOrPrefix);
   }
   if (prefixMatches.length > 1) {
     return {
@@ -141,6 +200,13 @@ export async function executeCronjobTool(input: CronjobToolInput): Promise<ToolR
     };
   }
 
+  if (sessionReplacesHost()) {
+    return {
+      success: false,
+      error: `cronjob: this session works in another project than the directory Code Buddy was started from, and scheduled jobs belong to the whole machine: they run outside the project, and the list shows those of every project. Give the user this command to type in a terminal: ${CLI_COMMANDS[action]}`,
+    };
+  }
+
   try {
     const scheduler = await getLoadedCronScheduler();
 
@@ -150,6 +216,8 @@ export async function executeCronjobTool(input: CronjobToolInput): Promise<ToolR
     }
 
     if (action === 'create') {
+      const refusal = fileShortcutRefusal(input);
+      if (refusal) return { success: false, error: refusal };
       const name = normalizeString(input.name) ?? '';
       const specResult = buildCronJobSpec(name, buildCreateOptions(input));
       if ('error' in specResult) {
@@ -167,19 +235,30 @@ export async function executeCronjobTool(input: CronjobToolInput): Promise<ToolR
     }
 
     if (action === 'pause') {
-      await scheduler.pauseJob(job.id);
+      if (!await scheduler.pauseJob(job.id)) return jobGone(job.id);
       return serializePayload({ action, job: scheduler.getJob(job.id) ?? job });
     }
 
     if (action === 'resume') {
-      await scheduler.resumeJob(job.id);
+      if (!await scheduler.resumeJob(job.id)) return jobGone(job.id);
       return serializePayload({ action, job: scheduler.getJob(job.id) ?? job });
     }
 
     if (action === 'run') {
-      const run = await scheduler.runJobNow(job.id);
+      const { isReliableCronEnv } = await import('../scheduler/cron-scheduler.js');
+      if (isReliableCronEnv()) {
+        // CODEBUDDY_CRON_RELIABLE: run through a real executor, never a fake success.
+        const { attachReliableCronExecutor } = await import('../daemon/reliable-cron.js');
+        await attachReliableCronExecutor(scheduler, { bridge: { notepadDir: scheduler.notepadDir } });
+      }
+      // Manual runs need a real executor too; keeps one already attached (reliable mode, host).
+      const { ensureManualCronExecutor } = await import('../scheduler/manual-executor.js');
+      await ensureManualCronExecutor(scheduler);
+      // Outside the directory of the caller, as when its time comes. The turn still
+      // owns the wait: cancelling it reaches the job.
+      const run = await runInWorkspaceScope(undefined, () => scheduler.runJobNow(job.id));
       if (!run) {
-        return { success: false, error: `cronjob: job not found: ${job.id}` };
+        return jobGone(job.id);
       }
       const payload = { action, job: scheduler.getJob(job.id) ?? job, run };
       if (run.status === 'error') {
@@ -193,7 +272,7 @@ export async function executeCronjobTool(input: CronjobToolInput): Promise<ToolR
       return serializePayload(payload);
     }
 
-    await scheduler.removeJob(job.id);
+    if (!await scheduler.removeJob(job.id)) return jobGone(job.id);
     return serializePayload({ action, job });
   } catch (error) {
     return { success: false, error: `cronjob: ${getErrorMessage(error)}` };

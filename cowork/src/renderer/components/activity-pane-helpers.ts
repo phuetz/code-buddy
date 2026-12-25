@@ -4,8 +4,17 @@
  * Turns the raw per-session `TraceStep[]` into a calm, plain-language work-log line per step — the
  * "live reasoning log, not a spinner" UX principle. Kept pure + deterministic so it's unit-tested
  * without a React tree; the component is a thin renderer over these.
+ *
+ * Labels go through a translator (E8: the Result panel's Journal follows the interface language);
+ * it defaults to the app's i18n instance, English unless the user chose another language.
  */
 import type { TraceStep, DiffPreview, DiffEntry } from '../types';
+import i18n from '../i18n/config';
+
+/** Same call shape as i18next's `t` for the keys used here. */
+export type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+const defaultTranslate: Translate = (key, options) => i18n.t(key, options) as string;
 
 export interface ActivityLine {
   id: string;
@@ -38,7 +47,7 @@ function toolTarget(input?: Record<string, unknown>): string | undefined {
 }
 
 /** Map one trace step to a calm activity line. */
-export function traceStepToLine(step: TraceStep): ActivityLine {
+export function traceStepToLine(step: TraceStep, t: Translate = defaultTranslate): ActivityLine {
   const running = step.status === 'running' || step.status === 'pending';
   const error = step.status === 'error' || step.isError === true;
   let glyph = '•';
@@ -48,20 +57,20 @@ export function traceStepToLine(step: TraceStep): ActivityLine {
   switch (step.type) {
     case 'thinking':
       glyph = '💭';
-      label = 'Réflexion';
+      label = t('result.journal.thinking');
       break;
     case 'text':
       glyph = '💬';
-      label = 'Réponse';
+      label = t('result.journal.text');
       break;
     case 'tool_call':
       glyph = '🔧';
-      label = `Outil : ${step.toolName ?? step.title ?? 'action'}`;
+      label = t('result.journal.tool', { name: step.toolName ?? step.title ?? t('result.journal.toolFallback') });
       detail = toolTarget(step.toolInput) ?? detail;
       break;
     case 'tool_result':
       glyph = error ? '✗' : '✓';
-      label = step.toolName ? `Résultat : ${step.toolName}` : 'Résultat';
+      label = step.toolName ? t('result.journal.resultOf', { name: step.toolName }) : t('result.journal.result');
       detail = firstLine(step.toolOutput) ?? detail;
       break;
   }
@@ -100,10 +109,11 @@ export function collectSessionDiffs(previews: readonly DiffPreview[] | undefined
 export function activityStatus(
   steps: readonly TraceStep[],
   activeTurn: { stepId: string } | null,
+  t: Translate = defaultTranslate,
 ): { text: string; busy: boolean } {
   const busy = activeTurn != null || steps.some((s) => s.status === 'running' || s.status === 'pending');
-  if (busy) return { text: 'En cours…', busy: true };
-  if (steps.some((s) => s.status === 'error' || s.isError)) return { text: 'Terminé (avec une erreur)', busy: false };
-  if (steps.length === 0) return { text: 'Rien pour l’instant', busy: false };
-  return { text: 'Terminé', busy: false };
+  if (busy) return { text: t('result.journal.status.busy'), busy: true };
+  if (steps.some((s) => s.status === 'error' || s.isError)) return { text: t('result.journal.status.error'), busy: false };
+  if (steps.length === 0) return { text: t('result.journal.status.empty'), busy: false };
+  return { text: t('result.journal.status.done'), busy: false };
 }

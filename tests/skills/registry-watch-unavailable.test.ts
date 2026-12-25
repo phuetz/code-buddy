@@ -48,11 +48,12 @@ afterEach(async () => {
 
 describe('SkillRegistry when the kernel refuses observers', () => {
   it.each(['ENOSPC', 'EMFILE'] as const)(
-    'does not crash on %s, warns once, and rereads skills on demand',
+    'does not crash on %s, reports once without a terminal warning, and rereads skills on demand',
     async code => {
       const skillsRoot = fsRealpathForTmp(mkdtempSync(path.join(osTmpdirForTests(), 'r32-skills-nowatch-')));
       tempRoots.push(skillsRoot);
       const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
 
       const registry = new SkillRegistry({
         workspacePath: skillsRoot,
@@ -74,11 +75,15 @@ describe('SkillRegistry when the kernel refuses observers', () => {
         expect(health.reason).toMatch(/max_user_watches/);
       }
 
-      const watchWarnings = warnSpy.mock.calls.filter(call =>
-        String(call[0]).includes('falling back to on-demand rescan')
-      );
-      expect(watchWarnings.length).toBe(1);
-      expect(watchWarnings[0]?.[1]).toMatchObject({ code, directory: skillsRoot });
+      // Banc de la première heure v2 : ce WARN JSON s'affichait au-dessus de
+      // la bannière du chat alors que le repli fonctionne et que
+      // l'utilisateur n'a rien à faire. La raison reste dans
+      // getWatchHealth() et une seule fois au niveau debug.
+      const isWatchNotice = (call: unknown[]) => String(call[0]).includes('falling back to on-demand rescan');
+      expect(warnSpy.mock.calls.filter(isWatchNotice)).toHaveLength(0);
+      const watchNotices = debugSpy.mock.calls.filter(isWatchNotice);
+      expect(watchNotices.length).toBe(1);
+      expect(watchNotices[0]?.[1]).toMatchObject({ code, directory: skillsRoot });
 
       writeSkill(skillsRoot, 'fallback-skill');
       expect(registry.get('fallback-skill')).toBeDefined();

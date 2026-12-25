@@ -18,6 +18,7 @@
  */
 
 import { encoding_for_model, TiktokenModel, get_encoding, Tiktoken } from 'tiktoken';
+import { DEFAULT_TOKENIZER_MODEL } from '../config/model-fallbacks.js';
 import { logger } from '../utils/logger.js';
 import {
   TokenCounter as CanonicalTokenCounter,
@@ -73,7 +74,7 @@ export function textFromMessageContent(content: unknown): string {
  * so streaming-handler, context-manager-v2 and friends all share the
  * same implementation and the same tiktoken WASM load.
  */
-export function createTokenCounter(model: string = 'gpt-4'): CanonicalTokenCounter {
+export function createTokenCounter(model: string = DEFAULT_TOKENIZER_MODEL): CanonicalTokenCounter {
   return canonicalCreateTokenCounter(model);
 }
 
@@ -118,7 +119,7 @@ function estimateTokensFromChars(text: string): number {
 }
 
 /** Count tokens in a plain text string for the given model. */
-export function countTokens(text: string, model: string = 'gpt-4'): number {
+export function countTokens(text: string, model: string = DEFAULT_TOKENIZER_MODEL): number {
   if (!text) return 0;
   const enc = getEncoder(model);
   if (!enc) return estimateTokensFromChars(text);
@@ -151,12 +152,12 @@ function tokensForMessage(message: TokenCounterMessage, model: string): number {
 }
 
 /** Count tokens in a single message. */
-export function countMessageTokens(message: TokenCounterMessage, model: string = 'gpt-4'): number {
+export function countMessageTokens(message: TokenCounterMessage, model: string = DEFAULT_TOKENIZER_MODEL): number {
   return tokensForMessage(message, model) + 3; // priming tokens
 }
 
 /** Count tokens in an array of messages. */
-export function countMessagesTokens(messages: TokenCounterMessage[], model: string = 'gpt-4'): number {
+export function countMessagesTokens(messages: TokenCounterMessage[], model: string = DEFAULT_TOKENIZER_MODEL): number {
   let total = 0;
   for (const m of messages) total += tokensForMessage(m, model);
   return total + 3; // priming tokens

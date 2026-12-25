@@ -5,6 +5,7 @@
  */
 
 import { Router, Request, Response } from 'express';
+import { ContextCompactionError } from '../../context/context-manager-v2.js';
 import { randomBytes } from 'crypto';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { requireScope, asyncHandler, ApiServerError, validateRequired } from '../middleware/index.js';
@@ -68,6 +69,28 @@ function buildOpenAIUsage(
     total_tokens: promptTokens + completionTokens,
     estimated: true,
   };
+}
+
+/**
+ * Same rule for the historical `/api/chat` shape: provider counters when it gave
+ * any, otherwise the flagged estimate (it used to answer 0/0/0 unconditionally).
+ */
+function buildLegacyUsage(
+  usage: ServerTurnUsage | undefined,
+  promptText: string,
+  completionText: string,
+): ChatResponse['usage'] {
+  const openai = buildOpenAIUsage(usage, promptText, completionText);
+  return {
+    promptTokens: openai.prompt_tokens,
+    completionTokens: openai.completion_tokens,
+    totalTokens: openai.total_tokens,
+    ...(openai.estimated ? { estimated: true as const } : {}),
+  };
+}
+
+function legacyPromptText(messages: ReadonlyArray<{ content?: unknown }>): string {
+  return messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('');
 }
 
 const router = Router();
@@ -268,6 +291,7 @@ function getProviderStatus(error: unknown): number | undefined {
 }
 
 function toProviderApiError(error: unknown): ApiServerError {
+  if (error instanceof ContextCompactionError) return new ApiServerError(error.message, 'BAD_REQUEST', 413);
   if (error instanceof ApiServerError) return error;
   const message = getErrorMessage(error, 'Unknown provider error');
   const providerStatus = getProviderStatus(error);
@@ -441,7 +465,7 @@ router.post(
         const result = await runAgentCompletion(
           agent,
           lastMessage.content as string,
-          { model: body.model }
+          { model: body.model, maxTokens: body.maxTokens }
         );
         return {
           result,
@@ -455,11 +479,7 @@ router.post(
         content: result.content || '',
         model: completed.model,
         finishReason: (result.finishReason as ChatResponse['finishReason']) || 'stop',
-        usage: {
-          promptTokens: 0,
-          completionTokens: 0,
-          totalTokens: 0,
-        },
+        usage: buildLegacyUsage(result.usage, legacyPromptText(messages), result.content || ''),
         toolCalls: result.toolCalls?.map((tc) => ({
           name: tc.name,
           callId: tc.id,
@@ -510,8 +530,7 @@ async function handleStreamingChat(
       connection.attachAgent(agent);
       connection.throwIfDisconnected();
       // Stream the response
-      let _totalContent = '';
-      const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+      let streamedContent = '';
 
       const lastMessage = messages[messages.length - 1];
       if (!lastMessage) {
@@ -521,11 +540,11 @@ async function handleStreamingChat(
       const stream = streamAgentDeltas(
         agent,
         lastMessage.content as string,
-        { model: body.model }
+        { model: body.model, maxTokens: body.maxTokens }
       );
 
       await connection.consume(stream, (delta) => {
-        _totalContent += delta;
+        streamedContent += delta;
 
         const streamChunk: ChatStreamChunk = {
           id: requestId,
@@ -546,11 +565,7 @@ async function handleStreamingChat(
           delta: '',
           done: true,
           finishReason: 'stop',
-          usage: {
-            promptTokens: usage.promptTokens,
-            completionTokens: usage.completionTokens,
-            totalTokens: usage.totalTokens,
-          },
+          usage: buildLegacyUsage(agent.getLastTurnUsage?.(), legacyPromptText(messages), streamedContent),
         };
 
         res.write(`data: ${JSON.stringify(finalChunk)}\n\n`);
@@ -575,6 +590,7 @@ async function handleStreamingChat(
     };
 
     if (connection.canWrite()) {
+      if (!res.headersSent && error instanceof ContextCompactionError) res.status(apiError.status);
       res.write(`data: ${JSON.stringify(errorChunk)}\n\n`);
       res.end();
     }
@@ -625,7 +641,7 @@ async function handleOpenAIStreamingChat(
       const stream = streamAgentDeltas(
         agent,
         lastMessage.content as string,
-        { model: body.model }
+        { model: body.model, maxTokens: body.maxTokens }
       );
 
       await connection.consume(stream, (delta) => {
@@ -680,6 +696,10 @@ async function handleOpenAIStreamingChat(
     // A provider failure is the sole terminal event. Never announce a normal
     // `stop` first: OpenAI-compatible clients may stop reading at that point.
     if (connection.canWrite()) {
+      if (!res.headersSent) {
+        res.status(apiError.status);
+        setRetryAfterHeader(res, apiError);
+      }
       res.write(`data: ${JSON.stringify({
         error: {
           message: apiError.message,
@@ -760,7 +780,7 @@ router.post(
         const result = await runAgentCompletion(
           agent,
           lastMessage.content as string,
-          { model: body.model }
+          { model: body.model, maxTokens: body.max_tokens }
         );
         return {
           result,

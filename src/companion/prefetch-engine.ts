@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Prefetch engine — precompute answers to common voice questions so they can be
  * served INSTANTLY (no LLM). A heartbeat treatment calls `runPrefetchCycle`
@@ -256,7 +257,7 @@ export function frenchDate(now: number): string {
 async function defaultFetchWeather(city: string): Promise<string | null> {
   try {
     const { WeatherTool } = await import('../tools/weather.js');
-    const res = await new WeatherTool().getWeather(city || 'Paris', 1);
+    const res = await new WeatherTool().getWeather(city || 'Paris', 1, 'metric', { surface: 'voice' });
     return res.success && res.output ? res.output.trim() : null;
   } catch {
     return null;
@@ -439,7 +440,7 @@ async function defaultFetchNewsRssContext(
       { url: 'https://www.france24.com/fr/rss', source: 'France 24' },
     ];
   const settled = await Promise.allSettled(feeds.map(async (feed) => {
-    const response = await fetch(feed.url, {
+    const response = await modelFetch(feed.url, {
       headers: { Accept: 'application/rss+xml, application/xml, text/xml', 'User-Agent': 'CodeBuddy/1.8' },
       signal: AbortSignal.timeout(8_000),
     });

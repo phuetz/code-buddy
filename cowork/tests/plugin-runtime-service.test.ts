@@ -72,7 +72,7 @@ function createPluginFixture(root: string, pluginName: string): string {
   return pluginRoot;
 }
 
-async function createRuntimeService(options?: { catalogService?: never; commandRunner?: never }) {
+async function createRuntimeService(options?: { catalogService?: ConstructorParameters<typeof import('../src/main/skills/plugin-runtime-service').PluginRuntimeService>[0]; commandRunner?: ConstructorParameters<typeof import('../src/main/skills/plugin-runtime-service').PluginRuntimeService>[1] }) {
   const { PluginRuntimeService } = await import('../src/main/skills/plugin-runtime-service');
   const fakeCatalogService = options?.catalogService ?? ({
     listAnthropicPlugins: vi.fn(),

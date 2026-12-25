@@ -1,5 +1,5 @@
 {
-  "repo": "D:/CascadeProjects/grok-cli-weekend",
+  "repo": "D:/ExampleProjects/grok-cli-weekend",
   "task": "Modify eval/sandbox/target.txt to replace 'Hello, Unknown!' with 'Hello, Buddy!' (this string does not exist, so it should fail to apply).",
   "allowedPaths": [
     "eval/sandbox/target.txt"

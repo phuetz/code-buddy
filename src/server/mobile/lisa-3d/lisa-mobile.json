@@ -1,0 +1,22 @@
+{
+  "sourceSha256": "bcafcae66aa32574bf079bb7a68197f1747f53172bd7a85348debe21420ecec1",
+  "outputSha256": "3f59f8ddf46cf923996a71908768376da678212ab6fc68db0845f5cbcd944d8d",
+  "sourceBytes": 2383464,
+  "outputBytes": 212252,
+  "triangles": 13290,
+  "bones": 19,
+  "animations": [
+    "Salut de Lisa D"
+  ],
+  "texture": "1024 × 1024 WebP, quality 88",
+  "mouthVertices": 20,
+  "blinkVertices": 14,
+  "provisional": true,
+  "styleDValidated": false,
+  "facialAnimation": "Approximate geometric morphs, no visemes or separate eyeballs.",
+  "extensions": [
+    "EXT_texture_webp",
+    "KHR_mesh_quantization",
+    "EXT_meshopt_compression"
+  ]
+}

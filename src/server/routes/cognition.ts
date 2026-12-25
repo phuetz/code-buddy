@@ -5,7 +5,7 @@ import {
   type CognitivePrincipal,
 } from '../../cognition/cognitive-hub.js';
 import { COGNITIVE_WIRE_VERSION } from '../../cognition/cognitive-wire-contract.js';
-import { isDirectLoopbackRequest } from '../middleware/auth.js';
+import { isLocalOperatorRequest } from '../middleware/auth.js';
 
 function firstQueryValue(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
@@ -22,7 +22,7 @@ function principalOf(req: Request): CognitivePrincipal {
     id: auth?.userId ?? auth?.keyId ?? `http:${req.socket.remoteAddress ?? 'unknown'}`,
     source: 'http-snapshot',
     scopes: auth?.scopes ?? [],
-    loopback: isDirectLoopbackRequest(req.socket.remoteAddress, req.headers),
+    loopback: isLocalOperatorRequest(req),
     secure: Boolean((req.socket as typeof req.socket & { encrypted?: boolean }).encrypted),
   };
 }

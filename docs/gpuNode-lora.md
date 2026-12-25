@@ -1,6 +1,6 @@
 # GPU node (2× RTX 3090) — ComfyUI + LoRA Lisa
 
-Machine : **GPU_NODE** · Tailscale `192.0.2.42` · SSH `patri@192.0.2.42`
+Machine : **GPU_NODE** · Tailscale `192.0.2.42` · SSH `user@192.0.2.42`
 GPU0 : souvent Voicebox (~8 Go) · GPU1 : ComfyUI / jobs libres.
 
 ## Services
@@ -15,7 +15,7 @@ GPU0 : souvent Voicebox (~8 Go) · GPU1 : ComfyUI / jobs libres.
 
 ```bash
 # Session longue (ne pas fermer le shell tant que Comfy doit rester up)
-ssh -o ServerAliveInterval=30 patri@192.0.2.42 \
+ssh -o ServerAliveInterval=30 user@192.0.2.42 \
   'cmd /c "set CUDA_VISIBLE_DEVICES=1&& cd /d D:\DEV\ComfyUI&& D:\DEV\ComfyUI\venv\Scripts\python.exe main.py --listen 0.0.0.0 --port 8188 --disable-auto-launch"'
 ```
 
@@ -49,15 +49,15 @@ Chemins GPU node :
 Sync dataset (depuis Hub) :
 
 ```bash
-ssh patri@192.0.2.42 'cmd /c "mkdir D:\DEV\lisa-lora\images"'
-scp .codebuddy/lora/lisa/images/* patri@192.0.2.42:"D:/DEV/lisa-lora/images/"
-scp scripts/gpuNode/train-lisa-lora-comfy.py patri@192.0.2.42:"D:/DEV/lisa-lora/train-lisa-lora-comfy.py"
+ssh user@192.0.2.42 'cmd /c "mkdir D:\DEV\lisa-lora\images"'
+scp .codebuddy/lora/lisa/images/* user@192.0.2.42:"D:/DEV/lisa-lora/images/"
+scp scripts/gpuNode/train-lisa-lora-comfy.py user@192.0.2.42:"D:/DEV/lisa-lora/train-lisa-lora-comfy.py"
 ```
 
 Train (GPU0, 1000 steps, ~quelques minutes sur 3090) :
 
 ```bash
-ssh -o ServerAliveInterval=30 patri@192.0.2.42 \
+ssh -o ServerAliveInterval=30 user@192.0.2.42 \
   'cmd /c "set CUDA_VISIBLE_DEVICES=0&& set PYTHONIOENCODING=utf-8&& cd /d D:\DEV\ComfyUI&& D:\DEV\ComfyUI\venv\Scripts\python.exe D:\DEV\lisa-lora\train-lisa-lora-comfy.py --checkpoint D:\DEV\ComfyUI\models\checkpoints\sd_turbo.safetensors --images D:\DEV\lisa-lora\images --out D:\DEV\ComfyUI\models\loras\lisa.safetensors --steps 1000 --trigger ohwx_lisa --rank 16 --batch 1 --size 512 --save-every 250"'
 ```
 

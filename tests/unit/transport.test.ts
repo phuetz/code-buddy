@@ -364,6 +364,7 @@ describe('Transport Module', () => {
         expect(axios.create).toHaveBeenCalledWith({
           baseURL: 'http://localhost:3000',
           maxRedirects: 0,
+          proxy: false,
           headers: {
             'Content-Type': 'application/json',
             Authorization: 'Bearer token',
@@ -1137,6 +1138,7 @@ describe('Transport Module', () => {
       expect(axios.create).toHaveBeenCalledWith({
         baseURL: 'http://localhost:3000',
         maxRedirects: 0,
+        proxy: false,
         headers: {
           'Content-Type': 'application/json',
           'X-API-Key': 'secret-key',
@@ -1160,6 +1162,7 @@ describe('Transport Module', () => {
       expect(axios.create).toHaveBeenCalledWith({
         baseURL: 'http://localhost:3000',
         maxRedirects: 0,
+        proxy: false,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
         },

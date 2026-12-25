@@ -26,7 +26,7 @@
  * auto-approves tools, so the agent can run approved shell commands that may
  * touch paths outside the workspace. Run this against a disposable/contained
  * workspace (ideally a container), and pass `opts.permissionMode`/extra agent
- * flags (e.g. `--disallowedTools`) to tighten the tool surface for your setup.
+ * flags (e.g. `--disallowed-tools`) to tighten the tool surface for your setup.
  *
  * The model is pinned to the fleet's tier choice: local/network tiers run on
  * Ollama (free); the escalated tier uses the configured paid model.
@@ -40,6 +40,9 @@ import type { ColabTask } from '../fleet/colab-store.js';
 import type { AutonomousModelChoice } from '../agent/model-tier.js';
 import type { TaskExecutor, TaskExecutionResult } from './autonomous-loop.js';
 import { buildColabGoalContinuationPrompt } from './colab-goal.js';
+import { isServiceReliabilityEnabled } from './service-reliability.js';
+import { spawnKillable } from './killable-spawn.js';
+import { stripNotifyEnv } from './systemd-notifier.js';
 
 /** Tail of agent stdout kept for the goal-mode judge (matches the judge's 4 KB cap). */
 const OUTPUT_TAIL_CHARS = 4000;
@@ -48,7 +51,7 @@ export type SpawnFn = (
   command: string,
   args: string[],
   options: SpawnSyncOptionsWithStringEncoding,
-) => SpawnSyncReturns<string>;
+) => SpawnSyncReturns<string> | Promise<SpawnSyncReturns<string>>;
 
 export interface AgentTaskExecutorOptions {
   /** Workspace the agent runs in (its cwd). Required — fail-closed if absent. */
@@ -61,7 +64,7 @@ export interface AgentTaskExecutorOptions {
   permissionMode?: string;
   /**
    * Extra CLI flags appended to the agent invocation, e.g.
-   * `['--disallowedTools', 'bash,run_command']` to tighten the tool surface.
+   * `['--disallowed-tools', 'bash,run_command']` to tighten the tool surface.
    * Defaults to splitting `CODEBUDDY_AUTONOMY_AGENT_ARGS` on whitespace.
    */
   extraArgs?: string[];
@@ -75,6 +78,24 @@ export interface AgentTaskExecutorOptions {
   allowVerifyCommand?: boolean;
   /** Injectable spawn (tests). */
   spawnImpl?: SpawnFn;
+  /**
+   * Cancellable children (default: CODEBUDDY_SERVICE_RELIABILITY). The agent and
+   * its gate run asynchronously in their own process group, so the event loop
+   * keeps beating and a stop kills the whole tree. Off = historical spawnSync.
+   */
+  killable?: boolean;
+  /** Service stop: aborts the running turn (killable mode). */
+  signal?: AbortSignal;
+}
+
+function interrupted(task: ColabTask, started: number): TaskExecutionResult {
+  return {
+    ok: false,
+    aborted: true,
+    summary: `interrupted ${task.id}: service stopping`,
+    elapsedSeconds: Math.round((Date.now() - started) / 1000),
+    error: 'interrupted: service stopping',
+  };
 }
 
 function hashFileIfExists(absPath: string): string | null {
@@ -147,7 +168,19 @@ export function createAgentTaskExecutor(opts: AgentTaskExecutorOptions = {}): Ta
   const envArgs = process.env['CODEBUDDY_AUTONOMY_AGENT_ARGS']?.trim();
   const extraArgs = opts.extraArgs ?? (envArgs ? envArgs.split(/\s+/) : []);
   const allowVerify = opts.allowVerifyCommand ?? process.env['CODEBUDDY_AUTONOMY_VERIFY_COMMANDS'] === '1';
-  const doSpawn: SpawnFn = opts.spawnImpl ?? (spawnSync as unknown as SpawnFn);
+  const killable = opts.killable ?? isServiceReliabilityEnabled();
+  const signal = opts.signal;
+  const doSpawn: SpawnFn = opts.spawnImpl ?? (killable
+    ? (command, args, options) => spawnKillable(command, args, {
+        cwd: String(options.cwd),
+        env: options.env ?? process.env,
+        timeoutMs: options.timeout ?? 600_000,
+        maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
+        ...(signal ? { signal } : {}),
+      })
+    : (spawnSync as unknown as SpawnFn));
+  // Children never inherit the notification channel (they could feed the watchdog).
+  const childEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => (killable ? stripNotifyEnv(env) : env);
 
   return async (task: ColabTask, model: AutonomousModelChoice): Promise<TaskExecutionResult> => {
     if (!workspaceRoot || !workspaceRoot.trim()) {
@@ -167,15 +200,17 @@ export function createAgentTaskExecutor(opts: AgentTaskExecutorOptions = {}): Ta
     const prompt = task.goalMode && (task.goalTurnsUsed ?? 0) > 0
       ? buildColabGoalContinuationPrompt(task)
       : `${task.title}\n\n${task.description ?? ''}`.trim();
-    const env = buildAgentEnv(model);
+    const env = childEnv(buildAgentEnv(model));
     const started = Date.now();
+    if (signal?.aborted) return interrupted(task, started);
     const listed = (task.filesToModify ?? []).map((f) => f.trim()).filter(Boolean);
     const before = listed.length > 0 ? snapshotListedFiles(workspaceRoot, listed) : null;
-    const res = doSpawn(
+    const res = await doSpawn(
       entry.cmd,
       [...entry.baseArgs, '-p', prompt, '--permission-mode', permissionMode, '--output-format', 'text', ...extraArgs],
       { cwd: workspaceRoot, env, encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
     );
+    if (signal?.aborted) return interrupted(task, started);
     const agentOk = !res.error && res.status === 0;
     if (!agentOk) {
       const elapsedSeconds = Math.round((Date.now() - started) / 1000);
@@ -212,13 +247,14 @@ export function createAgentTaskExecutor(opts: AgentTaskExecutorOptions = {}): Ta
     // the gate is skipped (the command is never executed).
     const gate = allowVerify ? task.verifyCommand?.trim() : undefined;
     if (gate) {
-      const v = doSpawn('sh', ['-c', gate], {
+      const v = await doSpawn('sh', ['-c', gate], {
         cwd: workspaceRoot,
-        env: process.env,
+        env: childEnv(process.env),
         encoding: 'utf-8',
         timeout: 120_000,
         maxBuffer: 16 * 1024 * 1024,
       });
+      if (signal?.aborted) return interrupted(task, started);
       const elapsedSeconds = Math.round((Date.now() - started) / 1000);
       if (v.error || v.status !== 0) {
         const why = v.error ? String((v.error as Error).message ?? v.error) : `gate exited ${v.status}: ${(v.stderr ?? '').slice(-200)}`;

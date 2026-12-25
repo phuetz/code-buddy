@@ -55,11 +55,16 @@ describe('memory HTTP routes (real persistent store)', () => {
     removeTmpDirStrict(tmpDir);
   });
 
+  it('exposes no detached context manager or compression action', async () => {
+    expect((await fetch(baseUrl + '/api/memory/context')).status).toBe(404);
+    expect((await fetch(baseUrl + '/api/memory/context/compress', { method: 'POST' })).status).toBe(404);
+  });
+
   it('POST → GET /:id round-trips through the REAL memory file', async () => {
     const created = await fetch(`${baseUrl}/api/memory`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: 'favorite-editor', content: 'Patrice uses VS Code', category: 'preferences' }),
+      body: JSON.stringify({ key: 'favorite-editor', content: 'Auteur uses VS Code', category: 'preferences' }),
     });
     expect(created.status).toBe(201);
     const entry = (await created.json()) as Record<string, unknown>;
@@ -69,12 +74,12 @@ describe('memory HTTP routes (real persistent store)', () => {
     // The REAL on-disk project memory file carries the write.
     const raw = fs.readFileSync(projectFile, 'utf-8');
     expect(raw).toContain('favorite-editor');
-    expect(raw).toContain('Patrice uses VS Code');
+    expect(raw).toContain('Auteur uses VS Code');
 
     const got = await fetch(`${baseUrl}/api/memory/${encodeURIComponent('favorite-editor')}`);
     expect(got.status).toBe(200);
     const gotBody = (await got.json()) as Record<string, unknown>;
-    expect(gotBody.content).toBe('Patrice uses VS Code');
+    expect(gotBody.content).toBe('Auteur uses VS Code');
     expect(gotBody.category).toBe('preferences');
     // Non-reinforcing read: a REST GET must not distort the forgetting curve.
     expect(gotBody.accessCount).toBe(0);

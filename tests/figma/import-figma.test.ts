@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, beforeAll, afterAll } from 'vitest';
 
 import { createFigmaCommand } from '../../src/commands/figma.js';
 import { extractIr } from '../../src/figma/extract-ir.js';
@@ -13,6 +13,10 @@ import { parseFigmaFile } from '../../src/figma/parse-document.js';
 import { FigmaImportError } from '../../src/figma/types.js';
 import { FigmaImportTool } from '../../src/tools/figma-import-tool.js';
 import { compileTsx, loadGeneratedComponent, loadGeneratedModule, renderReactToHtml } from './render-generated.js';
+import { useTmpdirWorkspace } from '../helpers/workspace-tmp.js';
+let restoreWorkspace: () => void;
+beforeAll(() => { restoreWorkspace = useTmpdirWorkspace(); });
+afterAll(() => restoreWorkspace());
 
 const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 
@@ -248,12 +252,12 @@ describe('figma import — no network', () => {
   it('uses the injected fetch for a file key and never touches the network stack otherwise', async () => {
     const payload = await readFile(fixture('simple-screen.json'), 'utf8');
     const fetchFn = vi.fn(async (url: string, init?: { headers?: Record<string, string> }) => {
-      expect(url).toBe('https://api.figma.com/v1/files/AbCdEfGh1234');
+      expect(url).toBe('https://api.figma.com/v1/files/demo0000');
       expect(init?.headers?.['X-Figma-Token']).toBe('test-token-not-a-secret');
       return { ok: true, status: 200, text: async () => payload };
     });
     const result = await importFigma(
-      { fileKey: 'AbCdEfGh1234', token: 'test-token-not-a-secret', dryRun: true },
+      { fileKey: 'demo0000', token: 'test-token-not-a-secret', dryRun: true },
       { fetch: fetchFn },
     );
     expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -267,7 +271,7 @@ describe('figma import — no network', () => {
     delete process.env.FIGMA_TOKEN;
     delete process.env.CODEBUDDY_FIGMA_TOKEN;
     try {
-      await expect(loadFigmaSource({ fileKey: 'AbCdEfGh1234' }, { fetch: fetchFn })).rejects.toThrow(/token/);
+      await expect(loadFigmaSource({ fileKey: 'demo0000' }, { fetch: fetchFn })).rejects.toThrow(/token/);
       expect(fetchFn).not.toHaveBeenCalled();
     } finally {
       if (previous.FIGMA_TOKEN !== undefined) process.env.FIGMA_TOKEN = previous.FIGMA_TOKEN;

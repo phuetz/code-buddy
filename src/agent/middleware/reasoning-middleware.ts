@@ -26,6 +26,15 @@ import type { KnowledgeGraph } from '../../knowledge/knowledge-graph.js';
 export type ComplexityLevel = 'none' | 'cot' | 'tot' | 'mcts';
 
 /**
+ * Levels accepted by `getExtendedThinking().applyThinkingLevel`.
+ * `deep` and `extended` are not in that table: they disable thinking.
+ */
+export const REASONING_DEPTH_TO_THINKING_LEVEL = {
+  tot: 'high',
+  mcts: 'xhigh',
+} as const;
+
+/**
  * Result of a complexity analysis.
  */
 export interface ComplexityScore {
@@ -325,15 +334,11 @@ export class ReasoningMiddleware implements ConversationMiddleware {
         if (complexity.level === 'tot' || complexity.level === 'mcts') {
           this.injectGuidance(context);
 
-          // Auto-enable extended thinking for complex queries
-          try {
-            const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY;
-            if (apiKey) {
-              const { getExtendedThinkingEngine } = await import('../thinking/extended-thinking.js');
-              const et = getExtendedThinkingEngine(apiKey, process.env.GROK_BASE_URL);
-              et.setDepth(complexity.level === 'mcts' ? 'deep' : 'extended');
-            }
-          } catch { /* extended thinking module optional */ }
+          // Pass a per-turn hint to the active provider rather than mutating an
+          // unrelated thinking engine singleton.
+          if (process.env.GROK_API_KEY || process.env.XAI_API_KEY) {
+            context.autoThinkingLevel = complexity.level === 'mcts' ? 'xhigh' : 'high';
+          }
         }
       }
     }

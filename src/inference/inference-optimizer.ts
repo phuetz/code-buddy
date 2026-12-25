@@ -9,6 +9,7 @@
 import { execSync } from 'child_process';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
+import { loadLocalModelCatalogue } from '../config/local-model-policy.js';
 
 // ============================================================================
 // Types
@@ -63,35 +64,7 @@ export interface RoutingTask {
 // Known Model Specs
 // ============================================================================
 
-export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = {
-  'devstral-24b': {
-    name: 'Devstral-24B',
-    paramsBillions: 24,
-    numLayers: 56,
-    numKvHeads: 8,
-    headDim: 128,
-    defaultContext: 32768,
-    maxContext: 131072,
-  },
-  'llama-8b': {
-    name: 'Llama-8B',
-    paramsBillions: 8,
-    numLayers: 32,
-    numKvHeads: 8,
-    headDim: 128,
-    defaultContext: 8192,
-    maxContext: 131072,
-  },
-  'qwen2.5-3b': {
-    name: 'Qwen2.5-3B',
-    paramsBillions: 3,
-    numLayers: 36,
-    numKvHeads: 2,
-    headDim: 128,
-    defaultContext: 32768,
-    maxContext: 131072,
-  },
-};
+export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = loadLocalModelCatalogue().knownModelSpecs;
 
 // ============================================================================
 // Calculation Helpers

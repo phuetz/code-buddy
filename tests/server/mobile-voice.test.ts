@@ -109,3 +109,13 @@ describe('mobile voice notes (lot 2)', () => {
     expect(probed.ok).toBe(false);
   });
 });
+
+it('converts the audio copy before an injected PWA synthesizer receives it', async () => {
+  const written = '**20:00** https://exemple.invalid';
+  let heard = '';
+  await synthesizeMobileVoiceReply(written, {
+    synthesize: async (text) => { heard = text; return { mimeType: 'audio/ogg', data: 'ZmFrZQ==', durationMs: 0 }; },
+  });
+  expect(heard).toBe('vingt heures');
+  expect(written).toBe('**20:00** https://exemple.invalid');
+});

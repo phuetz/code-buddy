@@ -6,8 +6,10 @@
  * to the formal ITool interface for use with the FormalToolRegistry.
  */
 
+import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
+import { scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { KubernetesTool, K8sResourceType } from '../kubernetes-tool.js';
 
 // ============================================================================
@@ -15,10 +17,13 @@ import { KubernetesTool, K8sResourceType } from '../kubernetes-tool.js';
 // ============================================================================
 
 let kubernetesInstance: KubernetesTool | null = null;
+let kubernetesDirectory: string | undefined;
 
 function getKubernetes(): KubernetesTool {
-  if (!kubernetesInstance) {
-    kubernetesInstance = new KubernetesTool();
+  const directory = scopedSessionDirectory();
+  if (!kubernetesInstance || kubernetesDirectory !== directory) {
+    kubernetesInstance = new KubernetesTool(directory);
+    kubernetesDirectory = directory;
   }
   return kubernetesInstance;
 }
@@ -43,7 +48,9 @@ export class KubernetesOperationTool implements ITool {
   readonly name = 'kubernetes';
   readonly description = 'Execute Kubernetes cluster management operations using kubectl';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const refusal = await refuseTrackedSecretExecution(context?.cwd);
+    if (refusal) return refusal;
     const operation = input.operation as string;
     const args = (input.args as Record<string, unknown>) || {};
 

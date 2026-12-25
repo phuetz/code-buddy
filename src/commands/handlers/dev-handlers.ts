@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * /dev Slash Command Handler
  *
@@ -262,11 +263,11 @@ async function handleDevStatus(): Promise<CommandHandlerResult> {
   // Check git status
   try {
     const { execSync } = await import('child_process');
-    const gitStatus = execSync('git status --short', { encoding: 'utf-8', timeout: 5000 });
+    const gitStatus = execSync(safeGitCommand('git status --short'), { encoding: 'utf-8', timeout: 5000 });
     const changedFiles = gitStatus.trim().split('\n').filter(Boolean).length;
     status += `\nGit: ${changedFiles} changed file(s)\n`;
 
-    const branch = execSync('git rev-parse --abbrev-ref HEAD', { encoding: 'utf-8', timeout: 5000 }).trim();
+    const branch = execSync(safeGitCommand('git rev-parse --abbrev-ref HEAD'), { encoding: 'utf-8', timeout: 5000 }).trim();
     status += `Branch: ${branch}\n`;
   } catch {
     status += '\nGit: Not a git repository or git not available\n';

@@ -1,5 +1,5 @@
 import { MODEL_PRICE_DATA } from '../config/model-price-data.js';
-import { getModelPricing } from '../config/model-pricing.js';
+import { getModelPricing, getPricingForIndicator } from '../config/model-pricing.js';
 
 /**
  * Real-Time Cost Indicator
@@ -56,7 +56,7 @@ export const MODEL_PRICING: TokenPricing[] = Object.keys(MODEL_PRICE_DATA)
     model,
     get inputPer1M() { return getModelPricing(model).inputPerMillion; },
     get outputPer1M() { return getModelPricing(model).outputPerMillion; },
-    get cachedInputPer1M() { return MODEL_PRICE_DATA[model]?.cachedInputPerMillion; },
+    get cachedInputPer1M() { return getModelPricing(model).cachedInputPerMillion; },
   }));
 
 /**
@@ -150,7 +150,9 @@ export class CostTracker {
   }
 
   /**
-   * Calculate cost for tokens
+   * Calculate cost for tokens. Here inputTokens counts uncached input only;
+   * cachedTokens is a separate count (unlike utils/cost-tracker.ts).
+   * The long-context tier uses their sum for this request, excluding output.
    */
   calculateCost(
     model: string,
@@ -158,11 +160,11 @@ export class CostTracker {
     outputTokens: number,
     cachedTokens: number = 0
   ): number {
-    const pricing = this.getPricing(model);
+    const pricing = this.getPricing(model, inputTokens + cachedTokens);
 
     const inputCost = (inputTokens / 1_000_000) * pricing.inputPer1M;
     const outputCost = (outputTokens / 1_000_000) * pricing.outputPer1M;
-    const cachedCost = pricing.cachedInputPer1M
+    const cachedCost = pricing.cachedInputPer1M !== undefined
       ? (cachedTokens / 1_000_000) * pricing.cachedInputPer1M
       : 0;
 
@@ -172,7 +174,7 @@ export class CostTracker {
   /**
    * Get pricing for a model
    */
-  getPricing(model: string): TokenPricing {
+  getPricing(model: string, promptTokens: number = 0): TokenPricing {
     // Try exact match
     if (this.pricing.has(model)) {
       return this.pricing.get(model)!;
@@ -185,13 +187,7 @@ export class CostTracker {
       }
     }
 
-    const shared = getModelPricing(model);
-    const cached = Object.entries(MODEL_PRICE_DATA)
-      .filter(([key]) => model.toLowerCase().startsWith(key.toLowerCase()))
-      .sort(([a], [b]) => b.length - a.length)[0]?.[1].cachedInputPerMillion;
-    return { model, inputPer1M: shared.inputPerMillion, outputPer1M: shared.outputPerMillion,
-      ...(cached !== undefined ? { cachedInputPer1M: cached } : {}),
-    };
+    return getPricingForIndicator(model, promptTokens);
   }
 
   /**
@@ -213,7 +209,7 @@ export class CostTracker {
     let totalCachedTokens = 0;
 
     for (const entry of this.entries) {
-      const pricing = this.getPricing(entry.model);
+      const pricing = this.getPricing(entry.model, entry.inputTokens + entry.cachedTokens);
 
       const entryInputCost = (entry.inputTokens / 1_000_000) * pricing.inputPer1M;
       const entryOutputCost = (entry.outputTokens / 1_000_000) * pricing.outputPer1M;

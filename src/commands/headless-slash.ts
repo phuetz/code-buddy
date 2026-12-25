@@ -94,6 +94,9 @@ export async function dispatchSlashPrompt(
 ): Promise<HeadlessSlashResult | null> {
   const trimmed = prompt.trim();
   if (!trimmed.startsWith('/')) return null;
+  // `/workspace/app/main.py crashes, fix it`: a first word holding another '/'
+  // is a path, never a command name — the prompt is for the model.
+  if ((trimmed.split(/\s+/)[0] ?? '').slice(1).includes('/')) return null;
 
   const { getSlashCommandManager } = await import('./slash-commands.js');
   const parsed = getSlashCommandManager().execute(trimmed);

@@ -29,6 +29,8 @@ describe('GK29 intent ledger drift', () => {
       return logger;
     });
     await mkdir(path.join(rootDir, 'tests'), { recursive: true });
+    // The synthetic Node project uses require(), independently of its parent package.
+    await writeFile(path.join(rootDir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
     await writeFile(path.join(rootDir, 'sum.js'), 'function add(a, b) { return a + b; }\nmodule.exports = { add };\n');
     await writeFile(
       path.join(rootDir, 'tests/sum.test.js'),

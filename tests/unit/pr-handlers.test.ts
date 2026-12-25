@@ -22,8 +22,8 @@ describe('PR Handlers', () => {
     mockExecFileSync.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === 'git' && args.includes('--is-inside-work-tree')) return 'true';
       if (cmd === 'git' && args.includes('--abbrev-ref')) return branch;
-      if (cmd === 'git' && args[0] === 'diff') return '';
-      if (cmd === 'git' && args[0] === 'log') return '';
+      if (cmd === 'git' && args.includes('diff')) return '';
+      if (cmd === 'git' && args.includes('log')) return '';
       if (cmd === 'git' && args.includes('--verify') && args.includes('main')) {
         return baseExists ? 'abc123' : '';
       }
@@ -80,8 +80,8 @@ describe('PR Handlers', () => {
     mockExecFileSync.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === 'git' && args.includes('--is-inside-work-tree')) return 'true';
       if (cmd === 'git' && args.includes('--abbrev-ref')) return 'feature/add-login';
-      if (cmd === 'git' && args[0] === 'diff') return '3 files changed\n';
-      if (cmd === 'git' && args[0] === 'log') return 'abc1234 feat: add login page\n';
+      if (cmd === 'git' && args.includes('diff')) return '3 files changed\n';
+      if (cmd === 'git' && args.includes('log')) return 'abc1234 feat: add login page\n';
       if (cmd === 'gh' && args[0] === 'pr') return 'https://github.com/owner/repo/pull/42\n';
       if (cmd === 'git' && args.includes('--verify') && args.includes('main')) return 'abc123';
       return '';
@@ -104,8 +104,8 @@ describe('PR Handlers', () => {
     mockExecFileSync.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === 'git' && args.includes('--is-inside-work-tree')) return 'true';
       if (cmd === 'git' && args.includes('--abbrev-ref')) return 'fix/bug-123';
-      if (cmd === 'git' && args[0] === 'diff') return '1 file changed\n';
-      if (cmd === 'git' && args[0] === 'log') return 'def5678 fix: resolve null pointer\n';
+      if (cmd === 'git' && args.includes('diff')) return '1 file changed\n';
+      if (cmd === 'git' && args.includes('log')) return 'def5678 fix: resolve null pointer\n';
       if (cmd === 'gh' && args[0] === 'pr') {
         expect(args).toContain('--draft');
         return 'https://github.com/owner/repo/pull/43\n';
@@ -126,8 +126,8 @@ describe('PR Handlers', () => {
     mockExecFileSync.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === 'git' && args.includes('--is-inside-work-tree')) return 'true';
       if (cmd === 'git' && args.includes('--abbrev-ref')) return 'feature/stuff';
-      if (cmd === 'git' && args[0] === 'diff') return '1 file changed\n';
-      if (cmd === 'git' && args[0] === 'log') return '';
+      if (cmd === 'git' && args.includes('diff')) return '1 file changed\n';
+      if (cmd === 'git' && args.includes('log')) return '';
       if (cmd === 'gh' && args[0] === 'pr') {
         capturedArgs = args;
         return 'https://github.com/owner/repo/pull/44\n';
@@ -147,8 +147,8 @@ describe('PR Handlers', () => {
     mockExecFileSync.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === 'git' && args.includes('--is-inside-work-tree')) return 'true';
       if (cmd === 'git' && args.includes('--abbrev-ref')) return 'feature/x';
-      if (cmd === 'git' && args[0] === 'diff') return '';
-      if (cmd === 'git' && args[0] === 'log') return '';
+      if (cmd === 'git' && args.includes('diff')) return '';
+      if (cmd === 'git' && args.includes('log')) return '';
       if (cmd === 'gh' && args[0] === 'pr') {
         const err = new Error('Not authenticated') as Error & { stdout: string; stderr: string };
         err.stdout = '';
@@ -169,8 +169,8 @@ describe('PR Handlers', () => {
     mockExecFileSync.mockImplementation((cmd: string, args: string[]) => {
       if (cmd === 'git' && args.includes('--is-inside-work-tree')) return 'true';
       if (cmd === 'git' && args.includes('--abbrev-ref')) return 'feature/y';
-      if (cmd === 'git' && args[0] === 'diff') return '';
-      if (cmd === 'git' && args[0] === 'log') return '';
+      if (cmd === 'git' && args.includes('diff')) return '';
+      if (cmd === 'git' && args.includes('log')) return '';
       return '';
     });
 

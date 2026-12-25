@@ -4,6 +4,8 @@
  * scheduler limits only active turns so an idle conversation never holds a
  * concurrency slot.
  */
+import { CONVERSATION_WINDOW } from '../../config/model-limits.js';
+
 
 export interface ThreadParentBudget {
   maxTurns: number;
@@ -79,7 +81,7 @@ interface DelegateState<TOutput> {
 
 const DEFAULT_PARENT_TURNS = 12;
 const DEFAULT_PARENT_COST_USD = 10;
-const DEFAULT_PARENT_CONTEXT_TOKENS = 128_000;
+const DEFAULT_PARENT_CONTEXT_TOKENS = CONVERSATION_WINDOW;
 const DEFAULT_CHILD_RATIO = 0.5;
 const MIN_COST_USD = 0.01;
 const MIN_CONTEXT_TOKENS = 1_024;

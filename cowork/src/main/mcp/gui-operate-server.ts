@@ -1,3 +1,6 @@
+import '../../../../src/security/local-network';
+import { visionAccess } from './vision-access.js';
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * GUI Operate MCP Server
  *
@@ -19,6 +22,7 @@
  */
 
 // Bootstrap logging - log as early as possible
+import { anthropicDefaultModel } from '../../shared/anthropic-models';
 import { writeMCPLog } from './mcp-logger.js';
 writeMCPLog('=== Module Loading Started ===', 'Bootstrap');
 
@@ -54,7 +58,7 @@ const OPEN_COWORK_DATA_DIR =
 const GUI_OPERATE_DIR = path.join(OPEN_COWORK_DATA_DIR, 'gui_operate');
 const SCREENSHOTS_DIR = path.join(GUI_OPERATE_DIR, 'screenshots');
 const SCREENSHOT_REUSE_WINDOW_MS = 5 * 60_000;
-const OPENAI_PLATFORM_BASE_URL = 'https://api.openai.com/v1';
+
 
 type ScreenshotCacheEntry = {
   displayIndex: number;
@@ -4260,22 +4264,6 @@ function buildVisionRuntimeSummary(
   };
 }
 
-function pickVisionApiKey(
-  selectedRoute: 'openai-chat-completions' | 'anthropic-messages',
-  anthropicApiKey: string | undefined,
-  openAIApiKey: string | undefined,
-  isOpenRouter: boolean
-): string | undefined {
-  if (selectedRoute === 'anthropic-messages') {
-    return anthropicApiKey;
-  }
-  // OpenRouter historically reuses Anthropic-style key env vars.
-  if (isOpenRouter) {
-    return anthropicApiKey || openAIApiKey;
-  }
-  return openAIApiKey;
-}
-
 /**
  * Call vision API with timeout
  */
@@ -4300,7 +4288,7 @@ async function callVisionAPIWithTimeout(
   // Route inference must rely on semantic OpenAI hints (base/model), not key presence.
   const hasOpenAIConfig = Boolean(openAIBaseUrl || openAIModel);
   const baseUrl = openAIBaseUrl || anthropicBaseUrl;
-  const model = openAIModel || anthropicModel || 'claude-3-5-sonnet-20241022';
+  const model = openAIModel || anthropicModel || anthropicDefaultModel();
 
   // Check if using OpenRouter
   const isOpenRouter =
@@ -4332,39 +4320,12 @@ async function callVisionAPIWithTimeout(
     'Vision Routing'
   );
 
-  const selectedApiKey = pickVisionApiKey(
-    selectedRoute,
-    anthropicApiKey,
-    openAIApiKey,
-    isOpenRouter
-  );
-  if (!selectedApiKey) {
-    if (selectedRoute === 'anthropic-messages') {
-      throw new Error(
-        'Anthropic API key not configured. Please set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN.'
-      );
-    }
-    throw new Error('OpenAI API key not configured for vision route. Please set OPENAI_API_KEY.');
-  }
-
+  const { apiKey: selectedApiKey, baseURL: visionURL } = visionAccess(isOpenAICompatible, baseUrl, process.env);
   if (isOpenAICompatible) {
     // Use OpenAI-compatible API format (for Gemini, GPT, etc. via OpenRouter)
-    const openAIBaseUrl = baseUrl || OPENAI_PLATFORM_BASE_URL;
-    const openAIUrl = openAIBaseUrl.endsWith('/v1')
-      ? `${openAIBaseUrl}/chat/completions`
-      : `${openAIBaseUrl}/v1/chat/completions`;
-
-    // Use Node.js built-in https module for better compatibility
-     
-    const https = require('https');
-     
-    const http = require('http');
-     
-    const url = require('url');
-
-    const urlObj = new url.URL(openAIUrl);
-    const isHttps = urlObj.protocol === 'https:';
-    const httpModule = isHttps ? https : http;
+    const openAIUrl = visionURL.endsWith('/v1')
+      ? `${visionURL}/chat/completions`
+      : `${visionURL}/v1/chat/completions`;
 
     const requestBodyObj: Record<string, unknown> = {
       model: model,
@@ -4390,10 +4351,9 @@ async function callVisionAPIWithTimeout(
 
     const requestBody = JSON.stringify(requestBodyObj);
 
-    const headers: Record<string, string | number> = {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${selectedApiKey}`,
-      'Content-Length': Buffer.byteLength(requestBody),
     };
 
     if (isOpenRouter) {
@@ -4401,99 +4361,20 @@ async function callVisionAPIWithTimeout(
       headers['X-Title'] = 'Open Cowork';
     }
 
-    return new Promise<string>((resolve, reject) => {
-       
-      let isResolved = false;
-
-      const options = {
-        hostname: urlObj.hostname,
-        port: urlObj.port || (isHttps ? 443 : 80),
-        path: urlObj.pathname + urlObj.search,
-        method: 'POST',
-        headers: headers,
-        timeout: timeoutMs,
-      };
-
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const req = httpModule.request(options, (res: any) => {
-        let data = '';
-
-        res.on('data', (chunk: Buffer) => {
-          data += chunk.toString();
-        });
-
-        res.on('end', () => {
-          if (isResolved) return;
-          clearTimeout(timeoutId);
-
-          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-            try {
-              writeMCPLog(
-                `[callVisionAPIWithTimeout] Response received, length: ${data.length}`,
-                'API Response'
-              );
-              const jsonData = JSON.parse(data);
-              const responseContent = jsonData.choices[0]?.message?.content || '';
-
-              // Log the response
-              const logLabel = functionName
-                ? `Vision API Response [${functionName}]`
-                : 'Vision API Response';
-              writeMCPLog(responseContent, logLabel);
-
-              isResolved = true;
-              resolve(responseContent);
-            } catch (e: unknown) {
-              isResolved = true;
-              reject(
-                new Error(
-                  `Failed to parse API response: ${e instanceof Error ? e.message : String(e)}`
-                )
-              );
-            }
-          } else {
-            isResolved = true;
-            reject(
-              new Error(`API request failed: ${res.statusCode} ${res.statusMessage} - ${data}`)
-            );
-          }
-        });
-      });
-
-      // Set timeout
-      const timeoutId = setTimeout(() => {
-        if (!isResolved) {
-          isResolved = true;
-          req.destroy();
-          reject(new Error(`API request timeout after ${timeoutMs}ms`));
-        }
-      }, timeoutMs);
-
-      req.on('error', (error: Error) => {
-        if (isResolved) return;
-        clearTimeout(timeoutId);
-        isResolved = true;
-        reject(new Error(`API request error: ${error.message}`));
-      });
-
-      req.on('timeout', () => {
-        if (isResolved) return;
-        clearTimeout(timeoutId);
-        isResolved = true;
-        req.destroy();
-        reject(new Error(`API request timeout after ${timeoutMs}ms`));
-      });
-
-      req.write(requestBody);
-      req.end();
+    const response = await modelFetch(openAIUrl, {
+      method: 'POST', headers, body: requestBody, signal: AbortSignal.timeout(timeoutMs),
     });
+    if (!response.ok) throw new Error(`Vision request failed (HTTP ${response.status})`);
+    const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content || '';
   } else {
     // Use Anthropic API format
      
     const Anthropic = require('@anthropic-ai/sdk');
-    const anthropicRouteBaseUrl = anthropicBaseUrl || baseUrl;
+    const anthropicRouteBaseUrl = visionURL;
     const anthropicRouteModel = anthropicModel || model;
     const anthropic = new Anthropic({
+      fetch: modelFetch,
       apiKey: selectedApiKey,
       baseURL: anthropicRouteBaseUrl,
       timeout: timeoutMs,

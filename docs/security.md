@@ -38,17 +38,59 @@ Singleton for destructive operations. Check order:
 
 ### OS Sandbox (Native)
 
-Native kernel confinement for `bash` is opt-in through `CODEBUDDY_NATIVE_SANDBOX=true` (or the explicit `bwrap`, `landlock`, or `seatbelt` backend values). When the variable is unset, the host spawn is returned unchanged and no native sandbox is applied. When enabled, backend selection is fail-closed: on Linux, usable Bubblewrap is preferred and Landlock is selected if Bubblewrap is unusable but its ABI and Python helper are available; execution is refused when no backend can be applied. On macOS, `sandbox-exec` is selected when available.
+The Bash execution policy first attempts its workspace sandbox; a refused boundary or unavailable backend requires explicit confirmation before host execution. The additional spawn wrapper is opt-in through `CODEBUDDY_NATIVE_SANDBOX=true` (or the explicit `bwrap`, `landlock`, or `seatbelt` backend values). When unset, this additional wrapper leaves the spawn unchanged; it does not disable the workspace execution policy. When enabled, backend selection is fail-closed: on Linux, usable Bubblewrap is preferred and Landlock is selected if Bubblewrap is unusable but its ABI and Python helper are available; execution is refused when no backend can be applied. On macOS, `sandbox-exec` is selected when available.
 
 | Mode | Write Access | Use Case |
 |:-----|:------------|:---------|
 | `read-only` | None | Untrusted analysis |
-| `workspace-write` | Git workspace root only | Normal development (native confinement opt-in) |
+| `workspace-write` | Workspace (`-d` / `cwd`), `--add-dir <dir>` roots, and private `/tmp` (except `.git`, `.codebuddy`, secrets) | Default Bash tool sandbox on Linux & macOS |
 | `danger-full-access` | Unrestricted | Deployment scripts |
+
+#### Where the Agent Can Write (`-d` and `--add-dir`)
+
+Inside the native `bash` sandbox (`bwrap` / `landlock+seccomp` on Linux, `sandbox-exec` on macOS):
+
+- **Writable by default**: the workspace directory (`-d <dir>` or launch `cwd`). A private `/tmp` tmpfs (`TMPDIR=/tmp`) and `/tmp/home` (`HOME=/tmp/home`) are also writable inside each command as ephemeral scratch, wiped when the tool call exits — never store deliverables in `/tmp`.
+- **Adding an external writable directory**: pass `--add-dir <dir>` on the CLI (`buddy -d ./repo --add-dir /path/to/deliverables`). Each `--add-dir` target must exist, is resolved via `realpath`, and is mounted read-write (`--bind`) in the `bash` sandbox as well as allowed for file tools.
+- **No silent lost writes**: on Linux, the temporary root (`/`) and `/dev` inside Bubblewrap are sealed read-only (`--remount-ro`), while `HOME` points to the ephemeral `/tmp/home` scratch directory inside the sandbox (never exposing the host `$HOME`). Any `mkdir -p` or file write outside `-d`, `--add-dir`, and the ephemeral `/tmp` scratch fails immediately with a non-zero exit code and a diagnostic naming the blocked path, reminding that `/tmp` is ephemeral scratch, and suggesting `--add-dir <dir>`.
+- **Always refused / protected**: `/`, `/etc`, `/tmp`, `$HOME` as a whole, any ancestor of `$HOME`, and secret directories (`~/.ssh`, `~/.gnupg`, `~/.codebuddy`, `~/.codex`, `~/.claude`, `~/.aws`, `~/.kube`, `~/.docker`, etc.) are refused as `--add-dir` targets (including via symlinks). Inside writable roots and added directories, existing `.git` and `.codebuddy` directories remain read-only (`--ro-bind` / `--ro-bind-try`) and hidden secret/imported-skill subpaths stay masked; the sandbox never deletes host `.codebuddy` directories created concurrently outside it.
+
+#### Création de noms protégés absents sous Linux x64
+
+Le courtier seccomp de `OSSandbox` est activé lorsqu'une racine inscriptible
+ne contient pas encore tous les noms protégés. Il refuse les créations portant
+les noms `.codebuddy`, `.agents`, `.ssh`, `.gnupg` et `.aws`. Un `.git` absent
+reste créable pour `git init` ; les métadonnées déjà présentes restent masquées.
+
+Les ouvertures avec création (`open`, `openat`, `creat`, `openat2`) refusent
+**tout lien symbolique final**, même vers un fichier ordinaire existant, avec
+`O_NOFOLLOW`. Une redirection `echo texte > lien` peut donc échouer avec
+`Too many levels of symbolic links` ; utiliser directement le chemin ordinaire
+autorisé. Le refus est appliqué par le noyau pendant l'ouverture, même si un
+autre processus remplace le lien après le contrôle du chemin. Les liens dans
+les répertoires parents et les ouvertures sans création gardent leur comportement.
+
+Ce courtier nécessite `/usr/bin/python3` visible dans le bac et les opérations
+seccomp de notification/transfert de descripteur utilisées par le script ; leur
+absence ne déclenche pas de repli hors bac. Cette médiation ne constitue pas une
+garantie générale contre tous les mécanismes de création du noyau : notamment,
+les opérations `io_uring` ne sont pas médiées par ce courtier.
 
 ### Docker Sandbox
 
 Containerized execution with memory limits, network isolation, and timeouts. Auto-sandbox router automatically routes dangerous commands (npm, pip, cargo, make) to Docker when available.
+
+In `workspace-write` mode on Linux (Bubblewrap) and macOS (Seatbelt), the workspace and any `--add-dir` directories are writable while `.git`, `.codebuddy`, and credential directories stay read-only or masked. Session flags and project `allow` rules never replace explicit confirmation when a command crosses the sandbox boundary. The OS sandbox library also refuses unconfined fallback by default, including its direct `exec`/`execute` APIs and command exclusions. Its explicit `allowUnsandboxed` library opt-in is not used by the Bash workspace policy. `danger-full-access` is an explicit unrestricted mode,
+not the workspace protection policy.
+
+The optional `CODEBUDDY_NATIVE_SANDBOX` spawn wrapper mounts `projectRoot` and `--add-dir` roots read-write under Bubblewrap and Seatbelt while keeping metadata read-only and masking hidden paths. Its bubblewrap scratch directory is an ephemeral tmpfs mounted
+at `.codebuddy-native-sandbox-tmp`; the host directory stays empty. The pure
+Landlock fallback has no private mount namespace and therefore denies writes while still reading the project. The Seatbelt wrapper
+denies `.codebuddy` paths after its write grants.
+
+The direct OS sandbox constructor also defaults to the workspace tier. The
+selected tier is retained by the mode factory, so host bind mounts cannot
+become writable through the low-level API's implicit working-directory mount.
 
 Timezone support via `CODEBUDDY_TZ` env or `timezone` config.
 
@@ -153,9 +195,9 @@ When running `buddy server` (or accessing the REST API / Fleet endpoints), authe
 
 ### Minting JWT Tokens
 
-`buddy token` (alias `buddy fleet token`) mints a signed JWT for the REST API
+`buddy token` mints a signed JWT for the REST API
 and the mobile PWA. The signing secret is **never printed or logged**. If it
-is missing, the command exits 2 with a clear refusal.
+is missing, the command exits 2 with a clear refusal. `buddy token` adds the `approvals` scope to the default user role so the PWA can answer confirmations. `buddy fleet token` uses the same options but adds `fleet:listen` and `peer:invoke` instead, and does not grant `approvals`.
 
 Secret resolution, in order: `--env <service.env>` (reads `JWT_SECRET` from a
 systemd/env file) → the process environment → `~/.codebuddy/server.env` if
@@ -178,7 +220,7 @@ buddy token --qr --url http://127.0.0.1:3000
 # Send the open URL as a private Telegram message (expiry warning included)
 buddy token --telegram --url http://127.0.0.1:3000
 
-# Fleet peer (override scopes). Alias:
+# Fleet peer (override scopes):
 buddy fleet token --user peer-node --scopes peer:invoke,fleet:listen,chat --ttl 30d
 ```
 
@@ -199,13 +241,26 @@ curl http://127.0.0.1:3000/v1/chat/completions \
 
 ## Telemetry and remote endpoints
 
-The default telemetry setting is `enabled: true`, `level: full`. This permits
-collection **if you configure an exporter**; it does not supply a destination.
-Sentry starts only when `SENTRY_DSN` is set, and OpenTelemetry tracing starts
-only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. With neither variable set,
-these exporters do not start. Use `/telemetry status` to see the setting and
-whether either endpoint is configured; `/telemetry off` disables both even
-when an endpoint is present. Changes may require a restart.
+The default telemetry setting is `enabled: false`, `level: none`. Nothing is
+collected until `/telemetry on`. That opt-in still does not supply a
+destination: Sentry starts only when `SENTRY_DSN` is set, and OpenTelemetry
+tracing starts only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. With neither
+variable set, these exporters do not start. `DO_NOT_TRACK=1` disables
+collection even when the saved setting is on. Use `/telemetry status` to see
+the effective setting and whether either endpoint is configured;
+`/telemetry off` disables both even when an endpoint is present. Changes may
+require a restart. No installation identifier is written by this setting.
+
+When tracing is enabled, the default host detector can send the host name and
+host ID to the configured collector. Set `OTEL_NODE_RESOURCE_DETECTORS=none`
+to omit detected resource attributes. Selecting `all` also enables OS and
+service-instance detection. The process detector is excluded because command
+arguments can contain prompts and credentials.
+
+One-shot CLI prompts wait for the final trace export. Their default HTTP export
+timeout is 1,000 ms. Set `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` in milliseconds
+to choose a different timeout. The SDK also accepts `OTEL_EXPORTER_OTLP_TIMEOUT`
+as a fallback.
 
 ## Native Modules Installation (`--allow-scripts`)
 

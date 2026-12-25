@@ -13,6 +13,7 @@ import {
   ListTree,
 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { runGuardedNavigation } from '../store/navigation-guards';
 import type { Message, TraceStep } from '../types';
 import { formatAppDateTime } from '../utils/i18n-format';
 import { ScreenHelpButton } from './ScreenHelpButton';
@@ -227,6 +228,7 @@ export const SessionInsightsPanel: React.FC<SessionInsightsPanelProps> = ({ open
   const { t } = useTranslation();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openStoreSession = useAppStore((s) => s.openSession);
   const setMessages = useAppStore((s) => s.setMessages);
   const setTraceSteps = useAppStore((s) => s.setTraceSteps);
   const setFocusedMessageTarget = useAppStore((s) => s.setFocusedMessageTarget);
@@ -283,27 +285,33 @@ export const SessionInsightsPanel: React.FC<SessionInsightsPanelProps> = ({ open
     [items, selectedId]
   );
 
+  // Geste entier sous la garde : un refus ne charge rien, ne pose aucune cible et laisse le panneau
+  // ouvert (contre-revue E7 du 11/10 : seul `openStoreSession` était gardé).
   const openSession = useCallback(() => {
     if (!detail) return;
-    setMessages(detail.summary.sessionId, detail.messages);
-    setTraceSteps(detail.summary.sessionId, detail.traceSteps);
-    setActiveSession(detail.summary.sessionId);
-    onClose();
-  }, [detail, onClose, setActiveSession, setMessages, setTraceSteps]);
+    runGuardedNavigation(() => {
+      setMessages(detail.summary.sessionId, detail.messages);
+      setTraceSteps(detail.summary.sessionId, detail.traceSteps);
+      openStoreSession(detail.summary.sessionId);
+      onClose();
+    });
+  }, [detail, onClose, openStoreSession, setMessages, setTraceSteps]);
 
   const openSessionAtMessage = useCallback(
     (messageId: string) => {
       if (!detail) return;
-      setMessages(detail.summary.sessionId, detail.messages);
-      setTraceSteps(detail.summary.sessionId, detail.traceSteps);
-      setFocusedMessageTarget({
-        sessionId: detail.summary.sessionId,
-        messageId,
+      runGuardedNavigation(() => {
+        setMessages(detail.summary.sessionId, detail.messages);
+        setTraceSteps(detail.summary.sessionId, detail.traceSteps);
+        setFocusedMessageTarget({
+          sessionId: detail.summary.sessionId,
+          messageId,
+        });
+        openStoreSession(detail.summary.sessionId);
+        onClose();
       });
-      setActiveSession(detail.summary.sessionId);
-      onClose();
     },
-    [detail, onClose, setActiveSession, setFocusedMessageTarget, setMessages, setTraceSteps]
+    [detail, onClose, openStoreSession, setFocusedMessageTarget, setMessages, setTraceSteps]
   );
 
   const loadAudit = useCallback(async () => {

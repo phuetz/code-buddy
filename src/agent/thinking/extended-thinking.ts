@@ -13,6 +13,7 @@
 
 import { EventEmitter } from "events";
 import { CodeBuddyClient, CodeBuddyMessage } from "../../codebuddy/client.js";
+import { requireModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import {
   ThinkingDepth,
   ThinkingConfig,
@@ -123,8 +124,9 @@ export class ExtendedThinkingEngine extends EventEmitter {
     this.config = { ...DEFAULT_THINKING_CONFIG, ...config };
     this.client = new CodeBuddyClient(
       apiKey,
-      config.model || process.env.GROK_MODEL || "grok-3-latest",
-      baseURL
+      config.model || requireModelForEndpoint(baseURL, "extended thinking"),
+      baseURL,
+      { enableFallbacks: false }
     );
   }
 

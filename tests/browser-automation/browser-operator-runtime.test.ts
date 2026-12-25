@@ -150,27 +150,27 @@ describe('BrowserOperatorRuntimeManager', () => {
       runtimeId: prepared.runtimeId,
       ownerSessionId: 'owner-b',
       expectedDraftHash: prepared.draftHash,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     })).toThrow(/owner/i);
     expect(() => manager.start({
       runtimeId: prepared.runtimeId,
       ownerSessionId: 'owner-a',
       expectedDraftHash: '0'.repeat(64),
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     })).toThrow(/changed/i);
 
     const running = manager.start({
       runtimeId: prepared.runtimeId,
       ownerSessionId: 'owner-a',
       expectedDraftHash: prepared.draftHash,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     });
     expect(running.state).toBe('running');
-    expect(controls.grantConsent).toHaveBeenCalledWith('Patrice');
+    expect(controls.grantConsent).toHaveBeenCalledWith('Auteur');
 
     const completed = await manager.wait(prepared.runtimeId, 'owner-a');
     expect(completed.state).toBe('completed');
-    expect(completed.consent).toMatchObject({ approvedBy: 'Patrice', draftHash: prepared.draftHash });
+    expect(completed.consent).toMatchObject({ approvedBy: 'Auteur', draftHash: prepared.draftHash });
   });
 
   it('owns at most one running browser per session and forwards an interruptible stop', async () => {
@@ -194,14 +194,14 @@ describe('BrowserOperatorRuntimeManager', () => {
       runtimeId: first.runtimeId,
       ownerSessionId: 'owner',
       expectedDraftHash: first.draftHash,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     });
     const second = manager.prepare({ ownerSessionId: 'owner', workspaceRoot: cwd, draft: draft() });
     expect(() => manager.start({
       runtimeId: second.runtimeId,
       ownerSessionId: 'owner',
       expectedDraftHash: second.draftHash,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     })).toThrow(/already running/i);
 
     expect(manager.stop(first.runtimeId, 'owner')).toBe(true);
@@ -228,14 +228,14 @@ describe('BrowserOperatorRuntimeManager', () => {
       runtimeId: first.runtimeId,
       ownerSessionId: 'owner-a',
       expectedDraftHash: first.draftHash,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     });
     const second = manager.prepare({ ownerSessionId: 'owner-b', workspaceRoot: cwd, draft: localDraft });
     expect(() => manager.start({
       runtimeId: second.runtimeId,
       ownerSessionId: 'owner-b',
       expectedDraftHash: second.draftHash,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
     })).toThrow(/already running/i);
 
     manager.stop(first.runtimeId, 'owner-a');

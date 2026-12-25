@@ -11,6 +11,7 @@ import { isVoiceCommandMode, setVoiceCommandMode } from '../utils/speech-text';
 import { useTextareaAutogrow } from '../hooks/use-textarea-autogrow';
 
 export interface MessageComposerProps {
+  controls?: React.ReactNode;
   prompt: string;
   setPrompt: React.Dispatch<React.SetStateAction<string>>;
   isSubmitting: boolean;
@@ -125,13 +126,7 @@ export function MessageComposer(props: MessageComposerProps) {
           )}
 
           <div className="p-3.5 pb-2">
-            {props.pastedImages.length > 0 && props.modelSupportsVision === false && (
-              <div className="mb-3 px-3 py-2 rounded-lg bg-warning/10 border border-warning/30 text-xs text-warning flex items-start gap-2">
-                <span className="font-medium">{t('chat.visionWarningTitle')}</span>
-                <span className="text-warning/80">{t('chat.visionWarningBody')}</span>
-              </div>
-            )}
-
+            {props.controls}
             {props.pastedImages.length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 mb-3">
                 {props.pastedImages.map((img, index) => (
@@ -328,6 +323,8 @@ export function MessageComposer(props: MessageComposerProps) {
                   if (e.nativeEvent.isComposing || props.isComposingRef.current || e.keyCode === 229) {
                     return;
                   }
+                  // Already handled upstream (slash or mention palette picked an entry): no second run.
+                  if (e.nativeEvent.defaultPrevented) return;
                   e.preventDefault();
                   props.handleSubmit();
                 }
@@ -379,10 +376,6 @@ export function MessageComposer(props: MessageComposerProps) {
                   }
                 }}
               />
-
-              <span className={`${compact ? 'hidden' : 'hidden sm:inline-flex'} max-w-[12rem] truncate px-2.5 py-1 rounded-full border border-border-subtle bg-background/60 text-xs text-text-muted`}>
-                {props.appConfig?.model || t('chat.noModel')}
-              </span>
 
               {props.canStop && (
                 <button

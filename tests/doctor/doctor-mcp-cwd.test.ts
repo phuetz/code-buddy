@@ -9,6 +9,10 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runIntegrationChecks } from '../../src/doctor/integrations.js';
 import { loadMCPConfig } from '../../src/mcp/config.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 
 const SECRET = 'sk-test-DOCTORmcpSECRETabcdefghijklmnop0123';
 

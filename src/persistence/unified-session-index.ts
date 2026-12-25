@@ -350,7 +350,7 @@ function stripSecrets(record: UnifiedSessionRecord): UnifiedSessionRecord {
 
 export function rebuildUnifiedSessionIndex(options: UnifiedSessionIndexOptions = {}): UnifiedIndexDocument {
   const env = options.env ?? process.env;
-  const sessionsDir = options.sessionsDir ?? cliSessionsDir();
+  const sessionsDir = options.sessionsDir ?? cliSessionsDir(env);
   const coworkDb = options.coworkDbPath === undefined ? resolveCoworkDbPath(env) : options.coworkDbPath;
   const cli = readCliRecords(sessionsDir);
   const cowork = coworkDb && fs.existsSync(coworkDb) ? readCoworkRecords(coworkDb) : [];

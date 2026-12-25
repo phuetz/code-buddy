@@ -95,6 +95,7 @@ export class DesktopPermissionBridge {
         this.pending.delete(request.id);
         logger.warn('[PermissionBridge] timed out', { id: request.id });
         resolve({ response: 'deny', reason: 'Demande expirée sans réponse' });
+        this.sendToRenderer({ type: 'permission.dismiss', payload: { toolUseId: request.id } });
       }, this.timeoutMs);
 
       this.pending.set(request.id, { request, resolve, timer });
@@ -152,6 +153,7 @@ export class DesktopPermissionBridge {
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
       pending.resolve({ response: 'deny', reason: 'Session arrêtée' });
+      this.sendToRenderer({ type: 'permission.dismiss', payload: { toolUseId: id } });
       logger.debug('[PermissionBridge] cancelled', { id });
     }
     this.pending.clear();

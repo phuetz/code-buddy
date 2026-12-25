@@ -168,8 +168,12 @@ describe('Gemini SSE Streaming', () => {
       const body = geminiProvider(client).buildGeminiBody(messages);
 
       expect(body.systemInstruction).toEqual({
-        parts: messages.slice(0, 3).map((message) => ({ text: message.content })),
+        parts: [{ text: messages[0]!.content }],
       });
+      expect(body.contents).toEqual([{ role: 'user', parts: [
+        ...messages.slice(1, 3).map(message => ({ text: `<context role="system">\n${message.content}\n</context>` })),
+        { text: 'Bonjour' },
+      ] }]);
     });
 
     it('should include generationConfig with temperature and maxOutputTokens', () => {

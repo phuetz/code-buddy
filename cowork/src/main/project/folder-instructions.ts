@@ -1,3 +1,4 @@
+import { isPathWithinRoot, resolvePhysicalPath } from '../utils/path-containment.js';
 /**
  * Folder instructions — thin Cowork view over the kernel loader.
  *
@@ -273,12 +274,11 @@ export function confineFolderInstructionCwd(
   if (typeof requested !== 'string' || !requested.trim()) {
     return resolvedWorkspace;
   }
-  const resolvedRequested = path.resolve(resolvedWorkspace, requested.trim());
-  const rel = path.relative(resolvedWorkspace, resolvedRequested);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  const rawRequested = path.isAbsolute(requested.trim()) ? requested.trim() : `${resolvedWorkspace}${path.sep}${requested.trim()}`;
+  if (!isPathWithinRoot(resolvedWorkspace, rawRequested)) {
     return null;
   }
-  return resolvedRequested;
+  return resolvePhysicalPath(rawRequested);
 }
 
 export function writeFolderInstructionFile(

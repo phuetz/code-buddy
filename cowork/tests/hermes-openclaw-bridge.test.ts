@@ -68,7 +68,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
     mockedLoadCoreModule.mockResolvedValue({ attachOpenClawGateway });
 
     const result = await attachOpenClawBridgeForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       cwd: '/repo',
       endpointPath: '/api/attach',
       source: '/home/u/.openclaw',
@@ -76,7 +76,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
 
     expect(attachOpenClawGateway).toHaveBeenCalledWith(
       {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         endpointPath: '/api/attach',
         liveAttachConfirmed: true,
@@ -98,14 +98,14 @@ describe('Hermes OpenClaw gateway bridge', () => {
     mockedLoadCoreModule.mockResolvedValue({ listOpenClawPendingNodes });
 
     const result = await listOpenClawBridgePendingNodesForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       cwd: '/repo',
       source: '/home/u/.openclaw',
     });
 
     expect(listOpenClawPendingNodes).toHaveBeenCalledWith(
       {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
       },
@@ -133,7 +133,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
     expect(approveOpenClawPendingNode).not.toHaveBeenCalled();
 
     const result = await approveOpenClawBridgePendingNodeForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       code: 'PAIR-CODE-SECRET',
       cwd: '/repo',
       source: '/home/u/.openclaw',
@@ -141,7 +141,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
 
     expect(approveOpenClawPendingNode).toHaveBeenCalledWith(
       {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         code: 'PAIR-CODE-SECRET',
         dryRun: false,
         liveCallConfirmed: true,
@@ -172,7 +172,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
     expect(rejectOpenClawPendingNode).not.toHaveBeenCalled();
 
     const result = await rejectOpenClawBridgePendingNodeForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       code: 'PAIR-CODE-SECRET',
       cwd: '/repo',
       reason: 'bad pairing secret',
@@ -181,7 +181,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
 
     expect(rejectOpenClawPendingNode).toHaveBeenCalledWith(
       {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         code: 'PAIR-CODE-SECRET',
         dryRun: false,
         liveCallConfirmed: true,
@@ -272,7 +272,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
     mockedLoadCoreModule.mockResolvedValue({ sendOpenClawResponse });
 
     const result = await sendOpenClawBridgeResponseForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       channel: 'slack',
       cwd: '/repo',
       endpointPath: '/api/send',
@@ -284,7 +284,7 @@ describe('Hermes OpenClaw gateway bridge', () => {
 
     expect(sendOpenClawResponse).toHaveBeenCalledWith(
       {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         channel: 'slack',
         dryRun: false,
         endpointPath: '/api/send',

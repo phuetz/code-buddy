@@ -11,10 +11,12 @@
 import { EventEmitter } from 'events';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { homedir } from 'os';
 import { watch, type FSWatcher } from 'fs';
 import { logger } from '../utils/logger.js';
+import { projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
+import { findProjectRoot } from '../context/project-context.js';
 import { writeFileAtomic } from '../utils/atomic-write.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 // ============================================================================
 // Types
@@ -69,7 +71,7 @@ const DEFAULT_IDENTITY_FILES = [
 
 const DEFAULT_CONFIG: IdentityManagerConfig = {
   projectDir: '.codebuddy',
-  globalDir: path.join(homedir(), '.codebuddy'),
+  get globalDir() { return getCodeBuddyProfilePath(); },
   watchForChanges: true,
   fileNames: DEFAULT_IDENTITY_FILES,
 };
@@ -97,8 +99,11 @@ export class IdentityManager extends EventEmitter {
     this.cwd = cwd;
     this.files.clear();
 
+    const directory = path.resolve(cwd);
+    const gitRoot = findProjectRoot(directory, ['.git']);
+    const projectDirectories = gitRoot && gitRoot !== directory ? [directory, gitRoot] : [directory];
     for (const fileName of this.config.fileNames) {
-      const file = await this.loadFile(fileName, cwd);
+      const file = await this.loadFile(fileName, projectDirectories);
       if (file) {
         this.files.set(fileName, file);
       }
@@ -215,20 +220,22 @@ export class IdentityManager extends EventEmitter {
    */
   private async loadFile(
     fileName: string,
-    cwd: string,
+    projectDirectories: readonly string[],
   ): Promise<IdentityFile | null> {
-    // Project-level (overrides global)
-    const projectPath = path.join(cwd, this.config.projectDir, fileName);
-    const projectFile = await this.readIdentityFile(projectPath, fileName, 'project');
-    if (projectFile) {
-      return projectFile;
+    // Older versions of "identity set USER.md" wrote USER.MD.md.
+    // Keep that content readable while giving the canonical file precedence.
+    const names = [fileName, `${fileName.toUpperCase()}.md`];
+    for (const directory of projectDirectories) {
+      for (const name of names) {
+        const projectPath = path.join(directory, this.config.projectDir, name);
+        if (!projectInstructionFileAllowed(projectPath, directory)) continue;
+        const file = await this.readIdentityFile(projectPath, fileName, 'project');
+        if (file) return file;
+      }
     }
-
-    // Global-level fallback
-    const globalPath = path.join(this.config.globalDir, fileName);
-    const globalFile = await this.readIdentityFile(globalPath, fileName, 'global');
-    if (globalFile) {
-      return globalFile;
+    for (const name of names) {
+      const file = await this.readIdentityFile(path.join(this.config.globalDir, name), fileName, 'global');
+      if (file) return file;
     }
 
     return null;

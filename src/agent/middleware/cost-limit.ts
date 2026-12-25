@@ -16,6 +16,7 @@ export class CostLimitMiddleware implements ConversationMiddleware {
   readonly name = 'cost-limit';
   readonly priority = 20;
 
+  private warnedThreshold?: number;
   private isSessionCostLimitReached: () => boolean;
   private readonly ratioSource: number | (() => number) | undefined;
 
@@ -32,7 +33,15 @@ export class CostLimitMiddleware implements ConversationMiddleware {
     return usableRatio(typeof this.ratioSource === 'function' ? this.ratioSource() : this.ratioSource);
   }
 
+  beforeTurn(context: MiddlewareContext): MiddlewareResult {
+    return this.checkCost(context, false);
+  }
+
   afterTurn(context: MiddlewareContext): MiddlewareResult {
+    return this.checkCost(context, true);
+  }
+
+  private checkCost(context: MiddlewareContext, allowWarning: boolean): MiddlewareResult {
     if (this.isSessionCostLimitReached()) {
       return {
         action: 'stop',
@@ -41,7 +50,11 @@ export class CostLimitMiddleware implements ConversationMiddleware {
     }
 
     const warnThreshold = context.sessionCostLimit * this.warningRatio;
-    if (context.sessionCost >= warnThreshold) {
+    // Session cost survives task resets. Re-arm only after observing a
+    // cost below the current threshold, including before a new task.
+    if (context.sessionCost < warnThreshold) this.warnedThreshold = undefined;
+    if (allowWarning && this.warnedThreshold !== warnThreshold && context.sessionCost >= warnThreshold) {
+      this.warnedThreshold = warnThreshold;
       return {
         action: 'warn',
         message: `Session cost approaching limit ($${context.sessionCost.toFixed(2)} / $${context.sessionCostLimit.toFixed(2)}).`,

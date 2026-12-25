@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -9,6 +10,9 @@ vi.mock('node:child_process', () => ({
   execFile: vi.fn((_cmd: string, _args: string[], _opts: unknown, callback: Function) => {
     callback(null, { stdout: '## main...origin/main\n M src/index.ts\n?? docs/new.md\n', stderr: '' });
   }),
+  // Fusion contestés-suite : withGitSafety découvre les pilotes de filtre
+  // (git config --get-regexp ^filter.) ; le statut 1 signifie « aucun pilote ».
+  execFileSync: vi.fn(() => { throw Object.assign(new Error('no filter driver'), { status: 1 }); }),
 }));
 
 describe('scope-awareness', () => {
@@ -65,7 +69,7 @@ describe('scope-awareness', () => {
     expect(rules.preexistingChanges).toEqual(['src/index.ts', 'docs/new.md']);
     expect(execFile).toHaveBeenCalledWith(
       'git',
-      ['status', '--short', '--branch'],
+      [...GIT_SAFETY_ARGS, 'status', '--short', '--branch'],
       { cwd: '/mock/repo' },
       expect.any(Function),
     );

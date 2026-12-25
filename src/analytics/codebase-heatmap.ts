@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Codebase Heatmap
  *
@@ -113,7 +114,7 @@ function getFileStats(
   try {
     // Get file change counts
     const logOutput = execSync(
-      `git log --since="${since}" --name-only --pretty=format:"%H|%an|%aI" --no-merges`,
+      safeGitCommand(`git log --since="${since}" --name-only --pretty=format:"%H|%an|%aI" --no-merges`),
       { cwd: repoPath, encoding: 'utf-8', maxBuffer: 50 * 1024 * 1024 }
     );
 
@@ -160,7 +161,7 @@ function getFileStats(
 
     // Get line change statistics
     const numstatOutput = execSync(
-      `git log --since="${since}" --numstat --pretty=format:"" --no-merges`,
+      safeGitCommand(`git log --since="${since}" --numstat --pretty=format:"" --no-merges`),
       { cwd: repoPath, encoding: 'utf-8', maxBuffer: 50 * 1024 * 1024 }
     );
 

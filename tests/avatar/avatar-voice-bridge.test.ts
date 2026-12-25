@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,40 @@ import { makeHybridReply } from '../../src/sensory/hybrid-reply.js';
 import { makeVoiceReply } from '../../src/sensory/voice-loop.js';
 
 describe('voice to avatar lifecycle', () => {
+  it('waits for observed samples before starting a clocked performance', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_LOCAL_PRESENCE', 'true');
+    const events: AvatarEvent[] = [];
+    const handler = makeVoiceReply({ replyFn: async () => 'Voici le résultat.',
+      synth: async () => '/synthetic.wav',
+      play: async (_wav, options) => {
+        expect(events.some(event => event.type === 'avatar.speech.started')).toBe(false);
+        options?.onPlaybackClock?.({ playedFrames: 160, sampleRate: 16000, atMs: 1234, boundary: 'software_loopback' });
+        expect(events.some(event => event.type === 'avatar.audio.clock')).toBe(true);
+        return true;
+      }, onAvatarEvent: event => events.push(event),
+    });
+    try { await handler('Une question.'); expect(events.some(event => event.type === 'avatar.audio.clock')).toBe(true); }
+    finally { vi.unstubAllEnvs(); }
+  });
+
+  it('does not duplicate segments for an already prepared clocked performance', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_LOCAL_PRESENCE', 'true');
+    const events: AvatarEvent[] = [];
+    const handler = makeVoiceReply({ replyFn: async () => 'Une réponse déjà préparée.',
+      streamSpeak: async (_text, options) => {
+        options?.onPlaybackClock?.({ playedFrames: 160, sampleRate: 16000, atMs: 1234, boundary: 'software_loopback' });
+        return true;
+      },
+      synth: async () => '', play: async () => undefined,
+      onAvatarEvent: event => events.push(event),
+    });
+    try {
+      await handler('Une question.');
+      expect(events.filter(event => event.type === 'avatar.speech.prepared')).toHaveLength(1);
+      expect(events.filter(event => event.type === 'avatar.speech.segment')).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('publishes prepared, real playback start and completion without exposing heard text', async () => {
     const events: AvatarEvent[] = [];
     const heard = 'MARQUEUR_UTILISATEUR_PRIVE';
@@ -124,13 +158,16 @@ describe('voice to avatar lifecycle', () => {
         events.findIndex((event) => event.type === 'avatar.speech.started')
       );
     } finally {
+      vi.unstubAllEnvs();
       if (previous === undefined) delete process.env.CODEBUDDY_AVATAR_STREAM_AUDIO;
       else process.env.CODEBUDDY_AVATAR_STREAM_AUDIO = previous;
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
-  it('streams a prefetched multi-segment answer to one coherent avatar turn', async () => {
+  it.each([false, true])('streams all prefetched segments even before a delayed clock (clocked=%s)', async (clocked) => {
+    vi.stubEnv('CODEBUDDY_VOICE_LOCAL_PRESENCE', String(clocked));
+    let segments = 0;
     const previous = process.env.CODEBUDDY_AVATAR_STREAM_AUDIO;
     process.env.CODEBUDDY_AVATAR_STREAM_AUDIO = 'true';
     const events: AvatarEvent[] = [];
@@ -149,6 +186,10 @@ describe('voice to avatar lifecycle', () => {
         streamSpeak: async (_text, options) => {
           options?.onAudioChunk?.(new Uint8Array(56));
           options?.onFirstAudio?.();
+          if (clocked && ++segments === 2) {
+            expect(events.filter(e => e.type === 'avatar.speech.segment')).toHaveLength(0);
+            options?.onPlaybackClock?.({ playedFrames: 160, sampleRate: 16000, atMs: 1234, boundary: 'software_loopback' });
+          }
           return true;
         },
         synth: async () => '',
@@ -169,6 +210,7 @@ describe('voice to avatar lifecycle', () => {
       });
       expect(new Set(events.map((event) => event.turnId)).size).toBe(1);
     } finally {
+      vi.unstubAllEnvs();
       if (previous === undefined) delete process.env.CODEBUDDY_AVATAR_STREAM_AUDIO;
       else process.env.CODEBUDDY_AVATAR_STREAM_AUDIO = previous;
     }

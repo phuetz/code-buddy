@@ -11,17 +11,36 @@
  * @module main/ipc/git-ipc
  */
 
+import path from 'node:path';
 import { ipcMain } from 'electron';
 import { getGitBridge } from '../git/git-bridge';
 import { logError } from '../utils/logger';
+import { isPathWithinRoot } from '../utils/path-containment';
 
-export function registerGitIpcHandlers(): void {
+const emptyStatus = {
+  isRepo: false,
+  branch: null,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  files: [] as string[],
+};
+
+export function registerGitIpcHandlers(
+  getWorkspaceRoot: () => string | null | undefined,
+): void {
   // Git status panel + commit composer — Claude Cowork parity Phase 3 step 2
   ipcMain.handle('git.status', async (_event, cwd: string) => {
     try {
-      if (!cwd)
-        return { isRepo: false, branch: null, upstream: null, ahead: 0, behind: 0, files: [] };
-      return getGitBridge().getStatus(cwd);
+      const workspaceRoot = getWorkspaceRoot()?.trim();
+      if (!workspaceRoot) {
+        return { ...emptyStatus, error: 'No active workspace' };
+      }
+      const requested = cwd?.trim() ? cwd : workspaceRoot;
+      if (!isPathWithinRoot(workspaceRoot, requested)) {
+        return { ...emptyStatus, error: 'Directory is outside the active workspace' };
+      }
+      return getGitBridge().getStatus(requested);
     } catch (err) {
       logError('[git.status] failed:', err);
       return {
@@ -97,7 +116,20 @@ export function registerGitIpcHandlers(): void {
     'git.worktreeAdd',
     async (_event, cwd: string, targetPath: string, branch?: string) => {
       try {
-        return getGitBridge().addWorktree(cwd, targetPath, branch);
+        const workspaceRoot = getWorkspaceRoot()?.trim();
+        if (!workspaceRoot) return { success: false, error: 'No active workspace' };
+        const requestedCwd = cwd?.trim() ? cwd : workspaceRoot;
+        if (!isPathWithinRoot(workspaceRoot, requestedCwd)) {
+          return { success: false, error: 'Directory is outside the active workspace' };
+        }
+        if (typeof targetPath !== 'string' || !targetPath.trim()) {
+          return { success: false, error: 'Target path is required' };
+        }
+        const resolvedTarget = path.resolve(requestedCwd, targetPath);
+        if (!isPathWithinRoot(workspaceRoot, resolvedTarget)) {
+          return { success: false, error: 'Target is outside the active workspace' };
+        }
+        return getGitBridge().addWorktree(requestedCwd, resolvedTarget, branch);
       } catch (err) {
         return { success: false, error: (err as Error).message };
       }

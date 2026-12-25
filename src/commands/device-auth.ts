@@ -1,4 +1,6 @@
 import { Command } from 'commander';
+import { isLoopbackHost } from '../server/origin-check.js';
+import { isInsecureDevicePairingAllowed } from '../server/auth/device-pairing-policy.js';
 import { DeviceAuthStore, getDeviceAuthStore } from '../server/auth/device-store.js';
 import { renderQrAnsi, type SpawnSyncFn } from './token.js';
 
@@ -8,12 +10,16 @@ export interface DeviceCommandDependencies {
   spawn?: SpawnSyncFn;
 }
 
-function pairingUrl(raw: string): string {
+function pairingUrl(raw: string, env: NodeJS.ProcessEnv): string {
   try {
     const url = new URL(raw);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
+    if (url.protocol === 'http:' && !isLoopbackHost(url.hostname) && !isInsecureDevicePairingAllowed(env)) {
+      throw new Error('Use HTTPS for remote device pairing, or explicitly set CODEBUDDY_ALLOW_INSECURE_DEVICE_PAIRING=true (code and token exposed on HTTP)');
+    }
     return url.toString().replace(/\/+$/, '');
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Use HTTPS')) throw error;
     throw new Error('Use a valid HTTP(S) server URL without credentials, query or fragment');
   }
 }
@@ -26,7 +32,7 @@ export function createPairCommand(deps: DeviceCommandDependencies = {}): Command
     .action((options: { url?: string; json?: boolean }) => {
       try {
         const env = deps.env ?? process.env;
-        const url = pairingUrl(options.url || env.CODEBUDDY_SERVER_URL || `http://127.0.0.1:${env.CODEBUDDY_SERVER_PORT || env.PORT || '3000'}`);
+        const url = pairingUrl(options.url || env.CODEBUDDY_SERVER_URL || `http://127.0.0.1:${env.CODEBUDDY_SERVER_PORT || env.PORT || '3000'}`, env);
         const { pairingCode, expiresAt } = (deps.store ?? getDeviceAuthStore()).createPairing();
         const payload = JSON.stringify({ url, pairingCode });
         if (options.json) {
@@ -40,7 +46,7 @@ export function createPairCommand(deps: DeviceCommandDependencies = {}): Command
         if (qr.ok) console.log(qr.output);
         else console.error(qr.hint);
       } catch (error) {
-        console.error(error instanceof Error && error.message.startsWith('Use a valid')
+        console.error(error instanceof Error && error.message.startsWith('Use ')
           ? error.message : 'Device pairing unavailable');
         process.exitCode = 1;
       }

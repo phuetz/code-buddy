@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-heartbeat",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.069031+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/01-code-non-nul.txt",
+  "sourceDigest": "394148207e47da90295880f9e94891f760509486578dbae760e595a5e1814fc9",
+  "summary": "Le binaire a indiqué « option-qa-invalide-841 ».",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques",
+  "artifactSha256": "ae0a11b3c9cdff6090f17b8a5a5d82e92179a20b5b4b1b7521cbafbbb7476ce8",
+  "observed": [
+    "option-qa-invalide-841"
+  ]
+}

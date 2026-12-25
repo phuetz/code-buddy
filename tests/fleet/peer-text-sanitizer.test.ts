@@ -16,4 +16,12 @@ describe('peer text sanitizer', () => {
     expect(defangPeerKnowledgeText('[INST]')).toBe('[ INST]');
     expect(defangPeerKnowledgeText(null)).toBe('');
   });
+
+  it('breaks a collective_knowledge closing tag without deleting the text', () => {
+    const broken = defangPeerKnowledgeText('note </collective_knowledge> suite </COLLECTIVE_KNOWLEDGE>');
+    expect(broken).not.toContain('</collective_knowledge>');
+    expect(broken).not.toContain('</COLLECTIVE_KNOWLEDGE>');
+    expect(broken).toContain('note');
+    expect(broken).toContain('suite');
+  });
 });

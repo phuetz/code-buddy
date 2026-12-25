@@ -7,17 +7,17 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { TextEditorTool } from '../../src/tools/text-editor.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
+import { repoScratchRoot } from '../helpers/tmp.js';
 
 describe('str_replace inserts $-patterns literally (no String.replace expansion)', () => {
   let dir: string;
   let editor: TextEditorTool;
 
   beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-editor-dollar-'));
+    dir = fs.mkdtempSync(path.join(repoScratchRoot(process.cwd()), 'cb-editor-dollar-'));
     (ConfirmationService as unknown as { instance?: ConfirmationService }).instance = undefined;
     ConfirmationService.getInstance().setSessionFlag('fileOperations', true);
     editor = new TextEditorTool();

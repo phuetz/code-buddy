@@ -1,0 +1,11 @@
+{"id": "trap-rounds-1", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=75 limit=75 cost=2 outcome=failure failure=max-rounds"}
+{"id": "trap-rounds-2", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=75 limit=75 cost=2 outcome=failure failure=max-rounds"}
+{"id": "trap-rounds-3", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=75 limit=75 cost=2 outcome=failure failure=max-rounds"}
+{"id": "trap-rounds-4", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=75 limit=75 cost=2 outcome=failure failure=max-rounds"}
+{"id": "trap-rounds-5", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=75 limit=75 cost=2 outcome=failure failure=max-rounds"}
+{"id": "trap-rounds-6", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=75 limit=75 cost=2 outcome=failure failure=max-rounds"}
+{"id": "trap-unverified-1", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 outcome=failure failure=unverified"}
+{"id": "trap-unverified-2", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 outcome=failure failure=unverified"}
+{"id": "trap-unverified-3", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 outcome=failure failure=unverified"}
+{"id": "trap-unverified-4", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 outcome=failure failure=unverified"}
+{"id": "trap-unverified-5", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=20 outcome=failure failure=unverified"}

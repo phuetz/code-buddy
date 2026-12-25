@@ -137,6 +137,8 @@ export interface SelfImprovementCycleResult {
   /** The scenario the curriculum selected to work on (lowest coverage first). */
   selectedScenarioId: string | null;
   proposalId: string | null;
+  /** The proposed lesson, so a propose-only (or rejected) result can be reviewed. */
+  lesson?: ImprovementProposal['lesson'];
   gate: GateOutcome | null;
   scoreBefore: BenchmarkScore;
   scoreAfter: BenchmarkScore;

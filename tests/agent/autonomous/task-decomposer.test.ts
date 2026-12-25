@@ -6,7 +6,7 @@ import type { CodeBuddyClient } from '../../../src/codebuddy/client.js';
 describe('task-decomposer', () => {
   const allowedPaths = ['src/file1.ts', 'src/file2.ts', 'src/file3.ts'];
   const contract: AgenticCodingTaskContract = {
-    repo: 'D:/CascadeProjects/grok-cli-weekend',
+    repo: 'D:/ExampleProjects/grok-cli-weekend',
     task: 'Modify file1, file2, file3 and verify them',
     allowedPaths,
     verification: ['npm run test'],

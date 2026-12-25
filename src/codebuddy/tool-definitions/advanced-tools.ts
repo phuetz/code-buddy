@@ -9,6 +9,7 @@
  */
 
 import type { CodeBuddyTool } from './types.js';
+import { worktreeIsolationProperty } from './subagent-isolation.js';
 
 // Multi-edit tool for atomic multi-replacement on a single file
 export const MULTI_EDIT_TOOL: CodeBuddyTool = {
@@ -158,6 +159,10 @@ export const CODEBASE_MAP_TOOL: CodeBuddyTool = {
           enum: ["build", "summary", "search", "symbols", "graph_query", "graph_neighbors", "graph_path", "graph_stats", "graph_file_functions"],
           description: "The operation: build (create map), summary (show overview), search (find files), symbols (list exports), graph_query (pattern match on code graph triples), graph_neighbors (ego-graph k-hop around entity), graph_path (shortest dependency path between two entities), graph_stats (code graph statistics), graph_file_functions (list all functions/methods in a file with their call graph)"
         },
+        root: {
+          type: "string",
+          description: "Project directory within the active workspace. Defaults to the active working directory."
+        },
         query: {
           type: "string",
           description: "Search query for finding relevant context, or entity name for graph operations (e.g. 'agent-executor', 'CodeBuddyAgent')"
@@ -209,7 +214,8 @@ export const SUBAGENT_TOOL: CodeBuddyTool = {
         context: {
           type: "string",
           description: "Additional context for the task"
-        }
+        },
+        isolation: worktreeIsolationProperty,
       },
       required: ["type", "task"]
     }

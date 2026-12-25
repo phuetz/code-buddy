@@ -197,7 +197,7 @@ class AnonymousMultiTrackerTests(unittest.TestCase):
             episode_prefix="safe", max_persons=2, grace=1, iou_threshold=0.2
         )
         raw = [
-            detection(0.1, personId="Patrice", landmarks=[{"x": 1, "z": 2}]),
+            detection(0.1, personId="Auteur", landmarks=[{"x": 1, "z": 2}]),
             detection(0.4),
             detection(0.7),
             detection(0.9, width=0.2),
@@ -207,7 +207,7 @@ class AnonymousMultiTrackerTests(unittest.TestCase):
         self.assertEqual(len(batch["visible"]), 2)
         self.assertLessEqual(len(tracker.tracks), 2)
         serialized = str(batch)
-        self.assertNotIn("Patrice", serialized)
+        self.assertNotIn("Auteur", serialized)
         self.assertNotIn("landmarks", serialized)
         self.assertNotIn("personId", serialized)
 

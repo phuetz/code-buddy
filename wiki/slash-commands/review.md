@@ -22,7 +22,6 @@ garde-fou de planification déclenché (workflow-guard).
 
 Attendu : Revue de code des modifications indexees ou non indexees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/review/terminal.txt)
 
 ## Invocation prévue
 

@@ -205,10 +205,10 @@ export function getApiKeyStats(): {
 
 // Initialize with a default admin key for development
 if (process.env.NODE_ENV === 'development') {
-  const { key } = createApiKey({
+  const { apiKey } = createApiKey({
     name: 'Development Admin Key',
     userId: 'dev-admin',
     scopes: ['admin'],
   });
-  logger.debug(`[DEV] Admin API Key: ${key}`);
+  logger.debug(`[DEV] Admin API key ID: ${apiKey.id}`);
 }

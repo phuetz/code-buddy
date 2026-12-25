@@ -22,13 +22,13 @@ import { runCompanionChannelTurn } from '../../src/channels/companion-channel-tu
 const NOW = new Date('2026-09-26T08:00:00.000Z').getTime();
 const voice = resolveCompanionIdentity({ channel: 'voice', isVoicePresence: true, robotNamed: true });
 const owner = resolveCompanionIdentity({
-  channel: 'telegram', chatId: 'owner-chat', senderId: 'owner-chat',
-  env: { CODEBUDDY_SENSORY_ALERT_CHAT: 'owner-chat' },
+  channel: 'telegram', chatId: '101', senderId: '101',
+  env: { CODEBUDDY_SENSORY_ALERT_CHAT: '101' },
 });
 const guest = resolveCompanionIdentity({ channel: 'telegram', chatId: 'visitor-chat', env: {} });
 const groupGuest = resolveCompanionIdentity({
-  channel: 'telegram', chatId: 'owner-chat', senderId: 'visitor',
-  env: { CODEBUDDY_SENSORY_ALERT_CHAT: 'owner-chat' },
+  channel: 'telegram', chatId: '-10042', senderId: '202', isGroup: true,
+  env: { CODEBUDDY_SENSORY_ALERT_CHAT: '-10042' },
 });
 const pwaOwner = resolveCompanionIdentity({
   channel: 'pwa', userId: 'owner-user', env: { CODEBUDDY_OWNER_USER_ID: 'owner-user' },
@@ -91,7 +91,7 @@ describe('spoken reminder authorization', () => {
 
   it('does not let a member of the alert group confirm for the owner', async () => {
     await coordinator.handleVoice('Lisa, rappelle-moi mes médicaments à 9h', deps());
-    expect(groupGuest.role).toBe('owner'); // chat-level classification is insufficient here
+    expect(groupGuest.role).toBe('guest');
     expect((await coordinator.confirm('confirme rappel a1b2c3d4e5f6', groupGuest)).success).toBe(false);
     expect(await listReminders()).toEqual([]);
     expect((await coordinator.confirm('confirme rappel a1b2c3d4e5f6', owner)).success).toBe(true);
@@ -125,13 +125,111 @@ describe('spoken reminder authorization', () => {
     expect((await listReminders())[0]?.lastDoneAt).toBeUndefined();
   });
 
-  it('lets the owner acknowledge an addressed request after authentication', async () => {
+  it.each(["Lisa, c'est fait", 'Lisa, j’les ai prises'])('lets the owner acknowledge %s after authentication', async (phrase) => {
     const reminder = await addReminder({ label: 'médicaments', time: '09:00', now: new Date(NOW) });
     openAck(reminder, NOW);
-    await coordinator.handleVoice("Lisa, c'est fait", deps());
+    expect(await coordinator.handleVoice('Lisa, je les ai prises ?', deps())).toBe(false);
+    expect(notifyOwner).not.toHaveBeenCalled();
+    expect(await coordinator.handleVoice(phrase, deps())).toBe(true);
+    expect(notifyOwner).toHaveBeenCalledOnce();
     expect((await listReminders())[0]?.lastDoneAt).toBeUndefined();
     expect((await coordinator.confirm('confirme rappel a1b2c3d4e5f6', owner)).success).toBe(true);
     expect((await listReminders())[0]?.lastDoneAt).toBeDefined();
+  });
+
+  // Revue Gemini on 089b9e531: an introduction accepted by matchAck must not make Lisa silent.
+  it.each([
+    'Lisa, oui je les ai pris',
+    "Lisa, ok c'est fait",
+    'Lisa, voilà je les ai pris',
+    'Lisa ah oui je les ai pris',
+    "Lisa yes c'est fait",
+    'Lisa merci chérie je les ai pris',
+    "Lisa j'ai déjà pris mes médicaments",
+  ])('asks the owner to confirm %s instead of swallowing the turn', async (phrase) => {
+    const reminder = await addReminder({ label: 'médicaments', time: '09:00', now: new Date(NOW) });
+    openAck(reminder, NOW);
+    expect(await coordinator.handleVoice(phrase, deps())).toBe(true);
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    expect(speak).toHaveBeenCalledOnce();
+    expect((await coordinator.confirm('confirme rappel a1b2c3d4e5f6', owner)).success).toBe(true);
+    expect((await listReminders())[0]?.lastDoneAt).toBeDefined();
+  });
+
+  // Revue Gemini on 8f6a32af5: an acknowledgement around the robot name was swallowed in silence.
+  it.each([
+    'Oui Lisa, je les ai pris',
+    "Ok Lisa, c'est fait",
+    'Merci Lisa, je les ai pris',
+    "C'est bon Lisa, c'est fait",
+    'Ah oui Lisa je les ai pris',
+    'Je les ai pris merci Lisa',
+    "C'est fait, Lisa.",
+  ])('asks the owner to confirm %s around the robot name', async (phrase) => {
+    const reminder = await addReminder({ label: 'médicaments', time: '09:00', now: new Date(NOW) });
+    openAck(reminder, NOW);
+    expect(await coordinator.handleVoice(phrase, deps())).toBe(true);
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    expect(speak).toHaveBeenCalledOnce();
+    expect((await coordinator.confirm('confirme rappel a1b2c3d4e5f6', owner)).success).toBe(true);
+    expect((await listReminders())[0]?.lastDoneAt).toBeDefined();
+  });
+
+  it('uses the configured robot name, not the word Lisa, around an acknowledgement', async () => {
+    const reminder = await addReminder({ label: 'médicaments', time: '09:00', now: new Date(NOW) });
+    openAck(reminder, NOW);
+    const nova = { ...deps(), robotName: 'Nova' };
+    expect(await coordinator.handleVoice('Oui Nova, je les ai pris', nova)).toBe(true);
+    expect(notifyOwner).toHaveBeenCalledOnce();
+    expect(await coordinator.handleVoice('Je les ai pris merci Nova', nova)).toBe(true);
+    expect(notifyOwner).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    'Lisa, ah bon je les ai pris',
+    "Lisa, ah bon c'est fait",
+    'Ah bon Lisa je les ai pris',
+    'Oui Lisa, je les ai pris mais pas le bleu',
+    "Lisa, c'est fait 👎",
+    'Je les ai pris ou pas Lisa',
+    "Lisa, j'ai pris mes médicaments du soir",
+  ])('leaves %s to the model without any acknowledgement (revue 8f6a32af5)', async (phrase) => {
+    // A local morning reminder, so "du soir" names another dose in any time zone.
+    const morning = new Date(2026, 8, 26, 9, 0).getTime();
+    coordinator = createReminderVoiceCoordinator({ now: () => morning, code: () => 'a1b2c3d4e5f6' });
+    const reminder = await addReminder({ label: 'médicaments', time: '09:00', now: new Date(morning) });
+    openAck(reminder, morning);
+    expect(await coordinator.handleVoice(phrase, deps())).toBe(false);
+    expect(notifyOwner).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+    expect((await listReminders())[0]?.lastDoneAt).toBeUndefined();
+  });
+
+  it.each([
+    "Lisa, j'ai pris mes médicaments ou pas",
+    "Lisa j'ai pris mes cachets ce matin mais pas ceux du soir",
+    "Lisa j'ai pris mes pilules enfin non pas encore",
+    "Lisa c'est fait pour les médicaments ou pas",
+    'Lisa je les ai pris je crois',
+    "Lisa oui non c'est pas fait",
+  ])('leaves %s to the model without any acknowledgement', async (phrase) => {
+    const reminder = await addReminder({ label: 'médicaments', time: '09:00', now: new Date(NOW) });
+    openAck(reminder, NOW);
+    expect(await coordinator.handleVoice(phrase, deps())).toBe(false);
+    expect(notifyOwner).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+    expect((await listReminders())[0]?.lastDoneAt).toBeUndefined();
+    expect(pendingAcks(NOW).map((item) => item.id)).toContain(reminder.id);
+  });
+
+  it('does not authorize a different command through an unmatched acknowledgement', async () => {
+    await coordinator.handleVoice(
+      "Lisa, oui c'est fait pour autre chose rappelle-moi mes médicaments à 9h",
+      deps(),
+    );
+    expect(notifyOwner).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+    expect(await listReminders()).toEqual([]);
   });
 
   it('keeps a report pending until the owner confirms the addressed request', async () => {

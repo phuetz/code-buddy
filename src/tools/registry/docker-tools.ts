@@ -6,8 +6,10 @@
  * to the formal ITool interface for use with the FormalToolRegistry.
  */
 
+import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
+import { scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 import { DockerTool } from '../docker-tool.js';
 
 // ============================================================================
@@ -15,10 +17,13 @@ import { DockerTool } from '../docker-tool.js';
 // ============================================================================
 
 let dockerInstance: DockerTool | null = null;
+let dockerDirectory: string | undefined;
 
 function getDocker(): DockerTool {
-  if (!dockerInstance) {
-    dockerInstance = new DockerTool();
+  const directory = scopedSessionDirectory();
+  if (!dockerInstance || dockerDirectory !== directory) {
+    dockerInstance = new DockerTool(directory);
+    dockerDirectory = directory;
   }
   return dockerInstance;
 }
@@ -43,7 +48,9 @@ export class DockerOperationTool implements ITool {
   readonly name = 'docker';
   readonly description = 'Execute Docker container and image management operations';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const refusal = await refuseTrackedSecretExecution(context?.cwd);
+    if (refusal) return refusal;
     const operation = input.operation as string;
     const args = (input.args as Record<string, unknown>) || {};
 

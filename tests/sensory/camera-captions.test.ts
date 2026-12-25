@@ -1,10 +1,10 @@
 /**
- * The camera Telegram captions must not be the exact same phrase every time.
- * Both pickers rotate over a pool and never repeat consecutively.
+ * The semantic camera Telegram captions must not be the exact same phrase every
+ * time: the picker rotates over a pool and never repeats consecutively. (Motion
+ * captions are sober and fact-based instead: see vision-caption.test.ts.)
  */
 import { describe, it, expect } from 'vitest';
 import { CAMERA_MESSAGES, pickCameraMessage } from '../../src/sensory/semantic-vision-reaction.js';
-import { MOTION_PREFIXES, pickMotionPrefix } from '../../src/sensory/vision-reaction.js';
 
 // Deterministic pseudo-rng.
 function seeded(seed: number): () => number {
@@ -36,16 +36,5 @@ describe('camera alert captions are varied', () => {
 
   it('an unknown kind returns the kind itself (no crash)', () => {
     expect(pickCameraMessage('unknown-kind')).toBe('unknown-kind');
-  });
-
-  it('pickMotionPrefix rotates without consecutive repeats', () => {
-    const rng = seeded(3);
-    let prev = '';
-    for (let i = 0; i < 30; i++) {
-      const p = pickMotionPrefix(rng);
-      expect(MOTION_PREFIXES).toContain(p);
-      expect(p, `consecutive repeat at ${i}`).not.toBe(prev);
-      prev = p;
-    }
   });
 });

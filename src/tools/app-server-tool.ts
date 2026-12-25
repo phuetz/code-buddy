@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * App Server Tool — managed dev-server lifecycle for the develop → launch →
  * browse → verify loop (the agent testing the app it just built).
@@ -17,12 +18,17 @@
  * - `stop`/`logs` only accept PIDs of servers this tool started.
  */
 
-import { spawn } from 'child_process';
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
+import { sessionDirectory, sessionOutputPath } from '../workspace/workspace-isolation.js';
+import { spawn, spawnSync } from 'child_process';
 import net from 'net';
+import path from 'path';
 import type { ToolResult } from '../types/index.js';
 import { logger } from '../utils/logger.js';
 import { getProcessTool } from './process-tool.js';
 import { isLoopbackHost, registerDevOrigin, unregisterDevOrigin } from '../security/dev-origins.js';
+import { confirmImportedSkillCode } from './bash/imported-skill-guard.js';
 
 export interface AppServerStartInput {
   /** Shell command that starts the server, e.g. "npm run dev". */
@@ -55,6 +61,7 @@ interface AppServerRecord {
 const READINESS_POLL_MS = 250;
 const DEFAULT_TIMEOUT_MS = 45_000;
 const STOP_GRACE_MS = 3_000;
+const WINDOWS_TERMINATION_TIMEOUT_MS = 5_000;
 const TUNNEL_URL_TIMEOUT_MS = 20_000;
 const DEFAULT_TUNNEL_TTL_MS = 30 * 60_000;
 // cloudflared quick-tunnel banner, or the TUNNEL_URL= contract for custom bins.
@@ -106,6 +113,24 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+/**
+ * End a process and everything it started. Windows has no process group: a
+ * signal ends the shell only, and the server it launched keeps running and
+ * holds its folder.
+ */
+function killTree(pid: number, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32') {
+    process.kill(-pid, signal);
+    return;
+  }
+  const windowsDirectory = process.env.SystemRoot || process.env.WINDIR;
+  const taskkill = windowsDirectory ? path.join(windowsDirectory, 'System32', 'taskkill.exe') : 'taskkill.exe';
+  const result = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], {
+    stdio: 'ignore', windowsHide: true, timeout: WINDOWS_TERMINATION_TIMEOUT_MS,
+  });
+  if (result.status !== 0) process.kill(pid, signal);
+}
+
 export class AppServerTool {
   private servers = new Map<number, AppServerRecord>();
   private exitHookInstalled = false;
@@ -133,6 +158,10 @@ export class AppServerTool {
     }
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
 
+    const cwd = input.cwd ? sessionOutputPath(input.cwd) : sessionDirectory();
+    const refusal = await refuseTrackedSecretExecution(cwd);
+    if (refusal) return refusal;
+
     // Never adopt a pre-existing service: the port must be ours to open.
     if (await isPortListening(parsed.hostname, port)) {
       return {
@@ -141,8 +170,19 @@ export class AppServerTool {
       };
     }
 
-    const cwd = input.cwd ?? process.cwd();
     const timeoutMs = Math.max(1_000, input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+
+    const importedGuard = await confirmImportedSkillCode(command, cwd, 'shell');
+    if (importedGuard && !importedGuard.confirmed) {
+      return { success: false, error: importedGuard.error ?? 'Imported skill script not approved' };
+    }
+    const finalRefusal = await refuseTrackedSecretExecution(cwd);
+    if (finalRefusal) return finalRefusal;
+    const importedChanged = importedGuard?.verifyUnchanged() ?? null;
+    if (importedChanged) return { success: false, error: importedChanged };
+
+    // The last wait is over: nothing starts for a turn that is gone.
+    if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
 
     const childEnv: NodeJS.ProcessEnv = { ...process.env, ...input.env };
     for (const [key, value] of Object.entries(input.env ?? {})) {
@@ -187,6 +227,10 @@ export class AppServerTool {
     // Readiness loop: bail fast if the process dies, else poll HTTP.
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (isTurnCancelled()) {
+        await this.stop(pid);
+        return { success: false, error: TURN_CANCELLED_FEEDBACK };
+      }
       if (!record.running) {
         return {
           success: false,
@@ -294,6 +338,8 @@ export class AppServerTool {
       };
     }
 
+    const refusal = await refuseTrackedSecretExecution(record.cwd);
+    if (refusal) return refusal;
     const bin = process.env.CODEBUDDY_TUNNEL_BIN || 'cloudflared';
     const ttlMs = Math.min(
       Math.max(60_000, (opts?.ttlMinutes ?? 0) * 60_000 || Number(process.env.CODEBUDDY_PREVIEW_TTL_MS) || DEFAULT_TUNNEL_TTL_MS),
@@ -302,6 +348,7 @@ export class AppServerTool {
 
     let tunnelChild;
     try {
+      checkAutomaticNetwork('public tunnels');
       tunnelChild = spawn(bin, ['tunnel', '--url', record.url], {
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -428,11 +475,7 @@ export class AppServerTool {
 
   private killGroup(pid: number, signal: NodeJS.Signals): void {
     try {
-      if (process.platform !== 'win32') {
-        process.kill(-pid, signal);
-      } else {
-        process.kill(pid, signal);
-      }
+      killTree(pid, signal);
     } catch {
       try {
         process.kill(pid, signal);
@@ -450,7 +493,7 @@ export class AppServerTool {
       for (const record of this.servers.values()) {
         if (record.running) {
           try {
-            process.kill(process.platform !== 'win32' ? -record.pid : record.pid, 'SIGKILL');
+            killTree(record.pid, 'SIGKILL');
           } catch {
             // Already gone.
           }

@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
 /**
  * Team Collaboration System
  *
@@ -886,6 +887,7 @@ export class TeamSessionManager extends EventEmitter {
     }
 
     try {
+      checkRequestAddress(`${this.config.serverUrl}/sessions/${sessionId}`);
       this.ws = new WebSocket(`${this.config.serverUrl}/sessions/${sessionId}`);
 
       this.ws.on('open', () => {

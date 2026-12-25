@@ -1,16 +1,5 @@
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
-
-function normalizeHostname(hostname: string): string {
-  const trimmed = hostname.trim().toLowerCase();
-  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-export function isLoopbackHostname(hostname: string): boolean {
-  return LOOPBACK_HOSTS.has(normalizeHostname(hostname));
-}
+export { isLoopbackHostOrAddress, isLoopbackHostOrAddress as isLoopbackHostname } from '../../../../src/providers/model-egress';
+import { isLoopbackHostOrAddress } from '../../../../src/providers/model-egress';
 
 export function isLoopbackBaseUrl(baseUrl: string | undefined): boolean {
   const value = baseUrl?.trim();
@@ -21,7 +10,7 @@ export function isLoopbackBaseUrl(baseUrl: string | undefined): boolean {
   try {
     const normalized = value.includes('://') ? value : `http://${value}`;
     const hostname = new URL(normalized).hostname;
-    return isLoopbackHostname(hostname);
+    return isLoopbackHostOrAddress(hostname);
   } catch {
     return false;
   }

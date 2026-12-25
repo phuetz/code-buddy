@@ -76,6 +76,7 @@ export class UnifiedSearchTool implements ITool {
       maxResults: input.max_results as number | undefined,
       fileTypes: input.file_types as string[] | undefined,
       includeHidden: input.include_hidden as boolean | undefined,
+      offset: input.offset as number | undefined,
     };
 
     return await getSearch(context?.cwd).search(query, options);
@@ -129,6 +130,10 @@ export class UnifiedSearchTool implements ITool {
           include_hidden: {
             type: 'boolean',
             description: 'Include hidden files in search',
+          },
+          offset: {
+            type: 'number',
+            description: 'Index of the first result to show (continue a paged result)',
           },
         },
         required: ['query'],

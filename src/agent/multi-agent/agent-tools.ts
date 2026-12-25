@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * Multi-Agent 5-Tool Surface — LLM-callable agent orchestration
  *
@@ -16,6 +17,7 @@ import path from 'path';
 import { logger } from '../../utils/logger.js';
 import { readAgentMemory, appendAgentMemory, type AgentMemoryScope } from './agent-memory-integration.js';
 import type { ContextEngine } from '../../context/context-engine.js';
+import { removeWorktreeSafely } from '../../git/safe-worktree-removal.js';
 
 // ============================================================================
 // Types
@@ -38,6 +40,7 @@ export interface AgentThread {
   worktreePath?: string;
   /** Worktree isolation: branch name created for this agent */
   worktreeBranch?: string;
+  worktreeRepoRoot?: string;
 }
 
 export interface SpawnOptions {
@@ -158,6 +161,22 @@ export function spawnAgent(options: SpawnOptions): AgentThread | (AgentThread & 
     memoryScope: options.memory,
   };
 
+  if (options.isolation === 'worktree') {
+    const repoRoot = process.cwd();
+    const worktreePath = path.join(repoRoot, '.codebuddy', 'worktrees', id);
+    const branchName = `codebuddy/agent/${id}`;
+    try {
+      execSync(safeGitCommand(`git worktree add "${worktreePath}" -b "${branchName}"`, repoRoot), { cwd: repoRoot, stdio: 'pipe' });
+    } catch (err) {
+      logger.warn(`Agent ${thread.nickname}: worktree creation failed`, { error: String(err) });
+      return { error: 'Worktree isolation failed. Subagent launch refused.' };
+    }
+    thread.worktreePath = worktreePath;
+    thread.worktreeBranch = branchName;
+    thread.worktreeRepoRoot = repoRoot;
+    logger.info(`Agent ${thread.nickname}: isolated worktree at ${worktreePath}`);
+  }
+
   threads.set(id, thread);
 
   // Increment CODEBUDDY_CLI_DEPTH for sub-agent nesting tracking
@@ -177,20 +196,6 @@ export function spawnAgent(options: SpawnOptions): AgentThread | (AgentThread & 
   }
 
   messageQueues.set(id, [initialPrompt]);
-
-  // Worktree isolation: create a dedicated git worktree for this agent
-  if (options.isolation === 'worktree') {
-    const worktreePath = path.join(process.cwd(), '.codebuddy', 'worktrees', id);
-    const branchName = `codebuddy/agent/${id}`;
-    try {
-      execSync(`git worktree add "${worktreePath}" -b "${branchName}"`, { cwd: process.cwd(), stdio: 'pipe' });
-      thread.worktreePath = worktreePath;
-      thread.worktreeBranch = branchName;
-      logger.info(`Agent ${thread.nickname}: isolated worktree at ${worktreePath}`);
-    } catch (err) {
-      logger.warn(`Agent ${thread.nickname}: worktree creation failed, running in shared directory`, { error: String(err) });
-    }
-  }
 
   // Context engine prepareSubagentSpawn hook (Native Engine v2026.3.7)
   if (contextEngineProvider) {
@@ -388,6 +393,17 @@ export function closeAgent(agentId: string): boolean {
   const thread = threads.get(agentId);
   if (!thread) return false;
 
+  if (thread.worktreePath) {
+    try {
+      if (!thread.worktreeRepoRoot) throw new Error('Missing worktree ownership');
+      removeWorktreeSafely(thread.worktreeRepoRoot, thread.worktreePath);
+      // Keep the branch: unmerged committed work is recoverable by its name.
+    } catch (err) {
+      logger.warn('Agent worktree retained for recovery', { error: String(err) });
+      return false;
+    }
+  }
+
   thread.status = 'closed';
   messageQueues.delete(agentId);
 
@@ -397,32 +413,6 @@ export function closeAgent(agentId: string): boolean {
       const engine = contextEngineProvider();
       engine?.onSubagentEnded?.(agentId, [], thread.result);
     } catch { /* context engine hook optional */ }
-  }
-
-  // Worktree isolation: commit changes and remove the worktree
-  if (thread.worktreePath && thread.worktreeBranch) {
-    try {
-      const status = execSync('git status --porcelain', {
-        cwd: thread.worktreePath,
-        encoding: 'utf-8',
-      }).trim();
-      if (status) {
-        execSync(`git add -A && git commit -m "Agent work: ${thread.nickname}"`, {
-          cwd: thread.worktreePath,
-          stdio: 'pipe',
-        });
-      }
-      execSync(`git worktree remove "${thread.worktreePath}" --force`, {
-        cwd: process.cwd(),
-        stdio: 'pipe',
-      });
-      execSync(`git branch -D "${thread.worktreeBranch}"`, {
-        cwd: process.cwd(),
-        stdio: 'pipe',
-      });
-    } catch (err) {
-      logger.debug('Worktree cleanup failed', { error: String(err) });
-    }
   }
 
   agentEvents.emit('close', thread);

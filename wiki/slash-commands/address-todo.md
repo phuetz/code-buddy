@@ -24,7 +24,6 @@ Traiter un commentaire adressé à l’IA.
 
 Attendu : Resolution automatique du commentaire TODO cible
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/address-todo/terminal.txt)
 
 ## Invocation prévue
 

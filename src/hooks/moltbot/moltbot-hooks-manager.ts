@@ -19,7 +19,9 @@ import { DEFAULT_MOLTBOT_CONFIG } from "./config.js";
 import { IntroHookManager } from "./intro-hook-manager.js";
 import { SessionPersistenceManager } from "./session-persistence-manager.js";
 import { CommandLogger } from "./command-logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { projectRootFor, readProjectFile } from '../../security/project-file.js';
+import { projectInstructionFileAllowed } from '../../context/instruction-file-guard.js';
 
 /**
  * Unified manager for all Moltbot-inspired hooks
@@ -159,21 +161,17 @@ export class MoltbotHooksManager extends EventEmitter {
    * Load configuration from file
    */
   loadConfig(configPath?: string): void {
-    const loadPath = configPath || path.join(this.workingDirectory, ".codebuddy", "moltbot-hooks.json");
-
-    if (!fs.existsSync(loadPath)) {
-      return;
-    }
-
     try {
-      const fileConfig = readJsonAtomicSync<Partial<MoltbotHooksConfig> | null>(loadPath, null, {
-        mode: 0o600,
-        isValid: (value): value is Partial<MoltbotHooksConfig> => Boolean(
-          value && typeof value === 'object' && !Array.isArray(value),
-        ),
-      });
-      if (!fileConfig) return;
-
+      let fileConfig: Partial<MoltbotHooksConfig> | undefined;
+      const root = configPath && projectRootFor(configPath, 'moltbot-hooks.json');
+      if (configPath && !root) {
+        if (!projectInstructionFileAllowed(configPath, this.workingDirectory)) return;
+        const result = readJsonAtomicSyncReadOnly<Partial<MoltbotHooksConfig>>(configPath);
+        if (result.status === 'ok') fileConfig = result.value;
+      } else {
+        fileConfig = readProjectFile(root || this.workingDirectory, 'moltbot-hooks.json');
+      }
+      if (!fileConfig || typeof fileConfig !== 'object' || Array.isArray(fileConfig)) return;
       if (fileConfig.intro) {
         this.introManager.updateConfig(fileConfig.intro);
       }

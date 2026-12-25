@@ -101,9 +101,11 @@ export function createNextCommand(): Command {
 
       if (opts.dryRun) {
         console.log(JSON.stringify(contract, null, 2));
-        console.log(`\n(dry run — story ${story.id} left ${story.status})`);
+        if (contract.output !== 'json') console.log(`\n(dry run — story ${story.id} left ${story.status})`);
         return;
       }
+
+      const progress = contract.output === 'json' ? console.error : console.log;
 
       // ---- durable run dir + task file (lineage artifact) ---------------------
       const runId = `spec-${story.id}-${Date.now()}`;
@@ -114,7 +116,7 @@ export function createNextCommand(): Command {
 
       // ---- transition + run ---------------------------------------------------
       store.startStory(projectId, story.id, { runId });
-      console.log(`Story ${story.id} → IN_PROGRESS (run ${runId})`);
+      progress(`Story ${story.id} → IN_PROGRESS (run ${runId})`);
 
       let report: import('../agent/autonomous/agentic-coding-runner.js').AgenticCodingRunReport;
       try {
@@ -128,7 +130,7 @@ export function createNextCommand(): Command {
         });
         // Persist the report next to the task for lineage.
         await runner.writeAgenticCodingRunReport(report, path.join(runDir, 'report.json'));
-        console.log(runner.renderAgenticCodingRunReport(report));
+        if (contract.output !== 'json') console.log(runner.renderAgenticCodingRunReport(report));
       } catch (err) {
         const reason = `autonomous run failed: ${err instanceof Error ? err.message : String(err)}`;
         store.blockStory(projectId, story.id, reason);
@@ -136,7 +138,8 @@ export function createNextCommand(): Command {
       }
 
       // ---- map terminal status to a story transition -------------------------
-      applyOutcome(store, projectId, story.id, runId, report);
+      applyOutcome(store, projectId, story.id, runId, report, progress);
+      if (contract.output === 'json') console.log(JSON.stringify(report, null, 2));
     });
 
   return cmd;
@@ -154,12 +157,13 @@ function applyOutcome(
   storyId: string,
   runId: string,
   report: RunReport,
+  progress: (message: string) => void,
 ): void {
   switch (report.status) {
     case 'verified': {
       const evidence = summarizeVerification(report) || `autonomous run ${runId} verified`;
       store.completeStory(projectId, storyId, evidence);
-      console.log(`Story ${storyId} → DONE (evidence: ${evidence})`);
+      progress(`Story ${storyId} → DONE (evidence: ${evidence})`);
       return;
     }
     case 'blocked':
@@ -167,17 +171,18 @@ function applyOutcome(
     case 'verification_failed': {
       const reason = summarizeFailure(report) || `run ${runId} ended ${report.status}`;
       store.blockStory(projectId, storyId, reason);
-      console.log(`Story ${storyId} → BLOCKED: ${reason}`);
+      progress(`Story ${storyId} → BLOCKED: ${reason}`);
+      process.exitCode = 1;
       return;
     }
     default: {
       // 'ready' | 'previewed' | 'edited' — scaffolded but not verified. Stay honest.
-      console.log(`Story ${storyId} stays IN_PROGRESS (run status: ${report.status}).`);
-      console.log(
+      progress(`Story ${storyId} stays IN_PROGRESS (run status: ${report.status}).`);
+      progress(
         '  Supply edits to finish it:  buddy spec next --story ' +
           `${storyId} --edit-proposal-file <proposal.json> --apply --run-verification`,
       );
-      console.log(`  Or block it:  buddy spec story block ${storyId} --reason "<why>"`);
+      progress(`  Or block it:  buddy spec story block ${storyId} --reason "<why>"`);
     }
   }
 }

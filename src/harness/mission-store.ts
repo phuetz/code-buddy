@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /** Durable, single-host mission coordination. The store directory is operator-owned. */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -222,8 +223,8 @@ export class MissionStore {
     bounded(reviewer, 'reviewer', 256);
     return this.change(id, m => {
       if (!m || !['claimed', 'completed'].includes(m.status) || (m.status === 'claimed' && (m.expiresAt ?? 0) <= this.now())) throw new Error('Review requires active ownership or a completed mission');
-      const actualCommit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: m.operation.workspace, encoding: 'utf8', timeout: 5000 }).trim();
-      const dirty = execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: m.operation.workspace, encoding: 'utf8', timeout: 5000 }).trim();
+      const actualCommit = execFileSync('git', withGitSafety(['rev-parse', '--verify', 'HEAD'], m.operation.workspace), { cwd: m.operation.workspace, encoding: 'utf8', timeout: 5000 }).trim();
+      const dirty = execFileSync('git', withGitSafety(['status', '--porcelain', '--untracked-files=normal'], m.operation.workspace), { cwd: m.operation.workspace, encoding: 'utf8', timeout: 5000 }).trim();
       if (dirty) throw new Error('Review requires a clean worktree');
       if (!m?.review || m.review.author === reviewer || m.review.commit !== expectedCommit || actualCommit !== expectedCommit) throw new Error('Review requires an independent reviewer and unchanged commit');
       m.review.reviewer = reviewer; return m;

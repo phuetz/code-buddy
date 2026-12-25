@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Runtime backend readiness for the native Hermes-inspired profile.
  *
@@ -336,6 +337,7 @@ function runSmokeInvocation(
 ): HermesRuntimeSmokeResult {
   const started = options.now();
   const startedAtMs = Date.now();
+  if (REMOTE_SMOKE_BACKEND_IDS.has(backend.id)) checkAutomaticNetwork('remote runtime checks', options.env);
   const spawnInvocation = resolveCommandForSpawn(invocation.command, invocation.args, options.env);
   const result = spawnSync(spawnInvocation.command, spawnInvocation.args, {
     env: options.env,
@@ -866,6 +868,12 @@ export function runHermesRuntimeBackendSmoke(
 ): HermesRuntimeSmokeResult {
   const env = options.env ?? process.env;
   const now = options.now ?? (() => new Date());
+  if (REMOTE_SMOKE_BACKEND_IDS.has(options.backendId.trim())) {
+    try { checkAutomaticNetwork('remote runtime checks', env); }
+    catch (error) {
+      return blockedSmokeResult(options.backendId.trim(), 'blocked', (error as Error).message, { now: now() });
+    }
+  }
   const readiness = buildHermesRuntimeBackendsReadiness({
     env,
     homeDir: options.homeDir,

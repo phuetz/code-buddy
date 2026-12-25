@@ -12,7 +12,7 @@ function seed(workspace: GlobalWorkspace): void {
     privacy: 'local-only',
     provenance: { source: 'llm-specialist:test' },
     ttlMs: 60_000,
-    payload: { summary: 'Patrice souhaite approfondir la question de la mémoire.' },
+    payload: { summary: 'Auteur souhaite approfondir la question de la mémoire.' },
   });
   workspace.publish({
     kind: 'fact',
@@ -39,7 +39,7 @@ describe('CognitiveContextProjector', () => {
     expect(lease.turnContext).toContain('hypothèses, jamais des faits');
     expect(lease.turnContext).toContain('mémoire');
     expect(lease.evidence).toContain('deterministic-world-reducer');
-    expect(lease.evidence).not.toContain('Patrice souhaite');
+    expect(lease.evidence).not.toContain('Auteur souhaite');
   });
 
   it('fails closed for cloud egress and excludes the current correlation', () => {

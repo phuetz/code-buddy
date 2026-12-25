@@ -252,21 +252,21 @@ export function createFilmCommand(): Command {
   cmd
     .command('from-prompt <pitch>')
     .description(
-      'Génère une vidéo de présentation narrée depuis un simple sujet (le LLM planifie les scènes → narration Piper → rendu premium + sous-titres karaoké). $0 via ChatGPT.'
+      'Generate a narrated presentation video from a topic (LLM scene planning, Piper narration, premium rendering and karaoke subtitles). $0 via ChatGPT.'
     )
-    .option('--scenes <n>', 'nombre de scènes visé (défaut 6, ou 3 en --short)')
+    .option('--scenes <n>', 'target number of scenes (default 6, or 3 with --short)')
     .option(
       '--short',
-      'format court vertical 9:16 (réseaux) : narration percutante, ~3 scènes, 1080x1920'
+      'short vertical 9:16 format for social media: concise narration, ~3 scenes, 1080x1920'
     )
-    .option('--resolution <WxH>', "résolution de sortie (défaut '1920x1080')")
-    .option('--music <file>', 'musique de fond (défaut : une nappe générée)')
-    .option('--no-music', 'pas de musique de fond')
-    .option('--no-subtitles', 'pas de sous-titres karaoké')
-    .option('--lang <lang>', 'langue de la narration', 'français')
-    .option('--model <id>', 'modèle du planner (sinon le modèle courant)')
-    .option('--name <name>', 'nom du film')
-    .option('--out <file>', 'chemin de sortie explicite')
+    .option('--resolution <WxH>', "output resolution (default '1920x1080')")
+    .option('--music <file>', 'background music (default: generated ambient track)')
+    .option('--no-music', 'no background music')
+    .option('--no-subtitles', 'no karaoke subtitles')
+    .option('--lang <lang>', 'narration language', 'français')
+    .option('--model <id>', 'planner model (defaults to current model)')
+    .option('--name <name>', 'film name')
+    .option('--out <file>', 'explicit output path')
     .action(async (pitch: string, opts: Record<string, unknown>) => {
       const { produceVideoFromPrompt } = await import('../agent/film/video-studio.js');
       console.log(`🎬  Production vidéo depuis le prompt : « ${pitch} »`);

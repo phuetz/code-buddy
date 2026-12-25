@@ -6,6 +6,7 @@ import {
   hoistPermissionModeOption,
   installPermissionModeActionHook,
   parseCliPermissionMode,
+  parseCliSecurityMode,
 } from '../../src/cli/permission-mode-option.js';
 
 function runCli(args: string[], timeoutMs = 30_000): Promise<{
@@ -111,6 +112,37 @@ describe('global --permission-mode routing', () => {
     expect(applyMode).toHaveBeenCalledWith('acceptEdits');
   });
 
+  it.each([
+    [undefined, 'acceptEdits'], ['default', 'default'], ['plan', 'plan'], ['dontAsk', 'dontAsk'],
+  ])('full-auto uses edit approval unless an explicit permission mode wins (%s)', async (explicit, expected) => {
+    const program = new Command();
+    const applyMode = vi.fn();
+    program.option('--security-mode <mode>').option('--permission-mode <mode>');
+    program.action(() => { expect(applyMode).toHaveBeenCalledWith(expected); });
+    installPermissionModeActionHook(program, applyMode);
+    await program.parseAsync(['node', 'buddy', '--security-mode', 'full-auto',
+      ...(explicit ? ['--permission-mode', explicit] : [])]);
+  });
+
+  it.each([
+    ['suggest', 'default'], ['auto-edit', 'acceptEdits'], ['full-auto', 'acceptEdits'],
+  ])('maps --security-mode %s onto the permission mode %s', async (alias, expected) => {
+    const program = new Command();
+    const applyMode = vi.fn();
+    program.exitOverride();
+    program.option('--security-mode <mode>', 'legacy alias', parseCliSecurityMode).option('--permission-mode <mode>');
+    program.action(() => undefined);
+    installPermissionModeActionHook(program, applyMode);
+    await program.parseAsync(['node', 'buddy', '--security-mode', alias]);
+    expect(applyMode).toHaveBeenCalledWith(expected);
+  });
+
+  it('rejects an unknown security mode during option parsing', () => {
+    expect(() => parseCliSecurityMode('full-access')).toThrow(
+      'expected one of suggest, auto-edit, full-auto (received "full-access")',
+    );
+  });
+
   it('does not reinterpret literal arguments after --', () => {
     const argv = [
       'node',
@@ -141,5 +173,27 @@ describe('global --permission-mode — vrai processus CLI', () => {
     expect(result.timedOut).toBe(false);
     expect(result.exitCode).toBe(0);
     expect(output).not.toMatch(/ERROR[^\n]*Permission mode/i);
+  }, 45_000);
+
+  // `--security-mode` était refusé à l'analyse : l'option existait mais ne
+  // faisait rien. Elle doit maintenant poser la posture que lisent les portes.
+  it('--security-mode auto-edit pose réellement acceptEdits', async () => {
+    const result = await runCli(['--security-mode', 'auto-edit', 'approvals', 'policy']);
+    expect(result.timedOut).toBe(false);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Permission mode: acceptEdits');
+  }, 45_000);
+
+  it('--permission-mode explicite l’emporte sur --security-mode', async () => {
+    const result = await runCli(['--security-mode', 'full-auto', '--permission-mode', 'plan', 'approvals', 'policy']);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Permission mode: plan');
+  }, 45_000);
+
+  it('refuse une valeur inconnue au lieu de l’ignorer', async () => {
+    const result = await runCli(['--security-mode', 'full-access', 'approvals', 'policy']);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('expected one of suggest, auto-edit, full-auto');
+    expect(result.stdout).not.toContain('Permission mode:');
   }, 45_000);
 });

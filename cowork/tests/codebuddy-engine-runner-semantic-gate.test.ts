@@ -98,8 +98,8 @@ function userMessage(sessionId: string, text: string): Message {
 }
 
 function makeContinuity(options: {
-  recordAssistant: ReturnType<typeof vi.fn>;
-  messages?: Array<{ role: string; content: string }>;
+  recordAssistant: ReturnType<typeof vi.fn<(messageId: string, content: string) => void>>;
+  messages?: import('../src/main/companion/cross-channel-continuity').PreparedCoworkContinuity['messages'];
   turnContext?: string;
   freshEvidence?: string;
 }) {

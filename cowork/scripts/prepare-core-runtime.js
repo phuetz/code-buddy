@@ -17,7 +17,8 @@
  * safely flatten.
  *
  * Root optionalDependencies are deliberately not seeded, except the few Cowork
- * cannot ship without (COWORK_REQUIRED_OPTIONAL_DEPENDENCIES). The others remain
+ * cannot ship without (COWORK_REQUIRED_OPTIONAL_DEPENDENCIES). Root optional
+ * peers are not seeded either, except COWORK_REQUIRED_PEER_DEPENDENCIES. The others remain
  * optional capabilities, while every dependency (including optional platform
  * helpers) reachable from a required production package is included. Set
  * CODEBUDDY_CORE_INCLUDE_OPTIONAL=1 for a full, larger runtime. Native core
@@ -85,6 +86,20 @@ const MAX_NPM_PACKAGE_NAME_LENGTH = 214;
 const COWORK_REQUIRED_OPTIONAL_DEPENDENCIES = Object.freeze([
   '@google/generative-ai',
   'string-width',
+]);
+
+/**
+ * Root optional peerDependencies that Cowork keeps shipping. The npm package no
+ * longer installs them (their published chains carry high advisories), but the
+ * desktop app has no npm prefix where a user could add them: the browser
+ * operator and Browserbase smoke import `@browserbasehq/stagehand`, and the
+ * document generator imports `pptxgenjs`. A development install provides them
+ * (devDependencies); staging fails by name without them, as before they became
+ * peers.
+ */
+const COWORK_REQUIRED_PEER_DEPENDENCIES = Object.freeze([
+  '@browserbasehq/stagehand',
+  'pptxgenjs',
 ]);
 
 function isWithinRoot(root, candidate) {
@@ -341,6 +356,7 @@ function collectInstalledRuntimePackagePaths(coreRoot, options = {}) {
       : undefined;
   const includeRootOptional = options.includeRootOptional === true;
   const requiredOptionalDependencies = options.requiredOptionalDependencies ?? [];
+  const requiredPeerDependencies = options.requiredPeerDependencies ?? [];
   const rootPackagePath = path.join(coreRoot, 'package.json');
   if (!fs.existsSync(rootPackagePath)) {
     throw new Error(`Code Buddy package manifest is missing: ${rootPackagePath}`);
@@ -405,6 +421,21 @@ function collectInstalledRuntimePackagePaths(coreRoot, options = {}) {
       throw new Error(
         `Cowork-required optional dependency is not installed: ${dependencyName} ` +
           '(the packaged slash-command gateway imports it; run npm install without --omit=optional)',
+      );
+    }
+    queue.push({ packagePath: resolved, dependencyName, obligation: 'cowork' });
+  }
+  for (const dependencyName of requiredPeerDependencies) {
+    if (!Object.hasOwn(rootPackage.peerDependencies ?? {}, dependencyName)) {
+      throw new Error(
+        `Cowork-required peer dependency ${dependencyName} is not declared as a peer by the core package: ${rootPackagePath}`,
+      );
+    }
+    const resolved = resolveInstalledDependencyPath(coreRoot, '', dependencyName);
+    if (!resolved) {
+      throw new Error(
+        `Cowork-required peer dependency is not installed: ${dependencyName} ` +
+          '(Cowork ships it with the core runtime; run npm install with development dependencies)',
       );
     }
     queue.push({ packagePath: resolved, dependencyName, obligation: 'cowork' });
@@ -532,6 +563,9 @@ function prepareCoreRuntime(options = {}) {
   const requiredOptionalDependencies = [
     ...(options.requiredOptionalDependencies ?? COWORK_REQUIRED_OPTIONAL_DEPENDENCIES),
   ];
+  const requiredPeerDependencies = [
+    ...(options.requiredPeerDependencies ?? COWORK_REQUIRED_PEER_DEPENDENCIES),
+  ];
   const coreDist = path.join(coreRoot, 'dist');
 
   if (
@@ -568,6 +602,7 @@ function prepareCoreRuntime(options = {}) {
     arch,
     includeRootOptional,
     requiredOptionalDependencies,
+    requiredPeerDependencies,
   });
 
   fs.rmSync(runtimeRoot, { recursive: true, force: true });
@@ -626,6 +661,7 @@ function prepareCoreRuntime(options = {}) {
     arch,
     includeRootOptional,
     requiredOptionalDependencies,
+    requiredPeerDependencies,
     packageCount: packagePaths.length,
     nativeOverrides,
   };
@@ -651,6 +687,7 @@ function main() {
 
 module.exports = {
   COWORK_REQUIRED_OPTIONAL_DEPENDENCIES,
+  COWORK_REQUIRED_PEER_DEPENDENCIES,
   CORE_RUNTIME_RELATIVE_PATH,
   CORE_RUNTIME_ENTRYPOINT,
   collectInstalledRuntimePackagePaths,

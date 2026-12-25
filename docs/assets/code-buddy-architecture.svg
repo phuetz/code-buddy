@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="title desc">
+  <title id="title">Code Buddy architecture</title><desc id="desc">Terminal, Cowork, HTTP and peers use the same agent runtime. It connects permission-controlled tools to local and cloud providers.</desc>
+  <rect width="1000" height="420" rx="24" fill="#101b2b"/>
+  <g font-family="sans-serif" text-anchor="middle" fill="#f5f7fa">
+    <text x="500" y="55" font-size="28" font-weight="700">One agent runtime, multiple interfaces</text>
+    <g fill="#1e3047" stroke="#8bd9da" stroke-width="2"><rect x="40" y="95" width="270" height="100" rx="16"/><rect x="365" y="95" width="270" height="100" rx="16"/><rect x="690" y="95" width="270" height="100" rx="16"/><rect x="200" y="265" width="600" height="100" rx="16"/></g>
+    <g font-size="21"><text x="175" y="133">Interfaces</text><text x="500" y="133">Agent loop</text><text x="825" y="133">Tools</text><text x="500" y="306">Local and cloud providers</text></g>
+    <g font-size="15" fill="#c2d4e6"><text x="175" y="163">Terminal · Cowork · HTTP · peers</text><text x="500" y="163">Context · actions · verification</text><text x="825" y="163">Files · shell · MCP · permissions</text><text x="500" y="335">Separate runtime, subscription or API credentials required</text></g>
+    <g stroke="#8bd9da" stroke-width="3" fill="none"><path d="M310 145h55m270 0h55M500 195v70"/></g>
+  </g>
+</svg>

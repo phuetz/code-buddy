@@ -19,6 +19,7 @@ import {
   parseSseStream,
   isFreshUserTurn,
   ChatGptResponsesProvider,
+  stableProjectPromptCacheKey,
 } from '../../../src/codebuddy/providers/provider-chatgpt-responses.js';
 import type { ChatGptAuth } from '../../../src/providers/codex-oauth.js';
 import type { ChatGptCodexModelCatalog } from '../../../src/providers/chatgpt-models.js';
@@ -45,6 +46,32 @@ describe('convertMessages — chat/completions → Codex Responses input shape',
       role: 'user',
       content: [{ type: 'input_text', text: 'Hi' }],
     });
+  });
+
+  it("transmet une image utilisateur en input_image au lieu de la sérialiser en texte", () => {
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+    const out = convertMessages([
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Où est le bouton Valider ?' },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ],
+      },
+    ] as CodeBuddyMessage[]);
+    expect(out.input[0]).toMatchObject({
+      type: 'message',
+      role: 'user',
+      content: [
+        { type: 'input_text', text: 'Où est le bouton Valider ?' },
+        { type: 'input_image', image_url: dataUrl },
+      ],
+    });
+    // Témoin de l'ancien défaut : aucune partie texte ne doit contenir le base64.
+    const texts = (out.input[0] as { content: Array<{ text?: string }> }).content
+      .map((p) => p.text ?? '')
+      .join('');
+    expect(texts).not.toContain('base64');
   });
 
   it('joins multiple system messages with double newline', () => {
@@ -387,6 +414,29 @@ describe('parseSseStream — Codex SSE → OpenAI ChatCompletionChunk', () => {
     expect(finished).toBe(true);
   });
 
+  it('labels chunks with the model the backend reports serving', async () => {
+    const stream = makeSseStream([
+      'data: {"type":"response.created","response":{"model":"gpt-5.5-served"}}\n\n',
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n',
+      'data: {"type":"response.completed","response":{"model":"gpt-5.5-served"}}\n\n',
+    ]);
+
+    const models: string[] = [];
+    for await (const chunk of parseSseStream(stream, 'gpt-5.5')) models.push(chunk.model);
+    expect(models).toEqual(['gpt-5.5-served', 'gpt-5.5-served']);
+  });
+
+  it('keeps the requested model label when the backend reports none', async () => {
+    const stream = makeSseStream([
+      'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n',
+      'data: {"type":"response.completed"}\n\n',
+    ]);
+
+    const models: string[] = [];
+    for await (const chunk of parseSseStream(stream, 'gpt-5.5')) models.push(chunk.model);
+    expect(models).toEqual(['gpt-5.5', 'gpt-5.5']);
+  });
+
   it('maps Responses usage onto the final completion chunk', async () => {
     const stream = makeSseStream([
       'data: {"type":"response.completed","response":{"usage":{"input_tokens":120,"output_tokens":30,"total_tokens":150,"input_tokens_details":{"cached_tokens":80}}}}\n\n',
@@ -665,7 +715,7 @@ function authBundle(overrides: Partial<ChatGptAuth> = {}): ChatGptAuth {
   return {
     access_token: 'tok-123',
     account_id: 'acct_xyz',
-    email: 'patrice@example.com',
+    email: 'user@example.com',
     plan_type: 'plus',
     is_fedramp: false,
     ...overrides,
@@ -708,6 +758,24 @@ function discoveredCatalog(): ChatGptCodexModelCatalog {
   };
 }
 
+describe('prompt_cache_key stable par projet', () => {
+  it('deux constructions du même dossier partagent la clé, un autre dossier non', () => {
+    const make = (projectDir: string) => new ChatGptResponsesProvider({
+      authProvider: async () => null,
+      model: 'gpt-5.5',
+      defaultMaxTokens: 1000,
+      projectDir,
+    });
+    const alpha = Reflect.get(make('/tmp/dossier-alpha'), 'promptCacheKey');
+    const alphaAgain = Reflect.get(make('/tmp/dossier-alpha'), 'promptCacheKey');
+    const beta = Reflect.get(make('/tmp/dossier-beta'), 'promptCacheKey');
+    expect(alpha).toBe(alphaAgain);
+    expect(alpha).toBe(stableProjectPromptCacheKey('/tmp/dossier-alpha'));
+    expect(alpha).toMatch(/^cb-project-[0-9a-f]{16}$/);
+    expect(beta).not.toBe(alpha);
+  });
+});
+
 describe('ChatGptResponsesProvider — chatStream wiring', () => {
   it('preserves response.incomplete as length and truncated in chat()', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(streamingResponse([
@@ -726,6 +794,28 @@ describe('ChatGptResponsesProvider — chatStream wiring', () => {
 
     expect(response.choices[0]?.finish_reason).toBe('length');
     expect(response.truncated).toBe(true);
+  });
+
+  // CodeBuddyClient prefers getEffectiveModel() over response.model when it
+  // records the effective call, so the provider must remember what was served.
+  it('reports the model the backend announces through getEffectiveModel()', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(streamingResponse([
+      'data: {"type":"response.created","response":{"model":"gpt-5.5-served"}}\n\n',
+      'data: {"type":"response.output_text.delta","delta":"ok"}\n\n',
+      'data: {"type":"response.completed","response":{"model":"gpt-5.5-served"}}\n\n',
+    ]));
+    const provider = new ChatGptResponsesProvider({
+      authProvider: async () => authBundle(),
+      model: 'gpt-5.5',
+      defaultMaxTokens: 1_000,
+    });
+
+    const response = await provider.chat([
+      { role: 'user', content: 'Work' } as CodeBuddyMessage,
+    ]);
+
+    expect(response.model).toBe('gpt-5.5-served');
+    expect(provider.getEffectiveModel()).toBe('gpt-5.5-served');
   });
 
   it('surfaces Responses usage through non-streaming chat', async () => {
@@ -1147,7 +1237,7 @@ describe('ChatGptResponsesProvider — chatStream wiring', () => {
     });
     // …but the agent's task-router hands back a grok coding model mid-session
     // (this is what crashed: grok → 400, fallback gpt-5.2 → 400 → throw).
-    provider.setModel('grok-code-fast-1');
+    provider.setModel('grok-code-fast-1', false);
 
     const warnSpy = vi.spyOn(logger, 'warn');
     const out: string[] = [];

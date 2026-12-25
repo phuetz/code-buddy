@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 import fs from 'fs/promises';
 
 import type { ToolResult } from '../types/index.js';
@@ -365,7 +366,7 @@ async function requestGateway(context: YuanbaoContext, request: YuanbaoRequest):
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), context.timeoutMs);
   try {
-    const response = await context.fetchImpl(joinUrl(context.gatewayUrl, request.path), {
+    const response = await guardedModelFetch(context.fetchImpl)(joinUrl(context.gatewayUrl, request.path), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -13,6 +13,8 @@
  * @module renderer/components/studio/preview-health-model
  */
 
+import { bodyLang, type PromptLang } from './prompt-lang.js';
+
 export interface PreviewSignals {
   /** Exit code of the build probe (`vite build`); null/undefined = not run. */
   buildExitCode?: number | null;
@@ -121,39 +123,67 @@ export function collectPreviewHealth(signals: PreviewSignals): PreviewHealthRepo
   return { ok, problems, warnings, summary };
 }
 
-const KIND_LABEL: Record<PreviewProblemKind, string> = {
-  build: 'Erreur de build (vite build)',
-  runtime: "Erreur d'exécution dans l'aperçu",
-  overlay: 'Overlay d’erreur Vite',
-  blank: 'Page blanche',
-  placeholder: 'Application non écrite',
-  navigation: "L'aperçu ne se charge pas",
-};
+const PREVIEW_FIX_COPY = {
+  fr: {
+    kinds: {
+      build: 'Erreur de build (vite build)',
+      runtime: "Erreur d'exécution dans l'aperçu",
+      overlay: 'Overlay d’erreur Vite',
+      blank: 'Page blanche',
+      placeholder: 'Application non écrite',
+      navigation: "L'aperçu ne se charge pas",
+    } satisfies Record<PreviewProblemKind, string>,
+    lead: "L'application démarre mais son aperçu est cassé. Problèmes détectés automatiquement :",
+    warnings: 'Autres erreurs console (contexte) :',
+    rules: [
+      'Corrige la CAUSE en éditant les fichiers du projet :',
+      '- lis d’abord le fichier en cause, puis réécris-le en ENTIER (aucun « // reste inchangé », aucun code factice) ;',
+      '- chaque import doit pointer vers un fichier que tu crées réellement ou vers un paquet présent dans package.json ' +
+        '(ajoute-le à package.json avec une version majeure existante si besoin — App Studio relancera l’installation) ;',
+      '- vérifie les exports nommés/par défaut entre fichiers ;',
+      "- n'exécute AUCUNE commande shell (App Studio relance le build et l'aperçu lui-même).",
+      'Termine par une phrase qui dit ce que tu as changé.',
+    ],
+  },
+  en: {
+    kinds: {
+      build: 'Build error (vite build)',
+      runtime: 'Runtime error in the preview',
+      overlay: 'Vite error overlay',
+      blank: 'Blank page',
+      placeholder: 'App not written yet',
+      navigation: 'The preview does not load',
+    } satisfies Record<PreviewProblemKind, string>,
+    lead: 'The app starts but its preview is broken. Problems detected automatically:',
+    warnings: 'Other console errors (context):',
+    rules: [
+      'Fix the CAUSE by editing the project files:',
+      '- read the faulty file first, then rewrite it ENTIRELY (no “// rest unchanged”, no placeholder code);',
+      '- every import must point to a file you actually create or to a package present in package.json ' +
+        '(add it to package.json with an existing major version if needed — App Studio will rerun the install);',
+      '- check the named/default exports between files;',
+      '- do NOT run any shell command (App Studio reruns the build and the preview itself).',
+      'End with one sentence saying what you changed.',
+    ],
+  },
+} as const;
 
 /**
  * Message handed back to the SAME agent session (bolt.diy's "Fix this preview
- * error" + our no-shell / full-file contract).
+ * error" + our no-shell / full-file contract), in the interface language (Chinese
+ * reuses English). The action header (`autoFix` / `fixRequested`) is added by the caller;
+ * problem details are technical diagnostics and are never translated.
  */
-export function buildPreviewFixPrompt(report: PreviewHealthReport): string {
-  const parts: string[] = [
-    "L'application démarre mais son aperçu est cassé. Problèmes détectés automatiquement :",
-  ];
+export function buildPreviewFixPrompt(report: PreviewHealthReport, lang: PromptLang = 'en'): string {
+  const copy = PREVIEW_FIX_COPY[bodyLang(lang)];
+  const parts: string[] = [copy.lead];
   for (const p of report.problems.slice(0, 6)) {
-    parts.push('', `### ${KIND_LABEL[p.kind]}`, '```', p.detail.slice(0, 2000), '```');
+    parts.push('', `### ${copy.kinds[p.kind]}`, '```', p.detail.slice(0, 2000), '```');
   }
   if (report.warnings.length) {
-    parts.push('', 'Autres erreurs console (contexte) :', '```', report.warnings.join('\n').slice(0, 1200), '```');
+    parts.push('', copy.warnings, '```', report.warnings.join('\n').slice(0, 1200), '```');
   }
-  parts.push(
-    '',
-    'Corrige la CAUSE en éditant les fichiers du projet :',
-    '- lis d’abord le fichier en cause, puis réécris-le en ENTIER (aucun « // reste inchangé », aucun code factice) ;',
-    '- chaque import doit pointer vers un fichier que tu crées réellement ou vers un paquet présent dans package.json ' +
-      '(ajoute-le à package.json avec une version majeure existante si besoin — App Studio relancera l’installation) ;',
-    '- vérifie les exports nommés/par défaut entre fichiers ;',
-    "- n'exécute AUCUNE commande shell (App Studio relance le build et l'aperçu lui-même).",
-    'Termine par une phrase qui dit ce que tu as changé.',
-  );
+  parts.push('', ...copy.rules);
   return parts.join('\n');
 }
 

@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 import type { ProviderModelInfo } from '../../renderer/types';
 import { normalizeLmStudioBaseUrl } from './auth-utils';
 
@@ -23,7 +24,7 @@ export async function listLmStudioModels(input: {
   apiKey?: string;
 }): Promise<ProviderModelInfo[]> {
   const baseUrl = buildBaseUrl(input.baseUrl);
-  const response = await fetch(`${baseUrl}/models`, {
+  const response = await modelFetch(`${baseUrl}/models`, {
     method: 'GET',
     headers: buildHeaders(input.apiKey),
     signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),

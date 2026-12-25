@@ -53,14 +53,14 @@ describe('web_test steps (real browser + real loopback server)', () => {
     `);
 
     const steps: WebTestStep[] = [
-      { action: 'type', selector: '#name', value: 'Patrice' },
+      { action: 'type', selector: '#name', value: 'Auteur' },
       { action: 'click', selector: '#go' },
     ];
     const result = await webTest.execute({
       url: pages.url,
       steps,
       assertions: [
-        { type: 'text', value: 'Bonjour Patrice' },
+        { type: 'text', value: 'Bonjour Auteur' },
         { type: 'selector', value: '#out' },
       ],
       screenshot: false,
@@ -70,10 +70,10 @@ describe('web_test steps (real browser + real loopback server)', () => {
     expect((result.data as { passed: boolean }).passed).toBe(true);
     expect(result.output).toContain('PASSED');
     // The two interactions rendered as OK checks, in order…
-    expect(result.output).toContain('✓ step 1 type "Patrice" into "#name": ok');
+    expect(result.output).toContain('✓ step 1 type "Auteur" into "#name": ok');
     expect(result.output).toContain('✓ step 2 click "#go": ok');
     // …and the flow's result was then verified.
-    expect(result.output).toContain('✓ assert text "Bonjour Patrice"');
+    expect(result.output).toContain('✓ assert text "Bonjour Auteur"');
     expect(result.output).toContain('✓ assert selector "#out"');
   });
 

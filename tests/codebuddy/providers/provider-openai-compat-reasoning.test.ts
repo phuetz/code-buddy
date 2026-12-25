@@ -24,6 +24,22 @@ function stubChat(provider: OpenAICompatProvider): ReturnType<typeof vi.fn> {
 }
 
 describe('OpenAI reasoning request parameters', () => {
+  it.each(['gpt-6.1', 'gpt-6'])('adapts %s on the official OpenAI endpoint', async (model) => {
+    const provider = makeProvider('https://api.openai.com/v1', model);
+    const create = stubChat(provider);
+
+    await provider.chat([{ role: 'user', content: 'Solve this' }], [], {
+      maxTokens: 4096,
+      temperature: 0.2,
+    });
+
+    const payload = create.mock.calls[0]![0] as Record<string, unknown>;
+    expect({ max_tokens: payload.max_tokens, temperature: payload.temperature, max_completion_tokens: payload.max_completion_tokens })
+      .toEqual({ max_tokens: undefined, temperature: undefined, max_completion_tokens: 4096 });
+    expect(payload).not.toHaveProperty('max_tokens');
+    expect(payload).not.toHaveProperty('temperature');
+  });
+
   it('uses max_completion_tokens and omits temperature for o-series chat', async () => {
     const provider = makeProvider('https://api.openai.com/v1', 'o3');
     const create = stubChat(provider);
@@ -39,8 +55,8 @@ describe('OpenAI reasoning request parameters', () => {
     expect(payload).not.toHaveProperty('temperature');
   });
 
-  it('adapts GPT-5 streaming requests', async () => {
-    const provider = makeProvider('https://api.openai.com/v1', 'gpt-5.6');
+  it.each(['gpt-5.6', 'gpt-6', 'gpt-6.1'])('adapts %s streaming requests', async (model) => {
+    const provider = makeProvider('https://api.openai.com/v1', model);
     const create = vi.fn().mockResolvedValue(
       (async function* () {
         yield {
@@ -67,8 +83,8 @@ describe('OpenAI reasoning request parameters', () => {
     expect(payload).not.toHaveProperty('temperature');
   });
 
-  it('keeps standard parameters for non-reasoning OpenAI models', async () => {
-    const provider = makeProvider('https://api.openai.com/v1', 'gpt-4.1');
+  it.each(['gpt-4.1', 'gpt-4o'])('keeps standard parameters for %s', async (model) => {
+    const provider = makeProvider('https://api.openai.com/v1', model);
     const create = stubChat(provider);
 
     await provider.chat([{ role: 'user', content: 'Hello' }], [], {
@@ -82,8 +98,8 @@ describe('OpenAI reasoning request parameters', () => {
     expect(payload).not.toHaveProperty('max_completion_tokens');
   });
 
-  it('does not rewrite reasoning-like model names on other backends', async () => {
-    const provider = makeProvider('https://api.x.ai/v1', 'o3-compatible');
+  it.each(['o3-compatible', 'gpt-6.1'])('does not rewrite %s on other backends', async (model) => {
+    const provider = makeProvider('https://api.x.ai/v1', model);
     const create = stubChat(provider);
 
     await provider.chat([{ role: 'user', content: 'Hello' }], [], {

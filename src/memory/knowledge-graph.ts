@@ -25,6 +25,7 @@
 import { createHash } from 'crypto';
 import { dirname, join } from 'path';
 import { logger } from '../utils/logger.js';
+import { redactCredentials } from '../fleet/privacy-lint.js';
 import { readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 import { shouldWriteProjectRuntimeFiles } from '../utils/runtime-flags.js';
 
@@ -586,12 +587,13 @@ export class KnowledgeGraph {
     let extracted = 0;
     const userEntity = this.ensureUserEntity();
 
+    const safeMessage = redactCredentials(message);
     for (const pattern of EXTRACTION_PATTERNS) {
-      const match = message.match(pattern.pattern);
+      const match = safeMessage.match(pattern.pattern);
       if (!match) continue;
 
       const { entity: name, properties } = pattern.extract(match);
-      if (!name || name.length < 2 || name.length > 100) continue;
+      if (!name || name.length < 2 || name.length > 100 || name.includes('[REDACTED:')) continue;
 
       const target = this.addEntity(pattern.entityType, name, properties || {});
       const temporal = (properties as Record<string, unknown>)?.temporal as string | undefined;
@@ -850,12 +852,13 @@ export class KnowledgeGraph {
     let reinforced = 0;
     const userEntity = this.ensureUserEntity();
 
+    const safeMessage = redactCredentials(message);
     for (const pattern of EXTRACTION_PATTERNS) {
-      const match = message.match(pattern.pattern);
+      const match = safeMessage.match(pattern.pattern);
       if (!match) continue;
 
       const { entity: name, properties } = pattern.extract(match);
-      if (!name || name.length < 2 || name.length > 100) continue;
+      if (!name || name.length < 2 || name.length > 100 || name.includes('[REDACTED:')) continue;
 
       // Content-hash dedup
       const hash = contentHash(pattern.entityType, name);
@@ -1101,6 +1104,8 @@ export class KnowledgeGraph {
   }
 
   private markDirty(): void {
+    // A deferred save can run after the headless CLI restores its environment.
+    if (!shouldWriteProjectRuntimeFiles()) return;
     this.dirty = true;
     // Debounced auto-save (5 seconds)
     if (this.saveTimer) clearTimeout(this.saveTimer);

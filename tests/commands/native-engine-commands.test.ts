@@ -20,8 +20,6 @@ import {
   registerGatewayPairingCommands,
   registerFleetAutonomyCommands,
 } from '../../src/commands/cli/native-engine-commands';
-import { getHeartbeatEngine } from '../../src/daemon/heartbeat.js';
-import { resetAuthProfileManager } from '../../src/auth/profile-manager.js';
 
 // ============================================================================
 // Mocks for dynamic imports
@@ -37,6 +35,14 @@ const mockEngine = {
 
 jest.mock('../../src/daemon/heartbeat.js', () => ({
   getHeartbeatEngine: jest.fn((_opts?: unknown) => mockEngine),
+}));
+
+const mockHeartbeatRequest = jest.fn();
+const mockHeartbeatControl = jest.fn();
+jest.mock('../../src/daemon/heartbeat-control.js', () => ({
+  requestHeartbeat: mockHeartbeatRequest,
+  startHeartbeatControl: mockHeartbeatControl,
+  validHeartbeatInterval: (interval: number) => interval > 0 && interval <= 2_147_483_647,
 }));
 
 const mockSkillsHub = {
@@ -224,11 +230,11 @@ const mockAuthProfileManager = {
   getStatus: jest.fn(),
   addProfile: jest.fn(),
   removeProfile: jest.fn(),
+  clearCooldowns: jest.fn(),
 };
 
 jest.mock('../../src/auth/profile-manager.js', () => ({
   getAuthProfileManager: jest.fn(function() { return mockAuthProfileManager; }),
-  resetAuthProfileManager: jest.fn(),
 }));
 
 
@@ -263,7 +269,10 @@ function getErrorOutput(): string {
 // ============================================================================
 
 describe('Native Engine CLI Commands', () => {
+  let previousExitCode: typeof process.exitCode;
   beforeEach(() => {
+    previousExitCode = process.exitCode;
+    process.exitCode = undefined;
     jest.clearAllMocks();
     consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(function() {});
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(function() {});
@@ -273,6 +282,7 @@ describe('Native Engine CLI Commands', () => {
   });
 
   afterEach(() => {
+    process.exitCode = previousExitCode;
     consoleLogSpy.mockRestore();
     consoleErrorSpy.mockRestore();
     processExitSpy.mockRestore();
@@ -288,31 +298,48 @@ describe('Native Engine CLI Commands', () => {
     beforeEach(() => {
       program = createProgram();
       registerHeartbeatCommands(program);
+      mockHeartbeatRequest.mockResolvedValue(null);
+      mockHeartbeatControl.mockImplementation(async (_role: string, interval = 1800000) => ({
+        close: async () => {},
+        report: { config: { intervalMs: interval } },
+      }));
+      mockEngine.getConfig.mockReturnValue({ intervalMs: 1800000 });
     });
 
     describe('heartbeat start', () => {
       it('should start engine with default interval', async () => {
         await program.parseAsync(['node', 'test', 'heartbeat', 'start']);
 
-        expect(getHeartbeatEngine).toHaveBeenCalledWith({ intervalMs: 1800000 });
-        expect(mockEngine.start).toHaveBeenCalled();
-        expect(getLogOutput()).toContain('Heartbeat started (interval: 1800s)');
+        expect(mockHeartbeatRequest).toHaveBeenCalledWith('start', undefined);
+        expect(mockHeartbeatControl).toHaveBeenCalledWith('standalone', undefined);
+        expect(getLogOutput()).toContain('interval: 1800s');
       });
 
       it('should start engine with custom interval', async () => {
         await program.parseAsync(['node', 'test', 'heartbeat', 'start', '--interval', '60000']);
 
-        expect(getHeartbeatEngine).toHaveBeenCalledWith({ intervalMs: 60000 });
-        expect(mockEngine.start).toHaveBeenCalled();
-        expect(getLogOutput()).toContain('Heartbeat started (interval: 60s)');
+        expect(mockHeartbeatControl).toHaveBeenCalledWith('standalone', 60000);
+        expect(getLogOutput()).toContain('interval: 60s');
+      });
+
+      it('uses the existing daemon without opening another controller', async () => {
+        mockHeartbeatRequest.mockResolvedValue({ daemon: { pid: 4321 }, report: { config: { intervalMs: 2000 } } });
+
+        await program.parseAsync(['node', 'test', 'heartbeat', 'start', '--interval', '2000']);
+
+        expect(mockHeartbeatRequest).toHaveBeenCalledWith('start', 2000);
+        expect(mockHeartbeatControl).not.toHaveBeenCalled();
+        expect(getLogOutput()).toContain('PID: 4321, interval: 2s');
       });
     });
 
     describe('heartbeat stop', () => {
       it('should stop the engine', async () => {
+        mockHeartbeatRequest.mockResolvedValue({ daemon: { pid: 4321 } });
         await program.parseAsync(['node', 'test', 'heartbeat', 'stop']);
 
-        expect(mockEngine.stop).toHaveBeenCalled();
+        expect(mockHeartbeatRequest).toHaveBeenCalledWith('stop');
+        expect(mockEngine.stop).not.toHaveBeenCalled();
         expect(getLogOutput()).toContain('Heartbeat stopped');
       });
     });
@@ -498,6 +525,15 @@ describe('Native Engine CLI Commands', () => {
 
         const output = getLogOutput();
         expect(output).toContain('Result:\nNo response');
+      });
+
+      it('reports a failed tick as a command failure', async () => {
+        mockEngine.tick.mockResolvedValue({ skipped: false, suppressed: false, error: 'Fixture transport failed' });
+
+        await program.parseAsync(['node', 'test', 'heartbeat', 'tick']);
+
+        expect(process.exitCode).toBe(1);
+        expect(getErrorOutput()).toContain('Heartbeat tick failed: Fixture transport failed');
       });
     });
   });
@@ -890,7 +926,9 @@ describe('Native Engine CLI Commands', () => {
         await program.parseAsync(['node', 'test', 'hub', 'publish', './skills/new-skill']);
 
         expect(mockSkillsHub.publish).toHaveBeenCalledWith('./skills/new-skill', {});
-        expect(getLogOutput()).toContain('Published new-skill v1.0.0');
+        expect(getLogOutput()).toContain('Prepared new-skill v1.0.0');
+        expect(getLogOutput()).toContain('nothing was uploaded');
+        expect(getLogOutput()).not.toContain('Published');
       });
 
       it('should pass the key id through when signing inline', async () => {
@@ -1216,6 +1254,20 @@ describe('Native Engine CLI Commands', () => {
       expect(getLogOutput()).toContain('Autonomy service installed');
     });
 
+    it('prints the installer warnings (linger) without acting on them', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(function() {});
+      mockServiceInstall.mockResolvedValueOnce({
+        success: true, servicePath: '/x.service', platform: 'linux',
+        warnings: ['Linger is disabled for this user. If desired, an administrator can run: loginctl enable-linger 1000'],
+      } as never);
+      try {
+        const tmp = require('path').join(require('os').tmpdir(), 'cb-autonomy-svc-test');
+        await program.parseAsync(['node', 'test', 'autonomy', 'install', '--dir', tmp]);
+        expect(warn.mock.calls.map((c: unknown[]) => c.join(' ')).join('\n')).toContain('loginctl enable-linger 1000');
+        expect(getLogOutput()).toContain('Autonomy service installed');
+      } finally { warn.mockRestore(); }
+    });
+
     it('uninstalls the autonomy service', async () => {
       await program.parseAsync(['node', 'test', 'autonomy', 'uninstall']);
       expect(mockServiceUninstall).toHaveBeenCalled();
@@ -1375,7 +1427,7 @@ describe('Native Engine CLI Commands', () => {
         expect(output).toContain('You are a helpful assistant.');
       });
 
-      it('should try variations of the name (with .md, uppercase)', async () => {
+      it('should normalize names for lookup', async () => {
         // All return null except the uppercase+.md variant
         mockIdentityManager.get.mockImplementation((name: string) => {
           if (name === 'SOUL.md') {
@@ -1389,13 +1441,8 @@ describe('Native Engine CLI Commands', () => {
           return null;
         });
 
-        await program.parseAsync(['node', 'test', 'identity', 'get', 'soul']);
+        await program.parseAsync(['node', 'test', 'identity', 'get', 'soul.MD']);
 
-        // The code tries: mgr.get(name) ?? mgr.get(`${name}.md`) ?? mgr.get(name.toUpperCase()) ?? mgr.get(`${name.toUpperCase()}.md`)
-        // name='soul' -> 'soul' (null), 'soul.md' (null), 'SOUL' (null), 'SOUL.md' (found)
-        expect(mockIdentityManager.get).toHaveBeenCalledWith('soul');
-        expect(mockIdentityManager.get).toHaveBeenCalledWith('soul.md');
-        expect(mockIdentityManager.get).toHaveBeenCalledWith('SOUL');
         expect(mockIdentityManager.get).toHaveBeenCalledWith('SOUL.md');
         expect(getLogOutput()).toContain('SOUL.md');
       });
@@ -1405,7 +1452,8 @@ describe('Native Engine CLI Commands', () => {
 
         await program.parseAsync(['node', 'test', 'identity', 'get', 'MISSING']);
 
-        expect(getLogOutput()).toContain('Identity file not found: MISSING');
+        expect(getErrorOutput()).toContain('Identity file not found: MISSING');
+        expect(process.exitCode).toBe(1);
       });
     });
 
@@ -1418,16 +1466,11 @@ describe('Native Engine CLI Commands', () => {
         expect(getLogOutput()).toContain('Updated SOUL.md');
       });
 
-      it('should handle name that already ends in .MD (toUpperCase quirk)', async () => {
-        // Note: The source does name.toUpperCase().endsWith('.md') which is always false
-        // because toUpperCase() produces '.MD' not '.md'. So 'USER.MD' becomes 'USER.MD.md'.
-        // The check only works for lowercase '.md' input (e.g., 'user.md' -> 'USER.MD' which does NOT endsWith '.md').
-        // This test documents the actual behavior.
+      it('should keep one canonical Markdown extension', async () => {
         await program.parseAsync(['node', 'test', 'identity', 'set', 'USER.md', 'User preferences']);
 
-        // 'USER.md'.toUpperCase() = 'USER.MD' which does NOT endsWith('.md'), so '.md' is appended
-        expect(mockIdentityManager.set).toHaveBeenCalledWith('USER.MD.md', 'User preferences');
-        expect(getLogOutput()).toContain('Updated USER.MD.md');
+        expect(mockIdentityManager.set).toHaveBeenCalledWith('USER.md', 'User preferences');
+        expect(getLogOutput()).toContain('Updated USER.md');
       });
 
       it('should uppercase the filename', async () => {
@@ -2219,7 +2262,8 @@ describe('Native Engine CLI Commands', () => {
 
         await program.parseAsync(['node', 'test', 'auth-profile', 'remove', 'ghost-profile']);
 
-        expect(getLogOutput()).toContain('Profile not found: ghost-profile');
+        expect(getErrorOutput()).toContain('Profile not found: ghost-profile');
+        expect(process.exitCode).toBe(1);
       });
     });
 
@@ -2227,7 +2271,7 @@ describe('Native Engine CLI Commands', () => {
       it('should reset the auth profile manager', async () => {
         await program.parseAsync(['node', 'test', 'auth-profile', 'reset']);
 
-        expect(resetAuthProfileManager).toHaveBeenCalled();
+        expect(mockAuthProfileManager.clearCooldowns).toHaveBeenCalled();
         expect(getLogOutput()).toContain('Auth profile manager reset. All cooldowns cleared.');
       });
     });

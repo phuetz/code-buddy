@@ -99,6 +99,19 @@ describe('atomic state writes', () => {
     expect(await fsPromises.readdir(tempDir)).toEqual(['failure.json']);
   });
 
+  it('rechecks the primary after acquiring a recovery lock', async () => {
+    const file = join(tempDir, 'session.json');
+    await writeFile(file + '.bak', '1');
+    const result = await readJsonAtomic(file, 0, {
+      withRecoveryLock: async recover => {
+        await writeFile(file, '2');
+        return recover();
+      },
+    });
+    expect(result).toBe(2);
+    expect(await readFile(file, 'utf8')).toBe('2');
+  });
+
   it('keeps the previous content when the temporary write is interrupted', async () => {
     const target = join(tempDir, 'state.json');
     await writeFile(target, '{"version":1}\n', 'utf8');

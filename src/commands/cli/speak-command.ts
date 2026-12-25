@@ -24,6 +24,45 @@ export function registerSpeakCommand(program: Command): void {
     .option("--url <url>", "AudioReader API URL", "http://localhost:8000")
     .option("--voicebox-url <url>", "Voicebox API URL (defaults to CODEBUDDY_VOICEBOX_URL)")
     .action(async (textParts: string[], opts: { engine?: string; voice?: string; language?: string; listVoices?: boolean; speed: string; format: string; out?: string; url: string; voiceboxUrl?: string }) => {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        if (opts.listVoices) {
+          // Only what is really present is presented as usable.
+          const { CONTRACT_TTS_ENGINES, ttsEngineInstalled } = await import('../../voice/speech-availability.js');
+          const installed = CONTRACT_TTS_ENGINES.filter(engine => ttsEngineInstalled(engine));
+          const absent = CONTRACT_TTS_ENGINES.filter(engine => !installed.includes(engine));
+          console.log('Local speech engines (CODEBUDDY_VOICE_CONTRACT)');
+          console.log(`  installed: ${installed.join(', ') || 'none'}`);
+          if (absent.length) console.log(`  not installed: ${absent.join(', ')}`);
+          return;
+        }
+        const { renderSpeechFile, SpeechError } = await import('../../voice/speech-service.js');
+        try {
+          const format = opts.format.trim().toLowerCase();
+          if (format !== 'wav' && format !== 'ogg' && format !== 'mp3') {
+            throw new SpeechError('INVALID_REQUEST', 'tts');
+          }
+          const result = await renderSpeechFile(textParts.join(' '), {
+            engine: opts.engine, voice: opts.voice, language: opts.language, outputPath: opts.out, format,
+          });
+          if (opts.out) {
+            console.log(JSON.stringify(result));
+            return;
+          }
+          const { runSpeechCommand } = await import('../../voice/speech-adapters.js');
+          const { unlink } = await import('node:fs/promises');
+          try {
+            await runSpeechCommand(process.platform === 'darwin' ? 'afplay' : 'aplay', [result.outputPath], {
+              signal: AbortSignal.timeout(120_000), remainingMs: () => Infinity,
+            });
+          } finally {
+            await unlink(result.outputPath).catch(() => {});
+          }
+        } catch (error) {
+          console.error(error instanceof SpeechError ? error.message : 'Speech synthesis or playback failed.');
+          process.exitCode = 1;
+        }
+        return;
+      }
       // Engine selection: explicit --engine wins, else CODEBUDDY_TTS_ENGINE, else audioreader.
       const engine = (opts.engine ?? process.env.CODEBUDDY_TTS_ENGINE ?? 'audioreader').trim().toLowerCase();
 

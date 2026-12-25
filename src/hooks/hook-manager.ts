@@ -1,10 +1,10 @@
-import fs from "fs-extra";
 import * as path from "path";
 import os from "os";
 import { spawn } from "child_process";
 import { getErrorMessage } from "../types/index.js";
 import { logger } from "../utils/logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { loadHookConfig, canExecuteLoadedHook, buildHookEnv } from './project-hook-config.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 export type HookEvent =
   | "PreToolUse"
@@ -76,24 +76,10 @@ export class HookManager {
   }
 
   private loadHooks(): void {
-    // Load global hooks first
-    if (fs.existsSync(this.globalConfigPath)) {
-      try {
-        const globalConfig = readJsonAtomicSync<HooksConfig | null>(this.globalConfigPath, null, { mode: 0o600 });
-        if (globalConfig) this.hooks = [...(globalConfig.hooks || [])];
-      } catch (error) {
-        logger.warn(`Failed to load global hooks config: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-
-    // Load project-level hooks (override/extend global)
-    if (fs.existsSync(this.configPath)) {
-      try {
-        const projectConfig = readJsonAtomicSync<HooksConfig | null>(this.configPath, null, { mode: 0o600 });
-        if (projectConfig) this.hooks = [...this.hooks, ...(projectConfig.hooks || [])];
-      } catch (error) {
-        logger.warn(`Failed to load project hooks config: ${error instanceof Error ? error.message : String(error)}`);
-      }
+    this.hooks = [];
+    for (const [directory, file] of [[path.dirname(path.dirname(this.globalConfigPath)), this.globalConfigPath], [process.cwd(), this.configPath]]) {
+      const config = loadHookConfig<HooksConfig>(directory!, file);
+      if (Array.isArray(config?.hooks)) this.hooks.push(...config.hooks);
     }
   }
 
@@ -116,7 +102,7 @@ export class HookManager {
 
   public getHooksForEvent(event: HookEvent): Hook[] {
     return this.hooks.filter(
-      (hook) => hook.event === event && hook.enabled !== false
+      (hook) => hook.event === event && hook.enabled !== false && canExecuteLoadedHook(hook)
     );
   }
 
@@ -218,7 +204,7 @@ export class HookManager {
       const child = spawn("sh", ["-c", hook.command], {
         stdio: ["pipe", "pipe", "pipe"],
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           GROK_HOOK_EVENT: context.event,
           GROK_HOOK_TOOL: context.toolName || "",
           GROK_HOOK_SESSION: context.sessionId || "",

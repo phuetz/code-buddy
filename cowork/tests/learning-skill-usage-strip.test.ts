@@ -148,12 +148,12 @@ describe('LearningSkillUsageStrip', () => {
     root = createRoot(target);
 
     await act(async () => {
-      root?.render(React.createElement(LearningSkillUsageStrip, { cwd: 'D:/CascadeProjects/grok-cli-weekend' }));
+      root?.render(React.createElement(LearningSkillUsageStrip, { cwd: 'D:/ExampleProjects/grok-cli-weekend' }));
       await Promise.resolve();
     });
 
     expect(list).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       limit: 6,
     });
     expect(target.textContent).toContain('learned-loaded-skill');

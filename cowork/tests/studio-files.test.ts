@@ -19,8 +19,8 @@ describe('studio file operations', () => {
 
   it('round-trips read and write within a temp project', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'studio-files-'));
-    const written = await writeProjectFile(root, 'src/App.tsx', 'export const App = 1;');
-    const read = await readProjectFile(root, 'src/App.tsx');
+    const written = await writeProjectFile(root, 'src/App.tsx', 'export const App = 1;', { isTrustedWorkspace: () => true });
+    const read = await readProjectFile(root, 'src/App.tsx', { isTrustedWorkspace: () => true });
     expect(written).toEqual({ ok: true, data: { path: 'src/App.tsx' } });
     expect(read).toEqual({ ok: true, data: 'export const App = 1;' });
     await expect(readFile(path.join(root, 'src/App.tsx'), 'utf8')).resolves.toBe('export const App = 1;');

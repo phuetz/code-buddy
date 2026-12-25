@@ -26,12 +26,26 @@ import {
   buildToolBindings,
   sanitizeToolName,
   CODE_EXEC_LIMITS,
-} from './code-exec-tool.js';
+} from './code-exec-catalog.js';
 import { FormalToolRegistry } from './registry/tool-registry.js';
 import { ToolRegistry } from './registry.js';
 import type { PreflightDiagnostic, PreflightWorkerResult } from './code-exec-preflight-runner.js';
 
 const PREFLIGHT_LIMITS = { timeoutMs: 5000, maxHeapMb: 128 } as const;
+const PREFLIGHT_MAX_TIMEOUT_MS = 120_000;
+
+/**
+ * Délai du worker de préflight. Sans `CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS` (ou avec une
+ * valeur non positive ou non numérique), il reste à 5000 ms comme avant. Sur une machine
+ * chargée, le démarrage du worker (Node, tsx, TypeScript) peut dépasser 5 s : la variable
+ * permet de l'allonger, plafonnée à 120 s.
+ */
+export function resolvePreflightTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const parsed = Number(env.CODEBUDDY_CODE_EXEC_PREFLIGHT_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0
+    ? Math.min(PREFLIGHT_MAX_TIMEOUT_MS, Math.floor(parsed)) || 1
+    : PREFLIGHT_LIMITS.timeoutMs;
+}
 
 export type { PreflightDiagnostic, PreflightWorkerResult as PreflightResult };
 
@@ -455,6 +469,7 @@ export async function runCodeExecPreflight(
   const declarations = generateToolDeclarations(scopedCatalog);
   if (declarations.length > 1000000) return { success: false, diagnostics: [], error: 'Preflight declarations exceed size limit' };
   const runnerPath = resolvePreflightRunnerPath();
+  const timeoutMs = resolvePreflightTimeoutMs();
 
   return new Promise<PreflightWorkerResult>((resolve) => {
     let settled = false;
@@ -488,14 +503,14 @@ export async function runCodeExecPreflight(
         success: false,
         diagnostics: [
           {
-            message: `TypeScript preflight validation timed out after ${PREFLIGHT_LIMITS.timeoutMs}ms`,
+            message: `TypeScript preflight validation timed out after ${timeoutMs}ms`,
             category: 'error',
           },
         ],
-        error: `TypeScript preflight validation timed out after ${PREFLIGHT_LIMITS.timeoutMs}ms`,
+        error: `TypeScript preflight validation timed out after ${timeoutMs}ms`,
         declarations,
       });
-    }, PREFLIGHT_LIMITS.timeoutMs);
+    }, timeoutMs);
 
     const onAbort = (): void => {
       finish({

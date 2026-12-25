@@ -1,6 +1,13 @@
+import { resolveSessionPath, sessionDirectory } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
-import { spawn as defaultSpawn, execSync as defaultExecSync } from 'child_process';
+import {
+  spawn as defaultSpawn,
+  execSync as defaultExecSync,
+  execFileSync as defaultExecFileSync,
+  execFile as defaultExecFile,
+} from 'child_process';
+import type { LlmEndpoint } from '../providers/auxiliary-llm.js';
 import { ToolResult, getErrorMessage } from '../types/index.js';
 import { fileURLToPath } from 'url';
 import { logger } from '../utils/logger.js';
@@ -64,10 +71,29 @@ export interface OCRToolOptions {
    */
   execSync?: typeof defaultExecSync;
   /**
+   * Injected `execFileSync` (ImageMagick crop). Arguments are passed as an
+   * array: model-supplied values never reach a shell.
+   */
+  execFileSync?: typeof defaultExecFileSync;
+  /** Injected `execFile` (Windows-native OCR through PowerShell). */
+  execFile?: typeof defaultExecFile;
+  /**
    * Override the dynamic `import('tesseract.js')`. Tests supply a rejecting
    * stub so engine 2 fails on a microtask instead of loading WASM.
    */
   loadTesseractJs?: TesseractJsLoader;
+}
+
+const MAX_REGION_COORDINATE = 1_000_000;
+
+/** `WxH+X+Y` for ImageMagick, or null when a coordinate is not a safe integer. */
+function toCropGeometry(region: unknown): string | null {
+  if (!region || typeof region !== 'object') return null;
+  const { x, y, width, height } = region as Record<string, unknown>;
+  const valid = (value: unknown, min: number): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= MAX_REGION_COORDINATE;
+  if (!valid(x, 0) || !valid(y, 0) || !valid(width, 1) || !valid(height, 1)) return null;
+  return `${width}x${height}+${x}+${y}`;
 }
 
 export class OCRTool {
@@ -78,12 +104,16 @@ export class OCRTool {
   private readonly platform: NodeJS.Platform;
   private readonly spawnImpl: typeof defaultSpawn;
   private readonly execSyncImpl: typeof defaultExecSync;
+  private readonly execFileSyncImpl: typeof defaultExecFileSync;
+  private readonly execFileImpl: typeof defaultExecFile;
   private readonly loadTesseractJs: TesseractJsLoader;
 
   constructor(options: OCRToolOptions = {}) {
     this.platform = options.platform ?? process.platform;
     this.spawnImpl = options.spawn ?? defaultSpawn;
     this.execSyncImpl = options.execSync ?? defaultExecSync;
+    this.execFileSyncImpl = options.execFileSync ?? defaultExecFileSync;
+    this.execFileImpl = options.execFile ?? defaultExecFile;
     this.loadTesseractJs = options.loadTesseractJs
       ?? (async () => import('tesseract.js') as unknown as Awaited<ReturnType<TesseractJsLoader>>);
   }
@@ -93,7 +123,7 @@ export class OCRTool {
    */
   async extractText(filePath: string, options: OCROptions = {}): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'ocr');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -142,16 +172,21 @@ export class OCRTool {
         return await this.runTesseract(resolvedPath, options);
       }
 
-      // 4. Try Cloud Vision API
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (apiKey) {
-        return await this.runVisionOCR(resolvedPath, apiKey);
+      // 4. Ask the model of the session, or the vision model of its provider.
+      // Key, address and model go together; local-only mode sends nothing away.
+      let endpoint: LlmEndpoint | undefined;
+      let refusal = '';
+      try {
+        const { requireVisionEndpoint } = await import('../providers/auxiliary-llm.js');
+        endpoint = requireVisionEndpoint('the OCR tool');
+      } catch (error) {
+        refusal = getErrorMessage(error);
       }
+      if (endpoint) return await this.runVisionOCR(resolvedPath, endpoint);
 
       return {
         success: false,
-        error: 'All OCR engines failed or were unavailable (Windows OCR failed, Tesseract.js failed, Tesseract CLI not found, and no API keys configured).'
+        error: `All OCR engines failed or were unavailable (Windows OCR failed, Tesseract.js failed, Tesseract CLI not found). ${refusal}`
       };
     } catch (error) {
       return {
@@ -311,13 +346,8 @@ export class OCRTool {
     };
   }
 
-  /**
-   * Run OCR using vision API (OpenAI or similar)
-   */
-  private async runVisionOCR(imagePath: string, apiKey: string): Promise<ToolResult> {
-    const axios = (await import('axios')).default;
-
-    // Read image and convert to base64
+  /** Run OCR with a vision model, at the address and with the key that go with it. */
+  private async runVisionOCR(imagePath: string, endpoint: LlmEndpoint): Promise<ToolResult> {
     const buffer = await this.vfs.readFileBuffer(imagePath);
     const base64 = buffer.toString('base64');
     const ext = path.extname(imagePath).toLowerCase();
@@ -325,40 +355,22 @@ export class OCRTool {
 
     try {
       const startTime = Date.now();
-
-      const response = await axios.post(
-        'https://api.openai.com/v1/chat/completions',
+      const { CodeBuddyClient } = await import('../codebuddy/client.js');
+      const client = new CodeBuddyClient(endpoint.apiKey, endpoint.model, endpoint.baseURL, { enableFallbacks: false });
+      const response = await client.chat([
         {
-          model: 'gpt-4-vision-preview',
-          messages: [
+          role: 'user',
+          content: [
             {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: 'Extract all text from this image. Return ONLY the extracted text, preserving the original layout and formatting as much as possible. Do not include any explanations or comments.'
-                },
-                {
-                  type: 'image_url',
-                  image_url: {
-                    url: `data:${mediaType};base64,${base64}`
-                  }
-                }
-              ]
-            }
-          ],
-          max_tokens: 4096
-        },
-        {
-          headers: {
-            'Authorization': `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-          },
-          timeout: 60000
+              type: 'text',
+              text: 'Extract all text from this image. Return ONLY the extracted text, preserving the original layout and formatting as much as possible. Do not include any explanations or comments.'
+            },
+            { type: 'image_url', image_url: { url: `data:${mediaType};base64,${base64}` } }
+          ]
         }
-      );
+      ], [], { maxTokens: 4096, timeoutMs: 60000 });
 
-      const text = response.data.choices[0]?.message?.content || '';
+      const text = response.choices[0]?.message?.content || '';
       const processingTime = Date.now() - startTime;
 
       const result: OCRResult = {
@@ -372,10 +384,9 @@ export class OCRTool {
         data: result
       };
     } catch (error) {
-      const errorMsg = (error as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || getErrorMessage(error);
       return {
         success: false,
-        error: `Vision OCR failed: ${errorMsg}`
+        error: `Vision OCR failed with ${endpoint.model} (${endpoint.provider}): ${getErrorMessage(error)}. Set CODEBUDDY_MODEL_VISION to choose another model of this provider.`
       };
     }
   }
@@ -453,6 +464,15 @@ export class OCRTool {
     region: { x: number; y: number; width: number; height: number },
     options: OCROptions = {}
   ): Promise<ToolResult> {
+    // The region comes from the model and is not typed at runtime.
+    const crop = toCropGeometry(region);
+    if (!crop) {
+      return {
+        success: false,
+        error: 'Invalid OCR region: x and y must be non-negative integers, width and height positive integers',
+      };
+    }
+
     // For region extraction, we need ImageMagick to crop first
     try {
       this.execSyncImpl('which convert', { stdio: 'ignore' });
@@ -463,7 +483,7 @@ export class OCRTool {
       };
     }
 
-    const resolvedPath = path.resolve(process.cwd(), filePath);
+    const resolvedPath = resolveSessionPath(filePath, 'ocr');
     if (!await this.vfs.exists(resolvedPath)) {
       return {
         success: false,
@@ -471,14 +491,12 @@ export class OCRTool {
       };
     }
 
-    const tempPath = path.join(process.cwd(), '.codebuddy', 'temp', `ocr_region_${Date.now()}.png`);
+    const tempPath = path.join(sessionDirectory(), '.codebuddy', 'temp', `ocr_region_${Date.now()}.png`);
     await this.vfs.ensureDir(path.dirname(tempPath));
 
     try {
       // Crop the region using ImageMagick
-      this.execSyncImpl(
-        `convert "${resolvedPath}" -crop ${region.width}x${region.height}+${region.x}+${region.y} "${tempPath}"`
-      );
+      this.execFileSyncImpl('convert', [resolvedPath, '-crop', crop, tempPath], { stdio: 'ignore' });
 
       const result = await this.extractText(tempPath, options);
 
@@ -530,16 +548,19 @@ export class OCRTool {
   private async runWindowsNativeOCR(imagePath: string): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const { exec } = await import('child_process');
-      const { promisify } = await import('util');
-      const execAsync = promisify(exec);
-
       const __filename = fileURLToPath(import.meta.url);
       const __dirname = path.dirname(__filename);
       const scriptPath = path.join(__dirname, 'win-ocr.ps1');
 
-      const cmd = `powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}" -ImagePath "${imagePath}"`;
-      const { stdout } = await execAsync(cmd, { timeout: 15000 });
+      // Arguments as an array: the image path never reaches a command line parser.
+      const stdout = await new Promise<string>((resolve, reject) => {
+        this.execFileImpl(
+          'powershell',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-ImagePath', imagePath],
+          { timeout: 15000, encoding: 'utf8', windowsHide: true },
+          (error, out) => (error ? reject(error) : resolve(String(out))),
+        );
+      });
 
       const parsed = JSON.parse(stdout.trim());
       if (parsed.success) {

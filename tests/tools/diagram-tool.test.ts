@@ -51,6 +51,13 @@ describe('DiagramTool', () => {
   };
 
   describe('generateFromMermaid', () => {
+    it.each(['graph TD; A[Lecture] --> B[Validation]', 'graph TD\nA[Lecture] --> B[Validation]'])('renders inline labeled edges: %s', async (code) => {
+      const result = await tool.generateFromMermaid(code, { outputFormat: 'ascii' });
+      expect(result.success).toBe(true);
+      expect(result.output).toContain('Lecture');
+      expect(result.output).toContain('Validation');
+      expect(result.output).not.toContain('No nodes found');
+    });
     it('should generate ASCII diagram', async () => {
       mockVfs.ensureDir.mockResolvedValue(undefined);
       
@@ -58,7 +65,9 @@ describe('DiagramTool', () => {
       
       expect(result.success).toBe(true);
       expect((result.data as any).format).toBe('ascii');
-      expect(result.output).toContain('No nodes found in flowchart'); // Basic mock implementation check
+      expect(result.output).toContain('A');
+      expect(result.output).toContain('B');
+      expect(result.output).not.toContain('No nodes found in flowchart');
     });
 
     it('renders an all-zero pie chart without NaN (total=0 guard)', async () => {

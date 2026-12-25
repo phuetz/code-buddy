@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, rename, stat } from 'fs/promises';
 import path from 'path';
-import { readRecentDialogueHearing } from '../companion/dialogue-percepts.js';
+import { readRecentDialogueHearingWithTime } from '../companion/dialogue-percepts.js';
 import { detectEmotion } from '../companion/reply-augment.js';
 import {
   analyzeConversationTurn,
@@ -25,6 +25,11 @@ import {
 import type { ConversationTurn } from '../conversation/types.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
+import {
+  isDreamCurationEnabled,
+  resolveRelativeDates,
+  stageRecurringLessonProposals,
+} from './dreaming.js';
 
 export interface EpisodeSummary {
   at: number;
@@ -41,6 +46,7 @@ export interface EpisodeSummary {
   lastUserPoint?: string;
   lastAssistantPosition?: string;
   fingerprint?: string;
+  sessionId?: string;
 }
 
 const PERSONAL_FACT =
@@ -58,8 +64,16 @@ export function isSalientHeard(text: string): boolean {
  * duplicates (STT re-hears). Keeps recent utterances AND earlier salient ones (a train tomorrow
  * must not vanish because six small-talk turns followed). No LLM — the caller may refine.
  */
-export function summarizeEpisode(heard: string[], now: number): EpisodeSummary {
-  const clean = heard.map((s) => (s ?? '').trim()).filter(Boolean);
+export type HeardUtterance = string | { text: string; at?: number };
+
+export function summarizeEpisode(heard: HeardUtterance[], now: number): EpisodeSummary {
+  const curate = isDreamCurationEnabled();
+  const clean = heard.map(utterance => {
+    const text = (typeof utterance === 'string' ? utterance : utterance.text).trim();
+    const at = typeof utterance === 'string' ? undefined : utterance.at;
+    return curate && at !== undefined && Number.isFinite(at) && !Number.isNaN(new Date(at).getTime())
+      ? resolveRelativeDates(text, at) : text;
+  }).filter(Boolean);
   const distinct: string[] = [];
   for (const t of clean) {
     if (t !== distinct[distinct.length - 1]) distinct.push(t);
@@ -119,13 +133,31 @@ function lastMatching(
     .map(({ turn }) => safeExcerpt(turn.content));
 }
 
+function resolveTurnTimestampMs(ts: unknown, fallbackMs: number): number {
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (ts instanceof Date && Number.isFinite(ts.getTime())) return ts.getTime();
+  if (typeof ts === 'string' && ts.trim()) {
+    const parsed = Date.parse(ts);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallbackMs;
+}
+
 /** Build a compact "where we were" memory from both sides of the conversation. */
 export function summarizeConversationEpisode(
   sourceTurns: ConversationTurn[],
   now: number
 ): EpisodeSummary {
+  const curate = isDreamCurationEnabled();
   const turns = sourceTurns
-    .map((turn) => ({ role: turn.role, content: turn.content.trim() }) satisfies ConversationTurn)
+    .map((turn: ConversationTurn & { timestamp?: number | string | Date }) => {
+      const trimmed = turn.content.trim();
+      const anchor = resolveTurnTimestampMs(turn.timestamp, now);
+      return {
+        role: turn.role,
+        content: curate && trimmed ? resolveRelativeDates(trimmed, anchor) : trimmed,
+      } satisfies ConversationTurn;
+    })
     .filter((turn) => turn.content)
     .slice(-40);
   if (turns.length === 0) return { at: now, count: 0, topics: [], line: '' };
@@ -190,10 +222,11 @@ export function summarizeConversationEpisode(
 export interface EpisodeDeps {
   now?: number;
   cwd?: string;
+  sessionId?: string;
   /** How many recent hearing percepts to consolidate. Default 20. */
   limit?: number;
   /** Read recent heard utterances. Default: the companion hearing percepts. */
-  readHeard?: (limit: number, cwd?: string) => Promise<string[]>;
+  readHeard?: (limit: number, cwd?: string) => Promise<HeardUtterance[]>;
   /** Prefer a complete cross-channel user/Lisa thread when available. */
   readConversation?: (limit: number) => Promise<ConversationTurn[]>;
   /** Optional LLM refinement of the episode line → null keeps the template. */
@@ -204,8 +237,8 @@ export interface EpisodeDeps {
   statePath?: string;
 }
 
-async function defaultReadHeard(limit: number, cwd?: string): Promise<string[]> {
-  return readRecentDialogueHearing(limit, cwd);
+async function defaultReadHeard(limit: number, cwd?: string): Promise<HeardUtterance[]> {
+  return readRecentDialogueHearingWithTime(limit, cwd);
 }
 
 /**
@@ -217,7 +250,7 @@ export async function runEpisodeConsolidation(deps: EpisodeDeps = {}): Promise<E
   const limit = deps.limit ?? 20;
   const now = deps.now ?? Date.now();
   let conversation: ConversationTurn[];
-  let heard: string[];
+  let heard: HeardUtterance[];
   try {
     conversation = deps.readConversation ? await deps.readConversation(limit) : [];
     heard =
@@ -236,12 +269,25 @@ export async function runEpisodeConsolidation(deps: EpisodeDeps = {}): Promise<E
     ? summarizeConversationEpisode(conversation, now)
     : summarizeEpisode(heard, now);
   if (!ep.line) return null;
+  const curate = isDreamCurationEnabled();
+  const explicitSessionId = curate
+    ? deps.sessionId?.trim() ||
+      process.env.CODEBUDDY_SESSION_ID?.trim() ||
+      conversation
+        .map((turn) => {
+          const rec = turn as unknown as Record<string, unknown>;
+          return typeof rec.sessionId === 'string' ? rec.sessionId.trim() : '';
+        })
+        .find(Boolean) ||
+      ''
+    : '';
 
+  const heardTexts = heard.map(value => typeof value === 'string' ? value : value.text);
   if (deps.refine) {
     try {
-      const refined = await deps.refine(heard);
+      const refined = await deps.refine(heardTexts);
       const candidate = refined?.trim() ?? '';
-      if (candidate && episodeLineIsGrounded(candidate, heard)) {
+      if (candidate && episodeLineIsGrounded(candidate, heardTexts)) {
         ep.line = candidate;
       } else if (candidate) {
         logger.warn('[episode] refinement dropped; invented content is not in the heard source');
@@ -253,7 +299,11 @@ export async function runEpisodeConsolidation(deps: EpisodeDeps = {}): Promise<E
     }
   }
 
-  ep.fingerprint = createHash('sha256').update(ep.line).digest('hex');
+  const fingerprintInput = explicitSessionId ? `${explicitSessionId}:${ep.line}` : ep.line;
+  ep.fingerprint = createHash('sha256').update(fingerprintInput).digest('hex');
+  if (curate) {
+    ep.sessionId = explicitSessionId || `ep-${ep.fingerprint.slice(0, 12)}`;
+  }
   const dir = path.join(deps.cwd ?? process.cwd(), '.codebuddy', 'companion');
   const statePath = deps.statePath ?? path.join(dir, 'episode-state.json');
     const previous = await readJsonAtomic<{ fingerprint?: unknown } | null>(statePath, null, {
@@ -287,6 +337,9 @@ export async function runEpisodeConsolidation(deps: EpisodeDeps = {}): Promise<E
       `[episode] could not promote episode: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  if (isDreamCurationEnabled()) {
+    await stageRecurringLessonProposals({ cwd: deps.cwd, now });
+  }
   logger.info(`[episode] consolidated ${ep.count} utterance(s) → ${ep.topics.length} topic(s)`);
   return ep;
 }
@@ -297,14 +350,41 @@ export async function runEpisodeConsolidation(deps: EpisodeDeps = {}): Promise<E
  */
 export async function promoteEpisode(ep: EpisodeSummary): Promise<void> {
   try {
-    const { getMemoryManager } = await import('../memory/persistent-memory.js');
+    const { getMemoryManager, MemoryWriteRejectedError } = await import('../memory/persistent-memory.js');
     const manager = getMemoryManager();
     await manager.initialize();
-    await manager.remember('episode:recent', ep.line, {
-      scope: 'project',
-      category: 'context',
-      tags: ['episode', 'conversation'],
-    });
+    if (!isDreamCurationEnabled()) {
+      await manager.remember('episode:recent', ep.line, {
+        scope: 'project',
+        category: 'context',
+        tags: ['episode', 'conversation'],
+      });
+      return;
+    }
+
+    const sanitizedLine = ep.line.replace(/ ⟐ /g, ' ');
+    const previous = manager.recall('episode:recent', 'project');
+    const episodes = previous ? previous.split(' ⟐ ').filter(Boolean) : [];
+    const recent = [...episodes.filter((entry) => entry !== sanitizedLine), sanitizedLine].slice(-5);
+    for (;;) {
+      try {
+        await manager.remember('episode:recent', recent.join(' ⟐ '), {
+          scope: 'project',
+          category: 'context',
+          tags: ['episode', 'conversation'],
+        });
+        break;
+      } catch (error) {
+        if (
+          !(error instanceof MemoryWriteRejectedError) ||
+          error.code !== 'memory_limit_exceeded' ||
+          recent.length === 1
+        ) {
+          throw error;
+        }
+        recent.shift();
+      }
+    }
   } catch (err) {
     logger.warn(`[episode] could not promote episode to memory: ${err instanceof Error ? err.message : String(err)}`);
   }

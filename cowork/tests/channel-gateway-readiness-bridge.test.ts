@@ -32,7 +32,7 @@ describe.skipIf(!hasBuiltCore)('channel gateway readiness bridge real core integ
       JSON.stringify({
         channels: [
           {
-            allowedUsers: ['patrice'],
+            allowedUsers: ['Auteur'],
             enabled: true,
             options: { parseMode: 'markdown' },
             token: 'secret-telegram-token',

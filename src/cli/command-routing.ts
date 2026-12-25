@@ -72,3 +72,24 @@ export function addLazyCommandGroup(
     await parent.parseAsync(process.argv);
   });
 }
+
+/** A small edit-distance suggestion; never execute a corrected command. */
+export function suggestCommand(input: string, commands: readonly string[]): string | undefined {
+  const distance = (target: string): number => {
+    let previous = Array.from({ length: target.length + 1 }, (_, i) => i);
+    for (let row = 1; row <= input.length; row++) {
+      const next = [row];
+      for (let column = 1; column <= target.length; column++) {
+        next[column] = Math.min(next[column - 1]! + 1, previous[column]! + 1,
+          previous[column - 1]! + (input[row - 1] === target[column - 1] ? 0 : 1));
+      }
+      previous = next;
+    }
+    return previous[target.length]!;
+  };
+  const ranked = [...new Set(commands)].map(name => ({ name, distance: distance(name) }))
+    .sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name));
+  const best = ranked[0];
+  return best && best.distance > 0 && best.distance <= (input.length >= 5 ? 2 : 1)
+    && best.distance < (ranked[1]?.distance ?? Infinity) ? best.name : undefined;
+}

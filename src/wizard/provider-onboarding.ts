@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
 /**
  * Provider validation library
@@ -162,7 +163,7 @@ export async function validateProviderKey(
 
   let response: Response;
   try {
-    response = await fetch(finalUrl, {
+    response = await modelFetch(finalUrl, {
       method: 'GET',
       headers,
       signal: AbortSignal.timeout(15000),
@@ -207,7 +208,7 @@ export async function validateProviderKey(
     // The key is authenticated even if the optional model catalog is unavailable.
     if (!config.modelsEndpoint) return { valid: true };
     try {
-      const catalog = await fetch(`${config.baseUrl}${config.modelsEndpoint}`, {
+      const catalog = await modelFetch(`${config.baseUrl}${config.modelsEndpoint}`, {
         method: 'GET',
         headers,
         signal: AbortSignal.timeout(15000),

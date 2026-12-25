@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
 import { scanSkillFirewall } from '../../src/security/skill-scanner.js';
 
 /**
@@ -11,7 +12,7 @@ import { scanSkillFirewall } from '../../src/security/skill-scanner.js';
  * et agressives (Base64, URL percent-decode, réservées à prompt-injection).
  */
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const WORK_ROOT = path.join(REPO_ROOT, '_qa', 'fw', 'test-work');
+const WORK_ROOT = makeTmpDir('fw-deob-', repoScratchRoot(REPO_ROOT));
 
 describe('AGY-FIREWALL Trou B-4 — déobfuscation étendue à toutes les capacités', () => {
   let dir: string;
@@ -123,4 +124,8 @@ describe('AGY-FIREWALL Trou B-4 — déobfuscation étendue à toutes les capaci
     expect(rep.verdict).toBe('quarantine');
     expect(rep.findings.some((f) => f.pattern === 'remote-download-pipe-shell')).toBe(true);
   });
+});
+
+afterAll(() => {
+  removeTestDir(WORK_ROOT);
 });

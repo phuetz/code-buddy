@@ -78,8 +78,8 @@ describe('TTSBridge — text sanitisation', () => {
     expect(sanitizeForSpeech('![alt text](pic.png) hello')).toBe('hello');
   });
 
-  it('collapses internal whitespace runs into single spaces', () => {
-    expect(sanitizeForSpeech('a    b\n\n\nc')).toBe('a b c');
+  it('collapses spaces and turns line breaks into spoken sentence pauses', () => {
+    expect(sanitizeForSpeech('a    b\n\n\nc')).toBe('a b. c');
   });
 
   it('returns empty string for whitespace-only input', () => {

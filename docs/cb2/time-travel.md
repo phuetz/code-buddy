@@ -42,6 +42,28 @@ Restore rematerializes **exactly** that tree: files are rewritten to their
 contents at that turn, and files created in later turns are removed. The
 in-memory `CheckpointManager` is only a same-process fallback.
 
+### Choosing how to restore: `--restore-mode`
+
+| Value | Effect |
+|---|---|
+| (omitted) | Historical behaviour: whole tree rematerialized, later files removed, history kept, not transactional. |
+| `files` | Rewrites only the files the snapshot captured. Removes nothing and keeps the later history. |
+| `instant` | "Return to that moment": the tree is put back exactly as it was (files created later are removed) and the later timeline entries are dropped. |
+
+`files` and `instant` are transactional: if any file cannot be restored
+(permission, lock), the files already touched are put back, the timeline is left
+intact and the error is reported. Current files must be readable regular files;
+directories and symbolic links at restore targets are refused before any mutation.
+For `instant`, the timeline is read strictly and staged together with the files,
+then committed last. Failure to prepare or replace it aborts the whole restore.
+Use this command on an idle workspace/session: concurrent writers and process
+interruption are outside this transaction's guarantees. Rollback errors are
+reported explicitly if the filesystem also refuses recovery.
+Any other mode value is refused before a file is
+touched. Session messages are not rewritten; use `--fork` to branch the
+conversation. The in-memory fallback (no persisted snapshot) honours the same
+two modes.
+
 Fork the canonical session history through a recorded turn without changing the
 source session or restoring files:
 

@@ -15,6 +15,7 @@
 
 import * as path from 'path';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
+import { diffHeaderPath } from '../utils/diff-generator.js';
 
 // Types for unified diff operations
 export interface DiffHunk {
@@ -362,7 +363,7 @@ export class UnifiedDiffEditor {
     const oldLines = oldContent.split('\n');
     const newLines = newContent.split('\n');
 
-    let diff = `--- a/${filePath}\n+++ b/${filePath}\n`;
+    let diff = `--- ${diffHeaderPath('a', filePath)}\n+++ ${diffHeaderPath('b', filePath)}\n`;
 
     // Simple diff implementation
     const maxLen = Math.max(oldLines.length, newLines.length);

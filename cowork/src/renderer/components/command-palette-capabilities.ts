@@ -14,13 +14,21 @@ import type { AppState } from '../store';
 
 export interface CapabilityCommand {
   id: string;
+  /** Libellé par défaut (anglais) ; la palette le traduit par `commandPalette.capability.<clé>.label`. */
   label: string;
+  /** Description par défaut (anglais) ; clé `commandPalette.capability.<clé>.description`. */
   description: string;
   run: (s: AppState) => void;
 }
 
+/** Clé de traduction d'une entrée : son id sans `cap-`, en camelCase (`cap-lessons-candidates` → `lessonsCandidates`). */
+export function capabilityI18nKey(c: Pick<CapabilityCommand, 'id'>): string {
+  return c.id.replace(/^cap-/, '').replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+}
+
 export const CAPABILITY_COMMANDS: CapabilityCommand[] = [
-  { id: 'cap-fleet', label: 'Fleet — Command Center', description: 'Multi-agent mesh, peers, routing', run: (s) => s.setShowFleetCommandCenter(true) },
+  // Les entrées qui correspondent à l'une des cinq destinations (E7) l'ouvrent au lieu d'empiler un panneau.
+  { id: 'cap-fleet', label: 'Fleet — Command Center', description: 'Multi-agent mesh, peers, routing', run: (s) => s.setPrimaryView('fleet') },
   { id: 'cap-fleet-events', label: 'Fleet — peer events', description: 'Live fleet peer event stream', run: (s) => s.setShowFleetPanel(true) },
   { id: 'cap-team', label: 'Agent Team', description: 'Coordinate an agent team', run: (s) => s.setShowTeamPanel(true) },
   { id: 'cap-orchestrator', label: 'Orchestrator', description: 'Spawn a multi-agent workflow', run: (s) => s.setShowOrchestratorLauncher(true) },
@@ -28,10 +36,10 @@ export const CAPABILITY_COMMANDS: CapabilityCommand[] = [
   // Autonomy + reasoning-trace dock into the chat workspace (rc-dock tabs in DockWorkspace), not as
   // global overlays — from a non-chat view the tab would mount inside a display:none subtree and
   // never show. Switch to the chat view first so the panel is actually visible.
-  { id: 'cap-autonomy', label: 'Autonomy', description: 'Autonomous loop, YOLO, goal', run: (s) => { s.setPrimaryView('chat'); s.setShowAutonomyPanel(true); } },
-  { id: 'cap-creations', label: 'Créations', description: 'Studios livrables : deck, feuille, doc, pod, image, vidéo, drive', run: (s) => s.setPrimaryView('creations') },
-  { id: 'cap-library', label: 'Bibliothèque', description: 'Toutes les images et vidéos générées, en vignettes, avec leur conversation', run: (s) => s.setPrimaryView('library') },
-  { id: 'cap-capabilities', label: 'Capacités', description: 'Outils, skills et serveurs MCP de l\u2019agent', run: (s) => s.setPrimaryView('capabilities') },
+  { id: 'cap-autonomy', label: 'Autonomy', description: 'Autonomous loop, YOLO, goal', run: (s) => { s.setPrimaryView('threads', 'chat'); s.setShowAutonomyPanel(true); } },
+  { id: 'cap-creations', label: 'Creations', description: 'Deliverable studios: deck, sheet, doc, pod, image, video, drive', run: (s) => s.setPrimaryView('atelier', 'creations') },
+  { id: 'cap-library', label: 'Library', description: 'Every generated image and video as thumbnails, with its conversation', run: (s) => s.setPrimaryView('atelier', 'library') },
+  { id: 'cap-capabilities', label: 'Capabilities', description: 'Tools, skills and MCP servers of the agent', run: (s) => { s.setSettingsTab('capabilities'); s.setShowSettings(true); } },
   { id: 'cap-workflows', label: 'Workflows', description: 'Visual workflow editor', run: (s) => s.setShowWorkflowProPanel(true) },
   { id: 'cap-evolution', label: 'Evolution', description: 'Versions from self-improvement', run: (s) => s.setShowEvolutionPanel(true) },
   { id: 'cap-knowledge', label: 'Knowledge (CKG)', description: 'Collective memory + research topics', run: (s) => s.setShowKnowledgePanel(true) },
@@ -40,11 +48,11 @@ export const CAPABILITY_COMMANDS: CapabilityCommand[] = [
   { id: 'cap-user-model', label: 'User model', description: 'What Code Buddy learned about you', run: (s) => s.setShowUserModelPanel(true) },
   { id: 'cap-research', label: 'Research / Flow launcher', description: 'Wide research + planning flow', run: (s) => s.setShowLiveLauncher(true) },
   { id: 'cap-deep-research', label: 'Deep Research', description: 'Multi-source, cited report (deterministic pipeline)', run: (s) => { s.setLiveLauncherDeepIntent(true); s.setShowLiveLauncher(true); } },
-  { id: 'cap-reasoning-trace', label: 'Reasoning trace', description: 'Inspect the reasoning tree', run: (s) => { s.setPrimaryView('chat'); s.setShowReasoningViewer(true); } },
+  { id: 'cap-reasoning-trace', label: 'Reasoning trace', description: 'Inspect the reasoning tree', run: (s) => { s.setPrimaryView('threads', 'chat'); s.setShowReasoningViewer(true); } },
   { id: 'cap-insights', label: 'Session insights', description: 'Analysis of this session', run: (s) => s.setShowSessionInsights(true) },
   { id: 'cap-activity', label: 'Activity feed', description: 'Cross-project activity', run: (s) => s.setShowActivityFeed(true) },
   { id: 'cap-tests', label: 'Test runner', description: 'Run the test suite', run: (s) => s.setShowTestRunner(true) },
-  { id: 'cap-deploy', label: 'Déployer', description: 'Publier le site (Cloudflare Pages / Netlify) — simulation par défaut', run: (s) => s.setShowOneClickDeploy(true) },
+  { id: 'cap-deploy', label: 'Deploy', description: 'Publish the site (Cloudflare Pages / Netlify) — dry run by default', run: (s) => s.setShowOneClickDeploy(true) },
   { id: 'cap-companion', label: 'Companion', description: 'Voice, presence, persona', run: (s) => s.setShowCompanionPanel(true) },
   { id: 'cap-channels', label: 'Delivery channels', description: 'Telegram, Discord, Slack…', run: (s) => s.setShowChannelsPanel(true) },
   { id: 'cap-mobile', label: 'Mobile supervision', description: 'Supervise from your phone', run: (s) => s.setShowMobileSupervisionPanel(true) },
@@ -66,7 +74,7 @@ export const CAPABILITY_COMMANDS: CapabilityCommand[] = [
   { id: 'cap-focus', label: 'Focus view', description: 'Distraction-free focus', run: (s) => s.setShowFocusView(true) },
   { id: 'cap-desktop-snapshot', label: 'Desktop snapshot', description: 'Capture the screen', run: (s) => s.setShowDesktopSnapshot(true) },
   { id: 'cap-global-search', label: 'Search everything', description: 'Sessions, messages, memory, files', run: (s) => s.setShowGlobalSearch(true) },
-  { id: 'cap-session-prune', label: 'Nettoyer les sessions', description: 'Archiver en masse les vieilles sessions (aperçu + filtre)', run: (s) => s.setShowSessionPrune(true) },
-  { id: 'cap-history', label: 'Historique des conversations', description: 'Toutes les conversations, groupées par date (recherche, épingler, renommer)', run: (s) => s.setShowConversationHistory(true) },
-  { id: 'cap-tour', label: 'Visite guidée', description: 'Le tour des vues de Code Buddy Studio', run: (s) => s.setShowOnboardingTour(true) },
+  { id: 'cap-session-prune', label: 'Clean up sessions', description: 'Bulk-archive old sessions (preview + filter)', run: (s) => s.setShowSessionPrune(true) },
+  { id: 'cap-history', label: 'Conversation history', description: 'Every conversation grouped by date (search, pin, rename)', run: (s) => s.setShowConversationHistory(true) },
+  { id: 'cap-tour', label: 'Guided tour', description: 'A tour of the Code Buddy Studio views', run: (s) => s.setShowOnboardingTour(true) },
 ];

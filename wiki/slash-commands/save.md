@@ -24,7 +24,6 @@ Fichier Markdown de 23 049 octets créé ; la relecture confirme la présence de
 
 Attendu : Sauvegarde de la conversation courante dans un fichier markdown
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays/cases/save/terminal.txt)
 
 ## Invocation prévue
 

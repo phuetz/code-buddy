@@ -33,7 +33,7 @@ describe('remote user message ui', () => {
     });
 
     manager.setAgentExecutor({
-      startSession: async () => ({ id: 'session-1' } as unknown as import('../src/main/session/types').Session),
+      startSession: async () => ({ id: 'session-1' } as unknown as import('../src/renderer/types').Session),
       continueSession: async () => {},
       stopSession: async () => {},
     });

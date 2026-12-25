@@ -1,6 +1,6 @@
 /**
  * GK23 — parcours réel des rappels avec horloge factice, Piper (WAV), faux
- * aplay, faux Telegram. HOME isolé dans _qa/gk23. Jamais le store opérateur.
+ * aplay, faux Telegram. HOME isolé dans un dossier unique sous tmp/ (gk23RootDir). Jamais le store opérateur.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   makeWorkDir,
+  removeGk23Root,
   snapshotEnv,
   restoreEnv,
   isolateStores,
@@ -19,7 +20,7 @@ import {
   REAL_REMINDERS,
   REAL_PENDING,
   REAL_LOG,
-  APLAY_BIN,
+  APLAY_FIXTURE,
 } from './gk23-harness.js';
 import {
   matchAck,
@@ -42,7 +43,7 @@ import { hasPiper } from '../helpers/cifix2-dependencies.js';
 
 const FAKE_TOKEN = '123456:gk23-fake-token';
 const FAKE_CHAT = '4242';
-const piperProbe = hasPiper({ piperBin: PIPER_BIN, piperModel: PIPER_MODEL, audioPlayerBin: APLAY_BIN });
+const piperProbe = hasPiper({ piperBin: PIPER_BIN, piperModel: PIPER_MODEL, audioPlayerBin: APLAY_FIXTURE });
 
 function sha256File(file: string): string {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -76,7 +77,7 @@ describe.skipIf(!piperProbe.available)('GK23 — rappels en vrai (horloge factic
     const stores = isolateStores(work);
     artifacts = stores.artifacts;
 
-    const { listenFakeTelegram } = await import('../../_qa/gk10/fake-telegram.mjs');
+    const { listenFakeTelegram } = await import('../fixtures/telegram/fake-telegram.mjs');
     telegram = await listenFakeTelegram({ token: FAKE_TOKEN });
     process.env.TELEGRAM_API_BASE = telegram.base;
     process.env.CODEBUDDY_SENSORY_ALERT_TOKEN = FAKE_TOKEN;
@@ -99,6 +100,7 @@ describe.skipIf(!piperProbe.available)('GK23 — rappels en vrai (horloge factic
     await whenRemindersPersisted();
     if (telegram) await telegram.close();
     restoreEnv(snap);
+    removeGk23Root();
     expect(existsSync(REAL_REMINDERS) ? sha256File(REAL_REMINDERS) : 'missing').toBe(realBefore.reminders);
     expect(existsSync(REAL_PENDING) ? sha256File(REAL_PENDING) : 'missing').toBe(realBefore.pending);
     expect(existsSync(REAL_LOG) ? sha256File(REAL_LOG) : 'missing').toBe(realBefore.log);

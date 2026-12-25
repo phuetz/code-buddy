@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
 }));
 
+vi.mock('../../src/security/tracked-secret-shell.js', () => ({ trackedSecretShellRefusal: async () => undefined }));
+
 vi.mock('child_process', () => ({
   spawn: mocks.spawn,
 }));

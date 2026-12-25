@@ -14,6 +14,7 @@ import type {
 import { buildConversationTurnEnvelope } from '@codebuddy/conversation/conversation-orchestrator.js';
 import i18n from '../i18n/config';
 import { shouldAutoInferUserModel, toInferenceHistory } from '../components/user-model-inference';
+import { refreshSessionCheckpoints } from '../commands/checkpoint-actions';
 
 // Check if running in Electron
 const isElectron = typeof window !== 'undefined' && window.electronAPI !== undefined;
@@ -78,9 +79,12 @@ function maybeAutoProposeLessons(sessionId: string, status: string): void {
   }
 }
 
-export function useIPC() {
-  // Handle incoming server events - only setup once
+export function useIPC({ listen = false }: { listen?: boolean } = {}) {
+  // App owns the one preload subscription. Other consumers only need actions:
+  // letting a transient panel replace this callback loses all incoming events
+  // when that panel closes (including already-persisted assistant responses).
   useEffect(() => {
+    if (!listen) return;
     if (!isElectron) {
       console.log('[useIPC] Not in Electron, skipping IPC setup');
       return;
@@ -301,10 +305,7 @@ export function useIPC() {
             break;
 
           case 'permission.dismiss': {
-            const currentPermission = useAppStore.getState().pendingPermission;
-            if (currentPermission?.toolUseId === event.payload.toolUseId) {
-              store.setPendingPermission(null);
-            }
+            store.dismissPermission(event.payload.toolUseId);
             break;
           }
 
@@ -412,13 +413,13 @@ export function useIPC() {
             break;
 
           case 'new-session':
-            store.setActiveSession(null);
-            store.setShowSettings(false);
+            store.startNewSession();
             break;
 
           case 'navigate':
+            // Point d'entrée unique de navigation : les autres surcouches se ferment (E7, reprise 3).
             if (event.payload === 'settings') {
-              store.setShowSettings(true);
+              store.openSettings();
             }
             break;
 
@@ -430,12 +431,15 @@ export function useIPC() {
             );
             break;
 
+          // E8: a turn opened or closed in a thread → re-read THAT thread's timeline from the main
+          // process (the old global, synthesized timeline announced « undoable » without asking).
           case 'checkpoint.created':
-            store.addCheckpoint(event.payload.snapshot);
+          case 'checkpoint.completed':
+            void refreshSessionCheckpoints(event.payload.sessionId);
             break;
 
           case 'checkpoint.timeline':
-            store.setCheckpointTimeline(event.payload);
+            // Legacy global timeline: no session, nothing to attach it to.
             break;
 
           case 'permission.modeChanged':
@@ -663,14 +667,13 @@ export function useIPC() {
       }
       cleanup?.();
     };
-  }, []); // Empty deps - setup listener only once!
+  }, [listen]);
 
   // Get actions for the rest of the hook
   const addSession = useAppStore((s) => s.addSession);
   const updateSession = useAppStore((s) => s.updateSession);
   const addMessage = useAppStore((s) => s.addMessage);
   const setLoading = useAppStore((s) => s.setLoading);
-  const setPendingPermission = useAppStore((s) => s.setPendingPermission);
   const clearActiveTurn = useAppStore((s) => s.clearActiveTurn);
   const activateNextTurn = useAppStore((s) => s.activateNextTurn);
   const clearPendingTurns = useAppStore((s) => s.clearPendingTurns);
@@ -1152,10 +1155,12 @@ export function useIPC() {
       // requests carry a `bridgeId` and expect their response on
       // `permission.bridge.response`; pi requests use the canonical
       // `permission.response` ServerEvent. Read the current pending
-      // request to decide. If somehow the dialog is responding for a
-      // request that's no longer pending (race), fall back to pi.
-      const pending = useAppStore.getState().pendingPermission;
-      if (pending?.bridgeId && pending.toolUseId === toolUseId) {
+      // request to decide. Ignore stale responses without consuming the next dialog.
+      const state = useAppStore.getState();
+      const pending = [state.pendingPermission, ...state.permissionQueue]
+        .find(permission => permission?.toolUseId === toolUseId);
+      if (!pending) return;
+      if (pending.bridgeId) {
         window.electronAPI?.permission?.respondBridge?.(pending.bridgeId, result, reason);
       } else {
         send({
@@ -1163,9 +1168,9 @@ export function useIPC() {
           payload: { toolUseId, result },
         });
       }
-      setPendingPermission(null);
+      state.dismissPermission(toolUseId);
     },
-    [send, setPendingPermission]
+    [send]
   );
 
   const setPendingSudoPassword = useAppStore((s) => s.setPendingSudoPassword);

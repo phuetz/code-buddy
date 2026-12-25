@@ -7,6 +7,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import '../../src/renderer/i18n/config';
 import { StudioChatPanel } from '../../src/renderer/components/studio-iterate/StudioChatPanel';
 import { StudioFileTree } from '../../src/renderer/components/studio/StudioFileTree';
 
@@ -34,7 +35,7 @@ describe('StudioChatPanel — mode discussion', () => {
     rerender(
       <StudioChatPanel messages={messages} mode="discuss" onModeChange={onModeChange} onImplementPlan={onImplementPlan} />,
     );
-    expect(screen.getByText(/aucun fichier ne sera modifié/)).toBeTruthy();
+    expect(screen.getByText(/no file will be changed/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('studio-implement-plan'));
     expect(onImplementPlan).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTestId('studio-mode-build'));
@@ -46,7 +47,8 @@ describe('StudioChatPanel — mode discussion', () => {
       <StudioChatPanel messages={messages} busy mode="discuss" onModeChange={onModeChange} onImplementPlan={onImplementPlan} onStop={onStop} />,
     );
     expect(screen.queryByTestId('studio-implement-plan')).toBeNull();
-    fireEvent.click(screen.getByText('Stop'));
+    // E6 : le bouton s'appelle « Stop agent » (le serveur a son propre « Stop server »).
+    fireEvent.click(screen.getByTestId('studio-agent-stop'));
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 });
@@ -61,7 +63,8 @@ describe('StudioFileTree — verrous', () => {
     const onToggleLock = vi.fn();
     render(<StudioFileTree tree={tree} onOpen={() => {}} lockedPaths={['package.json']} onToggleLock={onToggleLock} />);
     expect(screen.getByTestId('studio-locked-package.json')).toBeTruthy();
-    expect(screen.getByLabelText('Déverrouiller package.json')).toBeTruthy();
+    // E7 : l'étiquette suit la langue active (anglais par défaut), plus un français codé en dur.
+    expect(screen.getByLabelText('Unlock package.json')).toBeTruthy();
     fireEvent.click(screen.getByTestId('studio-lock-toggle-src'));
     expect(onToggleLock).toHaveBeenCalledWith('src');
     fireEvent.click(screen.getByTestId('studio-lock-toggle-package.json'));

@@ -1,3 +1,4 @@
+import '../security/local-network.js';
 /**
  * Server Runner for External Integrations
  *

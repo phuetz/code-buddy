@@ -8,6 +8,7 @@
 import type { ChatMessage } from '../../types/index.js';
 import type { MessageChunk, MessageStats, AdaptiveChunkConfig } from './types.js';
 import { countMessageTokens } from '../token-counter.js';
+import { DEFAULT_TOKENIZER_MODEL } from '../../config/model-fallbacks.js';
 
 // ============================================================================
 // Default Configuration
@@ -29,7 +30,7 @@ const DEFAULT_ADAPTIVE_CONFIG: AdaptiveChunkConfig = {
  */
 export function calculateMessageStats(
   messages: ChatMessage[],
-  model: string = 'gpt-4'
+  model: string = DEFAULT_TOKENIZER_MODEL
 ): MessageStats {
   if (messages.length === 0) {
     return {
@@ -90,7 +91,7 @@ export function chunkMessages(
   messages: ChatMessage[],
   targetChunks: number = 4,
   config: Partial<AdaptiveChunkConfig> = {},
-  model: string = 'gpt-4'
+  model: string = DEFAULT_TOKENIZER_MODEL
 ): MessageChunk[] {
   const cfg = { ...DEFAULT_ADAPTIVE_CONFIG, ...config };
 

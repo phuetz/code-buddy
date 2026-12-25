@@ -36,7 +36,7 @@ Consider a connection test using the wrong profile. Project memory can retain wh
 
 An explicit MCTS search repeats selection, expansion, evaluation and backpropagation: choose a promising or under-explored hypothesis, generate candidate next steps, evaluate them, then update the ancestors' visits and rewards. For the same connection failure, the search might compare wrong-profile, unreachable-server and expired-credential hypotheses. Reliable execution feedback matters more than a plausible explanation alone.
 
-A separate [recorded fleet example](reports/2026-09/fleet-two-hosts-learning-example.md) used Windows for RPC review and Linux for a one-line correction. An independent five-case oracle passed on both hosts. Messages and files were manually relayed by the pilot; this was not Council or autonomous peer delegation.
+A separate Internal validation record (not included in the public tree) used Windows for RPC review and Linux for a one-line correction. An independent five-case oracle passed on both hosts. Messages and files were manually relayed by the pilot; this was not Council or autonomous peer delegation.
 
 ## Research attribution
 
@@ -54,7 +54,7 @@ A separate [recorded fleet example](reports/2026-09/fleet-two-hosts-learning-exa
 | Lessons | [session-end-flush](../src/agent/session-end-flush.ts), [context-pipeline](../src/agent/execution/context-pipeline.ts) | [candidate queue](../tests/agent/lesson-candidate-queue.test.ts) |
 | Skills | [consolidator](../src/agent/self-improvement/skill-consolidator.ts), [CLI contracts](../src/commands/cli/improve-command.ts) | [consolidation](../tests/agent/self-improvement/skill-consolidator.test.ts) |
 | Evolution | [engine](../src/agent/self-improvement/evolution/evolution-engine.ts), [CLI](../src/commands/cli/evolve-command.ts) | [evolution](../tests/agent/self-improvement/evolution/evolution-engine.test.ts) |
-| Council | [conductor](../src/council/conductor.ts), [scientific notes](research/council-scientific-notes.md) | `tests/council/` |
+| Council | [conductor](../src/council/conductor.ts) | `tests/council/` |
 | Reasoning | [MCTS](../src/agent/reasoning/mcts.ts), [facade](../src/agent/reasoning/reasoning-facade.ts), [middleware](../src/agent/middleware/reasoning-middleware.ts) | `tests/agent/reasoning/` |
 
 > **Review scope.** Source, command declarations and recorded fleet artifacts were inspected. No new runtime campaign was run for this editorial pass. Existing tests specify bounded cases. Text coverage and offline benchmark scores remain limited to their criteria; published research results are not Code Buddy measurements. A useful learning evaluation records the original task, baseline, changed artifact, actual execution, cost and held-out or regression cases. It also distinguishes a proposal from an accepted change and an accepted change from a benefit observed later.

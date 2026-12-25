@@ -14,6 +14,7 @@
  * - Cleanup and disposal
  */
 
+import { UnifiedVfsRouter } from '../../src/services/vfs/unified-vfs-router.js';
 import { BrowserTool, getBrowserTool, resetBrowserTool, BrowserConfig, BrowserParams } from '../../src/tools/browser-tool';
 
 // Mock UnifiedVfsRouter to prevent file system operations
@@ -21,9 +22,12 @@ jest.mock('../../src/services/vfs/unified-vfs-router', () => ({
   UnifiedVfsRouter: {
     Instance: {
       ensureDir: jest.fn().mockResolvedValue(undefined),
+      writeFileBuffer: jest.fn().mockResolvedValue(undefined),
     },
   },
 }));
+
+jest.mock('fs-extra', () => ({ default: { ensureDir: jest.fn().mockResolvedValue(undefined), writeFile: jest.fn().mockResolvedValue(undefined) } }));
 
 // Create mock page with all required methods
 function createMockPage() {
@@ -1032,8 +1036,8 @@ describe('BrowserTool - Advanced Tests', () => {
         screenshotOptions: { path: '/tmp/custom-screenshot.png' },
       });
 
-      expect(mockPage.screenshot).toHaveBeenCalledWith(
-        expect.objectContaining({ path: '/tmp/custom-screenshot.png' })
+      expect(UnifiedVfsRouter.Instance.writeFileBuffer).toHaveBeenCalledWith(
+        '/tmp/custom-screenshot.png', Buffer.from('fake-screenshot')
       );
     });
 

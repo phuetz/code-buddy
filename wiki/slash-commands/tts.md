@@ -24,7 +24,6 @@ Configurer la synthèse vocale.
 
 Attendu : Statut des parametres text-to-speech
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/tts/terminal.txt)
 
 ## Invocation prévue
 

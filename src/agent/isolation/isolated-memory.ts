@@ -243,7 +243,7 @@ export class IsolatedMemory {
     total: number;
   }> {
     const enhancedMemory = getEnhancedMemory();
-    const allMemories = await enhancedMemory.recall({ limit: 10000 });
+    const allMemories = await enhancedMemory.recall({ limit: 10000, allProjects: true });
 
     let agentMemories = 0;
     let sharedMemories = 0;

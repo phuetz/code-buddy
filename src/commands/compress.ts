@@ -102,7 +102,10 @@ export async function compressContext(
 
   // Generate summary
   const summaryPrompt = buildSummaryPrompt(messages);
-  const summary = await llmCall(summaryPrompt);
+  const local = process.env.CODEBUDDY_LOCAL_SUBTASKS === 'true'
+    ? await (await import('../providers/local-subtasks.js')).tryLocalSubtask([{ role: 'user', content: summaryPrompt }])
+    : null;
+  const summary = local ?? await llmCall(summaryPrompt);
 
   // Calculate compressed token count
   const compressedTokens = estimateTokens(summary);

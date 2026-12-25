@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/address-key.js';
 /**
  * Narration — text-to-speech voiceover for the film producer.
  *
@@ -381,7 +382,7 @@ async function synthesizeElevenLabsNarration(
     deps.elevenLabsVoiceId?.trim() ||
     env.CODEBUDDY_ELEVENLABS_VOICE?.trim() ||
     ELEVENLABS_DEFAULT_VOICE;
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(deps.fetchImpl);
   const timeoutMs = deps.timeoutMs ?? 60_000;
 
   try {

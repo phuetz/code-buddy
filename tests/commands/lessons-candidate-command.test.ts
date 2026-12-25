@@ -113,7 +113,7 @@ describe('buddy lessons candidate', () => {
 
     consoleSpy.mockClear();
     await program.parseAsync([
-      'node', 'buddy', 'lessons', 'candidate', 'approve', id!, '--by', 'Patrice',
+      'node', 'buddy', 'lessons', 'candidate', 'approve', id!, '--by', 'Auteur',
     ]);
 
     expect(getLogOutput(consoleSpy)).toMatch(/Approved candidate .* → lesson/);

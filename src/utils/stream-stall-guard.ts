@@ -76,9 +76,39 @@ export function resolveFirstTokenStallTimeoutMs(
   return Math.min(Math.max(afterFirst, Math.ceil(tokens * msPerToken)), maxMs);
 }
 
+const DEFAULT_LOCAL_STALL_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
+ * Inactivity budget BETWEEN chunks, once the first one arrived.
+ *
+ * Cloud providers keep `CODEBUDDY_LLM_STALL_TIMEOUT_MS` (120 s). Local runtimes
+ * get `max(that, CODEBUDDY_LOCAL_STALL_TIMEOUT_MS)` (default 10 min): Ollama
+ * buffers the tokens of a tool call and sends nothing until the call is
+ * complete, so a local model writing a whole file in one `create_file` is
+ * silent for minutes on an iGPU (226.8 s measured for 1 519 tokens). With the
+ * 120 s window the guard fired mid-write and the retry was refused because a
+ * fragment had already been shown. A dead local server still fails, later.
+ */
+export function resolveInterChunkStallTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { targetIsLocal?: boolean },
+): number {
+  const general = resolveStallTimeoutMs(env);
+  if (general <= 0) return general;
+  const isLocal = options?.targetIsLocal ?? isLocalLlmProvider(env);
+  if (!isLocal) return general;
+  return Math.max(general, parseEnvNumber(env.CODEBUDDY_LOCAL_STALL_TIMEOUT_MS, DEFAULT_LOCAL_STALL_TIMEOUT_MS));
+}
+
 export interface StallGuardOptions {
   /** Inactivity budget until the first chunk. Defaults to `timeoutMs`. */
   firstTokenTimeoutMs?: number | (() => number);
+  /** Ignore long scheduling gaps while a local machine is suspended. */
+  suspendAware?: boolean;
+  /** Monotonic clock; injectable for suspend/resume regression tests. */
+  now?: () => number;
+  /** Abort the provider request when inactivity is confirmed. */
+  onStall?: () => void;
 }
 
 /**
@@ -104,19 +134,43 @@ export async function* withStallGuard<T>(
   };
   const iterator = stream[Symbol.asyncIterator]();
   let awaitingFirst = true;
+  let completed = false;
   try {
     while (true) {
       const budget = awaitingFirst ? resolveFirstTimeout() : timeoutMs;
       if (budget <= 0) {
         const rest = await iterator.next();
-        if (rest.done) return;
+        if (rest.done) { completed = true; return; }
         awaitingFirst = false;
         yield rest.value;
         continue;
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const stall = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new LlmStallError(budget)), budget);
+        const fail = (): void => {
+          reject(new LlmStallError(budget));
+          try { options?.onStall?.(); } catch { /* Inactivity remains the primary error. */ }
+        };
+        if (!(options?.suspendAware ?? isLocalLlmProvider())) {
+          timer = setTimeout(fail, budget);
+          return;
+        }
+        const now = options?.now ?? (() => performance.now());
+        const poll = Math.min(1000, budget);
+        let previous = now();
+        let activeMs = 0;
+        const check = (): void => {
+          const current = now();
+          const elapsed = Math.max(0, current - previous);
+          previous = current;
+          // On systems whose monotonic clock includes sleep, a delayed callback
+          // must not spend the entire budget on the first tick after resume.
+          // Linux's monotonic clock already excludes physical suspend time.
+          if (elapsed <= Math.max(10_000, poll * 4)) activeMs += elapsed;
+          if (activeMs >= budget) fail();
+          else timer = setTimeout(check, Math.max(1, Math.min(poll, budget - activeMs)));
+        };
+        timer = setTimeout(check, poll);
       });
       let result: IteratorResult<T>;
       try {
@@ -124,18 +178,16 @@ export async function* withStallGuard<T>(
       } finally {
         clearTimeout(timer);
       }
-      if (result.done) return;
+      if (result.done) { completed = true; return; }
       awaitingFirst = false;
       yield result.value;
     }
-  } catch (error) {
-    // Close the underlying stream (aborts the network request when the
-    // provider wires return() to its AbortController). Best effort.
-    try {
-      await iterator.return?.();
-    } catch {
-      /* already dead */
+  } finally {
+    if (!completed) {
+      // A pending async-generator next() can keep return() queued forever.
+      // Request cleanup without awaiting it; onStall aborts the transport.
+      try { void Promise.resolve(iterator.return?.()).catch(() => {}); }
+      catch { /* already closed */ }
     }
-    throw error;
   }
 }

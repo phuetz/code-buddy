@@ -1,4 +1,4 @@
-import { spawn as defaultSpawn, execSync as defaultExecSync } from 'child_process';
+import { spawn as defaultSpawn, execSync as defaultExecSync, execFileSync as defaultExecFileSync } from 'child_process';
 import { EventEmitter } from 'events';
 import { OCRTool } from '../../src/tools/ocr-tool.js';
 import { UnifiedVfsRouter } from '../../src/services/vfs/unified-vfs-router.js';
@@ -23,6 +23,7 @@ jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
 // ImageMagick) and race the cascade. Injected fakes do not consult PATH.
 const mockSpawn = jest.fn();
 const mockExecSync = jest.fn();
+const mockExecFileSync = jest.fn();
 const rejectTesseractJs = async () => {
   throw new Error('tesseract.js disabled in test');
 };
@@ -45,6 +46,7 @@ function createTool(): OCRTool {
     platform: 'linux',
     spawn: mockSpawn as unknown as typeof defaultSpawn,
     execSync: mockExecSync as unknown as typeof defaultExecSync,
+    execFileSync: mockExecFileSync as unknown as typeof defaultExecFileSync,
     loadTesseractJs: rejectTesseractJs,
   });
 }
@@ -155,10 +157,8 @@ describe('OCRTool', () => {
     });
 
     it('should fallback when Tesseract is missing', async () => {
-      const originalEnv = process.env;
-      process.env = { ...originalEnv };
-      delete process.env.GROK_API_KEY;
-      delete process.env.OPENAI_API_KEY;
+      // Only the OpenAI key opens the cloud fallback: this scenario has none.
+      vi.stubEnv('OPENAI_API_KEY', '');
 
       try {
         mockVfs.exists.mockResolvedValue(true);
@@ -178,7 +178,7 @@ describe('OCRTool', () => {
         // Tesseract-CLI-only wording.
         expect(result.error).toContain('All OCR engines failed');
       } finally {
-        process.env = originalEnv;
+        vi.unstubAllEnvs();
       }
     });
   });
@@ -259,10 +259,10 @@ describe('OCRTool', () => {
 
       mockExecSync.mockImplementation((cmd: string) => {
         if (cmd === 'which convert') return '/usr/bin/convert';
-        // convert command
-        if (cmd.startsWith('convert')) return '';
         return '';
       });
+      // The crop runs without a shell (audit 2026-10-21, finding 9).
+      mockExecFileSync.mockReturnValue('');
 
       const proc = mockProcess();
       mockSpawn.mockReturnValue(proc);
@@ -281,6 +281,11 @@ describe('OCRTool', () => {
 
       expect(result.success).toBe(true);
       expect((result.data as any).text).toBe('RegionText');
+      expect(mockExecFileSync).toHaveBeenCalledWith(
+        'convert',
+        expect.arrayContaining(['-crop', '100x100+0+0']),
+        expect.anything(),
+      );
     });
 
     it('should fail if ImageMagick missing', async () => {

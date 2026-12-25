@@ -9,6 +9,7 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
+import { statSync } from 'node:fs';
 import { logger } from '../utils/logger.js';
 import type {
   DeviceCalendarEvent,
@@ -59,6 +60,7 @@ export interface DeviceNode {
   capabilities: DeviceCapability[];
   paired: boolean;
   lastSeen: number;
+  pairingId?: string;
   address?: string;
   port?: number;
   username?: string;
@@ -108,21 +110,32 @@ export function parseLocationCoordinates(output: string): LocationCoords | null 
   return android ? validCoordinates(android[1], android[2]) : null;
 }
 
-interface PersistedDevices {
-  version: number;
-  devices: DeviceNode[];
-}
-
-// ============================================================================
-// Constants
-// ============================================================================
-
-const DEVICES_FILE = path.join(os.homedir(), '.codebuddy', 'devices.json');
 const DEVICES_VERSION = 1;
 /** Pairing token expiry: 5 minutes */
 const PAIRING_TOKEN_TTL_MS = 5 * 60 * 1000;
 /** Pairing token length in bytes (produces 32-char hex string) */
 const PAIRING_TOKEN_BYTES = 16;
+
+const CAPTURES = {
+  cameraSnap: { capability: 'camera', prefix: 'snap', extension: 'jpg' },
+  screenRecord: { capability: 'screen_record', prefix: 'screen', extension: 'mp4' },
+  screenshot: { capability: 'screenshot', prefix: 'screenshot', extension: 'png' },
+} as const;
+
+function availableCapabilities(transport: TransportType, capabilities: DeviceCapability[]): DeviceCapability[] {
+  return transport === 'adb' ? capabilities.filter(cap => cap !== 'camera' && cap !== 'camera_snap') : capabilities;
+}
+
+function devicesIn(data: Record<string, unknown>): DeviceNode[] {
+  if (data.version !== DEVICES_VERSION || !Array.isArray(data.devices)) return [];
+  return (data.devices as DeviceNode[]).filter(device => device && typeof device.id === 'string' && Array.isArray(device.capabilities));
+}
+
+function samePairing(a: DeviceNode, b: DeviceNode): boolean {
+  return a.pairingId === b.pairingId && a.paired === b.paired && a.type === b.type &&
+    a.transportType === b.transportType && a.address === b.address && a.port === b.port &&
+    a.username === b.username && a.keyPath === b.keyPath && a.name === b.name;
+}
 
 // ============================================================================
 // DeviceNodeManager
@@ -133,7 +146,7 @@ export class DeviceNodeManager {
   private devices: Map<string, DeviceNode> = new Map();
   private transports: Map<string, DeviceTransport> = new Map();
 
-  constructor() {
+  constructor(private readonly devicesFile = path.join(os.homedir(), '.codebuddy', 'devices.json')) {
     this.loadDevices();
   }
 
@@ -153,30 +166,25 @@ export class DeviceNodeManager {
   // ==========================================================================
 
   private loadDevices(): void {
+    let records: DeviceNode[] = [];
     try {
-      // The shared envelope also carries revocations; never restore stale backups.
-      const data = readDeviceStoreFile(DEVICES_FILE);
-      if (data.version === DEVICES_VERSION && Array.isArray(data.devices)) {
-        for (const d of data.devices) {
-          this.devices.set(d.id, d);
-        }
-      }
-    } catch {
-      logger.debug('No persisted devices found or failed to load');
+      records = devicesIn(readDeviceStoreFile(this.devicesFile));
+    } catch (error) {
+      logger.debug('Failed to load paired devices', { error });
     }
-  }
-
-  private saveDevices(): void {
-    try {
-      const data: PersistedDevices = {
-        version: DEVICES_VERSION,
-        devices: Array.from(this.devices.values()),
-      };
-      updateDeviceStoreFile(DEVICES_FILE, envelope => Object.assign(envelope, data));
-    } catch (err) {
-      logger.warn('Failed to save devices', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    const previous = this.devices;
+    this.devices = new Map(records.map(record => {
+      const existing = previous.get(record.id);
+      const capabilities = availableCapabilities(record.transportType, record.capabilities);
+      if (existing && samePairing(existing, record) &&
+          existing.capabilities.join(',') === capabilities.join(',')) return [record.id, existing];
+      return [record.id, { ...record, capabilities }];
+    }));
+    for (const [id, transport] of this.transports) {
+      if (this.devices.get(id) !== previous.get(id)) {
+        this.transports.delete(id);
+        void transport.disconnect().catch(() => {});
+      }
     }
   }
 
@@ -215,19 +223,33 @@ export class DeviceNodeManager {
     }
   }
 
-  private async getTransport(deviceId: string): Promise<DeviceTransport | null> {
-    const existing = this.transports.get(deviceId);
-    if (existing && existing.isConnected()) {
-      return existing;
-    }
-
-    const device = this.devices.get(deviceId);
-    if (!device) return null;
+  private async getTransport(device: DeviceNode): Promise<DeviceTransport | null> {
+    this.loadDevices();
+    if (this.devices.get(device.id) !== device) return null;
+    const existing = this.transports.get(device.id);
+    if (existing?.isConnected()) return existing;
 
     const transport = await this.createTransport(device);
-    await transport.connect();
-    this.transports.set(deviceId, transport);
-    return transport;
+    try {
+      await transport.connect();
+      // A different CLI may have removed or replaced the pairing during connect.
+      this.loadDevices();
+      if (this.devices.get(device.id) !== device) {
+        await transport.disconnect();
+        return null;
+      }
+      const concurrent = this.transports.get(device.id);
+      if (concurrent?.isConnected()) {
+        await transport.disconnect();
+        this.loadDevices();
+        return this.devices.get(device.id) === device && concurrent.isConnected() ? concurrent : null;
+      }
+      this.transports.set(device.id, transport);
+      return transport;
+    } catch (error) {
+      await transport.disconnect().catch(() => {});
+      throw error;
+    }
   }
 
   // ==========================================================================
@@ -263,69 +285,69 @@ export class DeviceNodeManager {
       capabilities: [],
       paired: true,
       lastSeen: Date.now(),
+      pairingId: crypto.randomUUID(),
       address: options.address,
       port: options.port,
       username: options.username,
       keyPath: options.keyPath,
     };
 
-    this.devices.set(id, device);
-
-    // Connect and auto-detect capabilities
+    const transport = await this.createTransport(device);
     try {
-      const transport = await this.createTransport(device);
       await transport.connect();
-      this.transports.set(id, transport);
-
-      const caps = await transport.getCapabilities();
-      device.capabilities = caps;
-
-      // Refine type for SSH connections
+      device.capabilities = availableCapabilities(transportType, await transport.getCapabilities());
       if (transportType === 'ssh') {
         const uname = await transport.execute('uname -s');
-        const platform = uname.stdout.trim().toLowerCase();
-        if (platform === 'linux') {
-          device.type = 'linux';
-        }
+        if (uname.exitCode !== 0) throw new Error(`SSH platform check failed: ${uname.stderr}`);
+        if (uname.stdout.trim().toLowerCase() === 'linux') device.type = 'linux';
       }
-
-      logger.info(`Device paired with capabilities: ${caps.join(', ')}`, { id, name });
-    } catch (err) {
-      logger.warn(`Device paired but connection failed: ${err instanceof Error ? err.message : String(err)}`);
-      device.capabilities = ['system_run'];
+      if (!transport.isConnected()) throw new Error('Device disconnected during pairing');
+      updateDeviceStoreFile(this.devicesFile, envelope => {
+        envelope.devices = [...devicesIn(envelope).filter(entry => entry.id !== id), device];
+        envelope.version = DEVICES_VERSION;
+      });
+    } catch (error) {
+      await transport.disconnect().catch(() => {});
+      throw error;
     }
 
-    this.saveDevices();
+    const previous = this.transports.get(id);
+    this.devices.set(id, device);
+    this.transports.set(id, transport);
+    if (previous) void previous.disconnect().catch(() => {});
+    logger.info(`Device paired with capabilities: ${device.capabilities.join(', ')}`, { id, name });
     return device;
   }
 
   unpairDevice(id: string): boolean {
-    logger.info(`Unpairing device: ${id}`);
-    const transport = this.transports.get(id);
-    if (transport) {
-      transport.disconnect().catch(() => {});
-      this.transports.delete(id);
-    }
-    const deleted = this.devices.delete(id);
-    if (deleted) this.saveDevices();
-    return deleted;
+    this.loadDevices();
+    if (!this.devices.has(id)) return false;
+    const removed = updateDeviceStoreFile(this.devicesFile, envelope => {
+      const devices = devicesIn(envelope);
+      const kept = devices.filter(device => device.id !== id);
+      envelope.devices = kept;
+      return kept.length < devices.length;
+    });
+    this.loadDevices();
+    return removed;
   }
 
   getDevice(id: string): DeviceNode | undefined {
+    this.loadDevices();
     return this.devices.get(id);
   }
 
   listDevices(): DeviceNode[] {
+    this.loadDevices();
     return Array.from(this.devices.values());
   }
 
   listPairedDevices(): DeviceNode[] {
-    return Array.from(this.devices.values()).filter(d => d.paired);
+    return this.listDevices().filter(device => device.paired);
   }
 
   isDevicePaired(id: string): boolean {
-    const device = this.devices.get(id);
-    return device?.paired === true;
+    return this.getDevice(id)?.paired === true;
   }
 
   // ==========================================================================
@@ -333,89 +355,74 @@ export class DeviceNodeManager {
   // ==========================================================================
 
   async cameraSnap(deviceId: string): Promise<string | null> {
-    const device = this.devices.get(deviceId);
-    if (!device || !device.capabilities.includes('camera')) {
-      logger.warn(`Device ${deviceId} does not support camera`);
-      return null;
-    }
-
-    const transport = await this.getTransport(deviceId);
-    if (!transport) return null;
-
-    const outputPath = path.join(os.tmpdir(), `snap-${deviceId}-${Date.now()}.jpg`);
-    const platform = this.toPlatform(device.type);
-    const commands = getPlatformCommands(platform);
-    if (!commands) return null;
-
-    const result = await transport.execute(commands.cameraSnap(outputPath));
-    if (result.exitCode !== 0) {
-      logger.warn(`Camera snap failed on ${deviceId}: ${result.stderr}`);
-      return null;
-    }
-
-    device.lastSeen = Date.now();
-    return outputPath;
+    return this.capture(deviceId, 'cameraSnap');
   }
 
-  async screenRecord(deviceId: string, duration?: number): Promise<string | null> {
-    const device = this.devices.get(deviceId);
-    if (!device || !device.capabilities.includes('screen_record')) {
-      logger.warn(`Device ${deviceId} does not support screen recording`);
-      return null;
-    }
-
-    const transport = await this.getTransport(deviceId);
-    if (!transport) return null;
-
-    const dur = duration || 10;
-    const outputPath = path.join(os.tmpdir(), `screen-${deviceId}-${Date.now()}.mp4`);
-    const platform = this.toPlatform(device.type);
-    const commands = getPlatformCommands(platform);
-    if (!commands) return null;
-
-    const result = await transport.execute(commands.screenRecord(outputPath, dur));
-    if (result.exitCode !== 0) {
-      logger.warn(`Screen record failed on ${deviceId}: ${result.stderr}`);
-      return null;
-    }
-
-    device.lastSeen = Date.now();
-    return outputPath;
+  async screenRecord(deviceId: string, duration = 10): Promise<string | null> {
+    if (!Number.isSafeInteger(duration) || duration <= 0 || duration > 2_147_473) return null;
+    return this.capture(deviceId, 'screenRecord', duration);
   }
 
   async screenshot(deviceId: string): Promise<string | null> {
-    const device = this.devices.get(deviceId);
-    if (!device || !device.capabilities.includes('screenshot')) {
-      logger.warn(`Device ${deviceId} does not support screenshots`);
+    return this.capture(deviceId, 'screenshot');
+  }
+
+  private async capture(deviceId: string, kind: keyof typeof CAPTURES, duration = 10): Promise<string | null> {
+    const { capability, prefix, extension } = CAPTURES[kind];
+    const device = this.getDevice(deviceId);
+    if (!device?.capabilities.includes(capability)) {
+      logger.warn(`Device ${deviceId} does not support ${capability}`);
       return null;
     }
-
-    const transport = await this.getTransport(deviceId);
+    const commands = getPlatformCommands(this.toPlatform(device.type));
+    if (!commands) return null;
+    const transport = await this.getTransport(device);
     if (!transport) return null;
 
-    const outputPath = path.join(os.tmpdir(), `screenshot-${deviceId}-${Date.now()}.png`);
-    const platform = this.toPlatform(device.type);
-    const commands = getPlatformCommands(platform);
-    if (!commands) return null;
-
-    const result = await transport.execute(commands.screenshot(outputPath));
+    const label = deviceId.replace(/[^\w.-]/g, '_').slice(0, 40);
+    const file = `${prefix}-${label}-${crypto.randomUUID()}.${extension}`;
+    const localPath = path.join(os.tmpdir(), file);
+    let capturePath = localPath;
+    if (transport.type === 'ssh') capturePath = path.posix.join('/tmp', file);
+    if (transport.type === 'adb') {
+      const directory = await transport.execute('printf "%s" "$TMPDIR"');
+      const remoteTemp = directory.stdout;
+      if (directory.exitCode !== 0 || !path.posix.isAbsolute(remoteTemp) ||
+          remoteTemp.includes('\0') || /[\r\n]/.test(remoteTemp)) {
+        logger.warn(`Android capture directory unavailable on ${deviceId}`);
+        return null;
+      }
+      if (this.getDevice(deviceId) !== device) return null;
+      capturePath = path.posix.join(remoteTemp, file);
+    }
+    const output = `'${capturePath.replace(/'/g, "'\\''")}'`;
+    const result = kind === 'screenRecord'
+      ? await transport.execute(commands.screenRecord(output, duration), { timeout: (duration + 10) * 1000 })
+      : await transport.execute(commands[kind](output));
     if (result.exitCode !== 0) {
-      logger.warn(`Screenshot failed on ${deviceId}: ${result.stderr}`);
+      logger.warn(`Capture failed on ${deviceId}: ${result.stderr}`);
       return null;
     }
-
+    try {
+      if (transport.type !== 'local') await transport.downloadFile(capturePath, localPath);
+      const fileInfo = statSync(localPath, { throwIfNoEntry: false });
+      if (!fileInfo?.isFile() || fileInfo.size === 0) throw new Error('The local capture is missing or empty');
+    } catch (error) {
+      logger.warn(`Capture could not be collected from ${deviceId}`, { error });
+      return null;
+    }
     device.lastSeen = Date.now();
-    return outputPath;
+    return localPath;
   }
 
   async getLocation(deviceId: string): Promise<LocationCoords | null> {
-    const device = this.devices.get(deviceId);
+    const device = this.getDevice(deviceId);
     if (!device || !device.capabilities.includes('location')) {
       logger.warn(`Device ${deviceId} does not support location`);
       return null;
     }
 
-    const transport = await this.getTransport(deviceId);
+    const transport = await this.getTransport(device);
     if (!transport) return null;
 
     const platform = this.toPlatform(device.type);
@@ -433,13 +440,13 @@ export class DeviceNodeManager {
   }
 
   async getCalendarEvents(deviceId: string, days = 7): Promise<DeviceCalendarEvent[] | null> {
-    const device = this.devices.get(deviceId);
+    const device = this.getDevice(deviceId);
     if (!device ||
       (!device.capabilities.includes('calendar') && !device.capabilities.includes('calendar_events'))) {
       logger.warn(`Device ${deviceId} does not support calendar events`);
       return null;
     }
-    const transport = await this.getTransport(deviceId);
+    const transport = await this.getTransport(device);
     if (!transport?.getCalendarEvents) return null;
     const boundedDays = Number.isFinite(days)
       ? Math.max(1, Math.min(31, Math.trunc(days)))
@@ -450,7 +457,7 @@ export class DeviceNodeManager {
   }
 
   sendNotification(deviceId: string, title: string, _body: string): boolean {
-    const device = this.devices.get(deviceId);
+    const device = this.getDevice(deviceId);
     if (!device || !device.capabilities.includes('notifications')) {
       logger.warn(`Device ${deviceId} does not support notifications`);
       return false;
@@ -459,17 +466,17 @@ export class DeviceNodeManager {
     return true;
   }
 
-  async systemRun(deviceId: string, command: string): Promise<ExecuteResult | null> {
-    const device = this.devices.get(deviceId);
+  async systemRun(deviceId: string, command: string, timeout?: number): Promise<ExecuteResult | null> {
+    const device = this.getDevice(deviceId);
     if (!device || !device.capabilities.includes('system_run')) {
       logger.warn(`Device ${deviceId} does not support system_run`);
       return null;
     }
 
-    const transport = await this.getTransport(deviceId);
+    const transport = await this.getTransport(device);
     if (!transport) return null;
 
-    const result = await transport.execute(command);
+    const result = await transport.execute(command, { timeout });
     device.lastSeen = Date.now();
     return result;
   }
@@ -526,7 +533,7 @@ export class DeviceNodeManager {
   }
 
   updateLastSeen(deviceId: string): boolean {
-    const device = this.devices.get(deviceId);
+    const device = this.getDevice(deviceId);
     if (!device) return false;
     device.lastSeen = Date.now();
     return true;

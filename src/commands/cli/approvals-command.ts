@@ -1,19 +1,22 @@
 /**
  * Approvals Command
  *
- * Manage pending and historical tool/action approvals.
- * Advanced enterprise architecture for `Native Engine approvals` CLI.
+ * Shows the approval decisions really taken by the confirmation gates (read
+ * from the audit log) and dry-runs the shell approval chain.
  *
  * Usage:
- *   buddy approvals list [--pending|--approved|--denied]
- *   buddy approvals approve <id>
- *   buddy approvals deny <id>
- *   buddy approvals policy [show|set <mode>]
- *   buddy approvals history [--limit N]
+ *   buddy approvals [--granted|--denied] [--limit N] [--json]
+ *   buddy approvals list [--granted|--denied] [--limit N] [--json]
+ *   buddy approvals test "<command>" [--cwd <dir>] [--workspace-root <dir>] [--json]
+ *   buddy approvals policy
+ *
+ * `ApprovalsStore` below is an in-memory queue with no producer; it is kept
+ * (not deleted) pending the owner's decision recorded at the repository root.
  */
 
 import type { Command } from 'commander';
-import { logger } from '../../utils/logger.js';
+import { resolve as resolvePath } from 'path';
+import { formatApprovalHistory, readApprovalHistory } from '../../security/approval-history.js';
 
 // ============================================================================
 // Types
@@ -116,99 +119,84 @@ export { ApprovalsStore };
 // Command Registration
 // ============================================================================
 
+const NO_PENDING_QUEUE =
+  'Pending approvals are answered in the session that asked for them (terminal prompt, Cowork, PWA or remote channel); ' +
+  'there is no cross-process queue to list or answer from here.';
+
+function parseLimit(value: string): number {
+  const limit = Number.parseInt(value, 10);
+  return Number.isFinite(limit) && limit > 0 ? limit : 20;
+}
+
+function printHistory(opts: { granted?: boolean; approved?: boolean; denied?: boolean; limit: string; json?: boolean }): void {
+  const decision = opts.denied ? 'denied' : opts.granted || opts.approved ? 'granted' : undefined;
+  const result = readApprovalHistory({ limit: parseLimit(opts.limit), ...(decision ? { decision } : {}) });
+  console.log(opts.json ? JSON.stringify(result, null, 2) : formatApprovalHistory(result));
+}
+
 export function registerApprovalsCommands(program: Command): void {
+  // No options on the parent: the root program does not use positional
+  // options, so a parent --json would swallow `approvals test … --json`.
+  // `list` is the default subcommand, so `buddy approvals --denied` works.
   const approvals = program
     .command('approvals')
-    .description('Manage tool/action approval requests');
+    .description('Show recorded approval decisions and dry-run the shell approval chain');
 
   approvals
-    .command('list')
-    .description('List approval requests')
-    .option('--pending', 'Show only pending requests')
-    .option('--approved', 'Show only approved requests')
-    .option('--denied', 'Show only denied requests')
+    .command('list', { isDefault: true })
+    .description('List recorded approval decisions from the audit log (newest first)')
+    .option('--granted', 'Show only granted decisions')
+    .option('--approved', 'Alias of --granted')
+    .option('--denied', 'Show only denied decisions')
+    .option('--pending', 'Unavailable: pending approvals live in the asking session')
     .option('--limit <n>', 'Limit results', '20')
-    .action(async (opts) => {
-      const store = ApprovalsStore.getInstance();
-      store.expireOld();
-
-      const status = opts.pending ? 'pending'
-        : opts.approved ? 'approved'
-        : opts.denied ? 'denied'
-        : undefined;
-
-      const reqs = store.list({ status: status as ApprovalStatus | undefined })
-        .slice(0, parseInt(opts.limit, 10));
-
-      if (reqs.length === 0) {
-        console.log('No approval requests found.');
-        return;
-      }
-
-      console.log(`\nApproval Requests (${reqs.length}):\n`);
-      for (const req of reqs) {
-        const icon = req.status === 'approved' ? '✓'
-          : req.status === 'denied' ? '✗'
-          : req.status === 'expired' ? '⏰'
-          : '?';
-        console.log(`  ${icon} [${req.id}] ${req.tool} — ${req.action}`);
-        console.log(`    Risk: ${req.riskLevel} | Status: ${req.status} | ${req.createdAt.toISOString()}`);
-        if (req.reason) console.log(`    Reason: ${req.reason}`);
-        console.log();
-      }
+    .option('--json', 'Print JSON')
+    .action(function (this: Command, opts) {
+      if (opts.pending) this.error(NO_PENDING_QUEUE);
+      printHistory(opts);
     });
 
   approvals
-    .command('approve')
-    .description('Approve a pending request')
-    .argument('<id>', 'Approval request ID')
-    .action(async (id) => {
-      const store = ApprovalsStore.getInstance();
-      if (store.approve(id)) {
-        console.log(`Request ${id} approved.`);
-      } else {
-        console.error(`Request ${id} not found or not pending.`);
-        process.exit(1);
-      }
+    .command('test')
+    .description('Dry-run: would this shell command be allowed, sandboxed, asked or blocked, and by which rule? Nothing is executed')
+    .argument('<command...>', 'Shell command to evaluate (quote it)')
+    .option('--cwd <dir>', 'Working directory to evaluate in', process.cwd())
+    .option('--workspace-root <dir>', 'Initial session root. Defaults to --cwd.')
+    .option('--json', 'Print JSON')
+    .action(async (commandParts: string[], opts: { cwd: string; workspaceRoot?: string; json?: boolean }) => {
+      const { explainShellCommand, formatShellDryRun } = await import('../../tools/bash/dry-run.js');
+      const cwd = resolvePath(opts.cwd);
+      const result = await explainShellCommand(commandParts.join(' '), cwd, resolvePath(opts.workspaceRoot ?? opts.cwd));
+      console.log(opts.json ? JSON.stringify(result, null, 2) : formatShellDryRun(result));
+      // Scriptable: a blocked command exits 1, every other verdict exits 0.
+      if (result.outcome === 'blocked') process.exitCode = 1;
     });
 
   approvals
-    .command('deny')
-    .description('Deny a pending request')
+    .command('approve', { hidden: true })
     .argument('<id>', 'Approval request ID')
-    .action(async (id) => {
-      const store = ApprovalsStore.getInstance();
-      if (store.deny(id)) {
-        console.log(`Request ${id} denied.`);
-      } else {
-        console.error(`Request ${id} not found or not pending.`);
-        process.exit(1);
-      }
+    .action(function (this: Command) {
+      this.error(NO_PENDING_QUEUE);
+    });
+
+  approvals
+    .command('deny', { hidden: true })
+    .argument('<id>', 'Approval request ID')
+    .action(function (this: Command) {
+      this.error(NO_PENDING_QUEUE);
     });
 
   approvals
     .command('policy')
-    .description('Show or set the approval policy')
-    .argument('[action]', 'Action: show or set')
-    .argument('[mode]', 'Mode: suggest, auto-edit, full-auto')
-    .action(async (action, mode) => {
-      if (!action || action === 'show') {
-        const currentMode = process.env.SECURITY_MODE || 'suggest';
-        console.log(`Current approval policy: ${currentMode}`);
-        console.log(`\nAvailable modes:`);
-        console.log(`  suggest    — Confirm all destructive operations`);
-        console.log(`  auto-edit  — Auto-approve file edits, confirm bash`);
-        console.log(`  full-auto  — No confirmations (YOLO mode required)`);
-        return;
+    .description('Show the permission mode that decides approvals in this process')
+    .argument('[action]', 'show (default)')
+    .action(async function (this: Command, action?: string) {
+      if (action && action !== 'show') {
+        this.error('Approval policy is not stored here: start a session with --permission-mode <mode> (or the --security-mode alias), or use /security mode inside a session.');
       }
-      if (action === 'set' && mode) {
-        const valid = ['suggest', 'auto-edit', 'full-auto'];
-        if (!valid.includes(mode)) {
-          console.error(`Invalid mode: ${mode}. Must be one of: ${valid.join(', ')}`);
-          process.exit(1);
-        }
-        console.log(`Approval policy set to: ${mode}`);
-        console.log(`Note: Set SECURITY_MODE=${mode} in your environment to persist.`);
-      }
+      const { getPermissionModeManager } = await import('../../security/permission-modes.js');
+      console.log(`Permission mode: ${getPermissionModeManager().getMode()}`);
+      console.log('Set it per session with --permission-mode default|plan|acceptEdits|dontAsk|bypassPermissions.');
+      console.log('Security-mode aliases: suggest=default, auto-edit=acceptEdits, full-auto=acceptEdits (shell commands still ask).');
     });
 }

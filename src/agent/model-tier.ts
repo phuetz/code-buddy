@@ -15,6 +15,8 @@
  * returns which model to use and why. It performs no inference/routing itself.
  */
 
+import { installedLocalModel } from '../config/model-choices.js';
+import { MODEL_DEFAULTS } from '../config/model-fallbacks.js';
 import { normalizeBaseURL } from '../utils/base-url.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 
@@ -43,6 +45,7 @@ export interface ModelTierConfig {
 }
 
 export interface LiveModelTierDiscoveryOptions {
+  explicitLocalModel?: string;
   /**
    * When true, the resolver keeps the static `CODEBUDDY_NETWORK_MODELS`
    * entries and appends live Tailnet peers discovered at runtime.
@@ -76,26 +79,26 @@ export interface AutonomousModelChoice {
   reason: string;
 }
 
-const DEFAULT_LOCAL_MODEL = 'llama3.2';
-const DEFAULT_LOCAL_BASE_URL = getOllamaV1BaseUrl();
+const DEFAULT_LOCAL_BASE_URL = getOllamaV1BaseUrl({});
 const DEFAULT_ESCALATE_AFTER_FAILURES = 2;
 
 /**
  * Resolve the ladder from the environment.
  *
- * - local model:    `CODEBUDDY_LOCAL_MODEL`
+ * - local model:    `CODEBUDDY_LOCAL_MODEL` → `OLLAMA_MODEL` → a model installed there
  * - local base URL: `OLLAMA_BASE_URL` → `OLLAMA_HOST` (+ `/v1`) → default
  * - network models: `CODEBUDDY_NETWORK_MODELS` — csv of `model@baseUrl` entries
  *   (e.g. `qwen3.6:27b@http://<hôte>:11434/v1,...`)
  * - escalation:     `CODEBUDDY_ESCALATION_MODEL` → `GROK_MODEL` → none.
  */
 export function resolveModelTierConfig(env: NodeJS.ProcessEnv = process.env): ModelTierConfig {
-  const localModel = env['CODEBUDDY_LOCAL_MODEL']?.trim() || DEFAULT_LOCAL_MODEL;
   const localBaseUrl = normalizeBaseUrl(
     env['OLLAMA_BASE_URL']?.trim()
     || (env['OLLAMA_HOST']?.trim() ? `${env['OLLAMA_HOST']!.trim().replace(/\/+$/, '')}/v1` : '')
     || DEFAULT_LOCAL_BASE_URL,
   );
+  const localModel = env['CODEBUDDY_LOCAL_MODEL']?.trim() || env['OLLAMA_MODEL']?.trim()
+    || installedLocalModel(localBaseUrl, MODEL_DEFAULTS.ollama, env);
   const networkModels = parseNetworkModels(env['CODEBUDDY_NETWORK_MODELS']);
   const escalationModel = env['CODEBUDDY_ESCALATION_MODEL']?.trim() || env['GROK_MODEL']?.trim();
   return {
@@ -146,6 +149,7 @@ export async function resolveLiveModelTierConfig(
 
   return {
     ...config,
+    localModel: options.explicitLocalModel?.trim() || config.localModel,
     networkModels: rankNetworkModelsByBenchmark(merged, benchmarkScores),
   };
 }

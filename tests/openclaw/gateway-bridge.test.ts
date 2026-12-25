@@ -434,7 +434,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       id: 'oc-msg-1',
       channel: 'telegram',
       senderId: 'u-1',
-      senderName: 'Patrice',
+      senderName: 'Auteur',
       threadId: 'thread-1',
       messageId: 'telegram-42',
       text: 'Please investigate the incident. password=openclaw-secret-fixture',
@@ -593,7 +593,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
 
     const result = await probeOpenClawGatewayWebSocket({
       dryRun: false,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveProbeConfirmed: false,
     }, {
       home: openclawHome,
@@ -619,7 +619,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       }, null, 2), 'utf8');
 
       const result = await probeOpenClawGatewayWebSocket({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveProbeConfirmed: true,
         timeoutMs: 2000,
@@ -634,7 +634,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       expect(result.record).toMatchObject({
         id: 'ws-contract-1',
         status: 'connected',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         liveProbeConfirmed: true,
         response: {
           helloOk: true,
@@ -727,7 +727,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       }, null, 2), 'utf8');
 
       const result = await callOpenClawGatewayWebSocket({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
         method: 'logs.tail',
@@ -747,7 +747,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       expect(result.record).toMatchObject({
         id: 'ws-call-contract-1',
         status: 'called',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         liveCallConfirmed: true,
         request: {
           method: 'logs.tail',
@@ -805,7 +805,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       }, null, 2), 'utf8');
 
       const result = await listOpenClawPendingNodes({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
         timeoutMs: 2000,
@@ -862,7 +862,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
 
       const result = await approveOpenClawPendingNode({
         code: 'CLI-PAIRING-CODE-SECRET',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
         timeoutMs: 2000,
@@ -924,7 +924,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       const result = await rejectOpenClawPendingNode({
         code: 'CLI-REJECT-CODE-SECRET',
         reason: 'reject because untrusted fixture secret',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveCallConfirmed: true,
         timeoutMs: 2000,
@@ -1000,7 +1000,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       let id = 0;
 
       const result = await validateOpenClawUpstreamCompatibility({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         dryRun: false,
         liveValidationConfirmed: true,
         openclawBinaryPath: openclawBin,
@@ -1058,7 +1058,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
 
     const result = await attachOpenClawGateway({
       dryRun: false,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAttachConfirmed: false,
     }, {
       home: openclawHome,
@@ -1085,7 +1085,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
 
     const result = await attachOpenClawGateway({
       dryRun: false,
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAttachConfirmed: true,
       descriptor: buildOpenClawNodeDescriptor({ nodeId: 'codebuddy-live-node' }),
     }, {
@@ -1121,7 +1121,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
     expect(result.record).toMatchObject({
       id: 'attach-live-1',
       status: 'attached',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveAttachConfirmed: true,
       safety: {
         tokenPresent: true,
@@ -1198,7 +1198,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       channel: 'telegram',
       threadId: 'thread-blocked',
       text: 'Blocked reply',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: false,
       liveSendConfirmed: false,
     }, {
@@ -1229,7 +1229,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       channel: 'discord',
       threadId: 'thread-live',
       text: 'Live approved reply. secret=live-send-secret',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       dryRun: false,
       liveSendConfirmed: true,
     }, {
@@ -1265,7 +1265,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
     expect(result.record).toMatchObject({
       id: 'send-live-1',
       status: 'sent',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       liveSendConfirmed: true,
       textPreview: 'Live approved reply. secret=[redacted]',
       safety: {
@@ -1300,7 +1300,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       }, null, 2), 'utf8');
 
       const attach = await attachOpenClawGateway({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         descriptor: buildOpenClawNodeDescriptor({ nodeId: 'codebuddy-contract-node' }),
         dryRun: false,
         liveAttachConfirmed: true,
@@ -1328,7 +1328,7 @@ describe('OpenClaw gateway bridge compatibility', () => {
       });
 
       const send = await sendOpenClawResponse({
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         channel: 'telegram',
         dryRun: false,
         liveSendConfirmed: true,

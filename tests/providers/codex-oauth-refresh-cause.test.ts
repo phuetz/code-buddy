@@ -80,11 +80,13 @@ let issuer: FakeIssuer | null = null;
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-codex-cause-'));
+  vi.stubEnv('CODEBUDDY_HOME', path.join(tmpHome, '.codebuddy'));
   vi.resetModules();
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   delete process.env.CODEBUDDY_CHATGPT_OAUTH_ISSUER;
   if (issuer) await issuer.close();
   issuer = null;

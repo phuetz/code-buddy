@@ -17,6 +17,7 @@
  */
 
 import type { CodeBuddyTool } from '../../codebuddy/client.js';
+import { canonicalizeTools } from '../../codebuddy/providers/anthropic-message-codec.js';
 import {
   getAllCodeBuddyTools,
   getRelevantTools,
@@ -57,6 +58,8 @@ export type {
  * Configuration options for tool selection strategy
  */
 export interface ToolSelectionConfig {
+  /** Native Claude header: canonicalize selected schemas without bypassing RAG. */
+  stableSession?: { anthropic_tools?: CodeBuddyTool[]; anthropic_tools_model?: string };
   /** Enable RAG-based tool selection (default: true) */
   useRAG: boolean;
   /** Maximum number of tools to select (default: 15) */
@@ -154,20 +157,32 @@ export function mergeAlwaysInclude(
   return [...extras, ...base.filter((name) => !extras.includes(name))];
 }
 
-function requiredToolsForQuery(query: string): string[] {
+export function requiredToolsForQuery(query: string): string[] {
   // A bare shared URL has almost no semantic words for TF-IDF/BM25 to match.
   // Route YouTube links deterministically to both the local-first caption/video
   // cascade and web verification. The video pipeline explicitly surfaces
   // unverified claims and ASR-damaged names; even lite model profiles must be
   // able to check those against primary sources in the same turn.
   const required = new Set<string>();
+  // Shell Git writes cannot leave the sandbox without approval. A commit
+  // request must therefore expose the native route even on lite profiles.
+  if (/\b(?:git|commit(?:s|ted|ting|te|ter|tez|tons)?)\b/i.test(query)) {
+    required.add('git');
+  }
   if (/\bcode_exec\b|\btools\.call\b|\bprogramm?atic[ -]+tool[ -]+calling\b|\b(?:programmation|orchestration) (?:des? )?outils\b/i.test(query)) {
     required.add('code_exec');
   }
   // Inventory and inspection must remain callable on small-model profiles.
-  if (/\b(?:skills?|skills_list|skill_view)\b/i.test(query)) {
+  if (/\b(?:skills?|skills_list|skill_view|comp[eé]tences?)\b/i.test(query)) {
     required.add('skills_list');
     required.add('skill_view');
+  }
+  if (/\b(?:remember|recall|memor(?:y|ies)|m[eé]mori(?:se|ser)|m[eé]moire)\b/i.test(query)) {
+    required.add('remember');
+    required.add('recall');
+  }
+  if (/\b(?:cronjob|schedule[dr]?|ordonnanceur|planifi(?:e|er|cation)|programme)\b/i.test(query)) {
+    required.add('cronjob');
   }
   if (/https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch|shorts|embed|v)(?:[/?])|youtu\.be\/)[^\s]+/i.test(query)) {
     required.add('understand_video');
@@ -384,6 +399,10 @@ export class ToolSelectionStrategy {
       this.lastSelection = selection;
     }
 
+    if (effectiveConfig.stableSession) {
+      tools = canonicalizeTools(tools);
+    }
+
     // Cache tools for prompt optimization
     const promptCacheManager = getPromptCacheManager();
     promptCacheManager.cacheTools(tools);
@@ -446,7 +465,14 @@ export class ToolSelectionStrategy {
 
     const { getAllCodeBuddyTools } = await import('../../codebuddy/tools.js');
     const all = await getAllCodeBuddyTools();
-    const additions = all.filter((t) => wanted.includes(t.function.name));
+    // The cache is served without another pass through the selection filters.
+    const allowed = this.config.allowedToolNames;
+    const additions = this.applyModelFacingSchemaFilter(
+      all.filter((t) => wanted.includes(t.function.name)),
+      this.cacheModelName,
+    ).filter((t) =>
+      (!allowed || allowed.includes(t.function.name)) &&
+      !(t.function.name === 'code_exec' && resolveCodeExecPolicy(this.cacheModelName ?? undefined).policy === 'off'));
     if (additions.length === 0) return 0;
 
     this.cachedTools = [...this.cachedTools, ...additions];

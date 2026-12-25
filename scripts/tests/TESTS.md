@@ -140,7 +140,7 @@ Reports are saved to `.custom-output/gemini-extended-test-{timestamp}.json`.
 
 ### Cat 32: Tool Policy Groups (5 tests, no API)
 
-**Source:** `cat-security-advanced.ts` | **Module:** `src/security/tool-policy/groups.ts`
+**Source:** `cat-security-advanced.ts` | **Module:** `src/security/tool-policy/tool-groups.ts`
 
 | # | Test | Description |
 |---|------|-------------|
@@ -1091,7 +1091,7 @@ Reports are saved to `.custom-output/gemini-extended-test-{timestamp}.json`.
 
 ### Cat 106: Tool Groups Policy (7 tests, no API)
 
-**Source:** `cat-tools-policy-explorer.ts` | **Module:** `src/security/tool-policy/groups.ts`
+**Source:** `cat-tools-policy-explorer.ts` | **Module:** `src/security/tool-policy/tool-groups.ts`
 
 | # | Test | Description |
 |---|------|-------------|
@@ -1198,7 +1198,7 @@ Reports are saved to `.custom-output/gemini-extended-test-{timestamp}.json`.
 
 ### Cat 114: Tool Aliases (6 tests, no API)
 
-**Source:** `cat-config-backup-toml.ts` | **Module:** `src/security/tool-policy/groups.ts`
+**Source:** `cat-config-backup-toml.ts` | **Module:** `src/tools/registry/tool-alias-map.ts`
 
 | # | Test | Description |
 |---|------|-------------|

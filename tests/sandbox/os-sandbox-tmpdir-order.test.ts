@@ -27,9 +27,11 @@ function show(backend: string, present: boolean, exitCode: number, stderr: strin
   }
 }
 
-async function writeInside(backend: Extract<SandboxBackend, 'bubblewrap' | 'landlock'>): Promise<void> {
+async function readInside(backend: Extract<SandboxBackend, 'bubblewrap' | 'landlock'>): Promise<void> {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `bwrap-order-${backend}-`));
   disposables.push(workDir);
+  const target = path.join(workDir, 'cible.txt');
+  fs.writeFileSync(target, 'ok\n');
   const sandbox = new OSSandbox({
     backend,
     workDir,
@@ -38,12 +40,12 @@ async function writeInside(backend: Extract<SandboxBackend, 'bubblewrap' | 'land
     allowNetwork: false,
     timeout: 20000,
   });
-  const result = await sandbox.exec('/bin/sh', ['-c', "printf '%s\\n' ok > cible.txt"]);
-  const target = path.join(workDir, 'cible.txt');
+  const result = await sandbox.exec('/bin/sh', ['-c', 'cat cible.txt; printf scratch > /tmp/order-control; cat /tmp/order-control']);
   const present = fs.existsSync(target);
   show(backend, present, result.exitCode, result.stderr);
   expect(present, `ASSERT tmpdir-${backend} fichier present`).toBe(true);
   expect(result.exitCode, `ASSERT tmpdir-${backend} exit 0`).toBe(0);
+  expect(result.stdout).toBe('ok\nscratch');
   expect(fs.readFileSync(target, 'utf8'), `ASSERT tmpdir-${backend} contenu`).toBe('ok\n');
 }
 
@@ -53,17 +55,17 @@ describe.sequential('bwrap garde visible un workDir sous /tmp', () => {
   });
 
   it.skipIf(!bwrapReady)(
-    `bubblewrap ecrit dans un workDir sous le tmp hote${bwrapReady ? '' : ` — ignore : ${nativeSandbox.bubblewrap.reason}`}`,
+    `bubblewrap lit un workDir sous le tmp hote${bwrapReady ? '' : ` — ignore : ${nativeSandbox.bubblewrap.reason}`}`,
     async () => {
-      await writeInside('bubblewrap');
+      await readInside('bubblewrap');
     },
     30_000,
   );
 
   it.skipIf(!landlockReady)(
-    `landlock et seccomp ecrivent dans un workDir sous le tmp hote${landlockReady ? '' : ` — ignore : ${nativeSandbox.landlock.reason}`}`,
+    `landlock et seccomp lisent un workDir sous le tmp hote${landlockReady ? '' : ` — ignore : ${nativeSandbox.landlock.reason}`}`,
     async () => {
-      await writeInside('landlock');
+      await readInside('landlock');
     },
     30_000,
   );

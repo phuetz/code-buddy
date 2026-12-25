@@ -1,0 +1,10 @@
+{
+  "modelUrl": "https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX/resolve/936f90b6a476c6da4dfe053fc521af55285976ba/onnx/model.onnx",
+  "modelSha256": "583a236ac21c95a7fd94f284fc21485e42355bfef82c27011ba78fbc09ee87e2",
+  "modelPath": null,
+  "inputSize": 640,
+  "threshold": 0.35,
+  "personClassId": 0,
+  "minFreeVramMb": 1500,
+  "gpuMemLimitMb": 2048
+}

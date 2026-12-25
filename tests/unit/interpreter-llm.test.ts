@@ -8,6 +8,7 @@
 // Mock the dynamic import of CodeBuddyClient
 
 import InterpreterService from '../../src/interpreter/interpreter-service.js';
+import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 
 const mockChat = jest.fn();
 
@@ -33,7 +34,7 @@ jest.mock('fs', async () => {
   return {
     ...actual,
     existsSync: jest.fn().mockReturnValue(false),
-    readFileSync: jest.fn(),
+    readFileSync: jest.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
     writeFileSync: jest.fn(),
     mkdirSync: jest.fn(),
     readdirSync: jest.fn().mockReturnValue([]),
@@ -42,12 +43,9 @@ jest.mock('fs', async () => {
 
 describe('InterpreterService LLM Integration', () => {
   let service: InterpreterService;
-  let originalApiKey: string | undefined;
-  let originalOpenAiKey: string | undefined;
 
   beforeEach(() => {
-    originalApiKey = process.env.GROK_API_KEY;
-    originalOpenAiKey = process.env.OPENAI_API_KEY;
+    stubAllProviderApiKeys();
     jest.clearAllMocks();
 
     // Create service with persistence disabled to avoid filesystem ops
@@ -58,16 +56,7 @@ describe('InterpreterService LLM Integration', () => {
   });
 
   afterEach(() => {
-    if (originalApiKey !== undefined) {
-      process.env.GROK_API_KEY = originalApiKey;
-    } else {
-      delete process.env.GROK_API_KEY;
-    }
-    if (originalOpenAiKey !== undefined) {
-      process.env.OPENAI_API_KEY = originalOpenAiKey;
-    } else {
-      delete process.env.OPENAI_API_KEY;
-    }
+    vi.unstubAllEnvs();
   });
 
   // ==========================================================================
@@ -298,7 +287,7 @@ describe('InterpreterService LLM Integration', () => {
 
       // The CodeBuddyClient constructor should be called exactly once
       expect(CodeBuddyClient).toHaveBeenCalledTimes(1);
-      expect(CodeBuddyClient).toHaveBeenCalledWith('test-key-123');
+      expect(CodeBuddyClient).toHaveBeenCalledWith('test-key-123', expect.any(String), 'https://api.x.ai/v1', { enableFallbacks: false });
 
       // But chat should be called three times
       expect(mockChat).toHaveBeenCalledTimes(3);

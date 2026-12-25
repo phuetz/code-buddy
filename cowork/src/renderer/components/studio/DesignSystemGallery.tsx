@@ -8,7 +8,8 @@
 
 import { Check, Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { DESIGN_SYSTEMS } from './design-systems-catalog.js';
+import { useTranslation } from 'react-i18next';
+import { DESIGN_SYSTEMS, categoryLabel, taglineOf } from './design-systems-catalog.js';
 
 export interface DesignSystemGalleryProps {
   open: boolean;
@@ -18,15 +19,16 @@ export interface DesignSystemGalleryProps {
 }
 
 export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: DesignSystemGalleryProps) {
+  const { t } = useTranslation();
   const [query, setQuery] = useState('');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return DESIGN_SYSTEMS;
     return DESIGN_SYSTEMS.filter((s) =>
-      `${s.id} ${s.name} ${s.category} ${s.tagline}`.toLowerCase().includes(q),
+      `${s.id} ${s.name} ${s.category} ${s.tagline} ${categoryLabel(s.category, t)} ${taglineOf(s, t)}`.toLowerCase().includes(q),
     );
-  }, [query]);
+  }, [query, t]);
 
   if (!open) return null;
 
@@ -40,7 +42,7 @@ export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: Des
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Galerie des styles de design"
+      aria-label={t('studio.designGallery.title', 'Design style gallery')}
       onClick={onClose}
     >
       <div
@@ -53,9 +55,9 @@ export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: Des
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search a style — Spotify, brutalist, minimal, fintech…"
+            placeholder={t('studio.designGallery.searchPlaceholder', 'Search a style — Spotify, brutalist, minimal, fintech…')}
             className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-            aria-label="Search a style"
+            aria-label={t('studio.designGallery.search', 'Search a style')}
           />
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
             {filtered.length}/{DESIGN_SYSTEMS.length}
@@ -64,7 +66,7 @@ export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: Des
             type="button"
             onClick={onClose}
             className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-            aria-label="Fermer"
+            aria-label={t('studio.close', 'Close')}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -78,8 +80,8 @@ export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: Des
               !selectedId ? 'border-accent bg-accent/10' : 'border-border bg-background'
             }`}
           >
-            <span className="text-sm font-medium text-foreground">None (neutral)</span>
-            <span className="text-[11px] text-muted-foreground">Generation with no imposed branding.</span>
+            <span className="text-sm font-medium text-foreground">{t('studio.designGallery.none', 'None (neutral)')}</span>
+            <span className="text-[11px] text-muted-foreground">{t('studio.designGallery.noneHint', 'Generation with no imposed branding.')}</span>
           </button>
 
           {filtered.map((system) => {
@@ -89,7 +91,7 @@ export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: Des
                 key={system.id}
                 type="button"
                 onClick={() => pick(system.id)}
-                title={system.tagline}
+                title={taglineOf(system, t)}
                 className={`flex flex-col gap-1.5 rounded-md border p-2.5 text-left transition-colors hover:border-accent ${
                   selected ? 'border-accent bg-accent/10' : 'border-border bg-background'
                 }`}
@@ -109,8 +111,8 @@ export function DesignSystemGallery({ open, selectedId, onSelect, onClose }: Des
                     ))}
                   </span>
                 ) : null}
-                <span className="truncate text-[11px] font-medium text-muted-foreground">{system.category}</span>
-                <span className="line-clamp-2 text-[11px] text-muted-foreground">{system.tagline}</span>
+                <span className="truncate text-[11px] font-medium text-muted-foreground">{categoryLabel(system.category, t)}</span>
+                <span className="line-clamp-2 text-[11px] text-muted-foreground">{taglineOf(system, t)}</span>
               </button>
             );
           })}

@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 /**
  * env-files — the boot dotenv cascade: project .env first (dev checkout),
  * then the user-level Cowork and GPU-worker files. Order matters: dotenv
@@ -8,16 +9,16 @@ import { resolveEnvFileCandidates } from './env-files.js';
 
 describe('resolveEnvFileCandidates', () => {
   it('returns project, Cowork, then GPU-worker env files in precedence order', () => {
-    const candidates = resolveEnvFileCandidates('/opt/app/dist-electron/main', '/home/pat');
+    const candidates = resolveEnvFileCandidates(resolve('/opt/app/dist-electron/main'), resolve('/home/user'));
     expect(candidates).toEqual([
-      '/opt/app/.env',
-      '/home/pat/.codebuddy/cowork.env',
-      '/home/pat/.codebuddy/gpu-worker-client.env',
+      resolve('/opt/app/.env'),
+      resolve('/home/user/.codebuddy/cowork.env'),
+      resolve('/home/user/.codebuddy/gpu-worker-client.env'),
     ]);
   });
 
   it('resolves the project .env two levels above the main bundle', () => {
-    const [project] = resolveEnvFileCandidates('/home/user/code-buddy/cowork/dist-electron/main', '/home/user');
-    expect(project).toBe('/home/user/code-buddy/cowork/.env');
+    const [project] = resolveEnvFileCandidates(resolve('/home/user/code-buddy/cowork/dist-electron/main'), resolve('/home/user'));
+    expect(project).toBe(resolve('/home/user/code-buddy/cowork/.env'));
   });
 });

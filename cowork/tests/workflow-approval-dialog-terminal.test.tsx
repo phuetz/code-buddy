@@ -225,7 +225,10 @@ describe('ApprovalDialog when a workflow run ends', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /approve/i }));
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ approvalId: 'request-1' }));
     receiveApproval(approval('inst-1', 'gate', 'run 1, iteration 2', 'request-2'));
-    expect(dialogMessage()).toBe('run 1, iteration 2');
+    // Parallel requests remain queued by identity until their own reply settles.
+    expect(dialogMessage()).toBe('run 1, iteration 1');
+    expect(useAppStore.getState().pendingApprovals.map(a => a.approvalId))
+      .toEqual(['request-1', 'request-2']);
 
     await act(async () => {
       answer.resolve(true);

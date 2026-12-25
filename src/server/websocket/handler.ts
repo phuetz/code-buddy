@@ -1,3 +1,5 @@
+import type { BmpSession } from '../bmp/session.js';
+import { peerCallContext } from '../../fleet/peer-call-context.js';
 /**
  * WebSocket Handler
  *
@@ -9,8 +11,9 @@ import type { WebSocket, WebSocketServer, RawData } from 'ws';
 import type { ServerConfig, WebSocketMessage, WebSocketResponse } from '../types.js';
 import { validateApiKey } from '../auth/api-keys.js';
 import { logger } from "../../utils/logger.js";
-import { isOriginAllowed } from '../origin-check.js';
+import { NAME_LOCAL_PAGE_HINT, isOriginAllowed, isOwnLocalPage, namedLocalOrigins, originEntries } from '../origin-check.js';
 import { verifyToken } from '../auth/jwt.js';
+import { APPROVAL_SCOPE, hasApprovalAuthority } from '../auth/approval-scope.js';
 import { getDeviceAuthStore } from '../auth/device-store.js';
 import { withDeviceSessionIdentity } from '../auth/device-session-context.js';
 import { getPermissionModeManager } from '../../security/permission-modes.js';
@@ -21,6 +24,7 @@ import { gatewayServerVersion, GATEWAY_PROTOCOL_VERSION } from '../../gateway/pr
 import { TIMEOUT_CONFIG, SERVER_CONFIG } from '../../config/constants.js';
 import { peekUserFacingFailoverNotice } from '../../providers/provider-failover-user-notice.js';
 import { applyChatReplyContext, readClientMsgId } from '../mobile/chat-extras.js';
+import { formatLocationContext, getSharedLocationStore } from '../../location/shared-location-store.js';
 import {
   assertVoiceNoteDuration,
   assertVoiceNoteDurationSync,
@@ -70,10 +74,14 @@ export function shouldTerminateIdleWs(
 }
 import {
   createServerAgent,
+  executeServerTool,
   streamAgentDeltas,
   type ServerAgent,
 } from '../agent-adapter.js';
+import { configuredOwner, isHostOwner } from '../middleware/resource-access.js';
+import { mayReceiveBroadcast, mayUseMessage, OWNER_ONLY } from '../middleware/owner-gate.js';
 import { isMobilePwaEnabled } from '../mobile/index.js';
+import { connections, getConnectionStats } from './connection-stats.js';
 import type { Session } from '../../persistence/session-store.js';
 import {
   enqueueSessionTurn,
@@ -95,11 +103,13 @@ import { sniffImageMime } from '../../companion/companion-photo.js';
 import { unwireMobileConfirmationBridge, wireMobileConfirmationBridge } from './confirmation-bridge.js';
 import { getAvatarRendererRegistry } from '../../avatar/avatar-renderer-registry.js';
 import type { CompanionHistoryTurn } from '../../companion/companion-turn.js';
+import type { CompanionIdentity } from '../../companion/companion-identity.js';
 import {
   appendCompanionHistory,
   loadMobileCompanionHistory,
   saveMobileCompanionHistory,
 } from '../../companion/mobile-history.js';
+export { getConnectionStats };
 // Lazy import to avoid circular dependency through channels/index.ts
 let _enqueueMessage: typeof import('../../channels/index.js').enqueueMessage;
 async function getEnqueueMessage() {
@@ -114,17 +124,25 @@ async function getEnqueueMessage() {
 const RATE_LIMITS = {
   authAttemptsMax: 5,       // Max auth attempts per window
   authWindowMs: 60000,      // 1 minute window for auth
+  pingsPerMinute: 60,
   messagesPerMinute: 60,    // Max messages per minute
   toolExecutionsPerMinute: 20, // Max tool executions per minute
   peerRequestsPerMinute: 30, // LLM-capable peer RPC calls per minute
 };
 
 // Connection state
-interface ConnectionState {
+export interface ConnectionState {
   id: string;
   authenticated: boolean;
+  /** Who authenticated, with the kind of identity: a user, a key and a device may bear the same name. */
+  principal?: string;
+  /** Server without authentication, reached directly from its own machine: the owner's. */
+  localOwner?: boolean;
+  bmpSession?: BmpSession;
   userId?: string;
   keyId?: string;
+  /** User that the API key of this connection was made for. */
+  keyUserId?: string;
   /** Paired device id when authenticated via the device-pairing flow. */
   deviceId?: string;
   /** Signed Android identity, available to companion extensions. */
@@ -132,8 +150,16 @@ interface ConnectionState {
   identity?: 'owner';
   amr?: readonly string[];
   deviceAuthExpiresAt?: number;
+  /** Expiry (ms) of the JWT that authenticated this socket, device or not. */
+  jwtExpiresAt?: number;
   /** Server configuration secret, used only for the new device token path. */
   deviceJwtSecret?: string;
+  /**
+   * JWT secret frozen when the WebSocket server was set up. Never re-read from
+   * `process.env` per authentication (audit 2026-10-21, finding 2): any later
+   * writer of `process.env.JWT_SECRET` would otherwise choose who is admin.
+   */
+  jwtSecret?: string;
   scopes: string[];
   /** No-auth network clients remain transport-visible but cannot run agent chat. */
   anonymousRemote?: boolean;
@@ -146,6 +172,8 @@ interface ConnectionState {
   activeTurn?: ConnectionTurn;
   streaming: boolean;
   // Rate limiting
+  pingCount: number;
+  pingWindowStart: number;
   authAttempts: number;
   authWindowStart: number;
   messageCount: number;
@@ -194,8 +222,8 @@ interface PeerHandlerTask {
 const MAX_PARALLEL_PEER_HANDLERS = 3;
 const MAX_PENDING_PEER_HANDLERS = 200;
 
-// Active connections
-const connections = new Map<WebSocket, ConnectionState>();
+// Active connections live in connection-stats.ts (imported above) so mobile
+// status can read counters without importing this module.
 
 // Epoch ms when the WS server last started (for gateway uptime in `status`).
 let serverStartedAt = 0;
@@ -305,6 +333,8 @@ function createExtensionContext(
 }
 
 function cleanupWebSocketExtensions(state: ConnectionState): void {
+  state.bmpSession?.close();
+  state.bmpSession = undefined;
   if (state.extensionsCleaned) return;
   state.extensionsCleaned = true;
   const listeners = state.extensionCloseHandlers;
@@ -323,16 +353,23 @@ function cleanupWebSocketExtensions(state: ConnectionState): void {
   listeners.clear();
 }
 
-function resetWebSocketExtensionsForIdentityChange(state: ConnectionState, deviceIdentity = false): void {
-  if (deviceIdentity || state.profile !== undefined) {
+/** `next` is the new principal (`kind:id`): the same person renewing a token keeps the conversation. */
+function resetWebSocketExtensionsForIdentityChange(state: ConnectionState, next: string, deviceIdentity = false): void {
+  const samePerson = state.authenticated && state.principal === next;
+  state.principal = next;
+  state.localOwner = false;
+  if (!samePerson) releaseConnectionSharedSession(state);
+  if (!samePerson || deviceIdentity || state.profile !== undefined) {
     state.agent?.dispose?.();
     state.agent = undefined;
     state.agentInitializing = undefined;
   }
+  state.keyUserId = undefined;
   state.profile = undefined;
   state.identity = undefined;
   state.amr = undefined;
   state.deviceAuthExpiresAt = undefined;
+  state.jwtExpiresAt = undefined;
   state.approvalCapable = false;
   cleanupWebSocketExtensions(state);
   state.extensionsCleaned = false;
@@ -350,7 +387,44 @@ function sessionIdentityClaims(state: ConnectionState) {
   };
 }
 
+/** Who is speaking, for the owner check. Without authentication, nobody, except on the machine itself. */
+function principalOf(state: ConnectionState): Parameters<typeof isHostOwner>[0] {
+  if (!state.authenticated || state.anonymousRemote) return {};
+  return {
+    userId: state.userId ?? state.keyUserId,
+    scopes: state.scopes,
+    identity: state.localOwner ? 'owner' : state.identity,
+  };
+}
+
+/** The agent of this connection, created once. */
+async function connectionAgent(state: ConnectionState): Promise<ServerAgent> {
+  if (!state.agent) {
+    state.agentInitializing ??= (async () => {
+      try {
+        state.agent = await createServerAgent();
+        state.agent.setRecoverySessionId?.(state.id);
+      } catch (err) {
+        state.agentInitializing = undefined;
+        throw err;
+      }
+    })();
+    await state.agentInitializing;
+  }
+  if (!state.agent) throw new Error('Agent initialization failed');
+  return state.agent;
+}
+
+/** The confirmations are about the owner's agent: they alone see and answer them. */
+function mayAnswerConfirmations(state: ConnectionState): boolean {
+  return hasApprovalAuthority({ scopes: state.scopes, profile: state.profile, identity: state.identity })
+    && isHostOwner(principalOf(state));
+}
+
 function deviceSessionIsActive(state: ConnectionState): boolean {
+  // Any JWT stops granting access at its expiry, not only device tokens: the
+  // socket otherwise kept chat, tools and approvals while it stayed open.
+  if (state.jwtExpiresAt !== undefined && state.jwtExpiresAt <= Date.now()) return false;
   return state.deviceAuthExpiresAt === undefined || (
     state.deviceAuthExpiresAt > Date.now() && !!state.deviceId && getDeviceAuthStore().isActive(state.deviceId)
   );
@@ -384,6 +458,11 @@ export function registerWebSocketExtension(
     }
     if (registration.bypassLane) laneBypassMessageTypes.delete(registration.type);
   };
+}
+
+/** Every type of message that `/ws` answers now. */
+export function registeredMessageTypes(): string[] {
+  return [...messageHandlers.keys()];
 }
 
 /**
@@ -537,13 +616,21 @@ export interface ConnectedGreetingOptions {
   methods: string[];
 }
 
+/** Methods advertised on `connected` while authentication is still required. */
+export const WS_METHODS_BEFORE_AUTH = ['authenticate', 'ping'] as const;
+
 /**
  * Build the `connected` greeting. Enriches the bare handshake with server
  * identity + advertised capabilities (OpenClaw `hello-ok` `server.version` /
  * `features.methods`; Hermes capability discovery), additively over the existing
  * `connectionId` / `authRequired` fields. Pure so the shape can be unit-tested.
+ * When auth is required, the method list stays limited to {@link WS_METHODS_BEFORE_AUTH}.
  */
 export function buildConnectedGreeting(opts: ConnectedGreetingOptions): WebSocketResponse {
+  const beforeAuth = new Set<string>(WS_METHODS_BEFORE_AUTH);
+  const advertised = opts.authRequired
+    ? opts.methods.filter((method) => beforeAuth.has(method))
+    : opts.methods;
   return {
     type: 'connected',
     payload: {
@@ -552,7 +639,7 @@ export function buildConnectedGreeting(opts: ConnectedGreetingOptions): WebSocke
       pairingRequired: opts.pairingRequired,
       protocolVersion: opts.protocolVersion,
       server: { version: opts.serverVersion },
-      capabilities: { methods: [...new Set(opts.methods)].sort() },
+      capabilities: { methods: [...new Set(advertised)].sort() },
     },
     timestamp: new Date().toISOString(),
   };
@@ -575,7 +662,8 @@ export interface GatewayStatusInput {
     uptimeMs: number;
     pairingRequired: boolean;
   };
-  connections: { total: number; authenticated: number; streaming: number };
+  /** Of the whole server: for its owner. */
+  connections?: { total: number; authenticated: number; streaming: number };
 }
 
 /**
@@ -586,7 +674,7 @@ export interface GatewayStatusInput {
  */
 export function buildGatewayStatus(input: GatewayStatusInput): WebSocketResponse {
   const c = input.connection;
-  const notice = peekUserFacingFailoverNotice();
+  const notice = input.connections ? peekUserFacingFailoverNotice() : undefined;
   return {
     type: 'status',
     payload: {
@@ -603,7 +691,7 @@ export function buildGatewayStatus(input: GatewayStatusInput): WebSocketResponse
         protocolVersion: input.server.protocolVersion,
         uptimeMs: input.server.uptimeMs,
         pairingRequired: input.server.pairingRequired,
-        connections: input.connections,
+        ...(input.connections ? { connections: input.connections } : {}),
       },
       ...(notice
         ? { failoverNotice: notice.text, failoverNoticeKind: notice.kind }
@@ -639,8 +727,8 @@ function sendChatAck(
  */
 function checkRateLimit(
   state: ConnectionState,
-  counter: 'authAttempts' | 'messageCount' | 'toolCount' | 'peerRequestCount',
-  windowField: 'authWindowStart' | 'messageWindowStart' | 'toolWindowStart' | 'peerWindowStart',
+  counter: 'pingCount' | 'authAttempts' | 'messageCount' | 'toolCount' | 'peerRequestCount',
+  windowField: 'pingWindowStart' | 'authWindowStart' | 'messageWindowStart' | 'toolWindowStart' | 'peerWindowStart',
   maxCount: number,
   windowMs: number
 ): boolean {
@@ -775,14 +863,17 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
   if (apiKey) {
     const key = validateApiKey(apiKey);
     if (key) {
-      resetWebSocketExtensionsForIdentityChange(state);
+      resetWebSocketExtensionsForIdentityChange(state, `key:${key.id}`);
       state.authenticated = true;
       state.keyId = key.id;
+      state.keyUserId = key.userId;
       state.userId = undefined;
       state.deviceId = undefined;
       state.scopes = key.scopes;
       state.anonymousRemote = false;
-      if (approvalCapable === true) state.approvalCapable = true;
+      if (approvalCapable === true && mayAnswerConfirmations(state)) {
+        state.approvalCapable = true;
+      }
       send(ws, {
         type: 'authenticated',
         payload: { keyId: key.id, scopes: key.scopes },
@@ -792,9 +883,37 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
     }
   }
 
+  if (token && process.env.CODEBUDDY_BMP === 'true') {
+    const { authenticateBmpToken } = await import('../bmp/auth.js');
+    const identity = authenticateBmpToken(token);
+    if (identity) {
+      resetWebSocketExtensionsForIdentityChange(state, `bmp:${identity.aud}`);
+      state.agent?.dispose?.();
+      state.agent = undefined;
+      state.agentInitializing = undefined;
+      const { BmpSession } = await import('../bmp/session.js');
+      state.bmpSession = new BmpSession(identity, (frame) => {
+        send(ws, { ...frame, timestamp: new Date().toISOString() });
+      });
+      state.authenticated = true;
+      state.scopes = [];
+      state.userId = undefined;
+      state.keyId = undefined;
+      state.deviceId = undefined;
+      state.jwtExpiresAt = undefined; // BMP owns expiry/revocation and its protocol error.
+      state.anonymousRemote = false;
+      send(ws, {
+        type: 'authenticated',
+        payload: { appId: identity.aud },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+  }
+
   if (token) {
-    // JWT_SECRET is required - if not set, authentication will fail (secure by default)
-    const jwtSecret = process.env.JWT_SECRET;
+    // JWT secret frozen at setup - if empty, authentication fails (secure by default)
+    const jwtSecret = state.jwtSecret;
     const configuredToken = state.deviceJwtSecret ? verifyToken(token, state.deviceJwtSecret) : null;
     const deviceToken = Array.isArray(configuredToken?.amr) && configuredToken.amr.includes('device') ? configuredToken : null;
     if (!jwtSecret && !deviceToken) {
@@ -808,18 +927,23 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
         sendError(ws, 'AUTH_FAILED', 'Invalid credentials');
         return;
       }
-      resetWebSocketExtensionsForIdentityChange(state, decoded.profile !== undefined);
+      const subject = decoded.userId ?? decoded.sub;
+      resetWebSocketExtensionsForIdentityChange(state,
+        `${isDevice ? 'device' : decoded.type === 'api_key' ? 'key' : 'user'}:${subject}`, decoded.profile !== undefined);
       state.authenticated = true;
-      state.userId = decoded.userId ?? decoded.sub;
+      state.userId = subject;
       state.keyId = undefined;
       state.deviceId = isDevice ? decoded.sub : undefined;
       state.deviceAuthExpiresAt = isDevice ? decoded.exp * 1000 : undefined;
+      state.jwtExpiresAt = Number.isFinite(decoded.exp) ? decoded.exp * 1000 : undefined;
       state.profile = decoded.profile === 'agent' || decoded.profile === 'companion' ? decoded.profile : undefined;
       state.identity = decoded.identity === 'owner' ? 'owner' : undefined;
       state.amr = Array.isArray(decoded.amr) ? Object.freeze(decoded.amr.filter((method): method is string => typeof method === 'string')) : undefined;
       state.scopes = decoded.scopes || ['chat'];
       state.anonymousRemote = false;
-      if (approvalCapable === true) state.approvalCapable = true;
+      if (approvalCapable === true && mayAnswerConfirmations(state)) {
+        state.approvalCapable = true;
+      }
       if (state.profile === 'agent') {
         // Native Android is an approval surface even when the PWA is disabled.
         state.approvalCapable = true;
@@ -827,7 +951,8 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
       }
       send(ws, {
         type: 'authenticated',
-        payload: { userId: state.userId, scopes: state.scopes, ...sessionIdentityClaims(state) },
+        payload: { userId: state.userId, scopes: state.scopes, ...sessionIdentityClaims(state),
+          ...(process.env.CODEBUDDY_ALEXA_QUESTIONS === 'true' ? { sharedQuestions: true } : {}) },
         timestamp: new Date().toISOString(),
       });
       return;
@@ -846,14 +971,16 @@ messageHandlers.set('authenticate', async (ws, state, payload) => {
     ...(auth.requestedScopes ? { requestedScopes: auth.requestedScopes } : {}),
   });
   if (deviceOutcome.outcome === 'authenticated') {
-    resetWebSocketExtensionsForIdentityChange(state);
+    resetWebSocketExtensionsForIdentityChange(state, `paired:${deviceOutcome.deviceId}`);
     state.authenticated = true;
     state.deviceId = deviceOutcome.deviceId;
     state.userId = undefined;
     state.keyId = undefined;
     state.scopes = deviceOutcome.scopes ?? [];
     state.anonymousRemote = false;
-    if (approvalCapable === true) state.approvalCapable = true;
+    if (approvalCapable === true && mayAnswerConfirmations(state)) {
+      state.approvalCapable = true;
+    }
     send(ws, {
       type: 'authenticated',
       payload: { deviceId: deviceOutcome.deviceId, scopes: state.scopes, paired: true },
@@ -889,6 +1016,12 @@ export async function produceCompanionReply(
     /** Photos the phone attached — already validated by `validateChatAttachments`. */
     attachments?: ValidatedChatAttachment[];
     userId?: string;
+    /** Already known, for a speaker without a user id. */
+    identity?: CompanionIdentity;
+    /** The speaker is not the owner: see RunCompanionTurnOptions. */
+    withoutOwnerData?: boolean;
+    /** Per-turn `<location_context>`; system prompt only, never remembered. */
+    locationContext?: string;
   } = {},
 ): Promise<
   string | { text: string; image?: { mimeType: string; data: string }; kind?: 'selfie' | 'text'; imagePath?: string; historySuffix?: string }
@@ -899,8 +1032,11 @@ export async function produceCompanionReply(
     confirmationService: ConfirmationService.getInstance(),
     includeImageBytes: true,
     ...(options.userId ? { userId: options.userId } : {}),
+    ...(options.identity ? { identity: options.identity } : {}),
+    ...(options.withoutOwnerData ? { withoutOwnerData: true } : {}),
     ...(options.history ? { history: options.history } : {}),
     ...(options.attachments?.length ? { attachments: options.attachments } : {}),
+    ...(options.locationContext ? { turnContext: options.locationContext } : {}),
   });
   if (result.image || result.kind === 'selfie' || result.imagePath) {
     return {
@@ -918,7 +1054,20 @@ export async function produceCompanionReply(
 
 /** Persistence identity for this connection, or undefined (memory-only). */
 function companionHistoryIdentity(state: ConnectionState): string | undefined {
+  // A paired device chooses its name: it must not open the conversation of the user who bears it.
+  if (!state.userId && state.deviceId && configuredOwner()) return `paired:${state.deviceId}`;
   return state.userId ?? state.deviceId ?? state.keyId;
+}
+
+/** Who the companion is speaking to. The owner is the same person with a token, a key or on the machine itself. */
+function companionSpeaker(state: ConnectionState): { userId?: string; identity?: CompanionIdentity } {
+  const owner = configuredOwner();
+  if (owner && (state.localOwner || state.identity === 'owner' || state.keyUserId === owner)) return { userId: owner };
+  // Without a configured owner, everyone who may enter is the owner, as with a token (companion-identity.ts).
+  if (!owner && !state.userId && (state.localOwner || state.keyUserId)) {
+    return { identity: { role: 'owner', channel: 'pwa', confidence: 'high', reason: 'pwa_local_or_key_default_owner' } };
+  }
+  return { userId: state.userId };
 }
 
 /**
@@ -951,6 +1100,17 @@ function rememberCompanionTurn(
     },
   ]);
   saveMobileCompanionHistory(companionHistoryIdentity(state), state.companionHistory);
+}
+
+/**
+ * The rounded position this principal shared from its phone, as a per-turn
+ * block, or undefined. Empty unless the location bridge is wired and an
+ * unexpired position exists for exactly this identity.
+ */
+function currentLocationContext(state: ConnectionState): string | undefined {
+  if (!state.authenticated || state.anonymousRemote) return undefined;
+  const location = getSharedLocationStore().get(extensionPrincipal(state).id);
+  return location ? formatLocationContext(location, Date.now()) : undefined;
 }
 
 async function producePeerReply(peerId: string, message: string): Promise<string> {
@@ -1047,6 +1207,10 @@ messageHandlers.set('session.attach', async (ws, state, payload) => {
 });
 
 messageHandlers.set('session.detach', async (ws, state) => {
+  if (!state.authenticated) {
+    sendError(ws, 'UNAUTHORIZED', 'Authentication required');
+    return;
+  }
   const sessionId = state.boundSessionId ?? null;
   releaseConnectionSharedSession(state);
   send(ws, {
@@ -1112,12 +1276,14 @@ messageHandlers.set('chat', async (ws, state, payload) => {
     }
   }
 
-  const turn: ConnectionTurn = { cancelled: false, abortDelivered: false };
-  state.activeTurn = turn;
-
   const assistant = state.profile === 'agent' ? 'agent'
     : typeof assistantRaw === 'string' ? assistantRaw.trim() : state.profile ?? 'agent';
   const peerId = typeof peerIdRaw === 'string' ? peerIdRaw.trim() : '';
+  // The companion has no tool for another user, and answers without the owner's data (below).
+  if (assistant !== 'companion' && !isHostOwner(principalOf(state))) {
+    sendError(ws, 'FORBIDDEN', OWNER_ONLY);
+    return;
+  }
 
   // Photos are accepted only for the companion; every other assistant keeps the
   // exact payload contract it had.
@@ -1169,9 +1335,15 @@ messageHandlers.set('chat', async (ws, state, payload) => {
     return;
   }
 
+  const turn: ConnectionTurn = { cancelled: false, abortDelivered: false };
+  state.activeTurn = turn;
+
   const clientMsgId = readClientMsgId(clientMsgIdRaw);
   sendChatAck(ws, 'received', clientMsgId);
   const wantVoiceReply = voiceReplyRaw === true;
+  // Read at turn start: an update queued before this chat on the same
+  // connection has already been applied. Never sent to fleet peers.
+  const locationContext = currentLocationContext(state);
 
   try {
     if (assistant === 'companion') {
@@ -1183,8 +1355,10 @@ messageHandlers.set('chat', async (ws, state, payload) => {
           const history = companionHistoryFor(state);
           const produced = await produceCompanionReply(userText, {
             history,
-            userId: state.userId,
+            ...companionSpeaker(state),
+            withoutOwnerData: !isHostOwner(principalOf(state)),
             ...(imageAttachments.length ? { attachments: imageAttachments } : {}),
+            ...(locationContext ? { locationContext } : {}),
           });
           spoken = typeof produced === 'string' ? produced : produced.text;
           if (!turn.cancelled) rememberCompanionTurn(state, userText, produced);
@@ -1235,25 +1409,7 @@ messageHandlers.set('chat', async (ws, state, payload) => {
     }
 
     const runBoundAgentTurn = async (): Promise<void> => {
-      // Lazy load agent (with mutex to prevent duplicate creation)
-      if (!state.agent) {
-        if (!state.agentInitializing) {
-          state.agentInitializing = (async () => {
-            try {
-              state.agent = await createServerAgent();
-              state.agent.setRecoverySessionId?.(state.id);
-            } catch (err) {
-              state.agentInitializing = undefined;
-              throw err;
-            }
-          })();
-        }
-        await state.agentInitializing;
-      }
-      const agent = state.agent;
-      if (!agent) {
-        throw new Error('Agent initialization failed');
-      }
+      const agent = await connectionAgent(state);
       // A stop/close can arrive while the lazy agent is being constructed. In
       // that case deliver the abort as soon as the agent exists and never start
       // a provider turn.
@@ -1291,20 +1447,25 @@ messageHandlers.set('chat', async (ws, state, payload) => {
           timestamp: new Date().toISOString(),
         });
         sendChatAck(ws, 'read', clientMsgId);
+        const sendChunk = (delta: string) => send(ws, {
+          type: 'stream_chunk',
+          id: messageId,
+          payload: { delta },
+          timestamp: new Date().toISOString(),
+        });
 
-        const streamGen = streamAgentDeltas(agent, userText, { model, surface: 'websocket' });
+        const streamGen = streamAgentDeltas(agent, userText, {
+          model,
+          surface: 'websocket',
+          ...(locationContext ? { locationContext } : {}),
+        });
 
         for await (const delta of streamGen) {
           if (turn.cancelled || !state.streaming) break;
 
           if (delta) {
             assistantText += delta;
-            send(ws, {
-              type: 'stream_chunk',
-              id: messageId,
-              payload: { delta },
-              timestamp: new Date().toISOString(),
-            });
+            sendChunk(delta);
           }
         }
 
@@ -1328,6 +1489,7 @@ messageHandlers.set('chat', async (ws, state, payload) => {
         for await (const delta of streamAgentDeltas(agent, userText, {
           model,
           surface: 'websocket',
+          ...(locationContext ? { locationContext } : {}),
         })) {
           if (turn.cancelled) break;
           assistantText += delta;
@@ -1375,6 +1537,10 @@ messageHandlers.set('chat', async (ws, state, payload) => {
  * Handle stop streaming
  */
 messageHandlers.set('stop', async (ws, state, _payload) => {
+  if (!state.authenticated) {
+    sendError(ws, 'UNAUTHORIZED', 'Authentication required');
+    return;
+  }
   if (abortActiveTurn(state)) {
     send(ws, {
       type: 'stream_stopped',
@@ -1432,26 +1598,8 @@ messageHandlers.set('execute_tool', async (ws, state, payload) => {
   }
 
   try {
-    if (!state.agent) {
-      if (!state.agentInitializing) {
-        state.agentInitializing = (async () => {
-          try {
-            state.agent = await createServerAgent();
-            state.agent.setRecoverySessionId?.(state.id);
-          } catch (err) {
-            state.agentInitializing = undefined;
-            throw err;
-          }
-        })();
-      }
-      await state.agentInitializing;
-    }
-    const agent = state.agent;
-    if (!agent) {
-      throw new Error('Agent initialization failed');
-    }
-
-    const result = await agent.executeToolByName(name, parameters || {});
+    const agent = await connectionAgent(state);
+    const result = await executeServerTool(agent, name, parameters || {});
 
     send(ws, {
       type: 'tool_result',
@@ -1471,7 +1619,15 @@ messageHandlers.set('execute_tool', async (ws, state, payload) => {
 /**
  * Handle ping
  */
-messageHandlers.set('ping', async (ws, _state, _payload) => {
+messageHandlers.set('ping', async (ws, state, _payload) => {
+  if (!state.authenticated) {
+    sendError(ws, 'UNAUTHORIZED', 'Authentication required');
+    return;
+  }
+  if (!checkRateLimit(state, 'pingCount', 'pingWindowStart', RATE_LIMITS.pingsPerMinute, 60000)) {
+    sendError(ws, 'RATE_LIMITED', 'Ping rate limit exceeded. Please slow down.');
+    return;
+  }
   send(ws, {
     type: 'pong',
     timestamp: new Date().toISOString(),
@@ -1488,11 +1644,11 @@ messageHandlers.set('status', async (ws, state, payload) => {
     && !Array.isArray(payload)
     && (payload as { approvalCapable?: unknown }).approvalCapable === true
   ) {
-    if (state.authenticated && !state.anonymousRemote && state.scopes.includes('tools')) {
+    if (state.authenticated && !state.anonymousRemote && mayAnswerConfirmations(state)) {
       state.approvalCapable = true;
     } else {
       state.approvalCapable = false;
-      logger.warn('[ws] status approvalCapable ignored — requires authenticated non-anonymous socket with tools scope', {
+      logger.warn('[ws] status approvalCapable ignored — requires authenticated non-anonymous socket with tools and approvals scopes', {
         connectionId: state.id,
         authenticated: state.authenticated,
         anonymousRemote: state.anonymousRemote,
@@ -1529,7 +1685,7 @@ messageHandlers.set('status', async (ws, state, payload) => {
       uptimeMs: serverStartedAt ? Date.now() - serverStartedAt : 0,
       pairingRequired: isDevicePairingRequired(),
     },
-    connections: getConnectionStats(),
+    ...(isHostOwner(principalOf(state)) ? { connections: getConnectionStats() } : {}),
   }));
 });
 
@@ -1723,10 +1879,10 @@ messageHandlers.set('peer:request', async (ws, state, payload) => {
     {
       connectionId: state.id,
       scopes: state.scopes,
-      // Placeholders — the dispatcher resolves traceId/depth from the
-      // FRAME (so propagation is end-to-end) and overwrites these.
-      traceId: '',
-      depth: 0,
+      ...(state.userId ? { principalId: state.userId } : {}),
+      // Use the active server context when this request is part of a chain.
+      traceId: peerCallContext.getStore()?.traceId ?? '',
+      depth: peerCallContext.getStore()?.depth ?? 0,
       emitChunk,
     },
   );
@@ -1768,6 +1924,26 @@ async function processMessage(ws: WebSocket, state: ConnectionState, data: RawDa
     return;
   }
 
+  if (process.env.CODEBUDDY_BMP === 'true') {
+    if (type.startsWith('bmp.') && (state.bmpSession || !messageHandlers.has(type))) {
+      if (state.bmpSession) {
+        state.bmpSession.handle(decoded);
+      } else {
+        send(ws, {
+          type: 'bmp.error',
+          ...(requestId ? { requestId } : {}),
+          payload: { code: 'APP_FORBIDDEN', retryable: false },
+          timestamp: new Date().toISOString(),
+        });
+      }
+      return;
+    }
+    if (state.bmpSession && type !== 'authenticate' && type !== 'ping') {
+      sendError(ws, 'FORBIDDEN', 'BMP application token cannot access legacy messages', id);
+      return;
+    }
+  }
+
   const handler = messageHandlers.get(type);
   if (!handler) {
     sendError(ws, 'UNKNOWN_TYPE', `Unknown message type: ${type}`, id);
@@ -1781,11 +1957,22 @@ async function processMessage(ws: WebSocket, state: ConnectionState, data: RawDa
     ...(requestId ? { requestId } : {}),
   };
   const invoke = async () => {
+    // Work queued behind a turn must not run once its socket is gone: closing
+    // only aborts the active turn, and queued chats would still run their
+    // tools (writes, bash) for a client that left.
+    if (ws.readyState !== ws.OPEN) return;
     if (type !== 'authenticate' && !deviceSessionIsActive(state)) {
       state.authenticated = false;
       state.approvalCapable = false;
       abortActiveTurn(state);
       sendError(ws, 'AUTH_FAILED', 'Invalid credentials', id);
+      return;
+    }
+    // Closed unless listed in owner-gate.ts, once an owner is configured.
+    if (!mayUseMessage(principalOf(state), type)) {
+      if (!state.authenticated) sendError(ws, 'UNAUTHORIZED', 'Authentication required', id);
+      else if (state.anonymousRemote) sendError(ws, 'REMOTE_AUTH_REQUIRED', 'Remote access requires authentication', id);
+      else sendError(ws, 'FORBIDDEN', OWNER_ONLY, id);
       return;
     }
     const run = () => handler(ws, state, payload ?? {}, envelope);
@@ -1865,8 +2052,11 @@ export async function setupWebSocket(
   const { WebSocketServer } = await import('ws');
 
   serverStartedAt = Date.now();
+  // Legacy (non-device) JWTs keep their historical secret, JWT_SECRET, but it
+  // is read ONCE here: a later write to process.env no longer moves it.
+  const frozenJwtSecret = process.env.JWT_SECRET || '';
 
-  if (isMobilePwaEnabled()) {
+  if (isMobilePwaEnabled() || process.env.CODEBUDDY_ALEXA_QUESTIONS === 'true') {
     unwireMobileConfirmationBridge();
     wireMobileConfirmationBridge({
       broadcast,
@@ -1883,6 +2073,11 @@ export async function setupWebSocket(
     path: '/ws',
     maxPayload: SERVER_CONFIG.WS_MAX_PAYLOAD_BYTES,
     verifyClient: (info, cb) => {
+      // Synchronous verification + ws client registration serialize admissions.
+      if (wss.clients.size >= (config.maxConnections ?? SERVER_CONFIG.DEFAULT_MAX_CONNECTIONS)) {
+        cb(false, 503, 'WebSocket connection limit reached');
+        return;
+      }
       // Non-browser clients (CLI, fleet peers via the `ws` library) send no Origin
       // header — allow them. Browser clients must present an allowed Origin, which
       // blocks cross-site WebSocket hijacking (CSWSH). Mirrors the Gateway WS hardening
@@ -1892,27 +2087,31 @@ export async function setupWebSocket(
         cb(true);
         return;
       }
-      const allowedOrigins: string[] = Array.isArray(config.corsOrigins)
-        ? config.corsOrigins
-        : typeof config.corsOrigins === 'string'
-          ? config.corsOrigins.split(',')
-          : [];
-      if (allowedOrigins.includes('*') || isOriginAllowed(origin, allowedOrigins)) {
+      const allowedOrigins = config.authEnabled ? originEntries(config.corsOrigins) : namedLocalOrigins(config);
+      if (isOriginAllowed(origin, allowedOrigins) || isOwnLocalPage(origin, info.req.headers.host)) {
         cb(true);
         return;
       }
-      logger.warn(`[ws] Rejected WebSocket connection from disallowed origin: ${origin}`);
+      logger.warn(`[ws] Rejected WebSocket connection from disallowed origin: ${origin}. ${NAME_LOCAL_PAGE_HINT}`);
       cb(false, 403, 'Forbidden origin');
     },
   });
 
+  // `ws` re-emits the HTTP server's errors here. Without a listener a listen
+  // failure (EADDRINUSE, EACCES) threw before startServer's own error
+  // handler could reject, and became an uncaught exception.
+  wss.on('error', (error: Error) => {
+    logger.debug('[ws] server error (handled by the HTTP server)', { error: error.message });
+  });
+
   wss.on('connection', (ws: WebSocket, req) => {
     const now = Date.now();
-    const loopback = isDirectLoopbackRequest(req.socket.remoteAddress, req.headers);
+    const loopback = isDirectLoopbackRequest(req.socket.remoteAddress, req.headers, namedLocalOrigins(config));
     const state: ConnectionState = {
       id: generateConnectionId(),
       authenticated: !config.authEnabled, // Auto-auth if auth disabled
       deviceJwtSecret: config.jwtSecret,
+      jwtSecret: frozenJwtSecret,
       scopes: config.authEnabled
         ? []
         : [
@@ -1920,10 +2119,11 @@ export async function setupWebSocket(
           'tools',
           'sessions',
           'memory',
-          'avatar:read',
-          'avatar:write',
           ...(loopback
             ? [
+              'avatar:read',
+              'avatar:write',
+              APPROVAL_SCOPE,
               'cognition:write',
               'cognition:write-local',
               'cognition:sense',
@@ -1934,10 +2134,13 @@ export async function setupWebSocket(
             : []),
         ],
       anonymousRemote: !config.authEnabled && !loopback,
+      localOwner: !config.authEnabled && loopback,
       loopback,
       secure: Boolean((req.socket as typeof req.socket & { encrypted?: boolean }).encrypted),
       lastActivity: now,
       streaming: false,
+      pingCount: 0,
+      pingWindowStart: now,
       authAttempts: 0,
       authWindowStart: now,
       messageCount: 0,
@@ -1961,11 +2164,11 @@ export async function setupWebSocket(
     // be dropped (connected is what clients wait on before authenticate).
     send(ws, buildConnectedGreeting({
       connectionId: state.id,
-      authRequired: config.authEnabled,
+      authRequired: config.authEnabled || Boolean(state.anonymousRemote),
       pairingRequired: isDevicePairingRequired(),
       serverVersion: gatewayServerVersion(),
       protocolVersion: GATEWAY_PROTOCOL_VERSION,
-      methods: Array.from(messageHandlers.keys()),
+      methods: registeredMessageTypes(),
     }));
 
     // Protocol pings must count as activity. /fleet listen is receive-only
@@ -2034,30 +2237,6 @@ export function getConnectionCount(): number {
 }
 
 /**
- * Get connection stats. `totalBroadcastsDropped` is the cross-client sum
- * of broadcast() calls skipped due to backpressure since the affected
- * connections opened (Phase (d).7).
- */
-export function getConnectionStats(): {
-  total: number;
-  authenticated: number;
-  streaming: number;
-  totalBroadcastsDropped: number;
-} {
-  let authenticated = 0;
-  let streaming = 0;
-  let totalBroadcastsDropped = 0;
-
-  for (const state of connections.values()) {
-    if (state.authenticated) authenticated++;
-    if (state.streaming) streaming++;
-    totalBroadcastsDropped += state.droppedBroadcasts;
-  }
-
-  return { total: connections.size, authenticated, streaming, totalBroadcastsDropped };
-}
-
-/**
  * Read the broadcast buffer ceiling. Env override resolved per call so
  * tests can adjust without restarting the module.
  */
@@ -2112,7 +2291,7 @@ export function collectApprovalSurfaceIds(): string[] {
     if (!state.authenticated) continue;
     if (state.anonymousRemote) continue;
     if (state.approvalCapable !== true) continue;
-    if (!state.scopes.includes('tools')) continue;
+    if (!mayAnswerConfirmations(state)) continue;
     if (!deviceSessionIsActive(state)) continue;
     ids.push(state.id);
   }
@@ -2130,6 +2309,7 @@ export function broadcast(
     if (!state.authenticated) continue;
     if (!deviceSessionIsActive(state)) continue;
     if (scopeFilter && !state.scopes.includes(scopeFilter)) continue;
+    if (!mayReceiveBroadcast(principalOf(state), message.type)) continue;
     if (targetFilter && !targetFilter(toBroadcastTarget(state))) continue;
 
     if (ws.bufferedAmount > limit) {

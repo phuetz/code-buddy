@@ -20,8 +20,8 @@
 import { TextEditorTool } from '../../src/tools/text-editor';
 import { ConfirmationService } from '../../src/utils/confirmation-service';
 import fs from 'fs-extra';
-import os from 'os';
 import path from 'path';
+import { repoScratchRoot } from '../helpers/tmp.js';
 
 jest.mock('../../src/utils/logger.js', () => ({
   logger: {
@@ -47,6 +47,7 @@ jest.mock('../../src/utils/fuzzy-match', () => ({
 
 // Mock diff generator
 jest.mock('../../src/utils/diff-generator', () => ({
+  PROPOSED_CHANGE_PREFIX: 'Proposed change to',
   generateDiff: jest.fn((oldLines: string[], newLines: string[], filePath: string) => ({
     diff: `--- a/${filePath}\n+++ b/${filePath}\n@@ changes @@`,
     hasChanges: oldLines.join('\n') !== newLines.join('\n'),
@@ -61,8 +62,11 @@ jest.mock('../../src/optimization/latency-optimizer', () => ({
 // Mock workspace isolation
 jest.mock('../../src/workspace/workspace-isolation', () => ({
   getWorkspaceIsolation: jest.fn(function() { return {
-    getConfig: () => ({ enabled: false }),
+    getConfig: () => ({ enabled: false, workspaceRoot: process.cwd() }),
     validatePath: jest.fn(),
+    // Session grants only cover workspace writes (audit 2.3.0, F1) ; the
+    // test directory stands in for the workspace here.
+    isWorkspaceWrite: () => true,
   }; }),
 }));
 
@@ -73,7 +77,7 @@ describe('TextEditorTool', () => {
 
   beforeEach(async () => {
     // Create temp directory for test files
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'text-editor-test-'));
+    tmpDir = await fs.mkdtemp(path.join(repoScratchRoot(process.cwd()), 'text-editor-test-'));
 
     // Reset confirmation service singleton
     (ConfirmationService as unknown as { instance: ConfirmationService | undefined }).instance = undefined;
@@ -122,6 +126,17 @@ describe('TextEditorTool', () => {
       expect(result.output).toContain('d');
       expect(result.output).toContain('Lines 2-4');
     });
+
+    it.each([[0, 40], [-1, 3], [2, 1], [1.5, 3], [1, NaN], [1, Infinity]])(
+      'rejects invalid one-based range %s..%s instead of reporting empty success',
+      async (start, end) => {
+        const filePath = path.join(tmpDir, 'filled.txt');
+        await fs.writeFile(filePath, 'alpha\nbeta\n');
+        const result = await editor.view(filePath, [start, end]);
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/range.*1-based.*integer/i);
+      },
+    );
 
     it('should view directory listing', async () => {
       const subDir = path.join(tmpDir, 'subdir');
@@ -242,15 +257,16 @@ describe('TextEditorTool', () => {
       expect(content).toBe('Hello Universe');
     });
 
-    it('should replace first occurrence by default', async () => {
+    it('should refuse several occurrences without replaceAll', async () => {
       const filePath = path.join(tmpDir, 'multi-replace.txt');
       await fs.writeFile(filePath, 'foo bar foo baz foo');
 
       const result = await editor.strReplace(filePath, 'foo', 'qux');
-      expect(result.success).toBe(true);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('3 occurrences');
 
       const content = await fs.readFile(filePath, 'utf-8');
-      expect(content).toBe('qux bar foo baz foo');
+      expect(content).toBe('foo bar foo baz foo');
     });
 
     it('should replace all occurrences when replaceAll is true', async () => {

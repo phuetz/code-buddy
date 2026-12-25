@@ -50,7 +50,7 @@ describe('capability-benchmark: 15 real documented scenarios (DGM3)', () => {
       }
       expect(scenario.source).toBeDefined();
       expect(typeof scenario.source).toBe('string');
-      expect(scenario.source).toMatch(/^(CLAUDE\.md|docs\/agents\.md|AGENTS\.md):\d+$/);
+      expect(scenario.source).toMatch(/^(CLAUDE\.md|docs\/agents\.md|docs\/agents-reference\.md|AGENTS\.md|\.claude\/rules\/architecture\.md):\d+$/);
     }
   });
 

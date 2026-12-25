@@ -18,12 +18,12 @@ import * as path from 'path';
 export function registerCuratorCommand(program: Command): void {
   const curator = program
     .command('curator')
-    .description('Rapport d\'entretien propose-only (mémoire, skills, CKG, leçons, coûts)');
+    .description('Proposal-only maintenance report (memory, skills, CKG, lessons, costs)');
 
   curator
     .command('scan')
-    .description('Scanner la couche apprenante et écrire le rapport (.codebuddy/curator/)')
-    .option('--json', 'Imprimer le rapport JSON sur stdout')
+    .description('Scan the learning layer and write the report (.codebuddy/curator/)')
+    .option('--json', 'Print the JSON report to stdout')
     .action(async (options: { json?: boolean }) => {
       try {
         const { runCuratorScan, saveCuratorReport, renderCuratorMarkdown } = await import(
@@ -46,7 +46,7 @@ export function registerCuratorCommand(program: Command): void {
 
   curator
     .command('latest')
-    .description('Afficher le dernier rapport généré')
+    .description('Show the latest generated report')
     .action(async () => {
       try {
         const mdPath = path.join(process.cwd(), '.codebuddy', 'curator', 'latest.md');

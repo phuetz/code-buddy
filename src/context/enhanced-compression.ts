@@ -10,7 +10,7 @@
  * - Full context recovery capability
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import { estimateImageUrlTokens, TokenCounter } from './token-counter.js';
 import {
   CompressionResult,
@@ -25,7 +25,64 @@ import {
 } from './types.js';
 import { logger } from '../utils/logger.js';
 import { hashArchivedMessages, isContextZoomEnabled, SegmentArchive, SegmentIntegrityError } from './segment-archive.js';
-import { repairToolCallPairs } from './transcript-repair.js';
+import { hasToolCalls } from '../codebuddy/message-guards.js';
+import { partitionHistory, lastTurnStart } from './turn-boundary.js';
+import { isPairableCall, repairToolCallPairs } from './transcript-repair.js';
+
+/**
+ * Move a cut through a group of results back to its calling assistant.
+ * Keep the whole group, including parallel results before the boundary.
+ * Do not pull unrelated history into the window for a damaged transcript.
+ */
+export function toolWindowStart(messages: CodeBuddyMessage[], start: number): number {
+  const first = messages[start];
+  if (first?.role !== 'tool') return start;
+  let index = start - 1;
+  while (index >= 0 && messages[index]?.role === 'tool') index--;
+  const parent = messages[index];
+  return parent && hasToolCalls(parent) &&
+    parent.tool_calls.some(call => isPairableCall(call) && call.id === first.tool_call_id)
+    ? index : start;
+}
+
+type IndexedMessage = { msg: CodeBuddyMessage; index: number };
+
+// Make budget decisions for a call and its results together. A parallel call
+// shares one assistant message, so all of its results share the same group.
+function toolGroups(messages: CodeBuddyMessage[], end = messages.length): IndexedMessage[][] {
+  const groups: IndexedMessage[][] = [];
+  const parents = new Map<string, IndexedMessage[]>();
+  for (let index = 0; index < end; index++) {
+    const msg = messages[index];
+    if (!msg) continue;
+    const parent = msg.role === 'tool' ? parents.get(msg.tool_call_id) : undefined;
+    if (parent) {
+      parent.push({ msg, index });
+      continue;
+    }
+    const group = [{ msg, index }];
+    groups.push(group);
+    if (hasToolCalls(msg)) {
+      for (const call of msg.tool_calls) {
+        if (isPairableCall(call) && !parents.has(call.id)) parents.set(call.id, group);
+      }
+    }
+  }
+  return groups;
+}
+
+// A high-priority result (notably a failure) may survive outside the window.
+export function importantWindowMessages(
+  messages: CodeBuddyMessage[], end: number, important: (index: number) => boolean,
+): Set<CodeBuddyMessage> {
+  const kept = new Set<CodeBuddyMessage>();
+  for (const group of toolGroups(messages, end)) {
+    if (group.some(item => important(item.index))) {
+      for (const { msg } of group) kept.add(msg);
+    }
+  }
+  return kept;
+}
 
 /**
  * Configuration for the enhanced compression engine.
@@ -177,6 +234,7 @@ export class EnhancedContextCompressor {
     sessionId?: string
   ): EnhancedCompressionResult {
     const startTime = Date.now();
+    messages = repairToolCallPairs(messages);
     const originalTokens = this.countTokens(messages);
     const strategiesApplied: string[] = [];
 
@@ -194,16 +252,21 @@ export class EnhancedContextCompressor {
     // Extract key information to preserve
     const keyInfo = this.extractKeyInformation(messages);
 
-    // Classify messages by content type
-    const classified = this.classifyMessages(messages);
-
     // Preserve every system message. The context pipeline injects multiple
     // independent blocks (base prompt, lessons, todo, decisions, etc.).
-    const systemMsgs = messages.filter(m => m.role === 'system');
-    const conversationMsgs = messages.filter(m => m.role !== 'system');
+    const { system: systemMsgs, conversation: conversationMsgs, restoreCompacted: restore } = partitionHistory(messages);
 
-    let compressed: CodeBuddyMessage[] = [...conversationMsgs];
+    const start = lastTurnStart(conversationMsgs);
+    const active = conversationMsgs.slice(start);
+    const fullBudget = tokenLimit;
+    tokenLimit -= this.countTokens([...systemMsgs, ...active]) - this.countTokens([]);
+    let compressed: CodeBuddyMessage[] = conversationMsgs.slice(0, start);
     let currentTokens = this.countTokens(compressed);
+
+    // Classifications are keyed by index: they must describe the array each
+    // strategy receives (not the full array with its system messages), and
+    // be recomputed after a strategy reshapes it.
+    let classified = this.classifyMessages(compressed);
 
     // Strategy 1: Sliding window with overlap
     if (currentTokens > tokenLimit) {
@@ -214,6 +277,7 @@ export class EnhancedContextCompressor {
       ) as CodeBuddyMessage[];
       currentTokens = this.countTokens(compressed);
       strategiesApplied.push('sliding_window_overlap');
+      classified = this.classifyMessages(compressed);
     }
 
     // Strategy 2: Content-aware tool result truncation
@@ -233,6 +297,7 @@ export class EnhancedContextCompressor {
       );
       currentTokens = this.countTokens(compressed);
       strategiesApplied.push('intelligent_summarization');
+      classified = this.classifyMessages(compressed);
     }
 
     // Strategy 4: Importance-based removal
@@ -248,12 +313,8 @@ export class EnhancedContextCompressor {
       strategiesApplied.push('hard_truncation');
     }
 
-    // Reconstruct with all system messages first, in their original order.
-    if (systemMsgs.length > 0) {
-      compressed = [...systemMsgs, ...compressed];
-    }
-
-    compressed = repairToolCallPairs(compressed);
+    // Restore historical instructions before the next retained message.
+    compressed = repairToolCallPairs(restore([...compressed, ...active], candidate => this.countTokens(candidate) <= fullBudget));
 
     return this.createResult(
       compressed,
@@ -282,29 +343,29 @@ export class EnhancedContextCompressor {
       return messages;
     }
 
-    // Find important messages to preserve beyond the window
-    const importantOldMessages: CodeBuddyMessage[] = [];
-    const oldMessageCount = messages.length - windowSize;
+    const windowStart = toolWindowStart(messages, messages.length - windowSize);
+    // Expand the overlap independently, without moving the transition marker
+    // between an assistant and its results.
+    // An orphaned result can leave this boundary after windowStart: clamp it, or
+    // the messages in between are emitted twice.
+    const overlapStart = Math.min(
+      windowStart,
+      toolWindowStart(messages, Math.max(0, messages.length - windowSize - overlapSize)),
+    );
+    const overlapMessages = messages.slice(overlapStart, windowStart);
 
-    for (let i = 0; i < oldMessageCount; i++) {
-      const msg = messages[i];
-      const classInfo = classified.get(i);
-      if (msg && classInfo && classInfo.preserve) {
-        importantOldMessages.push(msg);
-      }
-    }
-
-    // Get overlap messages (transition zone)
-    const overlapStart = Math.max(0, messages.length - windowSize - overlapSize);
-    const overlapMessages = messages.slice(overlapStart, messages.length - windowSize);
+    // Find important messages to preserve beyond the window. The overlap is
+    // emitted below anyway: scanning it here sent those messages twice.
+    const kept = importantWindowMessages(messages, overlapStart, i => classified.get(i)?.preserve ?? false);
+    const importantOldMessages = messages.slice(0, overlapStart).filter(msg => kept.has(msg));
 
     // Get window messages (most recent)
-    const windowMessages = messages.slice(-windowSize);
+    const windowMessages = messages.slice(windowStart);
 
     // Create summary of old messages if enabled
     let result: CodeBuddyMessage[] = [];
 
-    if (summarizeOldMessages && oldMessageCount > overlapSize) {
+    if (summarizeOldMessages && overlapStart > 0) {
       const oldMessages = messages.slice(0, overlapStart);
       if (oldMessages.length > 0) {
         const summary = this.createContextSummary(oldMessages, classified);
@@ -393,8 +454,9 @@ export class EnhancedContextCompressor {
     const windowSize = this.config.slidingWindow.windowSize;
 
     // Split into messages to summarize and messages to keep
-    const toSummarize = messages.slice(0, -windowSize);
-    const toKeep = messages.slice(-windowSize);
+    const start = toolWindowStart(messages, Math.max(0, messages.length - windowSize));
+    const toSummarize = messages.slice(0, start);
+    const toKeep = messages.slice(start);
 
     if (toSummarize.length === 0) {
       return messages;
@@ -465,6 +527,22 @@ export class EnhancedContextCompressor {
     return segmentId ? `[segment:${segmentId}] ${summary}` : summary;
   }
 
+  // Keep the entire historical group or none of it. A fabricated result
+  // would misrepresent a successful call as a lost one.
+  private fitToolGroup(group: IndexedMessage[], remaining: number): { messages: CodeBuddyMessage[]; tokens: number } {
+    const messages: CodeBuddyMessage[] = [];
+    let tokens = 0;
+    for (const { msg } of group) {
+      const cost = this.countTokens([msg]);
+      if (tokens + cost > remaining) {
+        return { messages: [], tokens: 0 };
+      }
+      messages.push(msg);
+      tokens += cost;
+    }
+    return { messages, tokens };
+  }
+
   /**
    * Remove messages by importance score when other strategies insufficient.
    */
@@ -474,10 +552,10 @@ export class EnhancedContextCompressor {
     tokenLimit: number
   ): CodeBuddyMessage[] {
     // Sort messages by importance (preserve indices)
-    const indexed = messages.map((msg, i) => ({
-      msg,
-      index: i,
-      importance: classified.get(i)?.importance || 0.5,
+    const indexed = toolGroups(messages).map(group => ({
+      group,
+      index: group[0]!.index,
+      importance: group.reduce((max, { index }) => Math.max(max, classified.get(index)?.importance || 0.5), 0),
     }));
 
     // Sort by importance descending, but keep relative order for same importance
@@ -489,21 +567,21 @@ export class EnhancedContextCompressor {
     });
 
     // Keep messages until we exceed limit
-    const kept: typeof indexed = [];
+    const kept: { index: number; messages: CodeBuddyMessage[] }[] = [];
     let currentTokens = 0;
 
     for (const item of indexed) {
-      const msgTokens = this.countTokens([item.msg]);
-      if (currentTokens + msgTokens <= tokenLimit) {
-        kept.push(item);
-        currentTokens += msgTokens;
+      const fit = this.fitToolGroup(item.group, tokenLimit - currentTokens);
+      if (fit.messages.length) {
+        kept.push({ index: item.index, messages: fit.messages });
+        currentTokens += fit.tokens;
       }
     }
 
     // Restore original order
     kept.sort((a, b) => a.index - b.index);
 
-    return kept.map(item => item.msg);
+    return kept.flatMap(item => item.messages);
   }
 
   /**
@@ -516,19 +594,16 @@ export class EnhancedContextCompressor {
     const lastUserTokens = lastUser ? this.countTokens([lastUser]) : 0;
 
     // Process from most recent backwards, but never drop the current request.
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (!msg) continue;
+    for (const group of toolGroups(messages).reverse()) {
+      const msg = group[0]!.msg;
       if (lastUser && msg === lastUser) {
         result.unshift(msg);
         currentTokens += lastUserTokens;
         continue;
       }
-      const msgTokens = this.countTokens([msg]);
-      if (currentTokens + msgTokens <= tokenLimit) {
-        result.unshift(msg);
-        currentTokens += msgTokens;
-      }
+      const fit = this.fitToolGroup(group, tokenLimit - currentTokens);
+      result.unshift(...fit.messages);
+      currentTokens += fit.tokens;
     }
 
     if (lastUser && !result.includes(lastUser)) {

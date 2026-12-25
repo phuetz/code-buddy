@@ -47,7 +47,10 @@ describe('generated source catalogue', () => {
     expect(catalog.entries.every((entry) => entry.sources.length > 0 && entry.sources.every((source) => source.line > 0 && source.commit === catalog.commit))).toBe(true);
     expect(generateCatalog(checkout)).toEqual(catalog);
     expect(renderCatalogMarkdown(catalog)).toContain('| `tool:view_file` |');
-  });
+    // Two full scans of the real checkout (the second proves determinism):
+    // 11–14 s alone on Linux, 22.5 s in a full parallel suite (21/11/2026),
+    // above the 20 s default. The budget matches the Windows default.
+  }, 60_000);
 
   it('changes exactly when a CLI declaration or tool metadata is added, and preserves IDs across line shifts', () => {
     const root = fixture();

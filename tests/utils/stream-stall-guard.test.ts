@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   LlmStallError,
   resolveFirstTokenStallTimeoutMs,
+  resolveInterChunkStallTimeoutMs,
   resolveStallTimeoutMs,
   withStallGuard,
 } from '../../src/utils/stream-stall-guard.js';
@@ -104,6 +105,35 @@ describe('resolveFirstTokenStallTimeoutMs', () => {
     expect(resolveFirstTokenStallTimeoutMs(5604, {
       ...local, CODEBUDDY_STALL_MAX_MS: '300000',
     })).toBe(300_000);
+  });
+});
+
+// Relecture « première heure » (16/10/2026) : Ollama met en tampon les jetons
+// d'un appel d'outil et n'envoie rien avant la fin de l'appel (sonde : 226,8 s
+// de silence puis un seul fragment pour 1 519 jetons). Après un premier fragment
+// visible, 120 s de silence faisaient lever le garde, puis le réessai était
+// refusé (D2) : la tâche de code s'arrêtait en sortie 1 au milieu d'une écriture.
+describe('resolveInterChunkStallTimeoutMs', () => {
+  it('keeps the 120 s window for cloud targets and honours the env var', () => {
+    expect(resolveInterChunkStallTimeoutMs({}, { targetIsLocal: false })).toBe(120_000);
+    expect(resolveInterChunkStallTimeoutMs({ CODEBUDDY_PROVIDER: 'chatgpt' })).toBe(120_000);
+    expect(resolveInterChunkStallTimeoutMs({ CODEBUDDY_LLM_STALL_TIMEOUT_MS: '30000' }, { targetIsLocal: false })).toBe(30_000);
+  });
+
+  it('gives local runtimes a 10 min window between chunks by default', () => {
+    expect(resolveInterChunkStallTimeoutMs({}, { targetIsLocal: true })).toBe(600_000);
+    expect(resolveInterChunkStallTimeoutMs({ CODEBUDDY_PROVIDER: 'ollama' })).toBe(600_000);
+  });
+
+  it('honours CODEBUDDY_LOCAL_STALL_TIMEOUT_MS and never goes below the general window', () => {
+    expect(resolveInterChunkStallTimeoutMs({ CODEBUDDY_LOCAL_STALL_TIMEOUT_MS: '900000' }, { targetIsLocal: true })).toBe(900_000);
+    expect(resolveInterChunkStallTimeoutMs({
+      CODEBUDDY_LOCAL_STALL_TIMEOUT_MS: '1000', CODEBUDDY_LLM_STALL_TIMEOUT_MS: '30000',
+    }, { targetIsLocal: true })).toBe(30_000);
+  });
+
+  it('stays disabled when the guard is disabled', () => {
+    expect(resolveInterChunkStallTimeoutMs({ CODEBUDDY_LLM_STALL_TIMEOUT_MS: '0' }, { targetIsLocal: true })).toBe(0);
   });
 });
 

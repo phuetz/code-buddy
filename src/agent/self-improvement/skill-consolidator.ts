@@ -14,7 +14,7 @@
 
 import { EvolutionaryArchive } from './evolutionary-archive.js';
 import { coversScenario } from './skill-gate.js';
-import { LiveSkillMutator, safetyGateSkill, toAuthoredSkillName } from './skill-mutator.js';
+import { LiveSkillMutator, safetyGateAuthoredSkill, toAuthoredSkillName } from './skill-mutator.js';
 import type { SkillBenchmarkScenario } from './skill-types.js';
 
 export interface ClusterSibling {
@@ -101,7 +101,7 @@ export async function consolidateCluster(
   }
 
   // Gate 1 — the umbrella content must be safe.
-  const gate = safetyGateSkill(proposal.content);
+  const gate = safetyGateAuthoredSkill(proposal.content);
   if (!gate.ok) {
     return { accepted: false, absorbed: [], skippedPinned, rejectionReason: 'firewall', reasons: gate.reasons };
   }
@@ -168,11 +168,8 @@ export class LlmUmbrellaProposer implements UmbrellaProposer {
     if (!this.clientPromise) {
       this.clientPromise = (async () => {
         try {
-          const { detectProviderFromEnv } = await import('../../utils/provider-detector.js');
-          const { CodeBuddyClient } = await import('../../codebuddy/client.js');
-          const detected = detectProviderFromEnv();
-          if (!detected) return null;
-          return new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL) as unknown as MinimalClient;
+          const { createAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+          return createAuxiliaryClient('consolidation') as unknown as MinimalClient;
         } catch {
           return null;
         }

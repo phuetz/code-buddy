@@ -12,20 +12,19 @@ import * as path from 'path';
 
 let tmpHome: string;
 
-vi.mock('os', async () => {
-  const actual = await vi.importActual<typeof import('os')>('os');
-  return { ...actual, homedir: () => tmpHome };
-});
-
 beforeEach(async () => {
   // Fresh temp HOME per test so the persisted file is isolated.
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-iid-'));
+  vi.stubEnv('HOME', tmpHome);
+  vi.stubEnv('USERPROFILE', tmpHome);
+  vi.stubEnv('CODEBUDDY_HOME', undefined);
   // Reset module cache so the in-memory cache from a prior test doesn't
   // leak into this one.
   vi.resetModules();
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
 });
 

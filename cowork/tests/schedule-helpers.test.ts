@@ -45,7 +45,7 @@ const baseTask: ScheduleTask = {
   id: 'task-1',
   title: 'Nightly review',
   prompt: 'Review Fleet work',
-  cwd: 'D:/CascadeProjects/grok-cli-weekend',
+  cwd: 'D:/ExampleProjects/grok-cli-weekend',
   runAt: new Date(2026, 4, 16, 8, 0).getTime(),
   nextRunAt: new Date(2026, 4, 16, 8, 0).getTime(),
   scheduleConfig: null,

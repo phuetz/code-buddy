@@ -40,13 +40,13 @@ export async function sendTelegramVoice(
     const form = new FormData();
     form.append('chat_id', chat);
     form.append('voice', new Blob([bytes], { type: 'audio/ogg' }), path.basename(ogg));
-    form.append('caption', clean.slice(0, 1024)); // text too, for skim + fallback context
+    form.append('caption', text.slice(0, 1024)); // text too, for skim + fallback context
     const res = await post(`${resolveTelegramApiBase()}/bot${token}/sendVoice`, form);
     if (res?.ok) return true;
-    return await (deps.fallback ?? sendTelegramAlert)(clean);
+    return await (deps.fallback ?? sendTelegramAlert)(text);
   } catch (err) {
     logger.warn(`[sensory] voice note failed, sending text instead: ${err instanceof Error ? err.message : String(err)}`);
-    return await (deps.fallback ?? sendTelegramAlert)(clean).catch(() => false);
+    return await (deps.fallback ?? sendTelegramAlert)(text).catch(() => false);
   } finally {
     if (ogg) {
       try {

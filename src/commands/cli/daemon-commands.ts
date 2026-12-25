@@ -7,8 +7,189 @@
 import type { Command } from 'commander';
 import { buildDaemonStatusReport } from '../../daemon/status-reports.js';
 import { logger } from '../../utils/logger.js';
+import { reportDaemonStartupFailure } from '../../daemon/startup-ipc.js';
+import { PrivateOutputError } from '../../security/private-output.js';
+import { isSecretBoundaryEnabled } from '../../security/runtime-secrets.js';
+import { GracefulShutdownManager } from '../../utils/graceful-shutdown.js';
+import { isServiceReliabilityEnabled } from '../../daemon/service-reliability.js';
 
 export { buildDaemonStatusReport };
+
+function signalDetachedReady(): void {
+  if (process.env.CODEBUDDY_DAEMON === 'true' && process.connected && process.send) {
+    process.send({ type: 'codebuddy-daemon-ready' });
+  }
+}
+
+type RestartGuardHandle = import('../../daemon/restart-loop-guard.js').RestartLoopGuard;
+
+/**
+ * Opt-in restart-loop guard (T4.1): refuse with 78 before touching the PID
+ * file or the port, so `RestartPreventExitStatus=78` stops systemd. Returns
+ * `'refused'` after asking the process to exit, the guard when it is enabled
+ * and this start was recorded, `null` when it is disabled.
+ */
+async function acquireRestartGuard(): Promise<RestartGuardHandle | null | 'refused'> {
+  const { isRestartGuardEnabled, RestartLoopGuard } = await import('../../daemon/restart-loop-guard.js');
+  if (!isRestartGuardEnabled()) return null;
+  const restartGuard = new RestartLoopGuard();
+  const decision = restartGuard.check();
+  if (!decision.allowed) {
+    const diagnostic = `Restart loop detected: ${decision.recentUnstableStarts} unstable daemon starts in the last ${restartGuard.windowMinutes} minutes. Refusing to start (exit ${decision.exitCode}). Fix the cause, then delete ${decision.historyPath} (or wait for the window to pass) and restart the service.`;
+    await reportDaemonStartupFailure('restart-loop', diagnostic);
+    console.error(
+      `Restart loop detected: ${decision.recentUnstableStarts} unstable daemon starts in the last ` +
+        `${restartGuard.windowMinutes} minutes. Refusing to start (exit ${decision.exitCode}). ` +
+        `Fix the cause, then delete ${decision.historyPath} (or wait for the window to pass) ` +
+        'and restart the service.',
+    );
+    process.exit(decision.exitCode);
+    return 'refused';
+  }
+  return restartGuard;
+}
+
+/**
+ * `daemon __run__` under CODEBUDDY_SERVICE_RELIABILITY: READY=1 once the PID,
+ * the server and the cron are up; any of them failing refuses the start;
+ * SIGTERM gives a bounded, clean exit. The reliable service owns its stop
+ * sequence, so the restart guard is driven here rather than through the
+ * global shutdown manager: armed once the whole boot succeeded, released only
+ * by a clean stop (exit 0).
+ */
+async function runReliableDaemon(options: { port: string }): Promise<void> {
+  const restartGuard = await acquireRestartGuard();
+  if (restartGuard === 'refused') return;
+  const { runDaemonService } = await import('../../daemon/daemon-service.js');
+  const code = await runDaemonService({
+    port: parseInt(options.port),
+    onReady: signalDetachedReady,
+    onBootFailure: async (error: unknown) => reportDaemonStartupFailure(error instanceof PrivateOutputError ? 'private-storage' : 'other', error instanceof PrivateOutputError ? error.message : undefined),
+    startCron: async () => {
+      const cron = await wireDaemonCron();
+      // Whole boot is up: once it has stayed up long enough, the history is reset.
+      restartGuard?.armStableTimer();
+      return cron;
+    },
+  });
+  if (code === 0) restartGuard?.markGracefulStop();
+  process.exit(code);
+}
+
+async function drainWithDeadline(task: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([task, new Promise<void>((resolve) => {
+      timer = setTimeout(() => { logger.warn('Daemon drain exceeded deadline', { timeoutMs }); resolve(); }, timeoutMs);
+    })]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
+async function runForegroundDaemon(options: { port: string }): Promise<void> {
+  const shutdown = GracefulShutdownManager.getInstance();
+
+  const restartGuard = await acquireRestartGuard();
+  if (restartGuard === 'refused') return;
+  if (restartGuard) {
+    shutdown.registerHandler({
+      name: 'daemon-restart-guard',
+      priority: 100,
+      handler: () => restartGuard.markGracefulStop(),
+    });
+  }
+
+  const { getDaemonManager } = await import("../../daemon/index.js");
+  const manager = getDaemonManager({ port: parseInt(options.port) });
+  try {
+    await manager.start(false); // foreground mode (writes PID file)
+  } catch (error) {
+    // Typically "Daemon already running": the PID file belongs to another
+    // process, so there is nothing of ours to clean up.
+    console.error('Failed to start daemon:', error instanceof Error ? error.message : error);
+    await reportDaemonStartupFailure('other');
+    process.exit(1);
+    return;
+  }
+  const managedRuntime = isSecretBoundaryEnabled()
+    || process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true'
+    || process.env.CODEBUDDY_DURABLE_DELIVERY === 'true'
+    || (process.env.CODEBUDDY_CRON_RELIABLE !== undefined
+      && (await import('../../scheduler/cron-scheduler.js')).isReliableCronEnv());
+  shutdown.registerHandler({ name: 'daemon-pid', priority: managedRuntime ? -200 : 100, handler: () => manager.releaseCurrentPid() });
+  let daemonServer: Awaited<ReturnType<typeof import('../../server/index.js').startServer>> | undefined;
+
+  // Start the API server to keep the daemon alive
+  try {
+    const { startServer } = await import("../../server/index.js");
+    daemonServer = await startServer({
+      port: parseInt(options.port),
+      // This daemon has no HTTP authentication. Keep it on the local host;
+      // remote clients must use `buddy server` with authentication.
+      host: '127.0.0.1',
+      authEnabled: false,
+      daemonHeartbeatControl: true,
+    });
+  } catch (error) {
+    console.error('Daemon server failed:', error instanceof Error ? error.message : error);
+    await manager.releaseCurrentPid().catch((cleanupError: unknown) => {
+      console.error('Daemon PID cleanup failed:', cleanupError);
+    });
+    shutdown.unregisterHandler('daemon-pid');
+    await reportDaemonStartupFailure('other');
+    process.exit(1);
+    return;
+  }
+  let daemonCron: Awaited<ReturnType<typeof wireDaemonCron>>;
+  if (managedRuntime) {
+    shutdown.registerHandler({
+      name: 'daemon-runtime', priority: 110,
+      handler: async () => {
+        const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
+        const { stopServer } = await import('../../server/index.js');
+        // ShutdownManager bounds this drain by its global 30-second deadline.
+        try {
+          if (daemonCron) await daemonCron.stop();
+          else await drainWithDeadline(getCronScheduler().stop(), 15000);
+        }
+        finally { if (daemonServer) await drainWithDeadline(stopServer(daemonServer.server), 10000); }
+      },
+    });
+  }
+  // Server is up: once it has stayed up long enough, the history is reset.
+  restartGuard?.armStableTimer();
+
+  try {
+    daemonCron = await wireDaemonCron();
+  } catch (err) {
+    // Refuse startup without leaving an active HTTP port or a stale PID.
+    try {
+      const { stopServer } = await import('../../server/index.js');
+      if (daemonServer) await drainWithDeadline(stopServer(daemonServer.server), 10000);
+    } catch (cleanupError) {
+      logger.error('[reliable-cron] server cleanup failed', { error: String(cleanupError) });
+    }
+    shutdown.unregisterHandler('daemon-runtime');
+    await manager.releaseCurrentPid().catch((cleanupError: unknown) => {
+      logger.error('[reliable-cron] PID cleanup failed', { error: String(cleanupError) });
+    });
+    shutdown.unregisterHandler('daemon-pid');
+    await reportDaemonStartupFailure(err instanceof PrivateOutputError ? 'private-storage' : 'other', err instanceof PrivateOutputError ? err.message : undefined);
+    process.exit(err instanceof PrivateOutputError ? 78 : 1);
+    return;
+  }
+  signalDetachedReady();
+}
+
+/** The `--port` value as a number; exits with a message before anything is touched. */
+async function requireDaemonPort(value: string): Promise<number> {
+  const { isValidDaemonPort, invalidDaemonPortMessage } = await import('../../daemon/daemon-manager.js');
+  const port = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  if (!isValidDaemonPort(port)) {
+    console.error(invalidDaemonPortMessage(value));
+    process.exit(1);
+  }
+  return port;
+}
 
 /**
  * Register daemon subcommands on the given program
@@ -26,10 +207,12 @@ export function registerDaemonCommands(program: Command): void {
     .option("--foreground", "run in foreground (for service managers)")
     .option("--install-daemon", "install as system service (launchd/systemd/Task Scheduler)")
     .action(async (options) => {
+      const port = await requireDaemonPort(options.port);
       if (options.installDaemon) {
         const { getServiceInstaller } = await import("../../daemon/service-installer.js");
-        const installer = getServiceInstaller({ port: parseInt(options.port) });
+        const installer = getServiceInstaller({ port });
         const result = await installer.install();
+        for (const warning of result.warnings ?? []) console.warn(`Warning: ${warning}`);
         if (result.success) {
           console.log(`Service installed (${result.platform})`);
           console.log(`  Path: ${result.servicePath}`);
@@ -41,15 +224,21 @@ export function registerDaemonCommands(program: Command): void {
         return;
       }
 
+      if (options.foreground) {
+        await runForegroundDaemon(options);
+        return;
+      }
+
       const { getDaemonManager } = await import("../../daemon/index.js");
-      const manager = getDaemonManager({ port: parseInt(options.port) });
+      const manager = getDaemonManager({ port });
       try {
         await manager.start(options.foreground ? false : options.detach);
         const status = await manager.status();
         console.log(`Daemon started (PID: ${status.pid})`);
       } catch (error) {
         console.error(`Failed to start daemon: ${error instanceof Error ? error.message : error}`);
-        process.exit(1);
+        const { DaemonStartupError } = await import('../../daemon/daemon-manager.js');
+        process.exit(error instanceof DaemonStartupError ? error.exitCode : 1);
       }
     });
 
@@ -71,11 +260,13 @@ export function registerDaemonCommands(program: Command): void {
   daemonCommand
     .command("restart")
     .description("Restart the daemon")
-    .action(async () => {
+    .option("--port <port>", "server port (default: the running daemon's port)")
+    .action(async (options: { port?: string }) => {
+      const port = options.port === undefined ? undefined : await requireDaemonPort(options.port);
       const { getDaemonManager } = await import("../../daemon/index.js");
       const manager = getDaemonManager();
       try {
-        await manager.restart();
+        await manager.restart(port === undefined ? {} : { port });
         console.log("Daemon restarted");
       } catch (error) {
         console.error(`Failed to restart daemon: ${error instanceof Error ? error.message : error}`);
@@ -126,88 +317,141 @@ export function registerDaemonCommands(program: Command): void {
   daemonCommand
     .command("__run__", { hidden: true })
     .option("--port <port>", "server port", "3000")
-    .action(async (options) => {
-      const { getDaemonManager } = await import("../../daemon/index.js");
-      const manager = getDaemonManager({ port: parseInt(options.port) });
-      await manager.start(false); // foreground mode (writes PID file)
-
-      // Start the API server to keep the daemon alive
-      try {
-        const { startServer } = await import("../../server/index.js");
-        await startServer({
-          port: parseInt(options.port),
-          // This daemon has no HTTP authentication. Keep it on the local host;
-          // remote clients must use `buddy server` with authentication.
-          host: '127.0.0.1',
-          authEnabled: false,
-        });
-      } catch (error) {
-        console.error('Daemon server failed:', error instanceof Error ? error.message : error);
+    .action(async (options: { port: string }) => {
+      if (isServiceReliabilityEnabled()) {
+        await runReliableDaemon(options);
+        return;
       }
-
-      // Wire CronAgentBridge so cron jobs execute through the AI agent
-      try {
-        const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-        if (apiKey) {
-          const { getCronAgentBridge } = await import('../../daemon/cron-agent-bridge.js');
-          const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
-          const { RunStore } = await import('../../observability/run-store.js');
-          const scheduler = getCronScheduler();
-          const bridge = getCronAgentBridge({
-            apiKey,
-            baseURL: process.env.GROK_BASE_URL,
-            model: process.env.GROK_MODEL || 'grok-3-latest',
-            maxToolRounds: 20,
-            jobTimeoutMs: 300000,
-            notepadDir: scheduler.notepadDir,
-            // Scheduled executions become first-class run records + artifacts.
-            runStore: RunStore.getInstance(),
-          });
-          scheduler.setTaskExecutor(bridge.createTaskExecutor());
-        }
-      } catch { /* cron-agent bridge optional */ }
-
-      // Optionally run the Hermes-style self-improvement loop 24/7 on this machine.
-      // The cycle runs as a bounded subprocess (no provider call at the cron layer),
-      // so it needs no API key and a crash cannot take down the daemon.
-      try {
-        const { isLearningDaemonEnabled, registerLearningCronJob } = await import(
-          '../../daemon/learning-cron-job.js'
-        );
-        if (isLearningDaemonEnabled()) {
-          const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
-          const scheduler = getCronScheduler();
-          try {
-            const { getCronAgentBridge } = await import('../../daemon/cron-agent-bridge.js');
-            const { RunStore } = await import('../../observability/run-store.js');
-            const bridge = getCronAgentBridge({
-              apiKey: process.env.GROK_API_KEY || process.env.XAI_API_KEY || '',
-              baseURL: process.env.GROK_BASE_URL,
-              model: process.env.GROK_MODEL || 'grok-3-latest',
-              maxToolRounds: 20,
-              jobTimeoutMs: 600000,
-              notepadDir: scheduler.notepadDir,
-              runStore: RunStore.getInstance(),
-            });
-            scheduler.setTaskExecutor(bridge.createTaskExecutor());
-          } catch {
-            /* executor optional; a previously-wired executor still applies */
-          }
-          await registerLearningCronJob({ scheduler });
-          await scheduler.start();
-          logger.info('[learning-daemon] self-improvement loop active');
-        }
-      } catch (err) {
-        logger.debug('[learning-daemon] failed to start learning loop', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-
-      process.on('SIGTERM', async () => {
-        await manager.stop().catch(() => {});
-        process.exit(0);
-      });
+      await runForegroundDaemon(options);
     });
+}
+
+/**
+ * Shared cron wiring for both daemon paths. Reconciliation 2026-10-31:
+ * a requested reliable cron is mandatory even without service reliability.
+ * Reject so each lifecycle can clean up and exit (78 for private output, 1 otherwise).
+ * Returns a stop handle when this wiring started the scheduler.
+ */
+async function wireDaemonCron(): Promise<{ stop: () => Promise<void> } | undefined> {
+  let schedulerStarted = false;
+
+  // CODEBUDDY_CRON_RELIABLE (docs/cron-fiable.md): the scheduler always
+  // starts and gets a provider-agnostic executor. Unset ⇒ legacy wiring below.
+  const reliableCron =
+    process.env.CODEBUDDY_CRON_RELIABLE !== undefined &&
+    (await import('../../scheduler/cron-scheduler.js')).isReliableCronEnv();
+  // Both daemon paths call this only after startServer(). Resume obligations
+  // before new cron executions, retaining the channel-boot barrier from 4a.
+  let durableWorker: { stop(): Promise<void> } | undefined;
+  if (process.env.CODEBUDDY_DURABLE_DELIVERY === 'true') {
+    try {
+      durableWorker = (await import('../../daemon/durable-cron-delivery.js')).startDurableCronWorker();
+    } catch (error) {
+      logger.error('Durable delivery worker could not be loaded; obligations stay queued', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (reliableCron) {
+    try {
+      const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
+      await import('../../daemon/register-cron-agent.js');
+      const { attachReliableCronExecutor } = await import('../../daemon/reliable-cron.js');
+      const { RunStore } = await import('../../observability/run-store.js');
+      const scheduler = getCronScheduler();
+      await attachReliableCronExecutor(scheduler, {
+        bridge: { notepadDir: scheduler.notepadDir, runStore: RunStore.getInstance() },
+      });
+      await scheduler.start();
+      schedulerStarted = true;
+      logger.info(`[reliable-cron] cron scheduler started (${scheduler.getStats().totalJobs} job(s))`);
+    } catch (err) {
+      logger.error('[reliable-cron] failed to start the cron scheduler', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      try {
+        if (durableWorker) await drainWithDeadline(durableWorker.stop(), 2000);
+      } catch (cleanupError) {
+        logger.error('Durable delivery worker cleanup failed', { error: String(cleanupError) });
+      }
+      throw err;
+    }
+  }
+
+  // Wire CronAgentBridge so cron jobs execute through the AI agent
+  try {
+    const { findCronEndpoint } = await import('../../daemon/cron-endpoint.js');
+    if (!reliableCron && findCronEndpoint()) {
+      await import('../../daemon/register-cron-agent.js');
+      const { getCronAgentBridge } = await import('../../daemon/cron-agent-bridge.js');
+      const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
+      const { RunStore } = await import('../../observability/run-store.js');
+      const scheduler = getCronScheduler();
+      const bridge = getCronAgentBridge({
+        apiKey: '',
+        resolveProvider: findCronEndpoint,
+        maxToolRounds: 20,
+        jobTimeoutMs: 300000,
+        notepadDir: scheduler.notepadDir,
+        // Scheduled executions become first-class run records + artifacts.
+        runStore: RunStore.getInstance(),
+      });
+      scheduler.setTaskExecutor(bridge.createTaskExecutor());
+    }
+  } catch { /* cron-agent bridge optional */ }
+
+  // Optionally run the Hermes-style self-improvement loop 24/7 on this machine.
+  // The cycle runs as a bounded subprocess (no provider call at the cron layer),
+  // so it needs no API key and a crash cannot take down the daemon.
+  try {
+    const { isLearningDaemonEnabled, registerLearningCronJob } = await import(
+      '../../daemon/learning-cron-job.js'
+    );
+    if (isLearningDaemonEnabled()) {
+      const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
+      const scheduler = getCronScheduler();
+      // Reliable mode already attached a provider-agnostic executor: keep it.
+      if (!reliableCron) try {
+        await import('../../daemon/register-cron-agent.js');
+        const { getCronAgentBridge } = await import('../../daemon/cron-agent-bridge.js');
+        const { RunStore } = await import('../../observability/run-store.js');
+        const { findCronEndpoint } = await import('../../daemon/cron-endpoint.js');
+        const bridge = getCronAgentBridge({
+          apiKey: '',
+          resolveProvider: findCronEndpoint,
+          maxToolRounds: 20,
+          jobTimeoutMs: 600000,
+          notepadDir: scheduler.notepadDir,
+          runStore: RunStore.getInstance(),
+        });
+        scheduler.setTaskExecutor(bridge.createTaskExecutor());
+      } catch {
+        /* executor optional; a previously-wired executor still applies */
+      }
+      await registerLearningCronJob({ scheduler });
+      await scheduler.start();
+      schedulerStarted = true;
+      logger.info('[learning-daemon] self-improvement loop active');
+    }
+  } catch (err) {
+    logger.debug('[learning-daemon] failed to start learning loop', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  if (!schedulerStarted && !durableWorker) return undefined;
+  return {
+    stop: async () => {
+      try {
+        if (schedulerStarted) {
+          const { getCronScheduler } = await import('../../scheduler/cron-scheduler.js');
+          await drainWithDeadline(getCronScheduler().stop(), 15000);
+        }
+      } finally {
+        if (durableWorker) await drainWithDeadline(durableWorker.stop(), 2000);
+      }
+    },
+  };
 }
 
 /**
@@ -229,9 +473,10 @@ export function registerTriggerCommands(program: Command): void {
       await registry.load();
       const triggers = manager.listTriggers();
       if (triggers.length === 0) {
-        console.log("No triggers configured.");
-        console.log("Use 'codebuddy trigger add' to create one.");
+        console.log("No event triggers saved.");
+        console.log("Use 'buddy trigger add-webhook' and 'buddy trigger list-webhooks' for HTTP events.");
       } else {
+        console.log("Saved event triggers (not run: no Code Buddy process evaluates them):");
         for (const t of triggers) {
           const status = t.enabled ? "+" : "-";
           console.log(`  ${status} [${t.id.slice(0, 8)}] ${t.name} (${t.type}: ${t.condition})`);
@@ -239,29 +484,16 @@ export function registerTriggerCommands(program: Command): void {
       }
     });
 
+  // Kept so that existing scripts get an explanation: the event triggers this
+  // created were saved, and no Code Buddy process ever evaluated them.
   triggerCommand
     .command("add <spec>")
-    .description("Add a trigger (format: type:condition action:target)")
-    .action(async (spec: string) => {
-      const { getEventTriggerManager } = await import("../../agent/observer/index.js");
-      const { TriggerRegistry } = await import("../../agent/observer/trigger-registry.js");
-      const manager = getEventTriggerManager();
-      const registry = new TriggerRegistry(manager);
-      await registry.load();
-
-      const parts = spec.split(/\s+/);
-      const [typeCondition, actionTarget] = parts;
-      const [type, ...condParts] = (typeCondition || '').split(':');
-      const condition = condParts.join(':') || '*';
-      const [actionType, target] = (actionTarget || 'notify:cli').split(':');
-
-      const trigger = await registry.create({
-        name: `${type} trigger`,
-        type: type as 'file_change' | 'screen_change' | 'time' | 'webhook',
-        condition,
-        action: { type: (actionType || 'notify') as 'notify' | 'execute' | 'agent_message', target: target || 'cli' },
-      });
-      console.log(`Trigger created: ${trigger.id.slice(0, 8)} (${trigger.type}: ${trigger.condition})`);
+    .description("Unavailable: event triggers are not run (use add-webhook)")
+    .action(() => {
+      console.error('Not created: no Code Buddy process runs event triggers (file_change, screen_change, time, webhook).');
+      console.error("For HTTP events handled by 'buddy server' or 'buddy daemon', use 'buddy trigger add-webhook'.");
+      console.error("Triggers saved by an earlier version: 'buddy trigger list' and 'buddy trigger remove <id>'.");
+      process.exit(1);
     });
 
   triggerCommand
@@ -279,10 +511,21 @@ export function registerTriggerCommands(program: Command): void {
       if (match) {
         await registry.delete(match.id);
         console.log(`Trigger removed: ${match.id.slice(0, 8)}`);
-      } else {
-        console.error(`Trigger not found: ${id}`);
-        process.exit(1);
+        return;
       }
+
+      const { getWebhookTriggerManager } = await import("../../triggers/webhook-trigger.js");
+      const webhooks = getWebhookTriggerManager();
+      await webhooks.load();
+      const webhook = webhooks.listTriggers().find(t => t.id.startsWith(id));
+      if (webhook) {
+        webhooks.removeTrigger(webhook.id);
+        await webhooks.save();
+        console.log(`Webhook trigger removed: ${webhook.id.slice(0, 8)}`);
+        return;
+      }
+      console.error(`Trigger not found: ${id}`);
+      process.exit(1);
     });
 
   // Webhook trigger subcommands

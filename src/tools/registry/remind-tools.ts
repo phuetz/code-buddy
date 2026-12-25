@@ -53,6 +53,7 @@ export class RemindTool implements ITool {
       const cadence = reminderCadencePhrase(r);
       return {
         success: true,
+        spokenOutput: `C’est noté : ${r.label}, ${cadence} à ${r.time}.`,
         output: `Reminder set: "${r.label}" at ${r.time} ${cadence} (id ${r.id}).`,
         data: { id: r.id, label: r.label, time: r.time, date: r.date ?? null, oneShot: Boolean(r.date) },
       };

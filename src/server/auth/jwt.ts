@@ -104,8 +104,13 @@ export function verifyToken(token: string, secret: string): JwtPayload | null {
     if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp < now) {
       return null;
     }
+    // Without a subject, two holders would be the same nobody. `userId` is its alias.
+    const subject: unknown = payload.sub ?? payload.userId;
+    if (typeof subject !== 'string' || !subject.trim()) {
+      return null;
+    }
 
-    return payload;
+    return { ...payload, sub: subject };
   } catch {
     return null;
   }

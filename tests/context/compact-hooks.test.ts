@@ -4,10 +4,17 @@ import * as path from 'path';
 import { ContextManagerV2 } from '../../src/context/context-manager-v2.js';
 import { DefaultContextEngine } from '../../src/context/default-context-engine.js';
 import { getGlobalEventBus, resetEventBus } from '../../src/events/event-bus.js';
+import { getUserHooksManager } from '../../src/hooks/user-hooks.js';
 import { logger } from '../../src/utils/logger.js';
 import type { CodeBuddyMessage } from '../../src/codebuddy/client.js';
 import { tmpdir as osTmpdirForTests } from 'node:os';
 import { realpathSync as fsRealpathForTmp } from 'node:fs';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
+
+import { getTrustFolderManager, resetTrustFolderManager } from '../../src/security/trust-folders.js';
 
 function makeMessages(): CodeBuddyMessage[] {
   const messages: CodeBuddyMessage[] = [{ role: 'system', content: 'Base system prompt.' }];
@@ -36,8 +43,14 @@ function managerFor(workDir?: string): ContextManagerV2 {
 }
 
 describe('COMPACT1 — global compaction events and preservation hooks', () => {
-  beforeEach(() => resetEventBus());
-  afterEach(() => resetEventBus());
+  beforeEach(() => {
+    resetEventBus();
+    resetTrustFolderManager();
+  });
+  afterEach(() => {
+    resetEventBus();
+    resetTrustFolderManager();
+  });
 
   it('emits pre_compact and post_compact with the before/after counters', () => {
     const manager = managerFor();
@@ -92,6 +105,7 @@ describe('COMPACT1 — global compaction events and preservation hooks', () => {
 
   it('injects a command hook preserve response into the compaction summary', () => {
     const workDir = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'compact1-test-')));
+    getTrustFolderManager().trustFolder(workDir);
     try {
       const script = path.join(workDir, 'preserve-hook.cjs');
       fs.writeFileSync(script, [
@@ -120,8 +134,31 @@ describe('COMPACT1 — global compaction events and preservation hooks', () => {
     }
   });
 
+  it('counts the tokens rendered by the default engine after the hook adds context', () => {
+    const manager = managerFor();
+    const engine = new DefaultContextEngine();
+    engine.setManager(manager);
+    const hook = vi.spyOn(getUserHooksManager(process.cwd()), 'runPreCompact')
+      .mockReturnValue('Retain the parser contract.');
+    try {
+      const messages = makeMessages();
+      const compacted = engine.compact(messages, manager.effectiveLimit);
+      expect(compacted.some(message => String(message.content).includes('Retain the parser contract.'))).toBe(true);
+      const sentTokens = manager.countTokens(compacted);
+      expect(manager.getLastCompressionMetrics()).toMatchObject({
+        finalTokens: sentTokens,
+        compressionRatio: manager.countTokens(messages) / sentTokens,
+      });
+    } finally {
+      hook.mockRestore();
+      manager.dispose();
+    }
+  });
+
   it('ignores a failing or timed-out hook and still compacts', () => {
     const workDir = fsRealpathForTmp(fs.mkdtempSync(path.join(osTmpdirForTests(), 'compact1-test-')));
+    // Exercise hook failure/timeout, not the earlier untrusted-project refusal.
+    getTrustFolderManager().trustFolder(workDir);
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     try {
       const script = path.join(workDir, 'timeout-hook.cjs');

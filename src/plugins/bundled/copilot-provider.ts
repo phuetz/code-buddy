@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * GitHub Copilot Provider Plugin (Bundled)
  *
@@ -7,6 +8,7 @@
  * Native Engine v2026.3.14 — provider-bundled plugins.
  */
 
+import { getStartupProviderModels } from '../../config/provider-model-data.js';
 import { logger } from '../../utils/logger.js';
 import type { PluginProvider } from '../types.js';
 
@@ -34,7 +36,7 @@ export function createCopilotProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      const response = await fetch('https://api.githubcopilot.com/chat/completions', {
+      const response = await modelFetch('https://api.githubcopilot.com/chat/completions', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -42,7 +44,7 @@ export function createCopilotProvider(): PluginProvider | null {
           'Editor-Version': 'codebuddy/1.0',
         },
         body: JSON.stringify({
-          model: 'gpt-4o',
+          model: getStartupProviderModels().copilot.defaultModel,
           messages,
           max_tokens: 4096,
           stream: false,

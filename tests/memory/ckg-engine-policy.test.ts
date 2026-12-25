@@ -2,7 +2,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  buddyMemorySemanticReady,
   chooseCkgEngine,
+  engineHybridResponseIsSemantic,
+  engineHybridResults,
   isCkgSnapshotLoadable,
   snapshotPathFor,
 } from '../../src/memory/ckg-engine-policy.js';
@@ -35,12 +38,29 @@ describe('CKG engine default policy (Phase 4)', () => {
     expect(isCkgSnapshotLoadable(v9)).toBe(false);
   });
 
-  it('defaults to rust only when the binary exists and the snapshot is loadable', () => {
-    expect(chooseCkgEngine({ env: undefined, binaryPath: '/bin/buddy-memory', snapshotLoadable: true })).toBe('rust');
-    expect(chooseCkgEngine({ env: 'auto', binaryPath: '/bin/buddy-memory', snapshotLoadable: true })).toBe('rust');
-    expect(chooseCkgEngine({ env: '', binaryPath: '/bin/buddy-memory', snapshotLoadable: true })).toBe('rust');
-    expect(chooseCkgEngine({ env: undefined, binaryPath: null, snapshotLoadable: true })).toBe('ts');
-    expect(chooseCkgEngine({ env: 'auto', binaryPath: '/bin/buddy-memory', snapshotLoadable: false })).toBe('ts');
+  it('defaults to rust only when the binary exists, the snapshot is loadable, and embeddings are ready', () => {
+    const ready = { semanticReady: true as const };
+    expect(chooseCkgEngine({ env: undefined, binaryPath: '/bin/buddy-memory', snapshotLoadable: true, ...ready })).toBe('rust');
+    expect(chooseCkgEngine({ env: 'auto', binaryPath: '/bin/buddy-memory', snapshotLoadable: true, ...ready })).toBe('rust');
+    expect(chooseCkgEngine({ env: '', binaryPath: '/bin/buddy-memory', snapshotLoadable: true, ...ready })).toBe('rust');
+    expect(chooseCkgEngine({ env: undefined, binaryPath: null, snapshotLoadable: true, ...ready })).toBe('ts');
+    expect(chooseCkgEngine({ env: 'auto', binaryPath: '/bin/buddy-memory', snapshotLoadable: false, ...ready })).toBe('ts');
+    expect(chooseCkgEngine({ env: 'auto', binaryPath: '/bin/buddy-memory', snapshotLoadable: true })).toBe('ts');
+  });
+
+  it('treats a binary as semantically ready only with the embeddings marker and a model file', () => {
+    const bin = join(work, 'marked-buddy-memory');
+    const model = join(work, 'model.onnx');
+    writeFileSync(bin, `prefix ${'buddy-memory-embeddings-onnx'} suffix`);
+    writeFileSync(model, 'fixture-onnx');
+    expect(buddyMemorySemanticReady(bin, { BUDDY_MEMORY_EMBED_MODEL: model })).toBe(true);
+    expect(buddyMemorySemanticReady(bin, { BUDDY_MEMORY_EMBED_MODEL: join(work, 'missing.onnx') })).toBe(false);
+    writeFileSync(bin, '#!/bin/sh\necho no-marker\n');
+    expect(buddyMemorySemanticReady(bin, { BUDDY_MEMORY_EMBED_MODEL: model })).toBe(false);
+    expect(engineHybridResponseIsSemantic([{ id: 'a' }])).toBe(false);
+    expect(engineHybridResponseIsSemantic({ semantic: false, results: [] })).toBe(false);
+    expect(engineHybridResponseIsSemantic({ semantic: true, results: [{ id: 'a' }] })).toBe(true);
+    expect(engineHybridResults<{ id: string }>({ semantic: true, results: [{ id: 'a' }] })).toEqual([{ id: 'a' }]);
   });
 
   it('honours explicit rust/ts and still lets the caller fall back on error', () => {

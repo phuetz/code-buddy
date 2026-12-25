@@ -22,7 +22,6 @@ affichage du tableau de référence des raccourcis clavier.
 
 Attendu : Affichage des raccourcis clavier et keybindings
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/shortcuts/terminal.txt)
 
 ## Invocation prévue
 

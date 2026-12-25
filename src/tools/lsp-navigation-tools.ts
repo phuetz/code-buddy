@@ -38,11 +38,12 @@ export interface LspReadClient {
   detectLanguage(filePath: string): LSPLanguage | null;
   getServerConfig(language: LSPLanguage): LSPServerConfig | null;
   ensureServerForFile(filePath: string): Promise<boolean>;
+  getServerStartupError?(language: LSPLanguage): string | undefined;
   goToDefinition(file: string, line: number, column: number): Promise<LSPLocation[]>;
   findReferences(file: string, line: number, column: number): Promise<LSPLocation[]>;
   hover(file: string, line: number, column: number): Promise<LSPHoverInfo | null>;
   getDocumentSymbols(file: string): Promise<LSPSymbol[]>;
-  getDiagnostics(file: string): Promise<LSPDiagnostic[]>;
+  getDiagnostics(file: string, options?: { requireServer?: boolean }): Promise<LSPDiagnostic[]>;
 }
 
 export interface LspToolDependencies {
@@ -219,11 +220,12 @@ abstract class LspReadOnlyTool implements ITool {
       }
 
       if (!(await this.client.ensureServerForFile(resolvedFile))) {
+        const detail = this.client.getServerStartupError?.(language);
         return {
           success: false,
           error:
             `The ${language} LSP server "${serverConfig.command}" could not be started or initialized. ` +
-            'Check the server installation and configuration.',
+            (detail ?? 'Check the server installation and configuration.'),
         };
       }
     } catch (error) {
@@ -571,11 +573,11 @@ export class LspDiagnosticsTool extends LspReadOnlyTool {
   ];
 
   protected async run(context: LspExecutionContext): Promise<ToolResult> {
-    const diagnostics = await this.client.getDiagnostics(context.file);
+    const diagnostics = await this.client.getDiagnostics(context.file, { requireServer: true });
     if (diagnostics.length === 0) {
       return {
         success: true,
-        output: `No diagnostics were published by the ${context.language} LSP server for ${context.file}.`,
+        output: `The ${context.language} LSP server published an empty diagnostic list for ${context.file}.`,
         data: { file: context.file, language: context.language, diagnostics: [] },
       };
     }

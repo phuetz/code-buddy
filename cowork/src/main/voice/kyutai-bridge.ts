@@ -1,3 +1,5 @@
+import { checkRequestAddress } from '../../../../src/providers/model-egress';
+import { renderOutput } from '../../../../src/conversation/output-presentation.js';
 /**
  * KyutaiBridge — optional low-latency DSM voice path.
  *
@@ -572,6 +574,7 @@ export class KyutaiBridge {
   }
 
   async synthesize(text: string, options: { timeoutMs?: number; voice?: string } = {}): Promise<KyutaiTTSResult> {
+    text = renderOutput(text, 'spoken');
     const clean = text.replace(/\s+/g, ' ').trim();
     if (!clean) throw new Error('Kyutai TTS text is empty');
     const startedAt = Date.now();
@@ -617,6 +620,7 @@ export class KyutaiBridge {
     timeoutMs: number,
   ): Promise<{ words: KyutaiWord[]; vadSteps: number }> {
     const url = `${this.baseUrl}/api/asr-streaming`;
+    checkRequestAddress(url);
     const ws = new WebSocket(url, {
       headers: { 'kyutai-api-key': this.apiKey },
     });
@@ -670,6 +674,7 @@ export class KyutaiBridge {
   private async probeEndpoint(pathname: string, timeoutMs: number): Promise<KyutaiEndpointProbe> {
     const endpoint = `${this.baseUrl}${pathname}`;
     const startedAt = Date.now();
+    checkRequestAddress(endpoint);
     const ws = new WebSocket(endpoint, {
       headers: { 'kyutai-api-key': this.apiKey },
     });
@@ -721,6 +726,7 @@ export class KyutaiBridge {
       format: 'PcmMessagePack',
     });
     const url = `${this.baseUrl}/api/tts_streaming?${params.toString()}`;
+    checkRequestAddress(url);
     const ws = new WebSocket(url, {
       headers: { 'kyutai-api-key': this.apiKey },
     });

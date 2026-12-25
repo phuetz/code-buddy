@@ -83,7 +83,9 @@ export function PlanPanel() {
     setPhase('executing');
     try {
       await continueSession(activeSessionId, [{ type: 'text', text: buildExecutionPrompt(planTask, clean) }]);
-      useAppStore.getState().setPrimaryView('activity'); // follow the run in the Activity pane
+      // E8: follow the run in Fils — the conversation, with its Result panel open on Journal. One
+      // guarded navigation (the old `activity` section redirects atomically, see primary-view.ts).
+      useAppStore.getState().setPrimaryView('threads', 'activity');
     } catch {
       setError('Lancement impossible.');
     }

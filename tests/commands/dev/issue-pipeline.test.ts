@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../../../src/utils/git-safety.js';
 /**
  * Tests for Issue-to-PR Pipeline
  */
@@ -295,7 +296,7 @@ describe('runIssuePipeline', () => {
     expect(result.branch).toBe('feat/101-fix-rm-rf-shell-risk');
     expect(mockExecFileSync).toHaveBeenCalledWith(
       'git',
-      ['checkout', '-b', 'feat/101-fix-rm-rf-shell-risk'],
+      [...GIT_SAFETY_ARGS, 'checkout', '-b', 'feat/101-fix-rm-rf-shell-risk'],
       expect.any(Object),
     );
     expect(mockExecFileSync).toHaveBeenCalledWith(

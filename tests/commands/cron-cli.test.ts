@@ -51,6 +51,16 @@ describe('buildCronJobSpec', () => {
     expect('spec' in r && r.spec.type).toBe('cron');
   });
 
+  it('refuses a one-shot --at already in the past and names the current time (banc Hermes 10)', () => {
+    // v18-10-buddy-1 : at 2026-10-20T00:00:01Z enregistré à 01:48 UTC, jamais lancé.
+    const past = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const r = buildCronJobSpec('Once', { at: past, message: 'hi' });
+    expect('error' in r && r.error).toMatch(/in the past/);
+    expect('error' in r && r.error).toMatch(/current time \d{4}-\d{2}-\d{2}T/);
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    expect('spec' in buildCronJobSpec('Once', { at: soon, message: 'hi' })).toBe(true);
+  });
+
   it('normalizes --at to ISO and rejects invalid timestamps', () => {
     expect('error' in buildCronJobSpec('j', { at: 'not-a-date', message: 'hi' })).toBe(true);
     const r = buildCronJobSpec('Once', { at: '2030-01-01T00:00:00Z', message: 'hi' });

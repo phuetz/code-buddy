@@ -18,6 +18,7 @@
  * recursively through nested objects/arrays.
  */
 
+import { rememberRuntimeSecret } from '../security/runtime-secrets.js';
 import * as fs from 'fs/promises';
 import { execSync, execFileSync } from 'child_process';
 import { logger } from '../utils/logger.js';
@@ -55,7 +56,9 @@ async function resolveOnePassword(ref: string): Promise<string | null> {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    return stdout.trim();
+    const value = stdout.trim();
+    rememberRuntimeSecret(value);
+    return value;
   } catch (error) {
     const notFound = (error as NodeJS.ErrnoException).code === 'ENOENT';
     logger.warn(
@@ -122,7 +125,9 @@ async function resolveToken(type: string, ref: string): Promise<string | null> {
     return null;
   }
   try {
-    return (await source.resolve(ref)) ?? '';
+    const value = (await source.resolve(ref)) ?? '';
+    rememberRuntimeSecret(value);
+    return value;
   } catch {
     logger.warn(`SecretRef: source "${type}" threw while resolving`, { source: 'SecretRef' });
     return '';

@@ -167,7 +167,7 @@ describe('learning background writes (opt-in, OFF by default)', () => {
       expect(accepted.length).toBeGreaterThan(0);
 
       const target = accepted[0]!;
-      model.discard(target.id, { reviewedBy: 'Patrice', reason: 'rollback auto-write' });
+      model.discard(target.id, { reviewedBy: 'Auteur', reason: 'rollback auto-write' });
       expect(model.getAccepted().some((obs) => obs.id === target.id)).toBe(false);
     });
   });

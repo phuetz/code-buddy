@@ -1,4 +1,5 @@
 import type { ToolMetadata, ToolCategory } from './types.js';
+import { TOOL_ALIASES } from './registry/tool-alias-map.js';
 
 /**
  * Default tool metadata for all built-in tools
@@ -1486,6 +1487,19 @@ export const TOOL_METADATA: ToolMetadata[] = [
       'Set a dated one-shot or daily recurring reminder without shelling buddy remind add',
   },
   {
+    name: 'flag_inconsistent_test',
+    effect: 'reversible',
+    category: 'utility',
+    keywords: [
+      'test', 'inconsistent', 'flag', 'signaler', 'faux', 'contradictoire',
+      'read-only', 'lecture seule', 'verifier', 'loop',
+    ],
+    priority: 6,
+    fleetSafe: false,
+    description:
+      'Declare an existing test looks wrong instead of editing it; journaled for the verifier and the loop report',
+  },
+  {
     name: 'memory_propose',
     effect: 'reversible',
     category: 'utility',
@@ -1714,7 +1728,6 @@ export const TOOL_METADATA: ToolMetadata[] = [
     keywords: ['terminate', 'finish', 'done', 'complete', 'end', 'stop', 'exit', 'signal'],
     priority: 5,
     description: 'Signal task completion and end the agent loop',
-    fleetSafe: true,
   },
 
   // Secrets detection
@@ -2110,6 +2123,29 @@ export const TOOL_METADATA: ToolMetadata[] = [
     fleetSafe: true,
   },
 ];
+
+let metadataByName: Map<string, ToolMetadata> | undefined;
+
+function metadataByNameMap(): Map<string, ToolMetadata> {
+  if (!metadataByName) {
+    metadataByName = new Map(TOOL_METADATA.map((entry) => [entry.name, entry]));
+  }
+  return metadataByName;
+}
+
+/**
+ * Catalog row for a tool name. An alias with no row of its own inherits its
+ * target, so effect, fleetSafe and keywords stay those of the implementation.
+ * A direct row still wins: the alias inventory test rejects a class that
+ * differs from the target.
+ */
+export function catalogMetadataFor(name: string): ToolMetadata | undefined {
+  const direct = metadataByNameMap().get(name);
+  if (direct) return direct;
+  const target = TOOL_ALIASES[name];
+  if (!target || target === name) return undefined;
+  return metadataByNameMap().get(target);
+}
 
 /** Metadata visible to RAG / BM25. Gated tools stay out of the index when disabled. */
 export function getActiveToolMetadata(): ToolMetadata[] {

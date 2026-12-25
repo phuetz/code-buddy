@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 import type { ProviderModelInfo } from '../../renderer/types';
 
 const CODEBUDDY_DISCOVERY_TIMEOUT_MS = 8000;
@@ -79,7 +80,7 @@ function readToolCount(payload: unknown): number {
 export async function listCodeBuddyModels(
   input: CodeBuddyDiscoveryInput,
 ): Promise<ProviderModelInfo[]> {
-  const response = await fetch(endpointUrl(input.endpoint, '/v1/models'), {
+  const response = await modelFetch(endpointUrl(input.endpoint, '/v1/models'), {
     method: 'GET',
     headers: buildHeaders(input.apiKey),
     signal: AbortSignal.timeout(CODEBUDDY_DISCOVERY_TIMEOUT_MS),
@@ -91,7 +92,7 @@ export async function listCodeBuddyModels(
 export async function probeCodeBuddyConnection(
   input: CodeBuddyDiscoveryInput,
 ): Promise<CodeBuddyConnectionProbeResult> {
-  const healthResponse = await fetch(endpointUrl(input.endpoint, '/api/health'), {
+  const healthResponse = await modelFetch(endpointUrl(input.endpoint, '/api/health'), {
     method: 'GET',
     headers: buildHeaders(input.apiKey),
     signal: AbortSignal.timeout(CODEBUDDY_DISCOVERY_TIMEOUT_MS),
@@ -109,7 +110,7 @@ export async function probeCodeBuddyConnection(
 
   let tools = 0;
   try {
-    const metricsResponse = await fetch(endpointUrl(input.endpoint, '/api/metrics'), {
+    const metricsResponse = await modelFetch(endpointUrl(input.endpoint, '/api/metrics'), {
       method: 'GET',
       headers: buildHeaders(input.apiKey),
       signal: AbortSignal.timeout(CODEBUDDY_DISCOVERY_TIMEOUT_MS),

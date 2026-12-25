@@ -1,6 +1,6 @@
 # GPU node — profiter des 2× RTX 3090 (gratuit)
 
-Machine gratuite du LAN/Tailscale : `patri@192.0.2.42`
+Machine gratuite du LAN/Tailscale : `user@192.0.2.42`
 **GPU0** (~24 Go) : Voicebox (~8 Go) + train LoRA / jobs lourds
 **GPU1** (~24 Go) : ComfyUI inference (`:8188`) — dataset, selfies, flux, vidéo
 
@@ -26,8 +26,8 @@ export CODEBUDDY_COMFYUI_LORA=none
 npx tsx scripts/gpuNode/run-brunette-dataset.ts 40
 
 # 2) Train sur GPU0
-scp .codebuddy/lora/lisa/images/* patri@192.0.2.42:D:/DEV/lisa-lora/images/
-ssh patri@192.0.2.42 'cmd /c "set CUDA_VISIBLE_DEVICES=0&& cd /d D:\DEV\ComfyUI&& venv\Scripts\python.exe D:\DEV\lisa-lora\train-lisa-lora-comfy.py --checkpoint models\checkpoints\sd_turbo.safetensors --images D:\DEV\lisa-lora\images --out models\loras\lisa.safetensors --steps 1000 --trigger ohwx_lisa --rank 16"'
+scp .codebuddy/lora/lisa/images/* user@192.0.2.42:D:/DEV/lisa-lora/images/
+ssh user@192.0.2.42 'cmd /c "set CUDA_VISIBLE_DEVICES=0&& cd /d D:\DEV\ComfyUI&& venv\Scripts\python.exe D:\DEV\lisa-lora\train-lisa-lora-comfy.py --checkpoint models\checkpoints\sd_turbo.safetensors --images D:\DEV\lisa-lora\images --out models\loras\lisa.safetensors --steps 1000 --trigger ohwx_lisa --rank 16"'
 
 # 3) Selfies tous styles (LoRA on)
 export CODEBUDDY_COMFYUI_LORA=auto

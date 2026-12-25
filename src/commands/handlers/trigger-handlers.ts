@@ -16,6 +16,7 @@
  *   buddy trigger test <id> --sample-event <json>
  */
 
+import { createHmac } from 'crypto';
 import type { CommandHandlerResult } from './branch-handlers.js';
 
 // ============================================================================
@@ -224,6 +225,9 @@ async function handleTriggerTest(args: string[]): Promise<CommandHandlerResult> 
     }
 
     const sampleHeaders = buildSampleHeaders(match.source, match.events[0] || '*');
+    if (match.secret) {
+      Object.assign(sampleHeaders, signSampleHeaders(match.source, sampleHeaders, sampleBody, match.secret));
+    }
     const testResult = await manager.handleWebhook(match.source, sampleHeaders, sampleBody);
 
     return result(
@@ -349,6 +353,32 @@ function buildSampleHeaders(source: string, event: string): Record<string, strin
       return {};
     default:
       return { 'x-event-type': event };
+  }
+}
+
+/** Sign a local sample with the trigger's own secret, as its sender would. */
+function signSampleHeaders(
+  source: string,
+  headers: Record<string, string>,
+  body: unknown,
+  secret: string,
+): Record<string, string> {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  const hmac = (value: string) => createHmac('sha256', secret).update(value).digest('hex');
+
+  switch (source) {
+    case 'github':
+      return { 'x-hub-signature-256': `sha256=${hmac(text)}` };
+    case 'gitlab':
+      return { 'x-gitlab-token': secret };
+    case 'slack':
+      return { 'x-slack-signature': `v0=${hmac(`v0:${headers['x-slack-request-timestamp']}:${text}`)}` };
+    case 'linear':
+      return { 'linear-signature': hmac(text) };
+    case 'pagerduty':
+      return { 'x-pagerduty-signature': `v1=${hmac(text)}` };
+    default:
+      return { authorization: `Bearer ${secret}` };
   }
 }
 

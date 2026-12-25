@@ -101,10 +101,11 @@ describe('CodeBuddyEngineRunner startup latency', () => {
     const events: ServerEvent[] = [];
     const saved: Message[] = [];
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         onEvent({ type: 'done' });
         return { content: '' };
@@ -153,3 +154,6 @@ describe('CodeBuddyEngineRunner startup latency', () => {
       .toBe(1_700_000_000_000);
   });
 });
+
+// Adapter mocks retain the complete public engine signature, including runtime options.
+type RunSession = ConstructorParameters<typeof CodeBuddyEngineRunner>[0]['runSession'];

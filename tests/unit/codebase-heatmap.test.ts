@@ -6,7 +6,9 @@ import { execSync } from 'child_process';
 import * as path from 'path';
 
 // Mock child_process before importing the module
-jest.mock('child_process', () => ({
+// execFileSync : sonde des filtres de git-safety (voir tests/helpers/git-filter-probe.ts).
+jest.mock('child_process', async () => ({
+  execFileSync: jest.fn((await import('../helpers/git-filter-probe.js')).execFileSyncWithoutGitFilters),
   execSync: jest.fn(),
 }));
 

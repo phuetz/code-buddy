@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../src/utils/git-safety.js';
 /**
  * Tests for GitHub Integration
  */
@@ -10,6 +11,12 @@ import { GitHubIntegration, getGitHubIntegration, resetGitHubIntegration } from 
 jest.mock('../src/tools/bash', () => ({
   BashTool: jest.fn().mockImplementation(function() { return {
     execute: jest.fn().mockImplementation((command: string) => {
+      if (command.startsWith('git ')) {
+        const prefix = `git ${GIT_SAFETY_ARGS.join(' ')} `;
+        expect(command.startsWith(prefix)).toBe(true);
+        command = ('git ' + command.slice(prefix.length))
+          .replace(' --no-ext-diff --no-textconv', '');
+      }
       // Mock different commands
       if (command.includes('git remote get-url')) {
         return Promise.resolve({

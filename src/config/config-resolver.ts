@@ -1,3 +1,5 @@
+import { pairedKey } from '../utils/base-url.js';
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Configuration Resolver
  *
@@ -13,6 +15,7 @@
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
 import { detectProviderFromEnv } from '../utils/provider-detector.js';
+import { MODEL_DEFAULTS } from './model-fallbacks.js';
 import {
   ConnectionConfig,
   ConnectionProfile,
@@ -121,8 +124,10 @@ export class ConfigResolver extends EventEmitter {
   private resolveFromCLI(cli: CLIOverrides): ResolvedConfig {
     return {
       baseURL: cli.baseURL || process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
-      apiKey: cli.apiKey || process.env.GROK_API_KEY || '',
-      model: cli.model || process.env.GROK_MODEL || 'grok-code-fast-1',
+      apiKey: pairedKey(cli.baseURL || process.env.GROK_BASE_URL || 'https://api.x.ai/v1', {
+        baseURL: process.env.GROK_BASE_URL || 'https://api.x.ai/v1', apiKey: process.env.GROK_API_KEY,
+      }, cli.apiKey) || '',
+      model: cli.model || process.env.GROK_MODEL || MODEL_DEFAULTS.xai,
       provider: cli.provider || this.detectProvider(cli.baseURL) || 'grok',
       source: 'cli',
     };
@@ -141,8 +146,8 @@ export class ConfigResolver extends EventEmitter {
 
     return {
       baseURL: cli?.baseURL || profile.baseURL,
-      apiKey: cli?.apiKey || profile.apiKey || '',
-      model: cli?.model || profile.model || 'grok-code-fast-1',
+      apiKey: pairedKey(cli?.baseURL || profile.baseURL, profile, cli?.apiKey) || '',
+      model: cli?.model || profile.model || MODEL_DEFAULTS.xai,
       provider: cli?.provider || profile.provider,
       profileId: profile.id,
       profileName: profile.name,
@@ -173,7 +178,7 @@ export class ConfigResolver extends EventEmitter {
     return {
       baseURL,
       apiKey: '',
-      model: process.env.GROK_MODEL || 'grok-code-fast-1',
+      model: process.env.GROK_MODEL || MODEL_DEFAULTS.xai,
       provider: this.detectProvider(baseURL) || 'grok',
       source: 'environment',
     };
@@ -192,7 +197,7 @@ export class ConfigResolver extends EventEmitter {
     return {
       baseURL: 'https://api.x.ai/v1',
       apiKey: '',
-      model: 'grok-code-fast-1',
+      model: MODEL_DEFAULTS.xai,
       provider: 'grok',
       source: 'default',
     };
@@ -414,11 +419,11 @@ export class ConfigResolver extends EventEmitter {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeout);
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           method: 'GET',
           signal: controller.signal,
           headers: {
-            'Authorization': `Bearer ${profile.apiKey || 'test'}`,
+            'Authorization': `Bearer ${pairedKey(baseUrl, profile) || 'test'}`,
           },
         });
 
@@ -475,7 +480,7 @@ export class ConfigResolver extends EventEmitter {
         const startTime = Date.now();
         const url = `${profile.baseURL}/models`;
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           method: 'GET',
           headers: {
             'Authorization': `Bearer ${profile.apiKey || ''}`,

@@ -166,7 +166,7 @@ describe.skipIf(!hasBetterSqlite3)('Database migration E2E (old install → curr
     ).run();
     db.prepare(
       `INSERT INTO memories (id, type, scope, content, importance)
-       VALUES ('mem-legacy', 'fact', 'user', 'Patrice prefers TypeScript strict mode', 0.9)`
+       VALUES ('mem-legacy', 'fact', 'user', 'Auteur prefers TypeScript strict mode', 0.9)`
     ).run();
     db.prepare(
       `INSERT INTO cache (key, value) VALUES ('legacy-key', '"legacy-value"')`
@@ -210,7 +210,7 @@ describe.skipIf(!hasBetterSqlite3)('Database migration E2E (old install → curr
       expect(session.total_cost).toBeCloseTo(0.42);
       expect(db.prepare("SELECT COUNT(*) c FROM messages WHERE session_id = 'sess-legacy'").get()).toMatchObject({ c: 2 });
       expect(db.prepare("SELECT content FROM memories WHERE id = 'mem-legacy'").get()).toMatchObject({
-        content: 'Patrice prefers TypeScript strict mode',
+        content: 'Auteur prefers TypeScript strict mode',
       });
       expect(db.prepare("SELECT value FROM cache WHERE key = 'legacy-key'").get()).toMatchObject({
         value: '"legacy-value"',

@@ -23,6 +23,8 @@ export interface SwitchModelProvider {
   setSwitchedModel(model: string | null): void;
   /** Get the current switched model override */
   getSwitchedModel(): string | null;
+  /** What to say about the name of a model just switched to; never a refusal */
+  getModelWarning?(model: string): string | undefined;
 }
 
 /** Singleton provider reference */
@@ -191,77 +193,25 @@ async function runSwitch(args: string[]): Promise<CommandHandlerResult> {
     };
   }
 
-  // Validate model exists
-  const available = providerRef.getAvailableModels();
-  const exactMatch = available.find(m => m.toLowerCase() === modelName.toLowerCase());
-
-  if (!exactMatch) {
-    // Try prefix match
-    const prefixMatches = available.filter(m => m.toLowerCase().startsWith(modelName.toLowerCase()));
-
-    const sole = prefixMatches[0];
-    if (prefixMatches.length === 1 && sole !== undefined) {
-      providerRef.setSwitchedModel(sole);
-      return {
-        handled: true,
-...failureFlag(`Model switched to: ${sole}\n\nSubsequent messages will use this model. Use /switch auto to revert.`),
-        entry: {
-          type: 'assistant',
-          content: `Model switched to: ${sole}\n\nSubsequent messages will use this model. Use /switch auto to revert.`,
-          timestamp: new Date(),
-        },
-      };
-    }
-
-    if (prefixMatches.length > 1) {
-      return {
-        handled: true,
-...failureFlag([
-            `Ambiguous model name "${modelName}". Did you mean:`,
-            ...prefixMatches.map(m => `  - ${m}`),
-          ].join('\n')),
-        entry: {
-          type: 'assistant',
-          content: [
-            `Ambiguous model name "${modelName}". Did you mean:`,
-            ...prefixMatches.map(m => `  - ${m}`),
-          ].join('\n'),
-          timestamp: new Date(),
-        },
-      };
-    }
-
-    // Allow setting unknown models (might be custom providers)
-    providerRef.setSwitchedModel(modelName);
-    return {
-      handled: true,
-...failureFlag([
-          `Model switched to: ${modelName}`,
-          '',
-          'Note: This model is not in the configured list. It will work if your provider supports it.',
-          'Use /switch auto to revert.',
-        ].join('\n')),
-      entry: {
-        type: 'assistant',
-        content: [
-          `Model switched to: ${modelName}`,
-          '',
-          'Note: This model is not in the configured list. It will work if your provider supports it.',
-          'Use /switch auto to revert.',
-        ].join('\n'),
-        timestamp: new Date(),
-      },
-    };
-  }
-
-  providerRef.setSwitchedModel(exactMatch);
+  // The name is the user's: only a difference of case goes back to the listed one.
+  const listed = providerRef.getAvailableModels().find(m => m.toLowerCase() === modelName.toLowerCase());
+  const model = listed ?? modelName;
+  providerRef.setSwitchedModel(model);
+  const warning = providerRef.getModelWarning?.(model);
+  const content = [
+    `Model switched to: ${model}`,
+    ...(warning ? [`Warning: ${warning}`] : []),
+    '',
+    ...(listed
+      ? ['Subsequent messages will use this model. Use /switch auto to revert.']
+      : [
+        'Note: This model is not in the configured list. It will work if your provider supports it.',
+        'Use /switch auto to revert.',
+      ]),
+  ].join('\n');
   return {
     handled: true,
-...failureFlag(`Model switched to: ${exactMatch}\n\nSubsequent messages will use this model. Use /switch auto to revert.`),
-    entry: {
-      type: 'assistant',
-      content: `Model switched to: ${exactMatch}\n\nSubsequent messages will use this model. Use /switch auto to revert.`,
-      timestamp: new Date(),
-    },
+    ...failureFlag(content),
+    entry: { type: 'assistant', content, timestamp: new Date() },
   };
 }

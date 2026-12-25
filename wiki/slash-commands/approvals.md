@@ -22,7 +22,6 @@ affichage en lecture seule des règles, drapeaux et modèles d'approbation.
 
 Attendu : Affichage en lecture seule des regles et modeles d'approbation
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/approvals/terminal.txt)
 
 ## Invocation prévue
 

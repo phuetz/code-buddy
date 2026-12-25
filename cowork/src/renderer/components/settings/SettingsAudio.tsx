@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Volume2, VolumeX, Settings2 } from 'lucide-react';
 import { useAppStore } from '../../store';
 import { SettingsContentSection } from './shared';
+import { PresenceIndicator } from '../PresenceIndicator';
 
 export function SettingsAudio() {
   const { t } = useTranslation();
@@ -27,6 +28,14 @@ export function SettingsAudio() {
 
   return (
     <div className="space-y-6">
+      <SettingsContentSection title={t('shell.settings.presence')} description={t('shell.settings.presenceHelp')}>
+        <div className="p-4 rounded-lg bg-background border border-border">
+          <PresenceIndicator onEnrollClicked={() => useAppStore.getState().setShowEnrollmentDialog(true)} />
+        </div>
+      </SettingsContentSection>
+      <button type="button" className="px-3 py-2 rounded border border-border text-sm text-text-secondary hover:bg-surface" onClick={() => window.dispatchEvent(new Event('cowork:open-voice-chat'))}>
+        {t('voiceOverlay.button')}
+      </button>
       <SettingsContentSection
         title={t('settings.audio.ttsTitle', 'Text-to-Speech (Piper)')}
         description={t('settings.audio.ttsDesc', 'Enable local voice synthesis using Piper TTS. Processing is done entirely offline.')}

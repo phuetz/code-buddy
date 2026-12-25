@@ -22,7 +22,6 @@ affichage de la liste des fichiers exportés vide.
 
 Attendu : Affichage de la liste de tous les fichiers de session exportes
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/export-list/terminal.txt)
 
 ## Invocation prévue
 

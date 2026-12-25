@@ -5,7 +5,7 @@
  * configuration, statistics, and compression results.
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
 
 /**
  * Configuration options for the ContextManager.

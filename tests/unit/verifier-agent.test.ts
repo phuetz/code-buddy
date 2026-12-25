@@ -171,6 +171,21 @@ describe('Verifier agent', () => {
       expect(result.metadata?.verdict).toBe('CONFIRMED');
     });
 
+    it('rejects an empty final answer after an earlier CONFIRMED tool call', async () => {
+      const agent = getVerifierAgent();
+      await agent.initialize();
+      const llmCall = vi.fn()
+        .mockResolvedValueOnce({ content: 'FINAL VERDICT: CONFIRMED', tool_calls: [
+          { id: 'c1', type: 'function', function: { name: 'task_verify', arguments: '{}' } },
+        ] })
+        .mockResolvedValueOnce({ content: '', tool_calls: [] });
+      const result = await agent.execute({
+        action: 'verify',
+        params: { instruction: 'verify', llmCall, executeTool: async () => ({ success: true, output: 'ok' }) },
+      });
+      expect(result.metadata?.verdict).toBe('NEEDS REVIEW');
+    });
+
     it('refuses a destructive write tool fail-closed without invoking the real executor', async () => {
       const agent = getVerifierAgent();
       await agent.initialize();

@@ -12,6 +12,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
+import { logger } from '../../src/utils/logger.js';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -410,7 +411,7 @@ describe('peer.chat-session.continue', () => {
   afterEach(() => _unwireForTests());
 
   it('happy path — accumulates history across two turns', async () => {
-    const { client, calls } = makeClient(['Bonjour Patrice', 'Bien sûr, voici le code']);
+    const { client, calls } = makeClient(['Bonjour Auteur', 'Bien sûr, voici le code']);
     await wirePeerSessionBridge(() => client as never);
 
     const startRes = await dispatch('peer.chat-session.start', { systemPrompt: 'Tu es un assistant FR' });
@@ -418,7 +419,7 @@ describe('peer.chat-session.continue', () => {
 
     const r1 = await dispatch('peer.chat-session.continue', { sessionId, prompt: 'Salut' });
     expect(r1.ok).toBe(true);
-    expect((r1.payload as { text: string }).text).toBe('Bonjour Patrice');
+    expect((r1.payload as { text: string }).text).toBe('Bonjour Auteur');
 
     const r2 = await dispatch('peer.chat-session.continue', { sessionId, prompt: 'Tu peux écrire du Rust ?' });
     expect(r2.ok).toBe(true);
@@ -430,7 +431,7 @@ describe('peer.chat-session.continue', () => {
     expect(secondMessages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(secondMessages[0].content).toBe('Tu es un assistant FR');
     expect(secondMessages[1].content).toBe('Salut');
-    expect(secondMessages[2].content).toBe('Bonjour Patrice');
+    expect(secondMessages[2].content).toBe('Bonjour Auteur');
     expect(secondMessages[3].content).toBe('Tu peux écrire du Rust ?');
   });
 
@@ -715,6 +716,29 @@ describe('V1.2-saga — disk persistence', () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
+  it('restores both healthy sessions around invalid files and warns once per file', async () => {
+    const fresh = { systemPrompt: '', messages: [], createdAt: 1, lastUsedAt: Date.now() };
+    const files = {
+      'a.json': JSON.stringify({ ...fresh, sessionId: 'a' }),
+      'b.json': '{}',
+      'c.json': '{"messages":',
+      'd.json': JSON.stringify({ ...fresh, sessionId: 'd' }),
+    };
+    for (const [name, contents] of Object.entries(files)) {
+      fs.writeFileSync(path.join(storeTmpDir, name), contents);
+    }
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      await wirePeerSessionBridge(() => null);
+      expect(_listSessionsForTests().map(s => s.sessionId).sort()).toEqual(['a', 'd']);
+      expect(warn.mock.calls.map(([msg]) => String(msg)).sort()).toEqual([
+        expect.stringContaining('b.json'), expect.stringContaining('c.json'),
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('hydrates fresh sessions from disk at wire time, drops expired ones', async () => {
     // Pre-populate the disk-backed store with a fresh + an expired session.
     process.env.CODEBUDDY_PEER_SESSION_IDLE_MS = '100';
@@ -758,6 +782,7 @@ describe('V1.2-saga — disk persistence', () => {
       path.join(storeTmpDir, 'sess_replay.json'),
       JSON.stringify({
         sessionId: 'sess_replay',
+        ownerKey: 'conn:test-conn',
         systemPrompt: 'system',
         model: undefined,
         messages: [
@@ -799,9 +824,10 @@ describe('V1.2-saga — observability events', () => {
     const sessionId = (r.payload as { sessionId: string }).sessionId;
     expect(broadcastChatSessionStart).toHaveBeenCalledTimes(1);
     expect(broadcastChatSessionStart).toHaveBeenCalledWith({
-      sessionId,
+      activityId: expect.any(String),
       model: 'qwen3:4b',
     });
+    expect(JSON.stringify(vi.mocked(broadcastChatSessionStart).mock.calls)).not.toContain(sessionId);
   });
 
   it('emits fleet:chat-session:turn on each successful continue', async () => {
@@ -814,7 +840,8 @@ describe('V1.2-saga — observability events', () => {
 
     expect(broadcastChatSessionTurn).toHaveBeenCalledTimes(2);
     const firstCall = vi.mocked(broadcastChatSessionTurn).mock.calls[0][0];
-    expect(firstCall.sessionId).toBe(sessionId);
+    expect(firstCall.activityId).toEqual(expect.any(String));
+    expect(firstCall.activityId).not.toBe(sessionId);
     expect(firstCall.turnCount).toBe(1);
     expect(typeof firstCall.elapsedMs).toBe('number');
 
@@ -828,7 +855,11 @@ describe('V1.2-saga — observability events', () => {
     const sessionId = (startRes.payload as { sessionId: string }).sessionId;
 
     await dispatch('peer.chat-session.end', { sessionId });
-    expect(broadcastChatSessionEnd).toHaveBeenCalledWith({ sessionId, reason: 'end' });
+    expect(broadcastChatSessionEnd).toHaveBeenCalledWith({
+      activityId: expect.any(String),
+      reason: 'end',
+    });
+    expect(JSON.stringify(vi.mocked(broadcastChatSessionEnd).mock.calls)).not.toContain(sessionId);
   });
 
   it('emits fleet:chat-session:end with reason="expired" when GC purges', async () => {
@@ -844,7 +875,10 @@ describe('V1.2-saga — observability events', () => {
       // Trigger GC by starting a new session.
       await dispatch('peer.chat-session.start', {});
 
-      expect(broadcastChatSessionEnd).toHaveBeenCalledWith({ sessionId, reason: 'expired' });
+      expect(broadcastChatSessionEnd).toHaveBeenCalledWith(
+        expect.objectContaining({ activityId: expect.any(String), reason: 'expired' }),
+      );
+      expect(JSON.stringify(vi.mocked(broadcastChatSessionEnd).mock.calls)).not.toContain(sessionId);
     } finally {
       delete process.env.CODEBUDDY_PEER_SESSION_IDLE_MS;
     }
@@ -871,6 +905,72 @@ describe('V1.2-saga — observability events', () => {
     expect(blob).not.toMatch(/\bprompt\b/);
     expect(blob).not.toMatch(/\bmessages\b/);
     expect(blob).not.toMatch(/\bcontent\b/);
+  });
+
+  it('a second authenticated socket cannot resume, close, or read the resume key', async () => {
+    await wirePeerSessionBridge(() => makeClient(['ok']).client as never);
+    const started = await dispatch('peer.chat-session.start', { model: 'qwen3:4b' }, { connectionId: 'owner-socket' });
+    const sessionId = (started.payload as { sessionId: string }).sessionId;
+
+    const stolen = await dispatch(
+      'peer.chat-session.continue',
+      { sessionId, prompt: 'steal the turn' },
+      { connectionId: 'other-socket' },
+    );
+    expect(stolen.ok).toBe(false);
+    expect(stolen.error?.message).toContain('SESSION_FORBIDDEN');
+
+    const ended = await dispatch('peer.chat-session.end', { sessionId }, { connectionId: 'other-socket' });
+    expect(ended.ok).toBe(false);
+    expect(_listSessionsForTests().some((session) => session.sessionId === sessionId)).toBe(true);
+
+    const listed = await dispatch('peer.chat-session.list', {}, { connectionId: 'other-socket' });
+    expect(JSON.stringify(listed.payload)).not.toContain(sessionId);
+
+    const broadcasts = [
+      ...vi.mocked(broadcastChatSessionStart).mock.calls.map((call) => call[0]),
+      ...vi.mocked(broadcastChatSessionTurn).mock.calls.map((call) => call[0]),
+      ...vi.mocked(broadcastChatSessionEnd).mock.calls.map((call) => call[0]),
+    ];
+    expect(JSON.stringify(broadcasts)).not.toContain(sessionId);
+
+    const owner = await dispatch(
+      'peer.chat-session.continue',
+      { sessionId, prompt: 'still mine' },
+      { connectionId: 'owner-socket' },
+    );
+    expect(owner.ok).toBe(true);
+  });
+
+  it('the same principal resumes from another socket; a second principal cannot', async () => {
+    await wirePeerSessionBridge(() => makeClient(['ok']).client as never);
+    const started = await dispatch(
+      'peer.chat-session.start',
+      {},
+      { connectionId: 'socket-a', principalId: 'owner-1' },
+    );
+    const sessionId = (started.payload as { sessionId: string }).sessionId;
+
+    const resumed = await dispatch(
+      'peer.chat-session.continue',
+      { sessionId, prompt: 'from the other device' },
+      { connectionId: 'socket-b', principalId: 'owner-1' },
+    );
+    expect(resumed.ok).toBe(true);
+
+    const stranger = await dispatch(
+      'peer.chat-session.continue',
+      { sessionId, prompt: 'not mine' },
+      { connectionId: 'socket-c', principalId: 'owner-2' },
+    );
+    expect(stranger.ok).toBe(false);
+    expect(stranger.error?.message).toContain('SESSION_FORBIDDEN');
+
+    const hidden = await dispatch('peer.chat-session.list', {}, { connectionId: 'socket-c', principalId: 'owner-2' });
+    expect(JSON.stringify(hidden.payload)).not.toContain(sessionId);
+
+    const visible = await dispatch('peer.chat-session.list', {}, { connectionId: 'socket-b', principalId: 'owner-1' });
+    expect(JSON.stringify(visible.payload)).toContain(sessionId);
   });
 });
 
@@ -968,7 +1068,7 @@ describe('peer.chat-session.continue-stream', () => {
       providerResolved: 'openrouter',
     });
     expect(defaultClient.captured).toHaveLength(0);
-    expect(openRouterClient.captured[0]?.opts).toEqual({ model: 'openrouter/free' });
+    expect(openRouterClient.captured[0]?.opts).toEqual({ model: 'openrouter/free', maxTokens: 4096 });
   });
 
   it('returns session dispatchProfile policy metadata on streamed turns', async () => {
@@ -1147,8 +1247,9 @@ describe('peer.chat-session.continue-stream', () => {
       baseCtx({ emitChunk: () => undefined }),
     );
     expect(broadcastChatSessionTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId, turnCount: 1 }),
+      expect.objectContaining({ activityId: expect.any(String), turnCount: 1 }),
     );
+    expect(JSON.stringify(vi.mocked(broadcastChatSessionTurn).mock.calls)).not.toContain(sessionId);
   });
 
   it('rolls back the user message when chatStream throws with zero deltas', async () => {

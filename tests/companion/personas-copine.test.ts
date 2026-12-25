@@ -177,7 +177,11 @@ describe('C8 spokenPrompt overlay + voice spine', () => {
       turnIndex: 0,
       includeIntimacy: false,
     });
-    expect(block).toContain('petite copine numérique, pas un assistant');
+    // The voice spine now states the identity positively (lisa-rappels-meteo,
+    // fix 5): the former "pas un assistant" wording encouraged role refusals
+    // such as declining a medication reminder.
+    expect(block).toContain('petite copine numérique');
+    expect(block).not.toContain('pas un assistant');
     expect(block).not.toMatch(INTIMATE);
     expect(block).toMatch(/j['’]ai réussi → Lisa: Trop bien/i);
   });

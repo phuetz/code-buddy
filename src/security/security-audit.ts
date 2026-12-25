@@ -1,3 +1,5 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Security Audit Tool
  *
@@ -11,6 +13,8 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { homedir } from 'os';
 import { execSync } from 'child_process';
+import { resolveUserConfigFile } from '../config/toml-config.js';
+import { getCliSessionsDir, getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 // ============================================================================
 // Types
@@ -75,10 +79,10 @@ export interface SecurityAuditConfig {
 }
 
 export const DEFAULT_SECURITY_AUDIT_CONFIG: SecurityAuditConfig = {
-  configPath: path.join(homedir(), '.codebuddy'),
+  get configPath() { return path.dirname(resolveUserConfigFile()); },
   credentialsPath: path.join(homedir(), '.codebuddy', 'credentials'),
-  pluginsPath: path.join(homedir(), '.codebuddy', 'plugins'),
-  sessionsPath: path.join(homedir(), '.codebuddy', 'sessions'),
+  get pluginsPath() { return getCodeBuddyProfilePath('plugins'); },
+  get sessionsPath() { return getCliSessionsDir(); },
   checkNetwork: true,
   checkBrowser: true,
   checkPermissions: true,
@@ -582,7 +586,7 @@ export class SecurityAuditor {
   private async deepScan(): Promise<void> {
     // Check git history for leaked secrets
     try {
-      const gitLog = execSync('git log --oneline -50 2>/dev/null', {
+      const gitLog = execSync(safeGitCommand('git log --oneline -50 2>/dev/null'), {
         encoding: 'utf-8',
         timeout: 10000,
         cwd: process.cwd(),
@@ -633,6 +637,7 @@ export class SecurityAuditor {
 
     // Check npm audit
     try {
+      checkAutomaticNetwork('npm audit');
       const npmAudit = execSync('npm audit --json 2>/dev/null', {
         encoding: 'utf-8',
         timeout: 30000,
@@ -769,7 +774,7 @@ export class SecurityAuditor {
         title: 'Legacy or poorly instruction-tuned model in use',
         description: `Model "${modelEnv}" may not reliably follow safety instructions or tool constraints.`,
         impact: 'Agent may not respect deny-listed operations or safety boundaries.',
-        recommendation: 'Upgrade to a modern instruction-tuned model (gpt-4o, claude-3-5-sonnet, grok-3).',
+        recommendation: 'Upgrade to a modern instruction-tuned model (gpt-4o, a current Claude model, grok-3).',
         details: { model: modelEnv },
       });
     }

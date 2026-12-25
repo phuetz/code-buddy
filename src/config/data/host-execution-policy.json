@@ -1,0 +1,18 @@
+{
+  "app_server": {
+    "actions": ["start", "stop", "expose", "unexpose"],
+    "groups": ["group:runtime", "group:runtime:process", "group:dangerous"]
+  },
+  "process": {
+    "actions": ["write", "kill"],
+    "groups": ["group:runtime", "group:runtime:process", "group:dangerous"]
+  },
+  "execute_code": {
+    "actions": null,
+    "groups": ["group:runtime", "group:runtime:shell", "group:dangerous"]
+  },
+  "code_exec": {
+    "actions": null,
+    "groups": ["group:runtime", "group:runtime:shell", "group:dangerous"]
+  }
+}

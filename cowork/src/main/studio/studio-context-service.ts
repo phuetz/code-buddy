@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from '../utils/path-containment.js';
 /**
  * Contexte envoyé au modèle par App Studio, côté processus principal :
  * - `candidates` : fichiers texte du projet pouvant être joints à une demande,
@@ -148,8 +149,7 @@ export class StudioContextService {
     // Un DOSSIER intermédiaire peut être un lien symbolique : le chemin réel
     // doit rester dans le projet.
     const resolved = await fs.realpath(abs).catch(() => null);
-    const inside = resolved ? path.relative(real, resolved) : '..';
-    if (!resolved || inside.startsWith('..') || path.isAbsolute(inside)) return null;
+    if (!resolved || !isPathWithinRoot(real, resolved)) return null;
     return fs.readFile(abs, 'utf8');
   }
 
@@ -204,7 +204,7 @@ export class StudioContextService {
       if (d.source && typeof d.source.fileName === 'string') {
         const abs = path.resolve(d.source.fileName.split('?')[0] ?? '');
         const rel = path.relative(real, abs);
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        if (rel && isPathWithinRoot(real, abs)) {
           const posix = rel.split(path.sep).join('/');
           const content = await this.readSafe(real, posix);
           if (content !== null) {
