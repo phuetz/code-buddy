@@ -25,6 +25,7 @@ import * as crypto from 'crypto';
 import axios from 'axios';
 import * as semver from 'semver';
 import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
+import { logger } from '../utils/logger.js';
 import { PluginSandbox, createPluginSandbox, SandboxPermission } from './sandbox-worker.js';
 
 export interface Plugin {
@@ -215,7 +216,13 @@ export class PluginMarketplace extends EventEmitter {
     super();
     this.config = { ...defaultConfig(), ...config };
     this.pluginsDir = getCodeBuddyProfilePath('plugins');
-    this.initialize();
+    // Runs in the background: a rejection nobody handles would stop the whole session.
+    void this.initialize().catch((error: unknown) => {
+      logger.warn('Plugin folder unavailable, continuing without marketplace plugins', {
+        path: this.pluginsDir,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   /**

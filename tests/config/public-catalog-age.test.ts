@@ -22,7 +22,14 @@ const AGES = [['an hour old', HOUR], ['two days old', 48 * HOUR], ['a year old',
 const dateAt = (age: number) => Date.parse(shipped.fetchedAt) + age;
 
 let root: string;
-beforeAll(() => { root = fs.realpathSync(makeTmpDir('catalog-age-')); });
+// Startup removes `codebuddy*` temporary folders older than a day. A session whose clock runs a
+// year ahead finds them all old, including the profiles of the tests running next to it.
+let sessionTmp: string;
+beforeAll(() => {
+  root = fs.realpathSync(makeTmpDir('catalog-age-'));
+  sessionTmp = path.join(root, 'tmp');
+  fs.mkdirSync(sessionTmp);
+});
 afterAll(async () => { await removeTmpDirAsync(root); });
 
 describe('an open menu', () => {
@@ -86,7 +93,7 @@ describe('a session', () => {
       const child = spawn(process.execPath, ['--import', pathToFileURL(path.join(repository, 'node_modules/tsx/dist/loader.mjs')).href, path.join(repository, 'src/index.ts'),
         ...(command === '-p' ? ['-p', 'Say hello.', '--max-tool-rounds', '1', '-m', 'served'] : ['-m', 'served', 'goal', 'say hello', '--max-turns', '1'])], {
         cwd: home, stdio: 'ignore', env: {
-          PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: process.env.TMPDIR, SystemRoot: process.env.SystemRoot,
+          PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: sessionTmp, TEMP: sessionTmp, TMP: sessionTmp, SystemRoot: process.env.SystemRoot,
           NODE_OPTIONS: `${load('recorder.mjs')} ${load('clock.mjs')}`, ESSAI_SORTIES: outside, CODEBUDDY_DISABLE_MCP: 'true', CODEBUDDY_CKG_ENGINE: 'ts', NO_COLOR: '1',
           OPENAI_API_KEY: 'test', OPENAI_BASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
         },
