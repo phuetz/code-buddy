@@ -20,7 +20,7 @@ import { findRuntimeProviderByBaseURL } from '../../providers/provider-catalog.j
 import { DEFAULT_BASE_URL, isSameDestination } from '../../utils/base-url.js';
 import { detectProviderFromEnv } from '../../utils/provider-detector.js';
 import { resolveServerAgentConfig } from '../agent-adapter.js';
-import { getServerRuntimeStatus, type RuntimeStatus } from '../../runtime/runtime-status.js';
+import { runtimeStatusForRequest } from '../middleware/health-runtime.js';
 import type { ServerStats } from '../types.js';
 
 const require = createRequire(import.meta.url);
@@ -171,7 +171,7 @@ async function probeProviderApi(): Promise<{ ready: boolean; message: string; la
 interface HealthCheckResponse {
   status: 'ok' | 'degraded' | 'error';
   version: string;
-  runtime: RuntimeStatus;
+  runtime: ReturnType<typeof runtimeStatusForRequest>;
   uptime: number;
   uptimeFormatted: string;
   timestamp: string;
@@ -239,7 +239,7 @@ function getApiHeartbeatStatus(): 'ok' | 'stale' | 'unknown' {
  */
 router.get(
   '/',
-  asyncHandler(async (_req: Request, res: Response) => {
+  asyncHandler(async (req: Request, res: Response) => {
     const checks: HealthCheckResponse['checks'] = {
       database: checkDatabase(),
       api: checkApi(),
@@ -271,7 +271,7 @@ router.get(
     const response: HealthCheckResponse = {
       status,
       version: VERSION,
-      runtime: getServerRuntimeStatus(),
+      runtime: runtimeStatusForRequest(req),
       uptime: uptimeSeconds,
       uptimeFormatted: formatUptime(uptimeSeconds),
       timestamp: new Date().toISOString(),
