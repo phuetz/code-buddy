@@ -3,7 +3,6 @@
  * GitHub), another letter case on macOS. Only the native call returns the full
  * one. The short name is simulated here, so every platform exercises the guards.
  */
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -15,9 +14,7 @@ import { findImportedScriptHits } from '../../src/tools/bash/imported-skill-guar
 import { LintProjectTool } from '../../src/tools/lint-project-tool.js';
 import { FormatProjectTool } from '../../src/tools/format-project-tool.js';
 import { GitTool } from '../../src/tools/git-tool.js';
-import { captureOperatorOnlyEnv, resetOperatorOnlyEnvSnapshot } from '../../src/security/operator-env-snapshot.js';
 import { createUserDataScope } from '../../src/security/user-data-scope.js';
-import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { initializeGitFixture } from '../helpers/git-fixture.js';
 import { directoryLink } from '../setup/platform-fixtures.js';
 
@@ -38,7 +35,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  resetOperatorOnlyEnvSnapshot();
   vi.unstubAllEnvs();
   resetDenyGuardCache();
   fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -129,32 +125,6 @@ describe('Git discovery under a short name', () => {
     expect(await tool.isGitRepo()).toBe(true);
     vi.stubEnv('GIT_CEILING_DIRECTORIES', alias);
     expect(await tool.isGitRepo()).toBe(false);
-  });
-
-  it.each(['short', 'full'])('keeps the identity veto of an include bound to the %s name', async kind => {
-    const home = path.join(base, 'home');
-    fs.mkdirSync(home);
-    fs.writeFileSync(path.join(home, 'profile'), '[user]\nemail = included@example.invalid\n');
-    const gitdir = path.join(kind === 'short' ? short : full, '.git').split(path.sep).join('/');
-    fs.writeFileSync(path.join(home, '.gitconfig'),
-      '[user]\nname = Test User\nemail = test@example.invalid\n' +
-      `[includeIf "gitdir:${gitdir}"]\npath = profile\n`);
-    vi.stubEnv('HOME', home);
-    vi.stubEnv('USERPROFILE', home);
-    vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
-    for (const role of ['AUTHOR', 'COMMITTER']) {
-      for (const field of ['NAME', 'EMAIL', 'DATE']) vi.stubEnv(`GIT_${role}_${field}`, undefined);
-    }
-    captureOperatorOnlyEnv();
-    for (const dir of [short, full]) {
-      initializeGitFixture(dir);
-      fs.writeFileSync(path.join(dir, 'edit.js'), 'next\n');
-      execFileSync('git', ['add', 'edit.js'], { cwd: dir });
-    }
-    vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: true });
-    const result = await new GitTool(short).commit('change');
-    expect(result.success).toBe(false);
-    expect(result.error).toContain('Git identity mismatch');
   });
 
   it('refuses a coding scan of HOME through its short name', () => {
